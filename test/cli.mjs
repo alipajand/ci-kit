@@ -12,11 +12,15 @@ const CLI = join(import.meta.dirname, "../bin/ci-kit.mjs");
  * The fixture monorepo as a git repository, checked out as GitHub's merge of a pull request.
  * `notOnBase` lists fixture files the base commit doesn't have yet.
  */
-export function pullRequestCheckout(changes, { notOnBase = [] } = {}) {
+export function pullRequestCheckout(changes, { notOnBase = [], onBase = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ci-kit-cmd-"));
   cpSync(FIXTURE, root, { recursive: true });
   for (const path of notOnBase) {
     rmSync(join(root, path));
+  }
+  for (const [path, text] of Object.entries(onBase)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
   }
   const env = {
     ...process.env,
