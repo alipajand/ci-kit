@@ -30,6 +30,8 @@ export const RULES = {
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
   "plan-isolation": "Nothing but actions/checkout runs in the plan job before the ci-kit plan step.",
+  "plan-evidence":
+    "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
 };
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -211,6 +213,21 @@ function lintPlanWiring(file, wf, config) {
         "give both the same `config-source` (`base` keeps a pull request from editing its own policy)."
     );
   }
+
+  // A judge told to check the plan's evidence, with no evidence forwarded, finds every plan
+  // unusable: every planned job then runs, and a deselected one fails CI result.
+  const evidence = inputOf(wf, result, "result", "plan-evidence");
+  if (evidence?.value && evidence.value !== "off" && planJob) {
+    const outputs = valueOf(planJob.keys.get("outputs"));
+    if (!/(^|\n)\s*evidence:\s*\$\{\{\s*steps\.[\w-]+\.outputs\.evidence\s*\}\}/.test(outputs)) {
+      add(
+        "plan-evidence",
+        evidence.line,
+        `The result step checks the plan's evidence (\`plan-evidence: ${evidence.value}\`), but plan job ` +
+          `\`${plan}\` doesn't expose \`evidence: \${{ steps.<id>.outputs.evidence }}\`.`
+      );
+    }
+  }
   return found;
 }
 
@@ -259,6 +276,16 @@ function stepsBeforePlan(wf, job) {
  * null when the job has no such step. An omitted input is the default, `workspace`.
  */
 function configSourceOf(wf, job, name) {
+  const found = inputOf(wf, job, name, "config-source");
+  return found && { line: found.line, source: found.value ?? "workspace" };
+}
+
+/**
+ * The value of input `key` of the ci-kit `name` step (`plan`, `result`) in `job`, with the
+ * step's line: `{ line, value }`, with `value` null when the step omits it (the default), or
+ * null when the job has no such step.
+ */
+function inputOf(wf, job, name, key) {
   if (!job) {
     return null;
   }
@@ -268,8 +295,8 @@ function configSourceOf(wf, job, name) {
     return null;
   }
   const text = stepAround(wf.lines, step.line).join("\n");
-  const match = text.match(/^\s*config-source:\s*["']?([A-Za-z-]+)["']?\s*(#.*)?$/m);
-  return { line: step.line, source: match ? match[1] : "workspace" };
+  const match = text.match(new RegExp(`^\\s*${key}:\\s*["']?([A-Za-z-]+)["']?\\s*(#.*)?$`, "m"));
+  return { line: step.line, value: match ? match[1] : null };
 }
 
 /** Lints every workflow in the repository, with the plan-wiring rules for the configured one. */

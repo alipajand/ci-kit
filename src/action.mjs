@@ -22,6 +22,7 @@ export function runAction(command) {
           token,
           needsJson: input("needs"),
           sha: input("sha"),
+          planEvidence: input("plan-evidence", "off"),
           payload: eventPayload(),
         });
       case "merge-conflict":

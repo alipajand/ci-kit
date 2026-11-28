@@ -62,6 +62,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 27. **Plan and judge a pull request with the base's config.** Set `config-source: base` on `ci-kit/plan` and `ci-kit/result`, so a pull request can't narrow its own jobs by editing `.github/ci-kit.json`. Both steps must read the same source. *Lint (`config-source`).*
 28. **Make the policy files code-owned.** List the workflows, `.github/ci-kit.json` and the agent instruction files in CODEOWNERS and require code-owner review on the protected branches. A pull request still supplies its own workflow file, and only review (or a workflow the organization requires) stops it from rewriting the result job.
 29. **The plan job only plans.** Before `ci-kit/plan`, run nothing but `actions/checkout`. Any other step could run pull request code that rewrites the config, the clone or the event file the plan reads. *Lint (`plan-isolation`).*
+30. **Bind the verdict to the plan's evidence.** Forward the plan's `evidence` output and set `plan-evidence: recompute` (or at least `verify`) on `ci-kit/result`, so a plan from another config, run or commit, or one that selects less than the judge's own plan, makes every planned job required. This checks consistency, not authenticity: rule 28, or a required workflow, still has to protect the workflow file (docs/TRUST_MODEL.md). *Lint (`plan-evidence`).*
 
 ## Silencing a rule
 

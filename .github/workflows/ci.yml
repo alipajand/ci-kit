@@ -33,6 +33,7 @@ jobs:
       pull-requests: read # the merge-conflict check
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      evidence: ${{ steps.plan.outputs.evidence }}
       test: ${{ fromJSON(steps.plan.outputs.jobs)['test'] }}
     steps:
       - name: Checkout repository
@@ -170,14 +171,20 @@ jobs:
     needs: [changes, lint, agents, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read # recompute: the re-merge lookup, as the plan does it
+      contents: read
     steps:
+      # The full history: the judge replans from its own checkout (plan-evidence: recompute).
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Check every job against the plan
         uses: $/result
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
+          plan-evidence: recompute # the plan's evidence must match this run, and cover the judge's own plan

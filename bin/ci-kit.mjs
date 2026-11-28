@@ -7,7 +7,7 @@
  *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source workspace|base]
  *                                                           (reads the Actions environment)
  *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
- *                                                           (NEEDS='${{ toJSON(needs) }}')
+ *                 [--plan-evidence off|verify|recompute]    (NEEDS='${{ toJSON(needs) }}')
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  */
 
@@ -18,7 +18,7 @@ import { eventPayload } from "../src/github.mjs";
 
 const USAGE =
   "usage: ci-kit lint|plan|result|merge-conflict [--root <dir>] [--config <path>] " +
-  "[--config-source workspace|base] [--sha <sha>] [--fail]";
+  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--sha <sha>] [--fail]";
 
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
@@ -44,6 +44,7 @@ async function main(argv) {
         token,
         needsJson: process.env.NEEDS,
         sha: arg(args, "sha", process.env.PINNED_SHA ?? ""),
+        planEvidence: arg(args, "plan-evidence", "off"),
         payload: eventPayload(),
       });
     case "merge-conflict":

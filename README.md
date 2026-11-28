@@ -100,11 +100,25 @@ On a `pull_request` run, the checkout is the pull request's own merge commit. Wi
 
 `ci-kit lint` fails (`config-source`) when the plan and result steps read from different sources. `workspace` stays the default in 1.x so upgrading changes nothing; the template uses `base`.
 
+### Plan evidence
+
+The plan step also writes `evidence`: canonical JSON of what it saw and decided (the run, the workflow, the event, the commit it checked out and compared, the pull request's base and head, the config's origin and `sha256` digest, a digest of the changed files, the mode and the jobs), and `evidence-digest`. Forward it as a plan job output (`evidence: ${{ steps.plan.outputs.evidence }}`) and set `plan-evidence` on `ci-kit/result`:
+
+| `plan-evidence` | The judge checks |
+| --- | --- |
+| `off` (the default) | The outputs fit the event, as in 1.3 |
+| `verify` | Also that the evidence is present, canonical, and names this run, workflow, commit, pull request, ci-kit version and config, and agrees with the outputs |
+| `recompute` | Also that its own plan, from its own checkout and config, selects nothing the plan skipped, over the same changed files. The result job then needs the full tree and history (`fetch-depth: 0` with `remerge` on) and `actions: read` for the re-merge lookup |
+
+A plan that fails a check is unusable: every planned job must have succeeded, and with `exactPlan` CI result fails. `ci-kit lint` fails (`plan-evidence`) when the result step checks evidence the plan job doesn't forward. The template uses `recompute`; the default stays `off` in 1.x.
+
+These are consistency checks. They catch a plan made from another config, a plan from another run or commit, and a plan step that was replaced or fed other inputs. They don't prove a trusted planner ran: on a pull request the result step is part of the same workflow the pull request can edit. [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) covers what has to enforce policy from outside it.
+
 Globs are anchored at the repository root: `*` stays within one path segment, `**` crosses segments, `?` matches one character, and a trailing `/` means everything below.
 
 ## What CI result requires
 
-- **Plan job**: if it didn't succeed, or its outputs don't fit the event (a skipping mode on a full branch, say), there is no usable plan and every planned job is required.
+- **Plan job**: if it didn't succeed, or its outputs don't fit the event (a skipping mode on a full branch, say), or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, there is no usable plan and every planned job is required.
 - **Always-run jobs**: success, except on a `markdown` plan or a draft.
 - **Planned jobs**: success when the plan says true. A job the plan didn't need may be skipped or succeed. With no usable plan, all of them are required. If `exactPlan` is enabled, an unusable plan fails the result even if every job succeeded, and a deselected planned job must report `skipped`. This option covers the plan and the `jobs` group.
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.
@@ -135,7 +149,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
-`plan` and `result` take `--config-source workspace|base` (the `config-source` input).
+`plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 
 ## Developing
 

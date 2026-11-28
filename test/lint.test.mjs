@@ -201,6 +201,25 @@ describe("plan wiring", () => {
     assert.deepEqual(quoted, []);
   });
 
+  it("requires the plan's evidence as a plan job output when the result step checks it (#26)", () => {
+    const output =
+      "      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check\n";
+    assert.match(
+      broken(output, "").join(),
+      /plan-evidence: The result step checks the plan's evidence \(`plan-evidence: recompute`\), but plan job `changes` doesn't expose/
+    );
+    assert.deepEqual(broken("          plan-evidence: recompute", "          plan-evidence: off"), []);
+    const verify = lintWorkflow(
+      "t.yml",
+      TEMPLATE.replace(output, "").replace("plan-evidence: recompute", 'plan-evidence: "verify"'),
+      TEMPLATE_CONFIG
+    );
+    assert.deepEqual(
+      verify.map((f) => f.rule),
+      ["plan-evidence"]
+    );
+  });
+
   it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
     const plan = "      - name: Plan the jobs\n        id: plan\n";
     assert.match(
