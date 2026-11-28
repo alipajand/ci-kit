@@ -12,6 +12,9 @@ What each ci-kit check proves, who controls its inputs, and what has to sit outs
 | The workflow file, and so every step and `with:` input, the result job included | The pull request author | GitHub runs the pull request's own copy. Untrusted unless review or a required workflow covers it. |
 | ci-kit's code | Whatever the workflow pins | ci-kit's own CI runs `$/plan`, the code under test. |
 | Repository rulesets, required checks, CODEOWNERS enforcement | Repository and organization admins | Read-only to ci-kit: `ci-kit settings` reports them, and changes nothing. |
+| The protected verifier's workflow (`ci-kit-verify.yml`), and the ci-kit release it pins | Whoever can merge to the default branch | `workflow_run` always runs the default branch's copy, so a pull request can't edit it. |
+| A run's jobs, their names and conclusions, as the API reports them | GitHub, running the pull request's workflow | The names come from the workflow the run executed. The verifier trusts them only when the pull request changes no workflow, local action or config. |
+| A commit status on the head commit | Anyone whose token has `statuses: write` on the repository | Including any workflow a pull request adds that grants it. A required status is only as trusted as the identity that has to post it ("Protected verifier", below). |
 
 ## What each check proves
 
@@ -22,6 +25,7 @@ What each ci-kit check proves, who controls its inputs, and what has to sit outs
 | `plan-evidence: verify` | The plan's evidence names this run, workflow, event, commit, pull request, ci-kit version and config, byte for byte, and agrees with its outputs. A stale plan, a plan of another commit, or a plan made from another config (the mixed-source case) is unusable | That a trusted planner wrote it: the evidence is self-reported, and a hostile step can write a self-consistent copy |
 | `plan-evidence: recompute` | The judge's own run of the planner, with its config and checkout, selects nothing the plan skipped, over the same changed files | That the judge itself ran unmodified: on a pull request it is a step of the same editable workflow |
 | `ci-kit lint` | The workflow is wired the way the rules require | Anything, once the pull request edits the workflow to drop the lint step |
+| `ci-kit verify` (the protected verifier) | The completed run of the pull request's current head ran and passed every job the base commit's policy selects for its changed files, and the pull request changes no workflow, local action or config, so the run executed the base's policy | That the code or its tests are correct: the jobs run the pull request's code. That the status was posted by the verifier, unless the required check is pinned to an identity only the verifier holds |
 
 **Consistency is not authenticity.** `verify` and `recompute` catch a plan that is wrong for this run: a mixed-source plan, a replayed plan, a planner that saw other inputs, a plan step replaced or fed by an earlier step. They can't catch an edit that rewrites the result step too. Inside a workflow the pull request controls, no step can.
 
@@ -31,7 +35,7 @@ One of these has to hold for the verdict to be trusted:
 
 1. **Code-owner review of the policy files.** CODEOWNERS covers `.github/` (the workflows, `.github/ci-kit.json`) and the agent instruction files, and the protected branch's ruleset requires code-owner review. A pull request that edits the workflow then needs a code owner's approval. RULES.md rule 28.
 2. **A required workflow.** An organization ruleset that requires a workflow from a protected repository or ref. The pull request can't edit it, so a CI result job there is independent of the pull request's workflow file.
-3. **A protected verifier** (planned, #24 and #26). A workflow that runs from the base branch, never executes pull request code, recomputes the plan with ci-kit from a trusted revision, reads the job results of the pull request's run through the API, and reports its own commit status. Until it ships, use 1 or 2.
+3. **A protected verifier** (`verify/`, `templates/.github/workflows/ci-kit-verify.yml`). A workflow that runs from the default branch, never executes pull request code, recomputes the plan with a pinned ci-kit release from the base commit's policy, reads the job results of the pull request's run through the API, and posts its own commit status, `ci-kit verify`. Make that status the required check, next to or in place of CI result, and post it with an identity only the verifier holds ("Protected verifier", below).
 
 ci-kit can't change repository settings. `ci-kit settings` (README, "Settings check") reads the ones this section relies on: a required pull request, the result job as a required check, code-owner review, CODEOWNERS coverage of the policy files, and no force pushes or deletion. A setting its token can't read is reported as unknown, never as compliant. It doesn't read organization-required workflows, so option 2 is never shown compliant by it.
 
@@ -40,8 +44,47 @@ ci-kit can't change repository settings. `ci-kit settings` (README, "Settings ch
 A repository with one maintainer can't require an approving review from someone else without blocking its own maintenance. Options, from strongest:
 
 - An organization-required workflow (option 2), which needs no second reviewer.
+- The protected verifier (option 3) as a required check, posted by a GitHub App only the verifier's workflow holds the key to. It needs no second reviewer either.
 - Code-owner review with the maintainer's own bypass on the ruleset, used only for their own pull requests, so every outside pull request still needs their approval.
-- Without either, CI result is advisory for workflow edits. Say so in SECURITY.md or the README.
+- Without any of these, CI result is advisory for workflow edits. Say so in SECURITY.md or the README.
+
+**Required checks and the protected verifier are not equivalent to independent human review.** They check that the work the policy asks for ran and passed. They don't check that the change is correct, safe or wanted, and nobody but the author has read it. A repository configured without required review, ci-kit's own included (one maintainer, so code-owner review isn't mandatory; signed commits, strict required checks, CodeQL, resolved review threads and no bypass actors are), has no second person between a change and its merge.
+
+What a passing `ci-kit verify` status does guarantee, when the required check is pinned to the verifier's own App:
+
+- the pull request's current head was tested, by a completed `pull_request` run of the workflow the base's config names;
+- every job the base commit's policy selects for the pull request's changed files ran and succeeded, and so did the result job and the run as a whole;
+- the pull request changes no workflow, no local action and no `.github/ci-kit.json`, so the run executed the base's jobs, steps and policy, not ones the pull request wrote;
+- the verifier read all of this through the API and ran none of the pull request's code.
+
+What it doesn't guarantee:
+
+- that the code is correct or safe: every job runs the pull request's code and tests, and a pull request can weaken a test or add code its tests don't exercise;
+- that anyone other than the author reviewed it, or that it matches what the maintainer meant to ship;
+- anything about settings: an admin can still change the rulesets, the required checks or the verifier itself on the default branch, and the pinned ci-kit release is trusted as it is;
+- that jobs no policy selects were run at all: a docs-only change runs only the always-run jobs.
+
+## Protected verifier
+
+`ci-kit-verify.yml` runs on `workflow_run` (`types: [completed]`) of CI. GitHub runs that trigger from the default branch's copy of the file, whatever the pull request changes, and the template checks out nothing: the `verify` action reads everything through the API, with `actions: read`, `contents: read`, `pull-requests: read` and `statuses: write`. For each completed run it:
+
+1. Fails unless the run is a completed `pull_request` run of the workflow the base's config names.
+2. Finds the pull request by the run's head commit and head repository, a fork's included (a fork's run lists no pull requests, so the verifier asks for open pull requests from `<owner>:<branch>` and keeps the one whose head is this commit from this repository). None, more than one, or a head that has moved on (a stale run) fails.
+3. Reads `.github/ci-kit.json` and the workflow from the pull request's base commit. No config there (a bootstrap) fails: there is no trusted policy to verify against.
+4. Lists every changed file. If the list is incomplete (the API stops at 3000 files) it fails, rather than planning everything: a workflow change in the missing part couldn't be ruled out. If any changed file, or a renamed file's old name, is a workflow, a file under `.github/actions/`, an `action.yml`, a local action the base's workflow uses, or the config, it fails and says the change needs a human review: the run executed the pull request's own policy, and nothing in it can be trusted.
+5. Recomputes the plan with `planJobs`, the base's config and changed files, and the base's workspace graph (its manifests, read through the API; if they can't be read, every job is planned). The verifier never plans `remerge`, because it has no clone; with remerge on, a re-merge's skipped jobs fail it, so turn remerge off where the verifier is required.
+6. Reads the run's jobs (`filter=latest`, every page) and maps each to a job of the base's workflow by the name GitHub gives it: the `name:` or the id, `name (…)` for a matrix leg, `name / …` for a reusable workflow's jobs. A name it can't map, two jobs with one name, a base job whose `name:` is an expression, or a job list shorter than the run's total fails.
+7. Judges the results with the same `verifyResults` as CI result, against the recomputed plan, and also requires the result job and the run itself to have succeeded.
+8. Posts `ci-kit verify` (`success` or `failure`) on the head commit. Anything it can't read or decide, an API error included, is a failure, and that failure is posted too.
+
+**Who can post the status.** Any token with `statuses: write` on the repository can post `ci-kit verify`, including a workflow a same-repository pull request adds or edits, and the newest status wins. The verifier fails such a pull request, but a forged status posted after it would still count. So:
+
+- post the status with a GitHub App installation token (the action's `token` input), from an App only the verifier's workflow has the key to, and pin the required check to that App (in a ruleset, the required status check's integration). A fork's runs get read-only tokens and can't post statuses at all;
+- don't grant `statuses: write` to any base workflow job that runs pull request code.
+
+With `github.token` the check is still useful (it catches a run that skipped required work, and a pull request that changes the policy), but a pull request that adds its own workflow can overwrite its verdict.
+
+**What else it relies on.** Branch protection on the default branch (the verifier's own file), the ci-kit release it pins by SHA, and GitHub's run, job and pull request records. A base branch that moves after the run can make job names stop matching; re-run CI.
 
 ## Bootstrap
 

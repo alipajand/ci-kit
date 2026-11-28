@@ -1,0 +1,27 @@
+name: ci-kit verify
+description: >-
+  The protected verifier. From a workflow_run workflow on the default branch, judge a completed
+  pull request run against the base's policy, through the API only, and post a commit status.
+author: alipajand
+inputs:
+  config:
+    description: >-
+      Path of the ci-kit config. Read from the pull request's base commit through the API, never
+      from the pull request.
+    required: false
+    default: .github/ci-kit.json
+  context:
+    description: The commit status context to post on the pull request's head. Make it a required check.
+    required: false
+    default: ci-kit verify
+  token:
+    description: >-
+      Token for the API: actions read (the run and its jobs), contents read (the base's config,
+      workflow and workspace manifests), pull-requests read (the pull request and its files) and
+      statuses write (the verdict). A GitHub App installation token that only this workflow holds
+      keeps any other workflow from posting the same status; see docs/TRUST_MODEL.md.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: index.mjs

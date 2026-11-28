@@ -1,7 +1,8 @@
 /**
- * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and the
- * `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error fails the step, which is always
- * the safe direction (a failed plan makes the judge require every job).
+ * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
+ * and the `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error
+ * fails the step, which is always the safe direction (a failed plan makes the judge require every
+ * job).
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -27,6 +28,7 @@ import {
   runContext,
   setOutputs,
   summary,
+  verifierApi,
   workflowPassedOn,
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
@@ -35,6 +37,7 @@ import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
+import { DEFAULT_STATUS_CONTEXT, printable, verifyRun } from "./verify.mjs";
 import { needsList, readWorkflow } from "./workflow.mjs";
 import { readWorkspaces } from "./workspaces.mjs";
 
@@ -482,4 +485,88 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/** The URL of this run, for the commit status, or "" when the environment doesn't name it. */
+export function runUrl(env = process.env, repository = "") {
+  let server;
+  try {
+    server = new URL(env.GITHUB_SERVER_URL || "https://github.com");
+  } catch {
+    return "";
+  }
+  const id = env.GITHUB_RUN_ID ?? "";
+  if (server.protocol !== "https:" || !/^[1-9][0-9]{0,19}$/.test(id) || !repository) {
+    return "";
+  }
+  return `${server.origin}${server.pathname.replace(/\/$/, "")}/${repository}/actions/runs/${id}`;
+}
+
+/**
+ * The protected verifier (verify.mjs): judges the completed pull request run this `workflow_run`
+ * event names (or `runId`), from the base's policy, and posts the verdict as the `statusContext`
+ * commit status on the run's head. Any error is a failure, posted as one when the head is known.
+ * `status: false` only prints (a local dry run). `get` and `post` are the API calls, for tests.
+ */
+export async function runVerify({
+  configPath = DEFAULT_CONFIG_PATH,
+  token,
+  payload,
+  runId,
+  statusContext = DEFAULT_STATUS_CONTEXT,
+  status = true,
+  env = process.env,
+  get,
+  post,
+  conflictAttempts,
+  conflictIntervalMs,
+  out = log,
+}) {
+  const repository = runContext(env, payload).repository;
+  if (!repository) {
+    out("::error::ci-kit verify needs GITHUB_REPOSITORY (owner/name).");
+    return 2;
+  }
+  if (!CHECK_NAME.test(statusContext ?? "")) {
+    out("::error::ci-kit verify: the status context has unexpected characters.");
+    return 2;
+  }
+  const given = String(runId ?? "");
+  const id = given === "" ? payload?.workflow_run?.id : /^[1-9][0-9]{0,15}$/.test(given) ? Number(given) : NaN;
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    out("::error::ci-kit verify needs a workflow_run event, or --run-id <id>.");
+    return 2;
+  }
+  const api = verifierApi({ repository, token, get, post });
+  let result;
+  try {
+    result = await verifyRun({ api, repository, runId: id, configPath, conflictAttempts, conflictIntervalMs });
+  } catch (error) {
+    const why = `couldn't verify the run (${printable(error instanceof Error ? error.message : String(error), 160)})`;
+    const head = payload?.workflow_run?.head_sha;
+    result = { ok: false, lines: [`FAIL ${why}`], sha: /^[0-9a-f]{40,64}$/.test(head ?? "") ? head : "", summary: why };
+  }
+  const lines = result.lines.map((line) => printable(line, 400));
+  for (const line of lines) {
+    out(line);
+  }
+  let posted = "";
+  if (status && result.sha) {
+    await api.status(result.sha, {
+      state: result.ok ? "success" : "failure",
+      context: statusContext,
+      description: printable(result.summary, 140),
+      targetUrl: runUrl(env, repository),
+    });
+    posted = `Status: ${statusContext} = ${result.ok ? "success" : "failure"} on ${result.sha}.`;
+    out(posted);
+  } else if (status) {
+    out("::error::ci-kit verify: no head commit to post the status on.");
+  }
+  summary(
+    [`### ci-kit verify: ${result.ok ? "pass" : "fail"}`, "", "```", ...lines, ...(posted ? [posted] : []), "```"].join(
+      "\n"
+    )
+  );
+  return result.ok ? 0 : 1;
 }

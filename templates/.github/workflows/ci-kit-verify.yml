@@ -1,0 +1,45 @@
+name: ci-kit verify
+
+# The protected verifier (docs/TRUST_MODEL.md). Under pull_request, GitHub runs the pull request's
+# own copy of ci.yml, so CI result is a step the pull request can edit. This workflow runs after
+# each CI run from the default branch's copy of this file, with ci-kit pinned to a release, and
+# never checks out or runs pull request code: it reads the run, the pull request's changed files
+# and the base commit's config and workflow through the API, recomputes the plan, judges the run's
+# job results, and posts the "ci-kit verify" commit status on the pull request's head. Make that
+# status a required check, next to or in place of CI result.
+#
+# It fails, and so blocks the merge, when the pull request changes a workflow, a local action or
+# .github/ci-kit.json: that run executed the pull request's own policy, which needs a human review.
+# It never plans `remerge`, so with remerge on a re-merge's skipped jobs fail it; turn remerge off
+# where this check is required.
+#
+# Any workflow given `statuses: write` can post the same status. Post it with a GitHub App token
+# instead of github.token, and pin the required check to that app (docs/TRUST_MODEL.md).
+on:
+  # zizmor: ignore[dangerous-triggers] runs only pinned ci-kit on API data; no pull request code is checked out or run
+  workflow_run:
+    workflows: [CI] # the `name:` of ci.yml
+    types: [completed]
+
+permissions: {}
+
+# One verdict at a time per head commit; a re-run's verdict replaces the earlier one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: ci-kit verify
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # the run and its jobs
+      contents: read # the base commit's config, workflow and workspace manifests
+      pull-requests: read # the pull request, its changed files and mergeability
+      statuses: write # the ci-kit verify commit status
+    steps:
+      # No checkout: everything is read through the API, at the pull request's base commit.
+      - name: Verify the run against the base's policy
+        uses: alipajand/ci-kit/verify@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA

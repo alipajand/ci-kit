@@ -12,18 +12,20 @@
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
  *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
+ *   ci-kit verify [--config <path>] [--run-id <id>] [--context <name>] [--no-status]
+ *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult, runSettings } from "../src/commands.mjs";
+import { runLint, runMergeConflict, runPlan, runResult, runSettings, runVerify } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
-  "[--repository <owner/name>] [--branch <name>] [--check <name>]";
+  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--context <name>] [--no-status]";
 
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
@@ -63,6 +65,15 @@ async function main(argv) {
         branch: arg(args, "branch", "main"),
         check: arg(args, "check", ""),
         token,
+      });
+    case "verify":
+      return runVerify({
+        configPath,
+        token,
+        payload: eventPayload(),
+        runId: arg(args, "run-id", ""),
+        statusContext: arg(args, "context", "ci-kit verify"),
+        status: !args.includes("--no-status"),
       });
     default:
       process.stderr.write(`${USAGE}\n`);

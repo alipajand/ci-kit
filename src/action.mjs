@@ -1,7 +1,7 @@
 /** Shared entry for the JavaScript actions: runs one command with the action's inputs. */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult } from "./commands.mjs";
+import { runLint, runMergeConflict, runPlan, runResult, runVerify } from "./commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
 import { eventPayload, input } from "./github.mjs";
 
@@ -30,6 +30,13 @@ export function runAction(command) {
         return runMergeConflict({ token, fail: input("fail", "true") === "true", payload: eventPayload() });
       case "lint":
         return runLint({ root, configPath });
+      case "verify":
+        return runVerify({
+          configPath,
+          token,
+          payload: eventPayload(),
+          statusContext: input("context", "ci-kit verify"),
+        });
       default:
         throw new Error(`unknown command ${command}`);
     }

@@ -38,7 +38,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 ## Required checks
 
-15. **Make one check required: CI result.** A skipped job counts as passing, so a required job check is one bad `if:` away from waving a pull request through. *Lint (`result-job`).*
+15. **Make one check required: CI result.** A skipped job counts as passing, so a required job check is one bad `if:` away from waving a pull request through. The protected verifier's status (rule 31) can sit next to it or replace it; job checks never should. *Lint (`result-job`).*
 16. **CI result runs `if: always()` and `needs` every job.** By default, an unusable plan requires every planned job to succeed. With `exactPlan` enabled, an unusable plan fails the result and each deselected planned job must report `skipped`. *Lint (`result-job`).*
 17. **Planned jobs fail open.** They run unless the plan succeeded and said skip: `!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false')`. *Lint (`plan-guard`).*
 18. **Always-run jobs run whenever the plan didn't succeed.** *Lint (`always-run`).*
@@ -60,9 +60,10 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 ## Policy
 
 27. **Plan and judge a pull request with the base's config.** Set `config-source: base` on `ci-kit/plan` and `ci-kit/result`, so a pull request can't narrow its own jobs by editing `.github/ci-kit.json`. Both steps must read the same source. *Lint (`config-source`).*
-28. **Make the policy files code-owned.** List the workflows, `.github/ci-kit.json` and the agent instruction files in CODEOWNERS and require code-owner review on the protected branches. A pull request still supplies its own workflow file, and only review (or a workflow the organization requires) stops it from rewriting the result job.
+28. **Make the policy files code-owned.** List the workflows, `.github/ci-kit.json` and the agent instruction files in CODEOWNERS and require code-owner review on the protected branches. A pull request still supplies its own workflow file, and only review, a workflow the organization requires, or the protected verifier (rule 31) stops a rewritten result job from merging.
 29. **The plan job only plans.** Before `ci-kit/plan`, run nothing but `actions/checkout`. Any other step could run pull request code that rewrites the config, the clone or the event file the plan reads. *Lint (`plan-isolation`).*
 30. **Bind the verdict to the plan's evidence.** Forward the plan's `evidence` output and set `plan-evidence: recompute` (or at least `verify`) on `ci-kit/result`, so a plan from another config, run or commit, or one that selects less than the judge's own plan, makes every planned job required. This checks consistency, not authenticity: rule 28, or a required workflow, still has to protect the workflow file (docs/TRUST_MODEL.md). *Lint (`plan-evidence`).*
+31. **Verify the run from outside it.** Add the protected verifier (`templates/.github/workflows/ci-kit-verify.yml`) and make its **ci-kit verify** status a required check, next to or in place of CI result. It runs from the default branch on `workflow_run`, executes no pull request code, recomputes the plan from the base's policy, and fails a pull request that changes a workflow, a local action or the config. Post the status with a GitHub App token only the verifier holds and pin the required check to that App, since any workflow with `statuses: write` can post the same context. It is not a human review (docs/TRUST_MODEL.md, "Solo maintainers").
 
 ## Silencing a rule
 
