@@ -1,0 +1,110 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 5,
+    "bytesRead": 335,
+    "entries": 9,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "rust",
+      "confidence": "declared",
+      "tools": [
+        "cargo"
+      ],
+      "components": 3
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "rust",
+      "dir": "crates/cli",
+      "manifest": "crates/cli/Cargo.toml",
+      "name": "shop-cli",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "rust",
+      "dir": "crates/core",
+      "manifest": "crates/core/Cargo.toml",
+      "name": "shop-core",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "rust",
+      "dir": "crates/old",
+      "manifest": "crates/old/Cargo.toml",
+      "name": "shop-old",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "rust",
+      "dir": ".",
+      "manifest": "Cargo.toml",
+      "tool": "cargo",
+      "toolConfidence": "declared",
+      "patterns": [
+        "crates/*",
+        "!crates/old"
+      ],
+      "members": [
+        "crates/cli",
+        "crates/core"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "Cargo.lock",
+      "ecosystem": "rust",
+      "manager": "cargo"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

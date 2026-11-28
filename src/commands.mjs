@@ -1,6 +1,6 @@
 /**
  * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and the
- * `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error fails the step, which is always
+ * `ci-kit` CLI (which also has `settings` and `discover`). Each returns an exit code; any thrown error fails the step, which is always
  * the safe direction (a failed plan makes the judge require every job).
  */
 
@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
+import { discoverRepository } from "./discover.mjs";
 import {
   PLAN_EVIDENCE,
   buildEvidence,
@@ -482,4 +483,52 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/** Control characters (and Unicode line separators) shown as `?` in a human-readable line. */
+const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+
+/**
+ * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
+ * otherwise one line per finding, each starting with a fixed word so no manifest value can start
+ * a line (and so a workflow command). Exits 0 when the scan ran, 2 when the root can't be read.
+ */
+export function runDiscover({ root, json = false, limits, out = log }) {
+  let document;
+  try {
+    document = discoverRepository(root, limits ? { limits } : {});
+  } catch (error) {
+    out(`::error::ci-kit discover: can't read the root directory (${printable(error.code ?? "not a directory")}).`);
+    return 2;
+  }
+  if (json) {
+    out(JSON.stringify(document, null, 2));
+    return 0;
+  }
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const lines = [
+    `discover: ${count(document.ecosystems.length, "ecosystem")}, ${count(document.components.length, "component")}, ` +
+      `${count(document.workspaces.length, "workspace")}, ${count(document.workflows.length, "workflow")}, ` +
+      `${count(document.unknown.length, "unknown")} (${count(document.scan.files, "file")} scanned)`,
+    ...document.ecosystems.map(
+      (item) => `ecosystem ${item.id} (${item.confidence}): ${item.tools.join(", ") || "no tool known"}`
+    ),
+    ...document.components.map(
+      (item) =>
+        `component ${item.ecosystem} ${printable(item.dir)}${item.name === null ? "" : ` ${printable(item.name)}`}`
+    ),
+    ...document.workspaces.map(
+      (item) => `workspace ${item.ecosystem} ${printable(item.manifest)}: ${count(item.members.length, "member")}`
+    ),
+    ...document.workflows.map((item) => `workflow ${printable(item.path)}: ${count(item.jobs.length, "job")}`),
+    `config ${document.config.path}: ${document.config.status}`,
+    document.suggestion.workspaces === null
+      ? `suggest workspaces: unknown (${printable(document.suggestion.basis)})`
+      : `suggest workspaces: ${printable(JSON.stringify(document.suggestion.workspaces))}`,
+    ...document.unknown.map((item) => `unknown ${printable(item.path)}: ${printable(item.reason)}`),
+  ];
+  for (const line of lines) {
+    out(line);
+  }
+  return 0;
 }

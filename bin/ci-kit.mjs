@@ -12,18 +12,19 @@
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
  *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
+ *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult, runSettings } from "../src/commands.mjs";
+import { runDiscover, runLint, runMergeConflict, runPlan, runResult, runSettings } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|discover [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
-  "[--repository <owner/name>] [--branch <name>] [--check <name>]";
+  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--json]";
 
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
@@ -64,6 +65,8 @@ async function main(argv) {
         check: arg(args, "check", ""),
         token,
       });
+    case "discover":
+      return runDiscover({ root, json: args.includes("--json") });
     default:
       process.stderr.write(`${USAGE}\n`);
       return 2;

@@ -9,7 +9,8 @@ plan/ result/ merge-conflict/ lint/   action.yml + index.mjs: runAction("<comman
 bin/ci-kit.mjs                         the CLI: the same commands from argv and the environment
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
-src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings:
+src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings,
+                                       runDiscover:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
         │
@@ -24,6 +25,7 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/remerge.mjs            "this head only re-merges a tested head" detection (git)
         ├── src/merge-conflict.mjs     polls the API for mergeability
         ├── src/settings.mjs           the repository settings CI result relies on, assessed (pure)
+        ├── src/discover.mjs           static repository discovery: a bounded scan and pure readers
         ├── src/workspaces.mjs         package workspaces and their dependents
         └── src/glob.mjs               path globs
 ```

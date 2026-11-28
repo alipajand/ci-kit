@@ -1,0 +1,9 @@
+[workspace]
+members = [
+  "crates/*", # every crate
+]
+exclude = ["crates/old"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"

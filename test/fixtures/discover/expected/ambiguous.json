@@ -1,0 +1,227 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 11,
+    "bytesRead": 705,
+    "entries": 18,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "go",
+      "confidence": "declared",
+      "tools": [
+        "go"
+      ],
+      "components": 1
+    },
+    {
+      "id": "jvm",
+      "confidence": "declared",
+      "tools": [
+        "gradle",
+        "maven"
+      ],
+      "components": 2
+    },
+    {
+      "id": "node",
+      "confidence": "declared",
+      "tools": [
+        "npm",
+        "pnpm",
+        "yarn"
+      ],
+      "components": 1
+    },
+    {
+      "id": "rust",
+      "confidence": "inferred",
+      "tools": [
+        "cargo"
+      ],
+      "components": 0
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "name": "ambiguous",
+      "confidence": "declared",
+      "commands": {
+        "build": "tsc"
+      }
+    },
+    {
+      "ecosystem": "go",
+      "dir": "go",
+      "manifest": "go/go.mod",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "gradle",
+      "manifest": "gradle/settings.gradle",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "maven",
+      "manifest": "maven/pom.xml",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "jvm",
+      "dir": "gradle",
+      "manifest": "gradle/settings.gradle",
+      "tool": "gradle",
+      "toolConfidence": "declared",
+      "patterns": [],
+      "members": [],
+      "confidence": "declared"
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "maven",
+      "manifest": "maven/pom.xml",
+      "tool": "maven",
+      "toolConfidence": "declared",
+      "patterns": [
+        "missing",
+        "../../outside"
+      ],
+      "members": [],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "package-lock.json",
+      "ecosystem": "node",
+      "manager": "npm"
+    },
+    {
+      "path": "yarn.lock",
+      "ecosystem": "node",
+      "manager": "yarn"
+    }
+  ],
+  "workflows": [
+    {
+      "path": ".github/workflows/flow.yml",
+      "jobs": [],
+      "triggers": []
+    }
+  ],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "invalid",
+    "reason": "ci-kit config: unknown key \"unknownKey\""
+  },
+  "suggestion": {
+    "workspaces": null,
+    "confidence": "unknown",
+    "basis": "broken/package.json, pnpm-workspace.yaml couldn't be read"
+  },
+  "unknown": [
+    {
+      "path": ".",
+      "reason": "lockfiles for npm and yarn: which one the repository uses is ambiguous"
+    },
+    {
+      "path": ".github/workflows/flow.yml",
+      "reason": "no jobs read (not block-style YAML, or not a workflow)"
+    },
+    {
+      "path": "broken/package.json",
+      "reason": "not valid JSON"
+    },
+    {
+      "path": "go/go.mod",
+      "reason": "no module line"
+    },
+    {
+      "path": "gradle/settings.gradle",
+      "reason": "an include whose projects aren't string literals: the project directories aren't certain"
+    },
+    {
+      "path": "gradle/settings.gradle",
+      "reason": "an includeBuild (composite build): the project directories aren't certain"
+    },
+    {
+      "path": "maven/pom.xml",
+      "reason": "member \"../../outside\" points outside the repository"
+    },
+    {
+      "path": "maven/pom.xml",
+      "reason": "member \"missing\" has no pom.xml"
+    },
+    {
+      "path": "maven/pom.xml",
+      "reason": "modules declared in a profile"
+    },
+    {
+      "path": "maven/pom.xml",
+      "reason": "no plain artifactId"
+    },
+    {
+      "path": "package.json",
+      "reason": "packageManager isn't <npm|pnpm|yarn|bun>@<version>"
+    },
+    {
+      "path": "package.json",
+      "reason": "scripts.test isn't a single-line command of at most 500 characters"
+    },
+    {
+      "path": "pnpm-workspace.yaml",
+      "reason": "packages isn't a plain list"
+    },
+    {
+      "path": "rust/Cargo.toml",
+      "reason": "package.name isn't a plain string"
+    },
+    {
+      "path": "rust/Cargo.toml",
+      "reason": "workspace members or exclude aren't a plain list of strings"
+    }
+  ]
+}

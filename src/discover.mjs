@@ -1,0 +1,1278 @@
+/**
+ * Static repository discovery (#17): the ecosystems, components, workspaces, lockfiles,
+ * manifest commands and workflows a repository has, read from its files alone.
+ *
+ * Discovery never runs a package manager or any repository code, makes no network request and
+ * writes nothing. It is two parts:
+ *
+ * - `listRepository` walks the tree under bounds: a depth limit, an entry limit, a skip list
+ *   (`node_modules`, `.git`, `vendor`, build caches) and no symbolic links followed at all, so
+ *   nothing outside the root is ever listed. `createReader` reads only listed files, refuses one
+ *   over the size cap and stops at a total byte budget.
+ * - `discover` is pure: a file listing and a read function in, the `ci-kit.discovery/v1`
+ *   document out. Every list in it is sorted, so the same tree gives the same bytes.
+ *
+ * Each finding says how it is known: `declared` (a manifest says so), `inferred` (a file's
+ * presence suggests it, such as a lockfile) or, in the `unknown` list with a reason, not known.
+ * Anything the minimal readers can't be sure of is reported as unknown, never guessed.
+ */
+
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { join, posix } from "node:path";
+import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
+import { globToRegExp } from "./glob.mjs";
+import { readWorkflow } from "./workflow.mjs";
+
+export const DISCOVERY_VERSION = "ci-kit.discovery/v1";
+
+/** The default scan bounds. */
+export const LIMITS = Object.freeze({
+  maxDepth: 12,
+  maxEntries: 50000,
+  maxFileBytes: 512 * 1024,
+  maxTotalBytes: 16 * 1024 * 1024,
+});
+
+/** Directories never entered: dependencies, VCS metadata, virtual environments and build caches. */
+export const SKIPPED_DIRS = Object.freeze([
+  ".git",
+  ".gradle",
+  ".hg",
+  ".mypy_cache",
+  ".next",
+  ".nox",
+  ".pnpm-store",
+  ".pytest_cache",
+  ".svn",
+  ".tox",
+  ".turbo",
+  ".venv",
+  ".yarn",
+  "__pycache__",
+  "bower_components",
+  "node_modules",
+  "target",
+  "vendor",
+  "venv",
+]);
+const SKIP = new Set(SKIPPED_DIRS);
+
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const sorted = (items) => [...items].sort(compare);
+const unique = (items) => sorted(new Set(items));
+const dirOf = (path) => {
+  const index = path.lastIndexOf("/");
+  return index === -1 ? "" : path.slice(0, index);
+};
+const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1);
+const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
+
+// ---------------------------------------------------------------------------------------------
+// The bounded file system side.
+
+/**
+ * Every regular file under `root`, breadth first, within the limits. Symbolic links are counted
+ * and never followed, so the listing can't leave the root.
+ */
+export function listRepository(root, limits = LIMITS) {
+  const files = [];
+  const scan = { entries: 0, truncated: false, symlinks: 0, dirsSkipped: 0, dirsTooDeep: 0, dirsUnreadable: 0 };
+  const queue = [""];
+  for (let next = 0; next < queue.length && !scan.truncated; next++) {
+    const dir = queue[next];
+    const depth = dir === "" ? 0 : dir.split("/").length;
+    let entries;
+    try {
+      entries = readdirSync(dir ? join(root, dir) : root, { withFileTypes: true });
+    } catch {
+      scan.dirsUnreadable++;
+      continue;
+    }
+    entries.sort((a, b) => compare(a.name, b.name));
+    for (const entry of entries) {
+      if (scan.entries >= limits.maxEntries) {
+        scan.truncated = true;
+        break;
+      }
+      scan.entries++;
+      const path = inDir(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        scan.symlinks++;
+      } else if (entry.isDirectory()) {
+        if (SKIP.has(entry.name)) {
+          scan.dirsSkipped++;
+        } else if (depth + 1 > limits.maxDepth) {
+          scan.dirsTooDeep++;
+        } else {
+          queue.push(path);
+        }
+      } else if (entry.isFile()) {
+        files.push(path);
+      }
+    }
+  }
+  return { files: sorted(files), scan };
+}
+
+/**
+ * A read function over the listed files: `{ text }`, or `{ skipped }` with why. A file over
+ * `maxFileBytes`, or one that would pass the `maxTotalBytes` budget, isn't read. It opens with
+ * `O_NOFOLLOW` and checks it got a regular file, so a file swapped for a link after the listing
+ * isn't followed either.
+ */
+export function createReader(root, files, limits = LIMITS) {
+  const listed = new Set(files);
+  const state = { bytesRead: 0 };
+  const read = (path) => {
+    if (!listed.has(path)) {
+      return { skipped: "not listed" };
+    }
+    let fd;
+    try {
+      fd = openSync(join(root, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch {
+      return { skipped: "unreadable" };
+    }
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) {
+        return { skipped: "not a regular file" };
+      }
+      if (stat.size > limits.maxFileBytes) {
+        return { skipped: `larger than ${limits.maxFileBytes} bytes` };
+      }
+      if (state.bytesRead + stat.size > limits.maxTotalBytes) {
+        return { skipped: `the ${limits.maxTotalBytes}-byte read budget is spent` };
+      }
+      const buffer = Buffer.alloc(stat.size);
+      let length = 0;
+      while (length < buffer.length) {
+        const got = readSync(fd, buffer, length, buffer.length - length, length);
+        if (got === 0) {
+          break;
+        }
+        length += got;
+      }
+      state.bytesRead += length;
+      return { text: buffer.subarray(0, length).toString("utf8") };
+    } finally {
+      closeSync(fd);
+    }
+  };
+  return { read, state };
+}
+
+/** Discovery of the repository at `root`, with the default or the given limits. */
+export function discoverRepository(root, { limits = LIMITS } = {}) {
+  const real = realpathSync(root);
+  if (!statSync(real).isDirectory()) {
+    throw new Error("ci-kit discover: the root isn't a directory");
+  }
+  const listing = listRepository(real, limits);
+  const reader = createReader(real, listing.files, limits);
+  const document = discover({ files: listing.files, read: reader.read, scan: listing.scan, limits });
+  document.scan.bytesRead = reader.state.bytesRead;
+  return document;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Minimal manifest readers. Each reads only the keys discovery needs and says what it couldn't.
+
+const unquote = (value) => {
+  const match = value.match(/^"(.*)"$|^'(.*)'$/);
+  return match ? (match[1] ?? match[2]) : value;
+};
+
+/**
+ * `pnpm-workspace.yaml`: the `packages` list, as a block list of scalars or a one-line flow
+ * list. Anything else under `packages` (anchors, aliases, nested values) makes it unsupported.
+ */
+export function readPnpmWorkspace(text) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^packages\s*:/.test(line));
+  if (start === -1) {
+    return { packages: [], unsupported: null };
+  }
+  const inline = lines[start]
+    .replace(/^packages\s*:/, "")
+    .replace(/\s+#.*$/, "")
+    .trim();
+  if (inline.startsWith("[")) {
+    const raw = /^\[[^[\]{}]*\]$/.test(inline)
+      ? inline
+          .slice(1, -1)
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : null;
+    if (!raw || raw.some((item) => /^[&*]/.test(item))) {
+      return { packages: null, unsupported: "packages isn't a plain list" };
+    }
+    return { packages: raw.map(unquote), unsupported: null };
+  }
+  if (inline !== "") {
+    return { packages: null, unsupported: "packages isn't a plain list" };
+  }
+  const packages = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) {
+      continue;
+    }
+    if (!/^\s/.test(line)) {
+      break;
+    }
+    const item = line.trim().match(/^-\s+(.*?)(?:\s+#.*)?$/);
+    if (!item || /^[&*[{|>]/.test(item[1])) {
+      return { packages: null, unsupported: "packages isn't a plain list" };
+    }
+    packages.push(unquote(item[1]));
+  }
+  return { packages, unsupported: null };
+}
+
+const UNSUPPORTED = Symbol("unsupported");
+
+/** The text of a TOML line up to a comment, with strings respected. */
+function tomlCode(line) {
+  let quote = "";
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+/** Brackets opened and not closed in `text`, outside strings. */
+function openBrackets(text) {
+  let depth = 0;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "[") {
+      depth++;
+    } else if (char === "]") {
+      depth--;
+    }
+  }
+  return depth;
+}
+
+/** A dotted TOML key (`a.b`, `"a".b`) as `a.b`, or null. */
+function tomlKey(text) {
+  const parts = [];
+  const re = /\s*(?:([A-Za-z0-9_-]+)|"([^"\\]*)"|'([^']*)')\s*(\.|$)/y;
+  let match;
+  let at = 0;
+  while (at < text.length && (match = re.exec(text))) {
+    parts.push(match[1] ?? match[2] ?? match[3]);
+    at = re.lastIndex;
+    if (match[4] === "") {
+      break;
+    }
+  }
+  return at === text.length && parts.length > 0 ? parts.join(".") : null;
+}
+
+const TOML_STRING = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/;
+const unescapeBasic = (text) =>
+  text.replace(/\\(["\\nt])/g, (_, char) => ({ n: "\n", t: "\t" })[char] ?? char).replace(/\\u[0-9A-Fa-f]{4}/g, "?");
+
+/** A string or a list of strings; anything else is UNSUPPORTED. */
+function tomlValue(raw) {
+  const text = raw.trim();
+  if (text.startsWith('"') || text.startsWith("'")) {
+    const match = text.match(TOML_STRING);
+    if (!match || match[0].length !== text.length || text.startsWith('"""') || text.startsWith("'''")) {
+      return UNSUPPORTED;
+    }
+    return match[1] !== undefined ? unescapeBasic(match[1]) : match[2];
+  }
+  if (!text.startsWith("[") || !text.endsWith("]")) {
+    return UNSUPPORTED;
+  }
+  const items = [];
+  let rest = text.slice(1, -1).trim();
+  while (rest !== "") {
+    const match = rest.match(TOML_STRING);
+    if (!match) {
+      return UNSUPPORTED;
+    }
+    items.push(match[1] !== undefined ? unescapeBasic(match[1]) : match[2]);
+    rest = rest.slice(match[0].length).trim();
+    if (rest.startsWith(",")) {
+      rest = rest.slice(1).trim();
+    } else if (rest !== "") {
+      return UNSUPPORTED;
+    }
+  }
+  return items;
+}
+
+/**
+ * A TOML subset: `[table]` headers and `key = "string"` or `key = ["list", "of", "strings"]`
+ * (one or many lines). Keys come back fully dotted (`workspace.members`). A key whose value is
+ * anything else (a number, an inline table, a multi-line string) is listed in `unsupported`, so
+ * a caller that needs it can say it couldn't read it.
+ */
+export function readToml(text) {
+  const values = new Map();
+  const unsupported = new Set();
+  const lines = text.split(/\r?\n/);
+  let table = "";
+  for (let i = 0; i < lines.length; i++) {
+    const code = tomlCode(lines[i]).trim();
+    if (code === "") {
+      continue;
+    }
+    const header = code.match(/^\[(\[?)([^[\]]+)\]\]?$/);
+    if (header) {
+      const key = tomlKey(header[2]);
+      table = key === null ? "\0" : header[1] ? `[[${key}]]` : key;
+      continue;
+    }
+    const eq = code.indexOf("=");
+    const key = eq > 0 ? tomlKey(code.slice(0, eq)) : null;
+    if (key === null) {
+      continue;
+    }
+    const full = table ? `${table}.${key}` : key;
+    let raw = code.slice(eq + 1).trim();
+    if (raw.startsWith('"""') || raw.startsWith("'''")) {
+      const fence = raw.slice(0, 3);
+      if (raw.indexOf(fence, 3) === -1) {
+        while (i + 1 < lines.length && !lines[++i].includes(fence)) {
+          // Skip the rest of the multi-line string.
+        }
+      }
+      unsupported.add(full);
+      continue;
+    }
+    while (raw.startsWith("[") && openBrackets(raw) > 0 && i + 1 < lines.length) {
+      raw += ` ${tomlCode(lines[++i]).trim()}`;
+    }
+    const value = tomlValue(raw);
+    if (value === UNSUPPORTED) {
+      unsupported.add(full);
+    } else {
+      values.set(full, value);
+    }
+  }
+  return { values, unsupported };
+}
+
+/** `go.mod`: the `module` path, or null. */
+export function readGoMod(text) {
+  for (const line of text.split(/\r?\n/)) {
+    const match = line
+      .replace(/\/\/.*$/, "")
+      .trim()
+      .match(/^module\s+(?:"([^"]+)"|(\S+))$/);
+    if (match) {
+      return { module: match[1] ?? match[2] };
+    }
+  }
+  return { module: null };
+}
+
+/** `go.work`: the `use` directories, single-line or in a `use ( ... )` block. */
+export function readGoWork(text) {
+  const uses = [];
+  let block = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\/\/.*$/, "").trim();
+    if (block) {
+      if (line === ")") {
+        block = false;
+      } else if (line !== "") {
+        uses.push(unquote(line));
+      }
+      continue;
+    }
+    if (/^use\s*\($/.test(line)) {
+      block = true;
+    } else {
+      const match = line.match(/^use\s+(\S+)$/);
+      if (match) {
+        uses.push(unquote(match[1]));
+      }
+    }
+  }
+  return { uses };
+}
+
+/** Removes `//` and block comments from Gradle (Groovy or Kotlin) code, leaving strings alone. */
+function stripCode(text) {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      out += char;
+      if (char === "\\") {
+        out += text[++i] ?? "";
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      out += char;
+    } else if (char === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") {
+        i++;
+      }
+      out += "\n";
+    } else if (char === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end === -1 ? text.length : end + 1;
+      out += " ";
+    } else {
+      out += char;
+    }
+  }
+  return out;
+}
+
+/**
+ * `settings.gradle(.kts)`: `rootProject.name` and the projects `include` names with string
+ * literals. An `include` with anything but literals, a `projectDir` override or an
+ * `includeBuild` is unsupported: the project directories can't be told without running Gradle.
+ */
+export function readGradleSettings(text) {
+  const code = stripCode(text);
+  const unsupported = [];
+  const name = code.match(/\brootProject\.name\s*=\s*(?:"([^"$\\]*)"|'([^'$\\]*)')/);
+  const projects = [];
+  const include = /\binclude\b\s*\(?/g;
+  let match;
+  while ((match = include.exec(code))) {
+    const args = /^\s*((?:(?:"[^"$\\]*"|'[^'$\\]*')\s*,\s*)*(?:"[^"$\\]*"|'[^'$\\]*'))(?:\s*,)?\s*(\)|\n|;|$)/.exec(
+      code.slice(include.lastIndex)
+    );
+    if (!args) {
+      unsupported.push("an include whose projects aren't string literals");
+      continue;
+    }
+    for (const item of args[1].matchAll(/"([^"]*)"|'([^']*)'/g)) {
+      projects.push(item[1] ?? item[2]);
+    }
+  }
+  if (/\bprojectDir\b/.test(code)) {
+    unsupported.push("a projectDir override");
+  }
+  if (/\bincludeBuild\b/.test(code)) {
+    unsupported.push("an includeBuild (composite build)");
+  }
+  return { name: name ? (name[1] ?? name[2]) : null, projects, unsupported };
+}
+
+const MAVEN_NESTED = [
+  "profiles",
+  "parent",
+  "dependencyManagement",
+  "build",
+  "reporting",
+  "dependencies",
+  "distributionManagement",
+  "repositories",
+  "pluginRepositories",
+];
+
+/**
+ * `pom.xml`: the project's own `artifactId` and its `<modules>`. Modules declared only inside a
+ * profile are unsupported (which ones apply depends on the build's flags).
+ */
+export function readMavenPom(text) {
+  let xml = text.replace(/<!--[\s\S]*?-->/g, "");
+  const unsupported = [];
+  const profiles = xml.match(/<profiles\b[\s\S]*?<\/profiles>/);
+  if (profiles && /<module>/.test(profiles[0])) {
+    unsupported.push("modules declared in a profile");
+  }
+  for (const tag of MAVEN_NESTED) {
+    xml = xml.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, "g"), "");
+  }
+  const artifact = xml.match(/<artifactId>\s*([^<]*?)\s*<\/artifactId>/);
+  const name = artifact && artifact[1] !== "" && !artifact[1].includes("${") ? artifact[1] : null;
+  const modules = [];
+  const block = xml.match(/<modules>([\s\S]*?)<\/modules>/);
+  for (const item of block ? block[1].matchAll(/<module>\s*([^<]*?)\s*<\/module>/g) : []) {
+    modules.push(item[1].replace(/\/pom\.xml$/, ""));
+  }
+  return { name, modules, unsupported };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pure discovery.
+
+const LOCKFILES = new Map([
+  ["package-lock.json", ["node", "npm"]],
+  ["npm-shrinkwrap.json", ["node", "npm"]],
+  ["pnpm-lock.yaml", ["node", "pnpm"]],
+  ["yarn.lock", ["node", "yarn"]],
+  ["bun.lock", ["node", "bun"]],
+  ["bun.lockb", ["node", "bun"]],
+  ["go.sum", ["go", "go"]],
+  ["go.work.sum", ["go", "go"]],
+  ["Cargo.lock", ["rust", "cargo"]],
+  ["poetry.lock", ["python", "poetry"]],
+  ["uv.lock", ["python", "uv"]],
+  ["pdm.lock", ["python", "pdm"]],
+  ["Pipfile.lock", ["python", "pipenv"]],
+  ["gradle.lockfile", ["jvm", "gradle"]],
+]);
+
+/** Files read for their contents. Everything else is only noted by name. */
+const MANIFESTS = new Set([
+  "package.json",
+  "pnpm-workspace.yaml",
+  "go.mod",
+  "go.work",
+  "Cargo.toml",
+  "pyproject.toml",
+  "pom.xml",
+  "settings.gradle",
+  "settings.gradle.kts",
+]);
+const GRADLE_BUILD = new Set(["build.gradle", "build.gradle.kts"]);
+const PYTHON_LEGACY = new Set(["setup.py", "setup.cfg"]);
+const PYTHON_HINTS = new Set(["requirements.txt", "Pipfile"]);
+const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+const NODE_MANAGER = /^(npm|pnpm|yarn|bun)@[0-9A-Za-z.+-]+$/;
+const COMMAND_SCRIPTS = ["build", "lint", "test", "typecheck"];
+const MAX_COMMAND = 500;
+const GLOB_SEGMENT = /^[A-Za-z0-9_.@+*-]+$/;
+
+/** Whether a member glob (without its `!`) is one ci-kit's matcher reads the way the tool does. */
+const plainGlob = (body) =>
+  body
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "")
+    .split("/")
+    .every(
+      (segment) =>
+        GLOB_SEGMENT.test(segment) &&
+        segment !== "." &&
+        segment !== ".." &&
+        (!segment.includes("**") || segment === "**")
+    );
+
+/** `rel` (posix) from `base`, normalized, or null when it leaves the root or isn't relative. */
+function resolveRel(base, rel) {
+  if (typeof rel !== "string" || rel === "" || rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel.includes("\\")) {
+    return null;
+  }
+  const joined = posix.normalize(posix.join(base || ".", rel)).replace(/\/+$/, "");
+  if (joined === ".." || joined.startsWith("../")) {
+    return null;
+  }
+  return joined === "." ? "" : joined;
+}
+
+/**
+ * Workspace members: the candidate directories (those holding the ecosystem's manifest) that a
+ * positive pattern matches and no negative one does. Literal entries must name a candidate.
+ */
+function expandMembers({ base, patterns, excludes = [], candidates, manifest, globs = true }) {
+  const problems = [];
+  const included = new Set();
+  const excluded = [];
+  const entries = [...patterns.map((p) => [p, false]), ...excludes.map((p) => [p, true])];
+  for (const [pattern, isExclude] of entries) {
+    if (typeof pattern !== "string") {
+      problems.push("a member that isn't a string");
+      continue;
+    }
+    const negative = isExclude || pattern.startsWith("!");
+    const body = pattern.startsWith("!") ? pattern.slice(1) : pattern;
+    const isGlob = body.includes("*");
+    if (isGlob && (!globs || !plainGlob(body))) {
+      problems.push(`unsupported member pattern ${JSON.stringify(pattern)}`);
+      continue;
+    }
+    if (isGlob) {
+      const clean = body.replace(/^\.\//, "").replace(/\/+$/, "");
+      const re = globToRegExp(base ? `${base}/${clean}` : clean);
+      const test = (dir) => re.test(dir);
+      if (negative) {
+        excluded.push(test);
+      } else {
+        for (const dir of candidates) {
+          if (dir !== base && test(dir)) {
+            included.add(dir);
+          }
+        }
+      }
+      continue;
+    }
+    const dir = resolveRel(base, body);
+    if (dir === null) {
+      problems.push(`member ${JSON.stringify(pattern)} points outside the repository`);
+    } else if (negative) {
+      excluded.push((candidate) => candidate === dir);
+    } else if (candidates.has(dir)) {
+      included.add(dir);
+    } else {
+      problems.push(`member ${JSON.stringify(pattern)} has no ${manifest}`);
+    }
+  }
+  const members = sorted([...included].filter((dir) => !excluded.some((test) => test(dir))));
+  return { members, problems };
+}
+
+/** A component record, with keys in a fixed order. */
+const component = ({ ecosystem, dir, manifest, name = null, confidence = "declared", commands = {} }) => ({
+  ecosystem,
+  dir: dir === "" ? "." : dir,
+  manifest,
+  name,
+  confidence,
+  commands,
+});
+
+const workspace = ({ ecosystem, dir, manifest, tool, toolConfidence, patterns, members }) => ({
+  ecosystem,
+  dir: dir === "" ? "." : dir,
+  manifest,
+  tool,
+  toolConfidence,
+  patterns,
+  members: members.map((member) => (member === "" ? "." : member)),
+  confidence: "declared",
+});
+
+/**
+ * The discovery document for a file listing. `read(path)` returns `{ text }` or `{ skipped }`;
+ * it is called only for listed manifest files, shallowest first.
+ */
+export function discover({ files, read, scan = null, limits = LIMITS }) {
+  const listed = sorted(new Set(files));
+  const listedSet = new Set(listed);
+  const unknown = [];
+  const note = (path, reason) => unknown.push({ path: path === "" ? "." : path, reason });
+  const byName = new Map();
+  for (const path of listed) {
+    const name = baseOf(path);
+    if (!byName.has(name)) {
+      byName.set(name, []);
+    }
+    byName.get(name).push(path);
+  }
+  const named = (name) => byName.get(name) ?? [];
+  const dirsWith = (...names) => new Set(names.flatMap((name) => named(name).map(dirOf)));
+
+  // Read every manifest once, shallowest first, so a spent budget skips the deepest ones.
+  const depthOf = (path) => path.split("/").length;
+  const toRead = listed
+    .filter((path) => MANIFESTS.has(baseOf(path)) || WORKFLOW.test(path) || path === DEFAULT_CONFIG_PATH)
+    .sort((a, b) => depthOf(a) - depthOf(b) || compare(a, b));
+  const texts = new Map();
+  for (const path of toRead) {
+    let got;
+    try {
+      got = read(path);
+    } catch {
+      got = { skipped: "unreadable" };
+    }
+    if (got && typeof got.text === "string") {
+      texts.set(path, got.text);
+    } else {
+      note(path, `not read: ${got?.skipped ?? "unreadable"}`);
+    }
+  }
+  const textOf = (path) => texts.get(path);
+
+  const components = [];
+  const workspaces = [];
+  const tools = new Map();
+  const addTool = (ecosystem, tool) => {
+    if (!tools.has(ecosystem)) {
+      tools.set(ecosystem, new Set());
+    }
+    if (tool) {
+      tools.get(ecosystem).add(tool);
+    }
+  };
+
+  // Lockfiles.
+  const lockfiles = [];
+  const lockManagers = new Map();
+  for (const [name, [ecosystem, manager]] of LOCKFILES) {
+    for (const path of named(name)) {
+      lockfiles.push({ path, ecosystem, manager });
+      addTool(ecosystem, manager);
+      const key = `${ecosystem}:${dirOf(path)}`;
+      lockManagers.set(key, new Set([...(lockManagers.get(key) ?? []), manager]));
+    }
+  }
+  for (const [key, managers] of lockManagers) {
+    if (managers.size > 1) {
+      const dir = key.slice(key.indexOf(":") + 1);
+      note(dir, `lockfiles for ${sorted(managers).join(" and ")}: which one the repository uses is ambiguous`);
+    }
+  }
+  const lockManagerAt = (ecosystem, dir) => {
+    const managers = lockManagers.get(`${ecosystem}:${dir}`);
+    return managers && managers.size === 1 ? [...managers][0] : null;
+  };
+
+  // JavaScript: package.json, its workspaces, pnpm-workspace.yaml.
+  const packageDirs = new Set();
+  const packageNames = new Map();
+  const declaredManager = new Map();
+  const nodeWorkspaceRoots = [];
+  const nodeUnread = [];
+  for (const path of named("package.json")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const dir = dirOf(path);
+    let manifest;
+    try {
+      manifest = JSON.parse(text);
+    } catch {
+      manifest = "not valid JSON";
+    }
+    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+      note(path, manifest === "not valid JSON" ? manifest : "not a JSON object");
+      nodeUnread.push(path);
+      continue;
+    }
+    packageDirs.add(dir);
+    addTool("node", null);
+    const name = typeof manifest.name === "string" && manifest.name !== "" ? manifest.name : null;
+    packageNames.set(dir, name);
+    if (manifest.packageManager !== undefined) {
+      const match = typeof manifest.packageManager === "string" && manifest.packageManager.match(NODE_MANAGER);
+      if (match) {
+        declaredManager.set(dir, match[1]);
+        addTool("node", match[1]);
+      } else {
+        note(path, "packageManager isn't <npm|pnpm|yarn|bun>@<version>");
+      }
+    }
+    const commands = {};
+    const scripts = manifest.scripts && typeof manifest.scripts === "object" ? manifest.scripts : {};
+    for (const script of COMMAND_SCRIPTS) {
+      const command = scripts[script];
+      if (command === undefined) {
+        continue;
+      }
+      if (typeof command === "string" && command.length <= MAX_COMMAND && !/[\0-\x1f\x7f]/.test(command)) {
+        commands[script] = command;
+      } else {
+        note(path, `scripts.${script} isn't a single-line command of at most ${MAX_COMMAND} characters`);
+      }
+    }
+    let patterns = null;
+    if (manifest.workspaces !== undefined) {
+      const raw = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages;
+      if (Array.isArray(raw) && raw.every((item) => typeof item === "string")) {
+        patterns = raw;
+      } else {
+        note(path, "workspaces isn't a list of strings (or { packages: [...] })");
+        nodeUnread.push(path);
+      }
+    }
+    if (patterns) {
+      nodeWorkspaceRoots.push({ dir, manifest: path, patterns, declaredBy: "package.json" });
+    }
+    if (name !== null || !patterns) {
+      components.push(component({ ecosystem: "node", dir, manifest: path, name, commands }));
+    }
+  }
+  for (const path of named("pnpm-workspace.yaml")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const parsed = readPnpmWorkspace(text);
+    addTool("node", "pnpm");
+    if (parsed.unsupported) {
+      note(path, parsed.unsupported);
+      nodeUnread.push(path);
+      continue;
+    }
+    nodeWorkspaceRoots.push({ dir: dirOf(path), manifest: path, patterns: parsed.packages, declaredBy: "pnpm" });
+  }
+  for (const [dir, manager] of declaredManager) {
+    const locked = lockManagerAt("node", dir);
+    if (locked && locked !== manager) {
+      note(dir, `packageManager says ${manager}, but the lockfile here is ${locked}'s`);
+    }
+  }
+  const nodeMembers = new Map();
+  for (const root of nodeWorkspaceRoots) {
+    const { members, problems } = expandMembers({
+      base: root.dir,
+      patterns: root.patterns,
+      candidates: packageDirs,
+      manifest: "package.json",
+    });
+    for (const problem of problems) {
+      note(root.manifest, problem);
+    }
+    let tool;
+    let toolConfidence;
+    if (root.declaredBy === "pnpm") {
+      [tool, toolConfidence] = ["pnpm", "declared"];
+    } else if (declaredManager.has(root.dir)) {
+      [tool, toolConfidence] = [declaredManager.get(root.dir), "declared"];
+    } else if (lockManagerAt("node", root.dir)) {
+      [tool, toolConfidence] = [lockManagerAt("node", root.dir), "inferred"];
+    } else {
+      [tool, toolConfidence] = [null, "unknown"];
+    }
+    workspaces.push(
+      workspace({
+        ecosystem: "node",
+        dir: root.dir,
+        manifest: root.manifest,
+        tool,
+        toolConfidence,
+        patterns: root.patterns,
+        members,
+      })
+    );
+    nodeMembers.set(root.manifest, { root, members, problems });
+  }
+
+  // Go: go.mod modules, go.work workspaces.
+  const goDirs = dirsWith("go.mod");
+  for (const path of named("go.mod")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const { module } = readGoMod(text);
+    addTool("go", "go");
+    if (module === null) {
+      note(path, "no module line");
+    }
+    components.push(component({ ecosystem: "go", dir: dirOf(path), manifest: path, name: module }));
+  }
+  for (const path of named("go.work")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const { uses } = readGoWork(text);
+    addTool("go", "go");
+    const { members, problems } = expandMembers({
+      base: dirOf(path),
+      patterns: uses,
+      candidates: goDirs,
+      manifest: "go.mod",
+      globs: false,
+    });
+    for (const problem of problems) {
+      note(path, problem);
+    }
+    workspaces.push(
+      workspace({
+        ecosystem: "go",
+        dir: dirOf(path),
+        manifest: path,
+        tool: "go",
+        toolConfidence: "declared",
+        patterns: uses,
+        members,
+      })
+    );
+  }
+
+  // Rust: Cargo.toml packages and [workspace].
+  const cargoDirs = dirsWith("Cargo.toml");
+  for (const path of named("Cargo.toml")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const { values, unsupported } = readToml(text);
+    addTool("rust", "cargo");
+    const name = typeof values.get("package.name") === "string" ? values.get("package.name") : null;
+    if (unsupported.has("package.name")) {
+      note(path, "package.name isn't a plain string");
+    }
+    const members = values.get("workspace.members");
+    const isWorkspace = Array.isArray(members) || unsupported.has("workspace.members");
+    if (unsupported.has("workspace.members") || unsupported.has("workspace.exclude")) {
+      note(path, "workspace members or exclude aren't a plain list of strings");
+    } else if (Array.isArray(members)) {
+      const excludes = Array.isArray(values.get("workspace.exclude")) ? values.get("workspace.exclude") : [];
+      const found = expandMembers({
+        base: dirOf(path),
+        patterns: members,
+        excludes,
+        candidates: cargoDirs,
+        manifest: "Cargo.toml",
+      });
+      for (const problem of found.problems) {
+        note(path, problem);
+      }
+      workspaces.push(
+        workspace({
+          ecosystem: "rust",
+          dir: dirOf(path),
+          manifest: path,
+          tool: "cargo",
+          toolConfidence: "declared",
+          patterns: [...members, ...excludes.map((item) => `!${item}`)],
+          members: found.members,
+        })
+      );
+    }
+    if (name !== null || !isWorkspace) {
+      components.push(component({ ecosystem: "rust", dir: dirOf(path), manifest: path, name }));
+    }
+  }
+
+  // Python: pyproject.toml projects and uv workspaces; setup.py / setup.cfg without one.
+  const pyprojectDirs = dirsWith("pyproject.toml");
+  for (const path of named("pyproject.toml")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const { values, unsupported } = readToml(text);
+    addTool("python", null);
+    const dir = dirOf(path);
+    if ([...values.keys(), ...unsupported].some((key) => key.startsWith("tool.poetry."))) {
+      addTool("python", "poetry");
+    }
+    const project = values.get("project.name") ?? values.get("tool.poetry.name");
+    const name = typeof project === "string" ? project : null;
+    if (unsupported.has("project.name") || unsupported.has("tool.poetry.name")) {
+      note(path, "the project name isn't a plain string");
+    }
+    const members = values.get("tool.uv.workspace.members");
+    const isWorkspace = Array.isArray(members) || unsupported.has("tool.uv.workspace.members");
+    if (unsupported.has("tool.uv.workspace.members") || unsupported.has("tool.uv.workspace.exclude")) {
+      note(path, "tool.uv.workspace members or exclude aren't a plain list of strings");
+    } else if (Array.isArray(members)) {
+      addTool("python", "uv");
+      const excludes = Array.isArray(values.get("tool.uv.workspace.exclude"))
+        ? values.get("tool.uv.workspace.exclude")
+        : [];
+      const found = expandMembers({
+        base: dir,
+        patterns: members,
+        excludes,
+        candidates: pyprojectDirs,
+        manifest: "pyproject.toml",
+      });
+      for (const problem of found.problems) {
+        note(path, problem);
+      }
+      workspaces.push(
+        workspace({
+          ecosystem: "python",
+          dir,
+          manifest: path,
+          tool: "uv",
+          toolConfidence: "declared",
+          patterns: [...members, ...excludes.map((item) => `!${item}`)],
+          members: found.members,
+        })
+      );
+    }
+    if (name !== null || !isWorkspace) {
+      components.push(component({ ecosystem: "python", dir, manifest: path, name }));
+    }
+  }
+  const legacy = new Map();
+  for (const file of PYTHON_LEGACY) {
+    for (const path of named(file)) {
+      if (!pyprojectDirs.has(dirOf(path)) && !legacy.has(dirOf(path))) {
+        legacy.set(dirOf(path), path);
+      }
+    }
+  }
+  for (const [dir, path] of legacy) {
+    addTool("python", null);
+    components.push(component({ ecosystem: "python", dir, manifest: path, confidence: "inferred" }));
+  }
+  for (const file of PYTHON_HINTS) {
+    if (named(file).length > 0) {
+      addTool("python", null);
+    }
+  }
+
+  // Java and Kotlin: Gradle settings and build files, Maven poms.
+  const gradleBuildDirs = new Set([...GRADLE_BUILD].flatMap((file) => named(file).map(dirOf)));
+  const gradleRootNames = new Map();
+  for (const path of [...named("settings.gradle"), ...named("settings.gradle.kts")].sort(compare)) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const dir = dirOf(path);
+    addTool("jvm", "gradle");
+    const parsed = readGradleSettings(text);
+    gradleRootNames.set(dir, parsed.name);
+    for (const reason of parsed.unsupported) {
+      note(path, `${reason}: the project directories aren't certain`);
+    }
+    const dirs = parsed.projects.map((project) => project.replace(/^:/, "").replace(/:/g, "/"));
+    const found = expandMembers({
+      base: dir,
+      patterns: dirs,
+      candidates: gradleBuildDirs,
+      manifest: "build.gradle(.kts)",
+      globs: false,
+    });
+    for (const problem of found.problems) {
+      note(path, problem);
+    }
+    workspaces.push(
+      workspace({
+        ecosystem: "jvm",
+        dir,
+        manifest: path,
+        tool: "gradle",
+        toolConfidence: "declared",
+        patterns: parsed.projects,
+        members: found.members,
+      })
+    );
+    if (!gradleBuildDirs.has(dir)) {
+      components.push(component({ ecosystem: "jvm", dir, manifest: path, name: parsed.name }));
+    }
+  }
+  for (const dir of sorted(gradleBuildDirs)) {
+    const manifest = [...GRADLE_BUILD].map((file) => inDir(dir, file)).find((path) => listedSet.has(path));
+    addTool("jvm", "gradle");
+    components.push(component({ ecosystem: "jvm", dir, manifest, name: gradleRootNames.get(dir) ?? null }));
+  }
+  const pomDirs = dirsWith("pom.xml");
+  for (const path of named("pom.xml")) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const dir = dirOf(path);
+    addTool("jvm", "maven");
+    const parsed = readMavenPom(text);
+    for (const reason of parsed.unsupported) {
+      note(path, reason);
+    }
+    if (parsed.name === null) {
+      note(path, "no plain artifactId");
+    }
+    components.push(component({ ecosystem: "jvm", dir, manifest: path, name: parsed.name }));
+    if (parsed.modules.length > 0) {
+      const found = expandMembers({
+        base: dir,
+        patterns: parsed.modules,
+        candidates: pomDirs,
+        manifest: "pom.xml",
+        globs: false,
+      });
+      for (const problem of found.problems) {
+        note(path, problem);
+      }
+      workspaces.push(
+        workspace({
+          ecosystem: "jvm",
+          dir,
+          manifest: path,
+          tool: "maven",
+          toolConfidence: "declared",
+          patterns: parsed.modules,
+          members: found.members,
+        })
+      );
+    }
+  }
+
+  // Workflows and the ci-kit config.
+  const workflows = [];
+  for (const path of listed.filter((file) => WORKFLOW.test(file))) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const parsed = readWorkflow(text);
+    if (parsed.jobs.length === 0) {
+      note(path, "no jobs read (not block-style YAML, or not a workflow)");
+    }
+    workflows.push({ path, jobs: unique(parsed.jobs.map((job) => job.id)), triggers: unique(parsed.triggers) });
+  }
+
+  const unreadNode = [
+    ...nodeUnread,
+    ...[...named("package.json"), ...named("pnpm-workspace.yaml")].filter((path) => !texts.has(path)),
+  ];
+  const suggestion = unreadNode.length
+    ? { workspaces: null, confidence: "unknown", basis: `${sorted(new Set(unreadNode)).join(", ")} couldn't be read` }
+    : suggestWorkspaces({ roots: nodeWorkspaceRoots, nodeMembers, packageNames, note });
+  const config = readCiKitConfig({ listedSet, textOf, workflows, suggestion });
+
+  // Ecosystems, from everything above.
+  const confidenceOf = (id) =>
+    components.some((item) => item.ecosystem === id && item.confidence === "declared") ||
+    workspaces.some((item) => item.ecosystem === id)
+      ? "declared"
+      : "inferred";
+  const ecosystems = sorted(tools.keys()).map((id) => ({
+    id,
+    confidence: confidenceOf(id),
+    tools: sorted(tools.get(id)),
+    components: components.filter((item) => item.ecosystem === id).length,
+  }));
+
+  const byPath = (a, b) =>
+    compare(a.dir, b.dir) || compare(a.ecosystem, b.ecosystem) || compare(a.manifest, b.manifest);
+  return {
+    version: DISCOVERY_VERSION,
+    scan: {
+      maxDepth: limits.maxDepth,
+      maxEntries: limits.maxEntries,
+      maxFileBytes: limits.maxFileBytes,
+      maxTotalBytes: limits.maxTotalBytes,
+      skip: SKIPPED_DIRS,
+      files: listed.length,
+      bytesRead: null,
+      ...(scan ?? {}),
+    },
+    ecosystems,
+    components: components.sort(byPath),
+    workspaces: workspaces.sort(byPath),
+    lockfiles: lockfiles.sort((a, b) => compare(a.path, b.path)),
+    workflows,
+    config,
+    suggestion,
+    unknown: dedupe([...scanUnknowns(scan), ...unknown]),
+  };
+}
+
+function scanUnknowns(scan) {
+  const out = [];
+  if (!scan) {
+    return out;
+  }
+  if (scan.truncated) {
+    out.push({ path: ".", reason: `the scan stopped at ${scan.entries} entries: findings may be incomplete` });
+  }
+  if (scan.dirsTooDeep > 0) {
+    out.push({ path: ".", reason: `${scan.dirsTooDeep} directories below the depth limit weren't read` });
+  }
+  if (scan.symlinks > 0) {
+    out.push({ path: ".", reason: `${scan.symlinks} symbolic links weren't followed` });
+  }
+  if (scan.dirsUnreadable > 0) {
+    out.push({ path: ".", reason: `${scan.dirsUnreadable} directories couldn't be listed` });
+  }
+  return out;
+}
+
+function dedupe(items) {
+  const seen = new Set();
+  return items
+    .filter((item) => {
+      const key = `${item.path}\0${item.reason}`;
+      return seen.has(key) ? false : (seen.add(key), true);
+    })
+    .sort((a, b) => compare(a.path, b.path) || compare(a.reason, b.reason));
+}
+
+const CI_KIT_PATTERN = /^[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+-]+)*(?:\/\*)?$/;
+
+/**
+ * The `workspaces` value for `.github/ci-kit.json`, when the repository's JavaScript workspaces
+ * say it. ci-kit reads `<dir>` and `<dir>/*` entries; other patterns (`**`, negations) are
+ * spelled out as the member directories they match today. Nested or conflicting workspace roots,
+ * or a pattern that couldn't be read, leave it unknown.
+ */
+function suggestWorkspaces({ roots, nodeMembers, packageNames, note }) {
+  if (roots.length === 0) {
+    const below = [...packageNames.keys()].filter((dir) => dir !== "");
+    if (below.length > 0) {
+      return {
+        workspaces: null,
+        confidence: "unknown",
+        basis: "package.json files below the root, but no workspaces declared",
+      };
+    }
+    return { workspaces: [], confidence: "declared", basis: "no JavaScript workspaces are declared" };
+  }
+  const nested = roots.filter((root) => root.dir !== "");
+  for (const root of nested) {
+    note(root.manifest, "a workspace root below the repository root: ci-kit reads one workspace graph");
+  }
+  const top = roots.filter((root) => root.dir === "");
+  if (nested.length > 0 || top.length === 0) {
+    return { workspaces: null, confidence: "unknown", basis: "workspace roots below the repository root" };
+  }
+  const found = top.map((root) => ({ root, ...nodeMembers.get(root.manifest) }));
+  const sets = new Set(found.map((item) => item.members.join("\n")));
+  if (sets.size > 1) {
+    note(".", `${found.map((item) => item.root.manifest).join(" and ")} declare different workspaces`);
+    return { workspaces: null, confidence: "unknown", basis: "conflicting workspace declarations" };
+  }
+  const chosen = found.find((item) => item.root.declaredBy === "pnpm") ?? found[0];
+  if (chosen.problems.length > 0) {
+    return { workspaces: null, confidence: "unknown", basis: `${chosen.root.manifest} has patterns ci-kit can't read` };
+  }
+  for (const dir of chosen.members) {
+    if (packageNames.get(dir) === null) {
+      note(inDir(dir, "package.json"), "a workspace without a name: ci-kit skips it");
+    }
+  }
+  const clean = chosen.root.patterns.map((pattern) => pattern.replace(/^\.\//, "").replace(/\/+$/, ""));
+  if (clean.every((pattern) => CI_KIT_PATTERN.test(pattern))) {
+    return { workspaces: unique(clean), confidence: "declared", basis: chosen.root.manifest };
+  }
+  return {
+    workspaces: chosen.members,
+    confidence: "inferred",
+    basis: `the directories ${chosen.root.manifest} matches`,
+  };
+}
+
+/** `.github/ci-kit.json`: absent, unread, invalid (with the validation message) or valid. */
+function readCiKitConfig({ listedSet, textOf, workflows, suggestion }) {
+  const path = DEFAULT_CONFIG_PATH;
+  if (!listedSet.has(path)) {
+    return { path, status: "absent" };
+  }
+  const text = textOf(path);
+  if (text === undefined) {
+    return { path, status: "unread" };
+  }
+  let config;
+  try {
+    config = normalizeConfig(JSON.parse(text));
+  } catch (error) {
+    return { path, status: "invalid", reason: error instanceof SyntaxError ? "not valid JSON" : error.message };
+  }
+  const matches =
+    suggestion.workspaces === null ? null : sorted(config.workspaces).join("\n") === suggestion.workspaces.join("\n");
+  return {
+    path,
+    status: "valid",
+    workflow: config.workflow,
+    workflowFound: workflows.some((workflow) => workflow.path === config.workflow),
+    jobs: sorted(Object.keys(config.jobs)),
+    workspaces: config.workspaces,
+    workspacesMatchSuggestion: matches,
+  };
+}
