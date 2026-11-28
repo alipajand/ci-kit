@@ -6,7 +6,8 @@ name: CI
 # - A draft runs nothing but CI result, which fails it; marking it ready (or a push) runs again.
 #   Moving a pull request back to draft cancels the in-flight run.
 # - A pull request that changes only Markdown runs nothing but Change impact and CI result.
-# - The tests run when the code, the tests or the actions change; the lint job always runs.
+# - The tests and the reproducible-tarball check run when the code, the tests, the scripts or the
+#   actions change; the lint job always runs.
 # - A push to main runs everything.
 on:
   pull_request:
@@ -164,6 +165,9 @@ jobs:
 
       - name: Test with coverage
         run: npm run test:coverage # fails below 80% line, branch or function coverage
+
+      - name: Reproducible tarball
+        run: npm run pack:check # fails when two packs of the tree differ
 
   result:
     name: CI result
