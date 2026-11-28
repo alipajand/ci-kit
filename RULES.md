@@ -53,7 +53,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 22. **Audit the agent instruction files in CI**: AGENTS.md, CLAUDE.md, and the Cursor, Copilot and MCP config. Fail on medium or worse: unsafe permissions, contradictions, or commands that don't exist. *agent-readiness-action with `context-audit`.*
 23. **Never let a pull request lower the agent-readiness score.** Compare against the base (`baseline-ref`, `max-score-drop: 0`), and keep `min-score` at the current score.
-24. **Agent instruction files are never "just docs".** A change to one runs the always-run jobs, even with the Markdown-only skip on. *ci-kit plan.*
+24. **Agent instruction files are never "just docs".** A change to one runs the always-run jobs, even with the Markdown-only skip on. The list covers the current agent tools and ignores case. *ci-kit plan.*
 25. **Flag the files a human must review**, and read the reviewer's config from the base so a pull request can't change its own review. *agent-pr-reviewer-lite with `--config-ref`.*
 26. **Pin tools installed from git to a commit SHA**, and allow git installs explicitly (`npm install --allow-git=all github:owner/repo#<sha>`).
 
@@ -61,6 +61,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 27. **Plan and judge a pull request with the base's config.** Set `config-source: base` on `ci-kit/plan` and `ci-kit/result`, so a pull request can't narrow its own jobs by editing `.github/ci-kit.json`. Both steps must read the same source. *Lint (`config-source`).*
 28. **Make the policy files code-owned.** List the workflows, `.github/ci-kit.json` and the agent instruction files in CODEOWNERS and require code-owner review on the protected branches. A pull request still supplies its own workflow file, and only review (or a workflow the organization requires) stops it from rewriting the result job.
+29. **The plan job only plans.** Before `ci-kit/plan`, run nothing but `actions/checkout`. Any other step could run pull request code that rewrites the config, the clone or the event file the plan reads. *Lint (`plan-isolation`).*
 
 ## Silencing a rule
 

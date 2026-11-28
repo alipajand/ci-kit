@@ -127,6 +127,30 @@ describe("plan", () => {
       assert.equal(isMarkdownOnly(CONFIG, ["docs/AGENTS-guide.md"]), true);
     });
 
+    it("counts the newer agent tools' files, in any case, as agent instructions (#15)", () => {
+      for (const path of [
+        "AGENT.md",
+        "Agents.md",
+        "apps/api/claude.md",
+        "docs/Gemini.md",
+        ".github/agents/reviewer.md",
+        ".github/chatmodes/plan.chatmode.md",
+        ".github/Copilot-Instructions.md",
+        ".gemini/styleguide.md",
+        ".junie/guidelines.md",
+        ".kiro/steering/product.md",
+        ".clinerules/rules.md",
+        ".roo/rules/style.md",
+        ".codex/instructions.md",
+        ".amazonq/rules/style.md",
+        ".continue/rules/style.md",
+        ".Claude/commands/review.md",
+      ]) {
+        assert.equal(isMarkdownOnly(CONFIG, ["docs/guide.md", path]), false, path);
+        assert.notEqual(selected(["docs/guide.md", path]).mode, "markdown", path);
+      }
+    });
+
     it("is off unless configured", () => {
       const off = normalizeConfig({ jobs: { test: { paths: ["src/**"] } }, noImpact: ["*.md"] });
       assert.equal(isMarkdownOnly(off, ["README.md"]), false);

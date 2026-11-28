@@ -31,7 +31,7 @@ A reusable workflow renames every check to `caller / job`, which breaks required
 | `conflict` | The pull request conflicts with its base. | none. CI result fails until the conflict is resolved. |
 | `full` | A pull request into, or a push to, a branch in `fullBranches`, any other event, or a pull request with no usable comparison base. | all |
 | `remerge` | (`remerge` on) The head merges the base into an earlier head that passed this workflow, and any hand edits made during the merge select no planned job. | none. Always-run jobs still run. |
-| `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file (AGENTS.md, CLAUDE.md, GEMINI.md, Copilot instructions and prompts, `.claude/`, `.cursor/`, `.windsurf/`). | none, and the always-run jobs are skipped too. |
+| `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file, in any case: AGENTS.md, AGENT.md, CLAUDE.md, GEMINI.md, Copilot instructions, prompts, agents and chat modes, and `.claude/`, `.cursor/`, `.windsurf/`, `.gemini/`, `.junie/`, `.kiro/`, `.clinerules/`, `.roo/`, `.codex/`, `.amazonq/`, `.continue/`. | none, and the always-run jobs are skipped too. |
 | `full` | A changed file sits outside every workspace, job path, `noImpact` glob and `alwaysRunPaths` glob. | all |
 | `impact` | Otherwise. | the jobs whose workspaces or paths the change affects |
 
@@ -48,6 +48,7 @@ This is the quick start: six steps from nothing to one required check.
    - a planned job `needs` the plan job and runs `if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false') }}`. This is fail-open: a failed or skipped plan runs the job;
    - an always-run job skips only on a Markdown-only plan: `needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown'`;
    - the result job runs `if: always()`, `needs` every other job, and passes `needs: ${{ toJSON(needs) }}` to `ci-kit/result`;
+   - nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`, so no pull request code can change what the plan reads;
    - the plan and result steps both set `config-source: base`, so a pull request is planned and judged by the config on its base branch ([Trusted config](#trusted-config)).
 4. Run `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` (or the `lint` action) until it's clean.
 5. In branch protection or a ruleset, make **CI result** the only required check of each protected branch. Remove the job-level required checks, because a skipped job counts as passing.

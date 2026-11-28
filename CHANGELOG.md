@@ -8,6 +8,10 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 - `ci-kit/result` takes a `token` input (default `github.token`, `contents: read`) to read the base's config.
 - New lint rule `config-source`: the plan and result steps must read the config from the same source. RULES.md adds rules 27 and 28. README adds "Trusted config" and a sixth adoption step (code-owner review of the policy files).
 - The template plans and judges with `config-source: base`, and so does ci-kit's own CI.
+- Agent instruction files match without regard to case, and the list adds AGENT.md, `.github/agents/`, `.github/chatmodes/`, `.gemini/`, `.junie/`, `.kiro/`, `.clinerules/`, `.roo/`, `.codex/`, `.amazonq/` and `.continue/`. A change to one is never Markdown-only ([#15](https://github.com/alipajand/ci-kit/issues/15)).
+- The plan reads changed file names with `git diff -z`. Git used to quote a name with non-ASCII characters (`"\303\244.ts"`), so no glob for the real name matched it.
+- Every git command ci-kit runs passes `--no-replace-objects`, so a `refs/replace/*` written to the clone can't swap the config or a commit.
+- New lint rule `plan-isolation`: nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`. RULES.md adds rule 29.
 - Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every job ran and succeeded, and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
 
 ## 1.3.0 (2026-11-27)

@@ -13,6 +13,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { GIT } from "./github.mjs";
 
 /**
  * @param {{ root: string, head: string, baseTip: string,
@@ -20,7 +21,8 @@ import { spawnSync } from "node:child_process";
  * @returns {Promise<{ previous: string, edited: string[] } | { previous: null, why: string }>}
  */
 export async function findRemerge({ root, head, baseTip, passed }) {
-  const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const git = (...args) =>
+    spawnSync("git", [...GIT, ...args], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const parents = git("rev-list", "--parents", "-n", "1", head);
   const [, previous, merged, ...more] = parents.status === 0 ? parents.stdout.trim().split(" ") : [];
   if (!previous || !merged || more.length > 0) {
@@ -34,7 +36,7 @@ export async function findRemerge({ root, head, baseTip, passed }) {
   if (!/^[0-9a-f]{40,64}$/.test(tree)) {
     return { previous: null, why: "git merge-tree failed (needs git 2.38 or later)" };
   }
-  const diff = git("diff", "--name-only", "--no-renames", tree, head);
+  const diff = git("diff", "--name-only", "-z", "--no-renames", tree, head);
   if (diff.status !== 0) {
     return { previous: null, why: "git diff failed" };
   }
@@ -44,9 +46,6 @@ export async function findRemerge({ root, head, baseTip, passed }) {
   if (!ok) {
     return { previous: null, why: `no passing CI run on ${previous.slice(0, 9)}` };
   }
-  const edited = diff.stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const edited = diff.stdout.split("\0").filter(Boolean);
   return { previous, edited };
 }

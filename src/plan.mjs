@@ -30,20 +30,38 @@ const list = (paths) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", 
 
 /**
  * Agent instruction files. They are Markdown, but an agent acts on them, so a change to one is
- * never Markdown-only: the always-run jobs (where the agent checks live) still run.
+ * never Markdown-only: the always-run jobs (where the agent checks live) still run. Matched
+ * without regard to case (`isAgentInstruction`): a case-insensitive file system or tool reads
+ * `Agents.md` as `AGENTS.md`, and treating too many files as instructions only runs more.
  */
 export const AGENT_INSTRUCTIONS = [
   "**/AGENTS.md",
+  "**/AGENT.md",
   "**/CLAUDE.md",
   "**/CLAUDE.local.md",
   "**/GEMINI.md",
   ".github/copilot-instructions.md",
   ".github/instructions/",
   ".github/prompts/",
+  ".github/agents/",
+  ".github/chatmodes/",
   ".claude/",
   ".cursor/",
   ".windsurf/",
+  ".gemini/",
+  ".junie/",
+  ".kiro/",
+  ".clinerules/",
+  ".roo/",
+  ".codex/",
+  ".amazonq/",
+  ".continue/",
 ];
+
+const AGENT_INSTRUCTIONS_LOWER = AGENT_INSTRUCTIONS.map((glob) => glob.toLowerCase());
+
+/** Whether `path` is an agent instruction file, ignoring case. */
+export const isAgentInstruction = (path) => matchesAny(AGENT_INSTRUCTIONS_LOWER, path.toLowerCase());
 
 /** Whether `changedFiles` is a non-empty list of Markdown files the configuration lets skip CI. */
 export function isMarkdownOnly(config, changedFiles) {
@@ -51,8 +69,7 @@ export function isMarkdownOnly(config, changedFiles) {
     return false;
   }
   return changedFiles.every(
-    (path) =>
-      MARKDOWN.test(path) && !matchesAny(AGENT_INSTRUCTIONS, path) && !matchesAny(config.markdownOnly.exclude, path)
+    (path) => MARKDOWN.test(path) && !isAgentInstruction(path) && !matchesAny(config.markdownOnly.exclude, path)
   );
 }
 

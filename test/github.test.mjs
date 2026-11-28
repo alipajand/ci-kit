@@ -63,6 +63,38 @@ describe("github", () => {
     }
   });
 
+  it("returns changed file names verbatim: non-ASCII, spaces, tabs and newlines (#15)", () => {
+    const { root, sha: base } = repository({ "a.ts": "a" });
+    const names = ["apps/api/\u00e4.ts", "docs/ a b .md", "x\ty.md", "new\nline.md", "\u65e5\u672c.md"];
+    for (const name of names) {
+      mkdirSync(join(root, name, ".."), { recursive: true });
+      writeFileSync(join(root, name), "x");
+    }
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "names");
+    const head = git("rev-parse", "HEAD");
+    assert.deepEqual(changedFilesBetween(root, base, head).sort(), [...names].sort());
+    assert.deepEqual(changedFilesBetween(root, base, head, { threeDot: true }).sort(), [...names].sort());
+  });
+
+  it("ignores replace refs, so nothing written to the clone can swap the config git reads (#15)", async () => {
+    const { root, sha } = repository({ ".github/ci-kit.json": '{"jobs":{"a":{}}}' });
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const real = git("rev-parse", `${sha}:.github/ci-kit.json`);
+    const fake = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: root,
+      input: "{}",
+      encoding: "utf8",
+    }).trim();
+    git("replace", real, fake);
+    assert.equal(git("cat-file", "blob", `${sha}:.github/ci-kit.json`), "{}");
+    assert.deepEqual(await readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), {
+      text: '{"jobs":{"a":{}}}',
+      via: "git",
+    });
+  });
+
   it("passes only full commit SHAs to git diff", () => {
     const sha = "c".repeat(40);
     for (const bad of ["", null, undefined, "0".repeat(40), "--output=/tmp/x", "HEAD", "abc123", `${sha} x`]) {

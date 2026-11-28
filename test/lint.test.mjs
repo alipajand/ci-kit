@@ -201,6 +201,30 @@ describe("plan wiring", () => {
     assert.deepEqual(quoted, []);
   });
 
+  it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
+    const plan = "      - name: Plan the jobs\n        id: plan\n";
+    assert.match(
+      broken(plan, "      - name: Install\n        run: npm ci\n\n" + plan).join(),
+      /plan-isolation: Step `Install` runs in `changes` before the plan/
+    );
+    assert.match(
+      broken(plan, "      - uses: actions/setup-node@0000000000000000000000000000000000000000 # v1\n\n" + plan).join(),
+      /plan-isolation: Step `actions\/setup-node@0{40}` runs in `changes` before the plan/
+    );
+    assert.match(broken(plan, "      - run: ./tamper.sh\n" + plan).join(), /plan-isolation: Step `run` runs/);
+    const ignored = broken(
+      plan,
+      "      # ci-kit-ignore: plan-isolation reads nothing the plan uses\n      - name: Install\n        run: npm ci\n" +
+        plan
+    );
+    assert.deepEqual(ignored, []);
+    const after = broken(
+      "          config-source: base\n\n  # Always-run",
+      "          config-source: base\n\n      - name: After\n        run: echo done\n\n  # Always-run"
+    );
+    assert.deepEqual(after, []);
+  });
+
   it("requires every configured job to exist", () => {
     const config = normalizeConfig({
       ...JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8")),

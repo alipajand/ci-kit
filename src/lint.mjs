@@ -29,6 +29,7 @@ export const RULES = {
   "result-job": "The result job runs always() and needs every other job of the workflow.",
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
+  "plan-isolation": "Nothing but actions/checkout runs in the plan job before the ci-kit plan step.",
 };
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -191,6 +192,15 @@ function lintPlanWiring(file, wf, config) {
 
   // A plan made from one config and judged against another protects nothing: the judge accepts
   // any plan that fits the event.
+  for (const step of stepsBeforePlan(wf, planJob)) {
+    add(
+      "plan-isolation",
+      step.line,
+      `Step \`${step.name}\` runs in \`${plan}\` before the plan. Only actions/checkout may: anything else ` +
+        "could rewrite the config, the clone or the event the plan reads. Move it to another job."
+    );
+  }
+
   const planned = configSourceOf(wf, planJob, "plan");
   const judged = configSourceOf(wf, result, "result");
   if (planned && judged && planned.source !== judged.source) {
@@ -202,6 +212,46 @@ function lintPlanWiring(file, wf, config) {
     );
   }
   return found;
+}
+
+/**
+ * The steps of `job` before its ci-kit plan step that aren't actions/checkout, as
+ * { line, name }. Empty when the job has no plan step (the `plan-job` rule covers that).
+ */
+function stepsBeforePlan(wf, job) {
+  const steps = job?.keys.get("steps");
+  if (!steps) {
+    return [];
+  }
+  const starts = [];
+  let indent = Infinity;
+  for (let i = steps.line + 1; i < job.end; i++) {
+    const line = wf.lines[i];
+    if (line.trimStart().startsWith("- ")) {
+      const at = line.length - line.trimStart().length;
+      if (at < indent) {
+        indent = at;
+        starts.length = 0;
+      }
+      if (at === indent) {
+        starts.push(i);
+      }
+    }
+  }
+  const PLAN = /(^|\/)plan(@[0-9a-f]{40})?$/;
+  const outside = [];
+  for (const start of starts) {
+    const text = stepAround(wf.lines, start).join("\n");
+    const uses = text.match(/^\s*(?:-\s+)?uses:\s*["']?([^\s"'#]+)/m)?.[1] ?? "";
+    if (PLAN.test(uses)) {
+      return outside;
+    }
+    if (!/^actions\/checkout@/.test(uses)) {
+      const name = text.match(/^\s*(?:-\s+)?name:\s*["']?([^"'#\n]*?)["']?\s*(#.*)?$/m)?.[1] || uses || "run";
+      outside.push({ line: start, name });
+    }
+  }
+  return [];
 }
 
 /**
