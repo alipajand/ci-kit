@@ -35,6 +35,12 @@ describe("config", () => {
     assert.equal(CONFIG.manual.pinnedSha, true);
   });
 
+  it("reads a config without a version as version 1, and one with version 1 the same way", () => {
+    assert.equal(normalizeConfig(base).version, 1);
+    assert.deepEqual(normalizeConfig({ ...base, version: 1 }), normalizeConfig(base));
+    assert.throws(() => normalizeConfig({ ...base, version: 2 }), /version 2 isn't supported/);
+  });
+
   it("turns markdownOnly: true into no exclusions", () => {
     assert.deepEqual(normalizeConfig({ ...base, markdownOnly: true }).markdownOnly, { exclude: [] });
   });

@@ -1,0 +1,107 @@
+{
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.actions.v1.json",
+  "contract": "ci-kit.actions/v1",
+  "title": "ci-kit action inputs and outputs, version 1",
+  "description": "Every input and output of the ci-kit actions. Action inputs and outputs are strings; each schema describes the string. An output with contentMediaType application/json holds JSON text, and its contentSchema describes the parsed value. Additive changes (a new input with a default, a new output, a new enum value for an input) stay in version 1; a removal or a change of meaning needs version 2.",
+  "actions": {
+    "plan": {
+      "inputs": {
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "config-source": {
+          "required": false,
+          "default": "workspace",
+          "schema": { "enum": ["workspace", "base"] }
+        },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        }
+      },
+      "outputs": {
+        "mode": { "schema": { "enum": ["draft", "conflict", "remerge", "markdown", "full", "impact"] } },
+        "reason": { "schema": { "type": "string", "minLength": 1 } },
+        "jobs": {
+          "schema": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": { "$ref": "ci-kit.plan-jobs.v1.json" }
+          }
+        },
+        "evidence": {
+          "schema": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "type": "object",
+              "required": ["ciKit", "run", "event", "config", "jobs"]
+            }
+          }
+        },
+        "evidence-digest": { "schema": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" } }
+      }
+    },
+    "result": {
+      "inputs": {
+        "needs": { "required": true, "schema": { "type": "string", "contentMediaType": "application/json" } },
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "config-source": {
+          "required": false,
+          "default": "workspace",
+          "schema": { "enum": ["workspace", "base"] }
+        },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        },
+        "plan-evidence": {
+          "required": false,
+          "default": "off",
+          "schema": { "enum": ["off", "verify", "recompute"] }
+        },
+        "bootstrap": {
+          "required": false,
+          "default": "allow",
+          "schema": { "enum": ["allow", "require-inventory"] }
+        },
+        "sha": { "required": false, "default": "", "schema": { "type": "string" } }
+      },
+      "outputs": {}
+    },
+    "merge-conflict": {
+      "inputs": {
+        "fail": { "required": false, "default": "true", "schema": { "enum": ["true", "false"] } },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        }
+      },
+      "outputs": {
+        "conflict": { "schema": { "enum": ["true", "false"] } }
+      }
+    },
+    "lint": {
+      "inputs": {
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        }
+      },
+      "outputs": {}
+    }
+  }
+}

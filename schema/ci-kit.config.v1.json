@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
+  "title": "ci-kit configuration, version 1",
+  "description": "The contract for .github/ci-kit.json, version 1. A config without \"version\" is legacy version 1. ci-kit's own validator (src/config.mjs) also checks what a schema can't: job ids are unique across jobs, alwaysRun, release.jobs, planJob and resultJob; at most one job claims the \"*\" workspace; and manual.jobs are all in release.jobs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["jobs"],
+  "properties": {
+    "$schema": {
+      "description": "This schema's URL or path, for editors.",
+      "type": "string"
+    },
+    "version": {
+      "description": "The configuration contract version. Omit it for legacy version 1. A version this ci-kit doesn't read fails the plan, so every job runs.",
+      "const": 1
+    },
+    "workflow": {
+      "description": "The planned workflow, checked by lint.",
+      "$ref": "#/$defs/nonEmptyString",
+      "default": ".github/workflows/ci.yml"
+    },
+    "planJob": {
+      "description": "The job that runs ci-kit/plan.",
+      "$ref": "#/$defs/nonEmptyString",
+      "default": "changes"
+    },
+    "resultJob": {
+      "description": "The job that runs ci-kit/result.",
+      "$ref": "#/$defs/nonEmptyString",
+      "default": "result"
+    },
+    "exactPlan": {
+      "description": "Require a usable plan and a skipped result for each planned job it deselects.",
+      "type": "boolean",
+      "default": false
+    },
+    "fullBranches": {
+      "description": "Base branches whose pull requests and pushes run every job.",
+      "$ref": "#/$defs/stringList",
+      "default": ["main"]
+    },
+    "workspaces": {
+      "description": "Workspace directories, such as apps/api or apps/*.",
+      "$ref": "#/$defs/globList",
+      "default": []
+    },
+    "jobs": {
+      "description": "Planned job id → selector. A job runs when an affected workspace is in its list, or when a changed file matches its paths.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/jobId" },
+      "additionalProperties": { "$ref": "#/$defs/selector" }
+    },
+    "workspaceInputs": {
+      "description": "Workspace name → globs outside its directory that also affect it.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/globList" },
+      "default": {}
+    },
+    "noImpact": {
+      "description": "Globs that select no job.",
+      "$ref": "#/$defs/globList",
+      "default": []
+    },
+    "alwaysRun": {
+      "description": "Jobs that run on every non-draft plan except markdown.",
+      "$ref": "#/$defs/stringList",
+      "default": []
+    },
+    "alwaysRunPaths": {
+      "description": "Globs that only the always-run jobs check.",
+      "$ref": "#/$defs/globList",
+      "default": []
+    },
+    "markdownOnly": {
+      "description": "true, or { \"exclude\": [globs] } for Markdown that something tests.",
+      "default": false,
+      "anyOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "exclude": { "$ref": "#/$defs/globList" } }
+        }
+      ]
+    },
+    "remerge": {
+      "description": "false, or the workflow file whose earlier passing run counts.",
+      "default": false,
+      "anyOf": [
+        { "const": false },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workflow"],
+          "properties": {
+            "workflow": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.ya?ml$" }
+          }
+        }
+      ]
+    },
+    "release": {
+      "description": "Jobs that run only on a ready pull request into a full branch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "jobs": { "$ref": "#/$defs/stringList" } },
+      "default": { "jobs": [] }
+    },
+    "manual": {
+      "description": "false, or a manual entry point that runs some release jobs.",
+      "default": false,
+      "anyOf": [
+        { "const": false },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "event": { "$ref": "#/$defs/nonEmptyString", "default": "workflow_dispatch" },
+            "jobs": { "$ref": "#/$defs/stringList" },
+            "pinnedSha": { "type": "boolean", "default": false }
+          }
+        }
+      ]
+    },
+    "lint": {
+      "description": "Lint settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ignore": {
+          "description": "Rule → workflow globs where that rule is off.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/globList" }
+        }
+      },
+      "default": { "ignore": {} }
+    }
+  },
+  "$defs": {
+    "nonEmptyString": { "type": "string", "minLength": 1 },
+    "stringList": { "type": "array", "items": { "$ref": "#/$defs/nonEmptyString" } },
+    "globList": {
+      "description": "Repository-relative globs: ** spans directories, * and ? stay within one.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/nonEmptyString" }
+    },
+    "jobId": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+    "selector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspaces": { "$ref": "#/$defs/stringList" },
+        "paths": { "$ref": "#/$defs/globList" }
+      },
+      "anyOf": [
+        { "required": ["workspaces"], "properties": { "workspaces": { "minItems": 1 } } },
+        { "required": ["paths"], "properties": { "paths": { "minItems": 1 } } }
+      ]
+    }
+  }
+}
