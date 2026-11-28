@@ -73,7 +73,7 @@ gh release verify v1.3.0 --repo alipajand/ci-kit
 | `exactPlan` | `false` | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects. |
 | `resultJob` | `result` | The job that runs `ci-kit/result`. |
 | `fullBranches` | `["main"]` | Base branches whose pull requests and pushes run every job. |
-| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. |
+| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
 | `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace no other job names. |
 | `workspaceInputs` | `{}` | Workspace name → globs outside its directory that also affect it, such as `db/**`. |
 | `noImpact` | `[]` | Globs that select no job: docs, `.gitignore`, example env files. |
