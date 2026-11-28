@@ -19,6 +19,18 @@ node bin/ci-kit.mjs lint
 
 If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`.
 
+## Supported Node lines and compatibility
+
+CI runs the tests on every supported Node line: 22 (the `engines` floor) and 24. A change that needs a newer Node raises `engines` in a major version.
+
+The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. CI pins one (`FC_SEED` in [ci.yml](.github/workflows/ci.yml)), so a pull request never fails on a seed nobody chose. The weekly [property-test workflow](.github/workflows/properties.yml) runs a random seed on each Node line and prints it in the log and the job summary. A failing property also prints its `seed`. Replay it locally with `FC_SEED=<seed> npm test`, or start the workflow by hand with that seed.
+
+`test/compat.test.mjs` checks that every config shape a 1.x release accepted still validates and plans the same. Each file in `test/fixtures/compat/` is one release's config with the plans that release made, recorded by running the release's own `src/`. When a release adds a config key, add a fixture for it (`since` is that release). A failure there is a breaking change to a published config, so fix the code, not the fixture.
+
+## Roadmap issues and draft pull requests
+
+[ROADMAP.md](ROADMAP.md) items each have an issue with a scope, acceptance criteria and the evidence a pull request needs. Work on one starts as a draft pull request linked to its issue. The pull request body lists the commits, every check from [Setup](#setup) with its result, and the acceptance criteria that are still open. A draft runs nothing but CI result, which fails it, so mark it ready when you want CI to run. The owner decides when a pull request is ready to merge.
+
 ## Rules
 
 - No runtime dependencies: Node built-ins only.
