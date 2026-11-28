@@ -1,4 +1,6 @@
 {
+  "$schema": "../schema/ci-kit.config.v1.json",
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": [],
   "jobs": {

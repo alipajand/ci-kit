@@ -71,6 +71,8 @@ gh release verify v1.3.0 --repo alipajand/ci-kit
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `$schema` | none | For editors: `https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json`, or a path to `schema/ci-kit.config.v1.json` in a pinned checkout of ci-kit. ci-kit doesn't fetch it. |
+| `version` | none (legacy 1) | Available in 1.5.0. The configuration contract, `1`. Without it the config is read as legacy version 1, exactly as before. With it, the config is also held to [the schema](schema/ci-kit.config.v1.json) where the legacy reading is lenient. Any other value fails the plan, so every job runs. |
 | `workflow` | `.github/workflows/ci.yml` | The planned workflow, checked by `lint`. |
 | `planJob` | `changes` | The job that runs `ci-kit/plan`. |
 | `exactPlan` | `false` | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects. |
@@ -87,6 +89,20 @@ gh release verify v1.3.0 --repo alipajand/ci-kit
 | `release` | `{ "jobs": [] }` | Jobs that run only on a ready pull request into a full branch, such as e2e or a release gate. They are required there and optional elsewhere. |
 | `manual` | `false` | `{ "event": "workflow_dispatch", "jobs": [release jobs], "pinnedSha": true }`: a manual entry point that runs some release jobs. With `pinnedSha`, the run fails unless its checkout matches the `sha` input given to `ci-kit/result`. |
 | `lint.ignore` | `{}` | Rule → workflow globs where that rule is off. |
+
+### Schemas and contracts
+
+ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of every release and of the package `npx github:alipajand/ci-kit#<sha>` installs:
+
+| File | What it describes |
+| --- | --- |
+| `ci-kit.config.v1.json` | `.github/ci-kit.json`, version 1 (JSON Schema 2020-12). |
+| `ci-kit.actions.v1.json` | Every input and output of the four actions (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
+| `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12). |
+
+The config validator also checks three rules no schema can: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; and every `manual.jobs` entry is in `release.jobs`. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
+
+Compatibility: an additive change (a new optional key, a new input with a default, a new output) stays in version 1. Removing something or changing what it means needs version 2, with its own schema file and a migration. A ci-kit older than 1.5.0 rejects `version` as an unknown key, so its plan fails and every job runs: add `version` after upgrading.
 
 ### Trusted config
 
