@@ -14,7 +14,7 @@ npm run format                # Prettier; CI runs npm run format:check
 node bin/ci-kit.mjs lint      # ci-kit's own workflow rules, on this repository
 ```
 
-CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`. Run them when you change a workflow or a template.
+CI also runs actionlint (and `actionlint docs/workflows/npm-publish.yml` for the prepared publish workflow) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows docs/workflows`. Run them when you change a workflow, a template or a prepared workflow in `docs/workflows/`.
 
 ## Layout
 

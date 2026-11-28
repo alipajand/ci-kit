@@ -26,6 +26,9 @@
   "bin": {
     "ci-kit": "bin/ci-kit.mjs"
   },
+  "exports": {
+    "./package.json": "./package.json"
+  },
   "files": [
     "bin/",
     "src/",
@@ -37,6 +40,11 @@
   ],
   "engines": {
     "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\" \"test/**/*.test.js\"",
