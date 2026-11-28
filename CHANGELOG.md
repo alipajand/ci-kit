@@ -11,6 +11,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 - Agent instruction files match without regard to case, and the list adds AGENT.md, `.github/agents/`, `.github/chatmodes/`, `.gemini/`, `.junie/`, `.kiro/`, `.clinerules/`, `.roo/`, `.codex/`, `.amazonq/` and `.continue/`. A change to one is never Markdown-only ([#15](https://github.com/alipajand/ci-kit/issues/15)).
 - The plan reads changed file names with `git diff -z`. Git used to quote a name with non-ASCII characters (`"\303\244.ts"`), so no glob for the real name matched it.
 - Every git command ci-kit runs passes `--no-replace-objects`, so a `refs/replace/*` written to the clone can't swap the config or a commit.
+- An adversarial suite (`test/adversarial/`) models a hostile pull request, one file per bypass vector, each with its threat, defence and limitation. docs/ASSURANCE_CASE.md maps each vector to its defence and to the control that covers what ci-kit can't.
 - New lint rule `plan-isolation`: nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`. RULES.md adds rule 29.
 - Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every job ran and succeeded, and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
 

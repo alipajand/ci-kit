@@ -58,9 +58,22 @@ What users can't expect:
 | Supply-chain compromise (CWE-829) | Actions are pinned by full commit SHA, Dependabot proposes updates after a cooldown, `npm ci --ignore-scripts` runs no install scripts, no dependency cache is restored, and releases carry signed provenance. | `.github/workflows/`, `.github/dependabot.yml`, `ci-kit lint`, zizmor |
 | Credential exposure (CWE-532) | The token is only sent in the `authorization` header. No code path logs it. | `src/github.mjs`, `src/action.mjs` |
 
+## Bypass vectors
+
+Ways a hostile pull request could try to make CI result pass without the work it needed, and what stops each one. Each row has a test in `test/adversarial/`. A test marked as a limitation asserts today's behavior, so the fix that closes it has to change the test.
+
+| Vector | Defence | Limitation and the control that covers it | Test |
+| --- | --- | --- | --- |
+| Edit `.github/ci-kit.json` to narrow the change's own jobs | `config-source: base` on the plan and result steps; the config can't choose its source (an unknown key throws) | With the default `workspace`, the pull request controls its policy | `config-edit.test.mjs` |
+| Change only an agent instruction file, with `markdownOnly` on | Agent instruction files are never Markdown-only, in any case, across the current agent tools | — | `agent-files.test.mjs` |
+| A file name with non-ASCII characters, a tab or a newline | `git diff -z`: names reach the planner verbatim | — | `quoted-paths.test.mjs` |
+| Run code before the plan step, to write its outputs or rewrite the config, clone or event | Lint `plan-isolation`; `--no-replace-objects` on every git command; malformed or event-contradicting outputs make every job required | An edited workflow can drop the lint step (next row) | `plan-outputs.test.mjs` |
+| Edit the workflow: drop a job from the result's `needs`, remove `always()`, weaken an `if:`, rename the result job, trim a matrix | Lint `result-job` and `plan-guard`; the judge fails a required job missing from `needs` | The pull request's own workflow runs, lint included, and the judge sees one result per job. Covered by CODEOWNERS on `.github/` with required code-owner review (RULES.md rule 28), or an organization-required workflow (#24) | `workflow-edits.test.mjs` |
+| Well-formed plan outputs that fit the event but not the change | Lint `config-source` and `plan-isolation` keep an unedited workflow consistent | The judge checks outputs against the event, not the change. Binding the verdict to a digest of the config and the changed files is #26 | `forged-evidence.test.mjs` |
+
 ## Evidence
 
-- **Tests.** `npm run test:coverage` runs the unit and property tests in CI, and fails below 80% line, branch or function coverage.
+- **Tests.** `npm run test:coverage` runs the unit, property and adversarial (`test/adversarial/`) tests in CI, and fails below 80% line, branch or function coverage.
 - **Static analysis.** CodeQL on every pull request and on `main`; actionlint, zizmor and `ci-kit lint` on the workflows.
 - **Branch protection.** The `main` ruleset requires a pull request, the CI result and CodeQL checks, signed commits and no open high-severity code-scanning alert, with no bypass.
 - **External review.** [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/alipajand/ci-kit) and the [OpenSSF Best Practices badge](https://www.bestpractices.dev/projects/16962).

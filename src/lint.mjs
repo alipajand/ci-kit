@@ -190,8 +190,6 @@ function lintPlanWiring(file, wf, config) {
     }
   }
 
-  // A plan made from one config and judged against another protects nothing: the judge accepts
-  // any plan that fits the event.
   for (const step of stepsBeforePlan(wf, planJob)) {
     add(
       "plan-isolation",
@@ -201,6 +199,8 @@ function lintPlanWiring(file, wf, config) {
     );
   }
 
+  // A plan made from one config and judged against another protects nothing: the judge accepts
+  // any plan that fits the event.
   const planned = configSourceOf(wf, planJob, "plan");
   const judged = configSourceOf(wf, result, "result");
   if (planned && judged && planned.source !== judged.source) {
