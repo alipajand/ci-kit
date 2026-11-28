@@ -65,6 +65,48 @@ gh attestation verify ci-kit-1.3.0.tgz --repo alipajand/ci-kit
 gh release verify v1.3.0 --repo alipajand/ci-kit
 ```
 
+### Install and verify
+
+| Channel | Status |
+| --- | --- |
+| The four actions, pinned to a release commit SHA | the supported way to run ci-kit in CI |
+| The CLI, run from GitHub at a pinned commit | available |
+| The release tarball (`ci-kit-<version>.tgz` on each GitHub release) | available from 1.2.1 |
+| npm | prepared, not published |
+| GitHub Marketplace | not listed |
+
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) covers the npm and Marketplace plans and the steps left to the owner.
+
+**Actions.** Resolve the tag to its commit, check that the release is signed and immutable, and pin that SHA:
+
+```bash
+gh api repos/alipajand/ci-kit/commits/v1.3.0 --jq .sha
+gh release verify v1.3.0 --repo alipajand/ci-kit
+```
+
+**CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
+
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
+```
+
+**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file:
+
+```bash
+gh release download v1.3.0 --repo alipajand/ci-kit --pattern 'ci-kit-*.tgz' --pattern SHA256SUMS
+sha256sum --check SHA256SUMS   # on macOS: shasum -a 256 --check SHA256SUMS
+gh attestation verify ci-kit-1.3.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml
+npm exec --yes --package=./ci-kit-1.3.0.tgz -- ci-kit lint
+```
+
+**npm, once published.** The registry's tarball is the release tarball, so its integrity hash and npm's provenance can both be checked. The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
+
+```bash
+npx --yes ci-kit@<version> lint
+npm view ci-kit@<version> dist.integrity dist.attestations.url
+npm audit signatures   # in a project that installs it
+```
+
 ## Configuration
 
 `.github/ci-kit.json`. Unknown keys are errors. Any configuration error fails the plan, and CI result then requires every job.

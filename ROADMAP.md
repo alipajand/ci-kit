@@ -16,5 +16,5 @@ What ci-kit intends to do, and not do, through the end of 2027. Plans can change
 - Running or scheduling jobs. ci-kit decides which jobs a change needs and checks the results. GitHub Actions runs the jobs.
 - Other CI systems. ci-kit is for GitHub Actions only.
 - Runtime dependencies. The actions keep running on Node built-ins, with nothing to install.
-- Publishing to npm. ci-kit ships as GitHub Actions and a CLI run from a pinned commit.
+- Publishing to npm or listing on the GitHub Marketplace, until the owner decides otherwise. ci-kit ships as GitHub Actions and a CLI run from a pinned commit. [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) prepares both channels; nothing is published.
 - Weakening the fail-closed design. No option will let a missing or failed job pass CI result.
