@@ -18,7 +18,7 @@
  */
 
 import { matchesAny } from "./glob.mjs";
-import { ownerOf, withDependents } from "./workspaces.mjs";
+import { ownersOf, withDependents } from "./workspaces.mjs";
 
 export const MODES = ["draft", "conflict", "remerge", "markdown", "full", "impact"];
 
@@ -124,8 +124,7 @@ export function selectJobs(config, changedFiles, workspaces = []) {
   const jobPaths = Object.values(config.jobs).flatMap((selector) => selector.paths);
   for (const path of changedFiles) {
     let placed = false;
-    const owner = ownerOf(workspaces, path);
-    if (owner) {
+    for (const owner of ownersOf(workspaces, path)) {
       owners.add(owner.name);
       placed = true;
     }
