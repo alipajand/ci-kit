@@ -3,7 +3,7 @@
  * the REST API and git. Node built-ins only, so no action needs an install.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 /** An action input (`with:`), as the runner passes it: `INPUT_<NAME>`. */
@@ -148,4 +148,58 @@ export function changedFilesBetween(root, base, head, { threeDot = false } = {})
   } catch {
     return null;
   }
+}
+
+const gitRead = (root, args) =>
+  spawnSync("git", ["--no-replace-objects", ...args], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+
+/** Throws unless `sha` is a full commit SHA the clone holds. */
+function requireCommit(root, sha) {
+  if (!COMMIT_SHA.test(sha ?? "")) {
+    throw new Error("refusing a commit that isn't a full SHA");
+  }
+  if (gitRead(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
+    throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone`);
+  }
+}
+
+/**
+ * The names of the directories directly under `dir` ("" for the root) at commit `sha`, or an
+ * empty list when there is no such directory. Throws when the clone doesn't hold the commit.
+ */
+export function listTreeDirs(root, sha, dir) {
+  requireCommit(root, sha);
+  const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;
+  if (gitRead(root, ["cat-file", "-e", tree]).status !== 0) {
+    return [];
+  }
+  const listed = gitRead(root, ["ls-tree", "-z", tree]);
+  if (listed.status !== 0) {
+    throw new Error(`git couldn't list ${dir || "the root"} at ${sha.slice(0, 9)}`);
+  }
+  return listed.stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => entry.match(/^\d+ (\w+) [0-9a-f]+\t(.*)$/s))
+    .filter((match) => match && match[1] === "tree")
+    .map((match) => match[2]);
+}
+
+/** The text of `path` at commit `sha`, or null when the commit has no such file. */
+export function readBlobAtCommit(root, sha, path) {
+  requireCommit(root, sha);
+  const object = `${sha}:${path}`;
+  if (gitRead(root, ["cat-file", "-e", object]).status !== 0) {
+    return null;
+  }
+  const blob = gitRead(root, ["cat-file", "blob", object]);
+  if (blob.status !== 0) {
+    throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+  }
+  return blob.stdout;
 }
