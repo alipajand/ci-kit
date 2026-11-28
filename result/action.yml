@@ -9,6 +9,19 @@ inputs:
     description: Path of the ci-kit config, relative to the workspace.
     required: false
     default: .github/ci-kit.json
+  config-source:
+    description: >-
+      Where the config comes from. workspace (the default) reads the checkout. base reads it from
+      a pull request's base commit, so the pull request can't edit the policy that plans and
+      judges it; other events read the checkout. Give plan and result the same value.
+    required: false
+    default: workspace
+  token:
+    description: >-
+      Token for reading the base's config with config-source base (contents: read). A shallow
+      checkout doesn't hold the base commit, so the judge asks the API.
+    required: false
+    default: ${{ github.token }}
   sha:
     description: A manual run's pinned commit input, when manual.pinnedSha is on.
     required: false

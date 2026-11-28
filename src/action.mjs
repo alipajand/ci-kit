@@ -9,12 +9,21 @@ export function runAction(command) {
   const root = resolve(process.env.GITHUB_WORKSPACE || process.cwd());
   const configPath = input("config", DEFAULT_CONFIG_PATH);
   const token = input("token", process.env.GITHUB_TOKEN ?? "");
+  const configSource = input("config-source", "workspace");
   const run = async () => {
     switch (command) {
       case "plan":
-        return runPlan({ root, configPath, token, payload: eventPayload() });
+        return runPlan({ root, configPath, configSource, token, payload: eventPayload() });
       case "result":
-        return runResult({ root, configPath, needsJson: input("needs"), sha: input("sha"), payload: eventPayload() });
+        return runResult({
+          root,
+          configPath,
+          configSource,
+          token,
+          needsJson: input("needs"),
+          sha: input("sha"),
+          payload: eventPayload(),
+        });
       case "merge-conflict":
         return runMergeConflict({ token, fail: input("fail", "true") === "true", payload: eventPayload() });
       case "lint":

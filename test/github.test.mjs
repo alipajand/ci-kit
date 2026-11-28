@@ -1,9 +1,39 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { api, changedFilesBetween, runContext, setOutputs } from "../src/github.mjs";
+import { api, changedFilesBetween, readFileAtCommit, runContext, setOutputs } from "../src/github.mjs";
+
+/** A git repository with one commit holding `files`; returns its root and commit SHA. */
+function repository(files) {
+  const root = mkdtempSync(join(tmpdir(), "ci-kit-at-"));
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q");
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  git("add", ".");
+  git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base");
+  return { root, sha: git("rev-parse", "HEAD") };
+}
+
+/** Runs `body` with fetch replaced by `respond`, recording each requested URL and its headers. */
+async function withFetch(respond, body) {
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), headers: init?.headers ?? {} });
+    return respond(String(url));
+  };
+  try {
+    await body(requests);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
 
 describe("github", () => {
   it("drops a malformed repository or pull request number from the run context", () => {
@@ -52,6 +82,76 @@ describe("github", () => {
     ]) {
       await assert.rejects(api(bad, "t"), /unexpected API path/, bad);
     }
+  });
+
+  it("reads a file at a commit from git when the commit is in the clone", async () => {
+    const { root, sha } = repository({ ".github/ci-kit.json": '{"jobs":{}}\n' });
+    writeFileSync(join(root, ".github/ci-kit.json"), "changed in the working tree\n");
+    await withFetch(
+      () => new Response("{}", { status: 500 }),
+      async (requests) => {
+        assert.deepEqual(await readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), {
+          text: '{"jobs":{}}\n',
+          via: "git",
+        });
+        assert.equal(await readFileAtCommit({ root, sha, path: ".github/other.json" }), null);
+        assert.equal(requests.length, 0);
+      }
+    );
+  });
+
+  it("reads a file at a commit from the contents API when the commit isn't in the clone", async () => {
+    const sha = "b".repeat(40);
+    const content = Buffer.from('{"jobs":{}}').toString("base64");
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-no-git-"));
+    const args = { root, sha, path: ".github/ci-kit.json", repository: "owner/repo", token: "t" };
+    await withFetch(
+      () => Response.json({ type: "file", encoding: "base64", content }),
+      async (requests) => {
+        assert.deepEqual(await readFileAtCommit(args), { text: '{"jobs":{}}', via: "api" });
+        assert.equal(
+          requests[0].url,
+          `https://api.github.com/repos/owner/repo/contents/.github/ci-kit.json?ref=${sha}`
+        );
+        assert.equal(requests[0].headers.authorization, "Bearer t");
+      }
+    );
+    await withFetch(
+      () => new Response("{}", { status: 404 }),
+      async () => assert.equal(await readFileAtCommit(args), null)
+    );
+    for (const [status, pattern] of [
+      [500, /HTTP 500 for \/repos\/owner\/repo\/contents\/\.github\/ci-kit\.json$/],
+      [403, /HTTP 403/],
+    ]) {
+      await withFetch(
+        () => new Response("{}", { status }),
+        async () => assert.rejects(readFileAtCommit(args), pattern)
+      );
+    }
+    for (const body of [{ type: "dir" }, { type: "file", encoding: "none", content: "" }, [], null]) {
+      await withFetch(
+        () => Response.json(body),
+        async () => assert.rejects(readFileAtCommit(args), /didn't return .* as a base64 file/, JSON.stringify(body))
+      );
+    }
+    await assert.rejects(readFileAtCommit({ ...args, repository: "" }), /no repository to ask the API/);
+  });
+
+  it("refuses a malformed commit or path before reading anything", async () => {
+    await withFetch(
+      () => new Response("{}", { status: 200 }),
+      async (requests) => {
+        const ok = { root: "/nonexistent", sha: "c".repeat(40), path: "a/b.json", repository: "o/r" };
+        for (const sha of ["", "HEAD", "--output=/tmp/x", "c".repeat(39), `${"c".repeat(40)}:x`]) {
+          await assert.rejects(readFileAtCommit({ ...ok, sha }), /isn't a full SHA/, sha);
+        }
+        for (const path of ["", "/a", "../a", "a/../b", "a/./b", "a:b", "a b", "a?ref=x", "a#b"]) {
+          await assert.rejects(readFileAtCommit({ ...ok, path }), /unexpected repository path/, path);
+        }
+        assert.equal(requests.length, 0);
+      }
+    );
   });
 
   it("requires an https API base", async () => {

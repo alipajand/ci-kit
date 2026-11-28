@@ -14,6 +14,7 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/github.mjs             all I/O: event payload, run context, outputs, summary,
         │                              the REST API client (GET only, path allowlist), git
         ├── src/config.mjs             loads and validates .github/ci-kit.json, fills defaults
+        ├── src/config-source.mjs      which copy of the config to trust: the checkout or the base
         ├── src/plan.mjs               plan modes and job selection (pure)
         ├── src/result.mjs             the fail-closed result judge (pure)
         ├── src/lint.mjs, workflow.mjs workflow rules and a minimal workflow YAML reader (pure)
@@ -37,6 +38,7 @@ The decision logic (`plan`, `result`, `lint`, `config`, `glob`, `workspaces`) is
 - **Fail closed.** Any error in the plan makes the judge require every job. A configuration error throws. Unknown results never pass. See [RULES.md](../RULES.md).
 - **Actions, not a reusable workflow,** so each repository keeps its own jobs and runners (README, "Why actions, not a reusable workflow").
 - **No runtime dependencies,** so an action runs without an install step and has a small supply-chain surface. fast-check and Prettier are development-only.
+- **The policy comes from outside the change.** With `config-source: base`, a pull request is planned and judged by its base's config, so the change can't relax its own checks. The source is an action input, never a config key: a config can't vouch for itself.
 - **Read-only.** The actions only read: the API client sends GET requests, and git is used to read history. Outputs go to `$GITHUB_OUTPUT` as single-line values.
 
 The security side of these choices is in [ASSURANCE_CASE.md](ASSURANCE_CASE.md).

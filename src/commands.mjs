@@ -5,12 +5,13 @@
  */
 
 import { loadConfig } from "./config.mjs";
+import { describeSource, resolveConfig } from "./config-source.mjs";
 import { api, changedFilesBetween, revParse, runContext, setOutputs, summary, workflowPassedOn } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
-import { verifyResults } from "./result.mjs";
+import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { readWorkspaces } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -39,9 +40,27 @@ function pullRequestRange(root, payload) {
   return { base: payload.pull_request?.base?.sha ?? "", head, prHead: "", threeDot: true };
 }
 
-export async function runPlan({ root, configPath, token, payload, env = process.env }) {
-  const config = loadConfig(root, configPath);
+export async function runPlan({ root, configPath, configSource = "workspace", token, payload, env = process.env }) {
   const context = runContext(env, payload);
+  const source = await resolveConfig({
+    root,
+    configPath,
+    source: configSource,
+    event: context.event,
+    payload,
+    repository: context.repository,
+    token,
+  });
+  const sourceLine = describeSource(source);
+  log(sourceLine);
+  // Bootstrap: the checkout's config only names the jobs; the plan runs all of them.
+  const config = source.config ?? loadConfig(root, configPath);
+  const untrusted = source.origin === "bootstrap" ? `no trusted config: ${source.path} isn't on the base yet` : "";
+  if (source.origin === "base" && source.changed) {
+    log(
+      `::notice::This pull request changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
+    );
+  }
   let conflict = false;
   if (context.event === "pull_request" && !context.draft) {
     const found = await conflictOf(context, token);
@@ -87,18 +106,47 @@ export async function runPlan({ root, configPath, token, payload, env = process.
     changedFiles,
     workspaces: readWorkspaces(root, config.workspaces),
     remerge,
+    untrusted,
   });
   setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs) });
   const rows = Object.entries(plan.jobs).map(([job, run]) => `| ${job} | ${run ? "runs" : "skipped"} |`);
   summary(
-    [`### ci-kit plan: \`${plan.mode}\``, "", plan.reason, "", "| Job | Plan |", "| --- | --- |", ...rows].join("\n")
+    [
+      `### ci-kit plan: \`${plan.mode}\``,
+      "",
+      plan.reason,
+      "",
+      sourceLine,
+      "",
+      "| Job | Plan |",
+      "| --- | --- |",
+      ...rows,
+    ].join("\n")
   );
   log(`mode=${plan.mode} (${plan.reason})`);
   return 0;
 }
 
-export function runResult({ root, configPath, needsJson, sha, payload, env = process.env }) {
-  const config = loadConfig(root, configPath);
+export async function runResult({
+  root,
+  configPath,
+  configSource = "workspace",
+  token,
+  needsJson,
+  sha,
+  payload,
+  env = process.env,
+}) {
+  const context = runContext(env, payload);
+  const source = await resolveConfig({
+    root,
+    configPath,
+    source: configSource,
+    event: context.event,
+    payload,
+    repository: context.repository,
+    token,
+  });
   let needs;
   try {
     needs = JSON.parse(needsJson ?? "");
@@ -106,8 +154,10 @@ export function runResult({ root, configPath, needsJson, sha, payload, env = pro
     log("FAIL the job results (needs) are not valid JSON.");
     return 1;
   }
-  const context = runContext(env, payload);
-  const result = verifyResults(config, needs, { ...context, sha });
+  const verdict = source.config
+    ? verifyResults(source.config, needs, { ...context, sha })
+    : verifyAllSucceeded(needs, context, describeSource(source));
+  const result = source.config ? { ...verdict, lines: [describeSource(source), ...verdict.lines] } : verdict;
   for (const line of result.lines) {
     log(line);
   }

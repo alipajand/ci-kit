@@ -28,6 +28,7 @@ export const RULES = {
   "always-run": "An always-run job runs whenever the plan job didn't succeed.",
   "result-job": "The result job runs always() and needs every other job of the workflow.",
   "config-job": "Every job the config names exists in the planned workflow.",
+  "config-source": "The plan and result steps read the config from the same `config-source`.",
 };
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -187,7 +188,38 @@ function lintPlanWiring(file, wf, config) {
       add("result-job", result.line, `The result job doesn't need ${missing.map((id) => `\`${id}\``).join(", ")}.`);
     }
   }
+
+  // A plan made from one config and judged against another protects nothing: the judge accepts
+  // any plan that fits the event.
+  const planned = configSourceOf(wf, planJob, "plan");
+  const judged = configSourceOf(wf, result, "result");
+  if (planned && judged && planned.source !== judged.source) {
+    add(
+      "config-source",
+      judged.line,
+      `The plan step reads the config from \`${planned.source}\` and the result step from \`${judged.source}\`; ` +
+        "give both the same `config-source` (`base` keeps a pull request from editing its own policy)."
+    );
+  }
   return found;
+}
+
+/**
+ * The `config-source` of the ci-kit `name` step (`plan`, `result`) in `job`, with its line, or
+ * null when the job has no such step. An omitted input is the default, `workspace`.
+ */
+function configSourceOf(wf, job, name) {
+  if (!job) {
+    return null;
+  }
+  const action = new RegExp(`(^|/)${name}(@[0-9a-f]{40})?$`);
+  const step = usesLines(wf.lines).find(({ line, ref }) => line > job.start && line < job.end && action.test(ref));
+  if (!step) {
+    return null;
+  }
+  const text = stepAround(wf.lines, step.line).join("\n");
+  const match = text.match(/^\s*config-source:\s*["']?([A-Za-z-]+)["']?\s*(#.*)?$/m);
+  return { line: step.line, source: match ? match[1] : "workspace" };
 }
 
 /** Lints every workflow in the repository, with the plan-wiring rules for the configured one. */

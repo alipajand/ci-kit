@@ -57,6 +57,11 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 25. **Flag the files a human must review**, and read the reviewer's config from the base so a pull request can't change its own review. *agent-pr-reviewer-lite with `--config-ref`.*
 26. **Pin tools installed from git to a commit SHA**, and allow git installs explicitly (`npm install --allow-git=all github:owner/repo#<sha>`).
 
+## Policy
+
+27. **Plan and judge a pull request with the base's config.** Set `config-source: base` on `ci-kit/plan` and `ci-kit/result`, so a pull request can't narrow its own jobs by editing `.github/ci-kit.json`. Both steps must read the same source. *Lint (`config-source`).*
+28. **Make the policy files code-owned.** List the workflows, `.github/ci-kit.json` and the agent instruction files in CODEOWNERS and require code-owner review on the protected branches. A pull request still supplies its own workflow file, and only review (or a workflow the organization requires) stops it from rewriting the result job.
+
 ## Silencing a rule
 
 Turn a rule off for some workflows with `"lint": { "ignore": { "<rule>": ["<glob>"] } }`, or for one line with `# ci-kit-ignore: <rule> <reason>` on that line or the line above. Always give the reason.

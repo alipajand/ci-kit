@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
-import { verifyResults } from "../src/result.mjs";
+import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
 import { CONFIG, PLANNED } from "./helpers.mjs";
 
 const success = { result: "success" };
@@ -187,6 +187,36 @@ describe("result", () => {
       const result = verdict(needs(plan("impact"), { e2e: success }), MANUAL);
       assert.equal(result.ok, false);
       assert.match(result.text, /must run every job/);
+    });
+  });
+
+  describe("without a trusted config", () => {
+    const pr = { event: "pull_request", baseRef: "develop", draft: false };
+    const why = "Config: no .github/ci-kit.json on the base commit aaaaaaaaa, so there is no trusted config yet.";
+
+    it("passes only when every job in needs succeeded", () => {
+      const needs = { changes: { result: "success", outputs: { mode: "full" } }, test: { result: "success" } };
+      const passed = verifyAllSucceeded(needs, pr, why);
+      assert.equal(passed.ok, true);
+      assert.deepEqual(passed.lines.slice(0, 2), [why, "Every job in needs had to succeed."]);
+      for (const result of ["skipped", "failure", "cancelled", undefined]) {
+        const verdict = verifyAllSucceeded({ ...needs, test: { result } }, pr, why);
+        assert.equal(verdict.ok, false, String(result));
+        assert.ok(verdict.lines.includes(`FAIL test: ${result ?? "missing"} (required, no trusted config)`));
+      }
+    });
+
+    it("fails a draft, a conflict or draft plan, no jobs, and needs that isn't an object", () => {
+      const needs = { changes: { result: "success" }, test: { result: "success" } };
+      assert.equal(verifyAllSucceeded(needs, { ...pr, draft: true }, why).ok, false);
+      for (const mode of ["conflict", "draft"]) {
+        const planned = { ...needs, changes: { result: "success", outputs: { mode } } };
+        assert.equal(verifyAllSucceeded(planned, pr, why).ok, false, mode);
+      }
+      assert.equal(verifyAllSucceeded({}, pr, why).ok, false);
+      for (const bad of [null, "x", [], 1]) {
+        assert.equal(verifyAllSucceeded(bad, pr, why).ok, false, JSON.stringify(bad));
+      }
     });
   });
 });

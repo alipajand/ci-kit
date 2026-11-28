@@ -58,6 +58,14 @@ describe("plan", () => {
     assert.deepEqual(selected(["tools/new.ts"]), { mode: "full", jobs: PLANNED });
   });
 
+  it("runs everything without a trusted config, after the draft and conflict checks", () => {
+    const untrusted = "no trusted config: .github/ci-kit.json isn't on the base yet";
+    assert.deepEqual(selected(["docs/a.md"], { untrusted }), { mode: "full", jobs: PLANNED });
+    assert.equal(planJobs(CONFIG, { event: "pull_request", changedFiles: [], untrusted }).reason, untrusted);
+    assert.equal(selected(["docs/a.md"], { untrusted, draft: true }).mode, "draft");
+    assert.equal(selected(["docs/a.md"], { untrusted, conflict: true }).mode, "conflict");
+  });
+
   it("runs everything on a release, a push, any other event or without a base", () => {
     assert.deepEqual(selected(["docs/a.md"], { baseRef: "main" }), { mode: "full", jobs: PLANNED });
     assert.equal(selected(["docs/a.md"], { event: "push", baseRef: "develop" }).mode, "full");

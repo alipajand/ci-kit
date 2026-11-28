@@ -44,6 +44,8 @@ jobs:
       - name: Plan the jobs
         id: plan
         uses: $/plan
+        with:
+          config-source: base # a pull request can't edit the config that plans and judges it
 
   lint:
     name: Lint
@@ -177,4 +179,5 @@ jobs:
       - name: Check every job against the plan
         uses: $/result
         with:
+          config-source: base
           needs: ${{ toJSON(needs) }}

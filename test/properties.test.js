@@ -10,7 +10,11 @@ import { normalizeConfig } from "../src/config.mjs";
 import { api } from "../src/github.mjs";
 import { globToRegExp, matchesAny } from "../src/glob.mjs";
 import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs } from "../src/plan.mjs";
-import { verifyResults } from "../src/result.mjs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveConfig } from "../src/config-source.mjs";
+import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
 
 const RUNS = { numRuns: 300, ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}) };
 
@@ -312,6 +316,78 @@ describe("properties", () => {
         globalThis.fetch = realFetch;
       }
       assert.equal(sent, 0);
+    });
+  });
+
+  describe("trusted config", () => {
+    const BASE_TEXT = JSON.stringify({
+      fullBranches: ["main"],
+      jobs: { api: { paths: ["api/**"] } },
+      alwaysRun: ["lint"],
+    });
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-prop-source-"));
+    mkdirSync(join(root, ".github"));
+    // Whatever the pull request writes into its own config, valid or not.
+    const headText = fc.oneof(
+      fc.json(),
+      fc.string(),
+      fc
+        .record({
+          jobs: fc.dictionary(
+            fc.constantFrom("api", "web"),
+            fc.record({ paths: fc.array(fc.constantFrom("**", "never/**")) })
+          ),
+          noImpact: fc.array(fc.constantFrom("**", ".github/**", "*.md")),
+          fullBranches: fc.array(fc.constantFrom("main", "develop")),
+        })
+        .map((raw) => JSON.stringify(raw))
+    );
+
+    it("with config-source base, the head's config never changes the config that is used", async () => {
+      const expected = (
+        await resolveConfig({
+          root,
+          configPath: ".github/ci-kit.json",
+          source: "base",
+          event: "pull_request",
+          payload: { pull_request: { base: { sha: "d".repeat(40) } } },
+          readAt: async () => ({ text: BASE_TEXT, via: "git" }),
+        })
+      ).config;
+      await fc.assert(
+        fc.asyncProperty(headText, async (text) => {
+          writeFileSync(join(root, ".github/ci-kit.json"), text);
+          const source = await resolveConfig({
+            root,
+            configPath: ".github/ci-kit.json",
+            source: "base",
+            event: "pull_request",
+            payload: { pull_request: { base: { sha: "d".repeat(40) } } },
+            readAt: async () => ({ text: BASE_TEXT, via: "git" }),
+          });
+          assert.deepEqual(source.config, expected);
+        }),
+        RUNS
+      );
+    });
+
+    it("without a trusted config, the judge passes only when every job in needs succeeded", () => {
+      const outcome = fc.constantFrom("success", "skipped", "failure", "cancelled", undefined);
+      const job = fc.record({ result: outcome, outputs: fc.option(fc.record({ mode: fc.constantFrom(...MODES) })) });
+      fc.assert(
+        fc.property(fc.dictionary(fc.string({ minLength: 1, maxLength: 6 }), job), fc.boolean(), (needs, draft) => {
+          const verdict = verifyAllSucceeded(needs, { event: "pull_request", draft }, "why");
+          if (verdict.ok) {
+            assert.ok(Object.keys(needs).length > 0);
+            assert.equal(draft, false);
+            for (const entry of Object.values(needs)) {
+              assert.equal(entry.result, "success");
+              assert.ok(!["draft", "conflict"].includes(entry.outputs?.mode));
+            }
+          }
+        }),
+        RUNS
+      );
     });
   });
 });

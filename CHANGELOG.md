@@ -4,6 +4,10 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+- New `config-source` input on `ci-kit/plan` and `ci-kit/result` (and `--config-source` in the CLI). With `base`, a pull request is planned and judged by `.github/ci-kit.json` from its base commit, read with git or the contents API, so it can't narrow its own jobs by editing the config. The default stays `workspace`. A base with no config runs every job and requires every job in `needs` to succeed; any other failure to read the base config fails the plan and CI result ([#14](https://github.com/alipajand/ci-kit/issues/14)).
+- `ci-kit/result` takes a `token` input (default `github.token`, `contents: read`) to read the base's config.
+- New lint rule `config-source`: the plan and result steps must read the config from the same source. RULES.md adds rules 27 and 28. README adds "Trusted config" and a sixth adoption step (code-owner review of the policy files).
+- The template plans and judges with `config-source: base`, and so does ci-kit's own CI.
 - Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every job ran and succeeded, and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
 
 ## 1.3.0 (2026-11-27)
