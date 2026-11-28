@@ -2,6 +2,10 @@
 
 Versions follow semantic versioning. Consumers pin a release commit SHA, with the tag as a comment.
 
+## Unreleased
+
+- ROADMAP.md is the phased roadmap for the 1.x line, linked to issues #13 to #34. New docs/ASSESSMENT.md records the v1.3.0 baseline, the findings and the gaps.
+
 ## 1.3.0 (2026-11-27)
 
 - An opt-in `exactPlan` setting requires the result judge to see a successful, usable plan and exactly the planned job outcomes. The default keeps the all-jobs fallback.
