@@ -6,7 +6,7 @@ What ci-kit intends to do, and not do, through the 1.x line. Plans can change; w
 
 These hold for every item, in every phase:
 
-- **The planner stays deterministic and the judge stays fail-closed.** A broken config, a failed plan or an unknown answer runs more, never less. No option lets a missing or failed job pass CI result.
+- **The planner stays deterministic and the judge stays fail-closed.** A broken config, a failed plan or an unknown answer runs more, never less. No option lets a job the plan or the fallback requires be missing or fail and still pass CI result. A failed or missing plan job doesn't fail CI result by itself: it makes every planned job required, and only `exactPlan` makes it fail CI result.
 - **1.x stays compatible.** Action paths, inputs, outputs, the configuration format and the CLI keep working. A new behavior that changes an outcome is opt-in until 2.0, with upgrade notes in [CHANGELOG.md](CHANGELOG.md).
 - **No runtime dependencies in the core,** and no LLM in normal CI operation. AI features are optional extensions on top of deterministic contracts.
 - **The policy comes from outside the change.** A pull request can't edit the config, workflow or rules that judge it without a code owner's review.
@@ -17,10 +17,14 @@ These hold for every item, in every phase:
 
 | Issue | Item | Priority | Depends on | Status |
 | --- | --- | --- | --- | --- |
-| [#13](https://github.com/alipajand/ci-kit/issues/13) | Fix the flaky fail-closed property test | P0 | — | Draft [#35](https://github.com/alipajand/ci-kit/pull/35) |
-| [#14](https://github.com/alipajand/ci-kit/issues/14) | R1: Trusted policy and configuration resolution (`config-source: base`) | P0 | — | Draft [#36](https://github.com/alipajand/ci-kit/pull/36) |
-| [#15](https://github.com/alipajand/ci-kit/issues/15) | R2: Adversarial CI bypass test suite, and the bypasses it finds | P0 | #14 | Next |
-| [#32](https://github.com/alipajand/ci-kit/issues/32) | R19: Release automation and provenance | P2 | — | Planned |
+| [#13](https://github.com/alipajand/ci-kit/issues/13) | Fix the flaky fail-closed property test | P0 | — | PR [#35](https://github.com/alipajand/ci-kit/pull/35) |
+| [#14](https://github.com/alipajand/ci-kit/issues/14) | R1: Trusted policy and configuration resolution (`config-source: base`) | P0 | — | PR [#36](https://github.com/alipajand/ci-kit/pull/36) |
+| [#15](https://github.com/alipajand/ci-kit/issues/15) | R2: Adversarial CI bypass test suite, and the bypasses it finds | P0 | #14 | PR [#38](https://github.com/alipajand/ci-kit/pull/38) |
+| [#39](https://github.com/alipajand/ci-kit/issues/39) | R13a: Plan evidence: bind the plan to its run, commit and config; the bootstrap inventory | P0 | #14, #15 | In progress |
+| [#40](https://github.com/alipajand/ci-kit/issues/40) | R11a: Workflow trust: a protected verifier and a read-only settings check | P0 | #39 | Planned |
+| [#32](https://github.com/alipajand/ci-kit/issues/32) | R19: Release readiness: reproducible package, SBOM, version and changelog checks, provenance, a read-only readiness command | P1 | — | Planned |
+
+v1.4.0 makes the verdict hard to steer from inside a pull request. It doesn't make it impossible: while the pull request's own workflow runs the judge, the guarantee still depends on repository settings or a required workflow ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md)). The release notes will say so.
 
 ## Phase 2: contracts, discovery and onboarding (v1.5.0)
 
@@ -46,9 +50,9 @@ These hold for every item, in every phase:
 
 | Issue | Item | Priority | Depends on |
 | --- | --- | --- | --- |
-| [#24](https://github.com/alipajand/ci-kit/issues/24) | R11: Repository governance engine (protection, CODEOWNERS, required workflows) | P2 | #14, #16 |
+| [#24](https://github.com/alipajand/ci-kit/issues/24) | R11: Repository governance engine, beyond the #40 foundation | P2 | #16, #40 |
 | [#25](https://github.com/alipajand/ci-kit/issues/25) | R12: CI failure diagnostics | P2 | — |
-| [#26](https://github.com/alipajand/ci-kit/issues/26) | R13: Verification evidence contracts, including binding the plan to its config digest | P1 | #14, #16 |
+| [#26](https://github.com/alipajand/ci-kit/issues/26) | R13: Verification evidence contracts, beyond the #39 foundation (attestations, other jobs, export) | P1 | #16, #39 |
 
 ## Phase 5: AI contribution and MCP, as optional extensions (v1.8.0 to v1.9.0)
 
@@ -68,14 +72,29 @@ None of these run in normal CI, and none needs a model to plan or judge.
 | [#31](https://github.com/alipajand/ci-kit/issues/31) | R18: Open-source repository maintenance | P2 |
 | [#33](https://github.com/alipajand/ci-kit/issues/33) | R20: Distribution and documentation | P2 |
 
+## Decisions
+
+Recorded here so later work doesn't reopen them:
+
+- **1.x configuration stays compatible.** Every 1.x config keeps loading and planning the same way. New keys are optional.
+- **Config versioning.** The config gets an explicit `version` (#16). A config without one is read as legacy v1, indefinitely.
+- **Published JSON Schemas,** one per config version, at a stable versioned path, tested against the validator (#16).
+- **2.0 makes trusted config the default.** `config-source: base` becomes the default, with an upgrade note. Generated and template workflows set it already in 1.x.
+- **Distribution.** Prepare an npm package for the CLI and a Marketplace listing for the actions (#33). Publishing stays with the owner.
+- **Dependencies.** The core stays dependency-free. An optional package (an MCP server, an ecosystem adapter that needs a parser) may take audited, pinned dependencies, isolated from the actions.
+- **AI contributions are draft-first.** Agent changes arrive as draft pull requests.
+- **AI agents never get autonomous merge, approval, release, deployment or administration capabilities.** This is enforced where the action executes (tokens, permissions, rulesets), not by instructions (#28).
+- **Labels:** `priority: P0` to `P3`, `phase: 1` to `5`, and one milestone per minor version.
+
 ## Owner decisions
 
-These don't block the work above:
+These need the owner. None blocks the work above:
 
-- Whether 2.0 makes `config-source: base` the default.
-- Turning on **Require review from Code Owners** for `main`, which `config-source: base` relies on to protect the workflow file.
-- Labels and milestones for phases and priorities.
-- A Marketplace listing, and whether to publish to npm.
+- Creating the priority and phase labels and the milestones.
+- Turning on **Require review from Code Owners** for `main`, or adopting the protected verifier (#40) as the required check. Either affects how a solo maintainer merges their own pull requests.
+- Whether a pull request's ready-for-review state, merge and release happen in a given order. Agents don't mark pull requests ready, merge, tag or publish.
+- The npm package name and publishing, and the Marketplace listing.
+- The disposition of security reports under [SECURITY.md](SECURITY.md), and what each release note says about them.
 
 ## Not planned
 
