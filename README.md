@@ -53,13 +53,13 @@ This is the quick start: five steps from nothing to one required check.
 
 ### Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.3.0`. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.3.1`. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
 
 From 1.2.1, the [release workflow](.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
 ```bash
-gh attestation verify ci-kit-1.3.0.tgz --repo alipajand/ci-kit
-gh release verify v1.3.0 --repo alipajand/ci-kit
+gh attestation verify ci-kit-1.3.1.tgz --repo alipajand/ci-kit
+gh release verify v1.3.1 --repo alipajand/ci-kit
 ```
 
 ## Configuration
