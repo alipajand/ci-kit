@@ -1,0 +1,69 @@
+name: Property tests
+
+# The property tests with a random seed, weekly, on every supported Node line. CI pins one seed
+# (FC_SEED in ci.yml), so a pull request never fails on a seed nobody chose; this workflow keeps
+# looking for inputs that seed doesn't reach. The seed goes to the log and the job summary, so a
+# failure replays locally with `FC_SEED=<seed> npm test`. A manual run takes a seed to replay.
+on:
+  schedule:
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed to replay (an integer, as fast-check printed it). Empty picks a random one.
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  properties:
+    name: Properties (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false # no dependency cache: nothing restored can poison a build
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # The input is checked to be an integer before it is printed or used.
+      - name: Pick the seed
+        env:
+          SEED_INPUT: ${{ inputs.seed }}
+          MATRIX_NODE: ${{ matrix.node }}
+        run: |
+          if [ -n "$SEED_INPUT" ]; then
+            if ! printf '%s' "$SEED_INPUT" | grep -Eq '^-?[0-9]{1,10}$'; then
+              echo "::error::The seed input must be an integer."
+              exit 1
+            fi
+            seed="$SEED_INPUT"
+          else
+            seed=$(( $(od -An -N4 -tu4 /dev/urandom | tr -d ' ') % 1000000000 ))
+          fi
+          echo "FC_SEED=$seed" >> "$GITHUB_ENV"
+          echo "Property-test seed: $seed (replay: FC_SEED=$seed npm test)"
+          echo "Property-test seed on Node $MATRIX_NODE: \`$seed\`. Replay with \`FC_SEED=$seed npm test\`." >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+      - name: Run the property tests
+        run: node --test test/properties.test.js
