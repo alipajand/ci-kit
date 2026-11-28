@@ -10,13 +10,19 @@ const CLI = join(import.meta.dirname, "../bin/ci-kit.mjs");
 
 /**
  * The fixture monorepo as a git repository, checked out as GitHub's merge of a pull request.
- * `notOnBase` lists fixture files the base commit doesn't have yet.
+ * `changes` maps a path to its new text on the pull request, or to null to delete it; `onBase`
+ * maps a path to its text on the base commit; `notOnBase` lists fixture files the base commit
+ * doesn't have yet.
  */
-export function pullRequestCheckout(changes, { notOnBase = [] } = {}) {
+export function pullRequestCheckout(changes, { onBase = {}, notOnBase = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ci-kit-cmd-"));
   cpSync(FIXTURE, root, { recursive: true });
   for (const path of notOnBase) {
     rmSync(join(root, path));
+  }
+  for (const [path, text] of Object.entries(onBase)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
   }
   const env = {
     ...process.env,
@@ -33,6 +39,10 @@ export function pullRequestCheckout(changes, { notOnBase = [] } = {}) {
   const base = git("rev-parse", "HEAD");
   git("checkout", "-q", "-b", "feature");
   for (const [path, text] of Object.entries(changes)) {
+    if (text === null) {
+      rmSync(join(root, path), { recursive: true });
+      continue;
+    }
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
