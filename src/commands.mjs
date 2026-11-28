@@ -1,10 +1,12 @@
 /**
- * The four commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and
- * the `ci-kit` CLI. Each returns an exit code; any thrown error fails the step, which is always
+ * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and the
+ * `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error fails the step, which is always
  * the safe direction (a failed plan makes the judge require every job).
  */
 
-import { knownJobs, loadConfig } from "./config.mjs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import {
   PLAN_EVIDENCE,
@@ -18,7 +20,9 @@ import {
 import {
   api,
   changedFilesBetween,
+  isPlainBranch,
   readFileAtCommit,
+  readSettings,
   revParse,
   runContext,
   setOutputs,
@@ -30,6 +34,7 @@ import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
+import { assessSettings } from "./settings.mjs";
 import { needsList, readWorkflow } from "./workflow.mjs";
 import { readWorkspaces } from "./workspaces.mjs";
 
@@ -400,4 +405,81 @@ export function runLint({ root, configPath }) {
     );
   }
   return findings.length === 0 ? 0 : 1;
+}
+
+const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
+
+/** The name GitHub gives the result job's check: its `name:`, or its id. */
+export function resultCheckName(root, config) {
+  const path = join(root, config.workflow);
+  if (!existsSync(path)) {
+    return config.resultJob;
+  }
+  const job = readWorkflow(readFileSync(path, "utf8")).jobs.find((entry) => entry.id === config.resultJob);
+  const name = job?.keys.get("name")?.inline?.replace(/^["']|["']$/g, "");
+  return name && !name.includes("${{") ? name : config.resultJob;
+}
+
+/**
+ * A read-only report of the repository settings CI result relies on (#40). Exits 0 only when
+ * every required setting was read and holds; a setting the token can't read is unknown, and an
+ * unknown keeps the report from passing.
+ */
+export async function runSettings({
+  root,
+  configPath = DEFAULT_CONFIG_PATH,
+  repository,
+  branch,
+  check,
+  token,
+  get,
+  out = log,
+}) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "")) {
+    out("::error::ci-kit settings needs --repository owner/name (or GITHUB_REPOSITORY).");
+    return 2;
+  }
+  if (!isPlainBranch(branch)) {
+    out("::error::ci-kit settings: --branch isn't a plain branch name.");
+    return 2;
+  }
+  let config;
+  try {
+    config = loadConfig(root, configPath);
+  } catch (error) {
+    out(`::error::${error.message}`);
+    return 2;
+  }
+  const expected = check || resultCheckName(root, config);
+  if (!CHECK_NAME.test(expected)) {
+    out("::error::ci-kit settings: the required check name has unexpected characters; pass --check.");
+    return 2;
+  }
+  const policyPaths = [config.workflow, configPath, ...ROOT_AGENT_FILES.filter((file) => existsSync(join(root, file)))];
+  const settings = await readSettings({ repository, branch, token, get });
+  const report = assessSettings(settings, { branch, check: expected, policyPaths });
+  const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
+  const lines = report.findings.map(
+    (finding) =>
+      `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`
+  );
+  const verdict = report.compliant
+    ? `Compliant: every required setting of ${repository}@${branch} was read and holds.`
+    : `Not shown compliant: ${report.failed} required setting(s) failed, ${report.unknown} couldn't be read.`;
+  for (const line of [...lines, verdict]) {
+    out(line);
+  }
+  summary(
+    [
+      `### ci-kit settings: ${report.compliant ? "compliant" : "not shown compliant"}`,
+      "",
+      "```",
+      ...lines,
+      "```",
+      "",
+      verdict,
+    ].join("\n")
+  );
+  return report.compliant ? 0 : 1;
 }

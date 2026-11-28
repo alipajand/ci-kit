@@ -129,6 +129,28 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
+## Settings check
+
+CI result can only be as strong as the repository settings around it: if nothing requires a pull request, or "CI result" isn't a required check, or a pull request can edit the workflow that judges it without anyone's review, a passing verdict doesn't stop a merge. `ci-kit settings` reads those settings and reports them. It only reads (GET requests, nothing is changed), and a setting the token can't read is reported as unknown, never as compliant.
+
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> settings --repository owner/name [--branch main] [--check "CI result"]
+```
+
+| Setting | Level | Holds when |
+| --- | --- | --- |
+| `pull-request` | required | A ruleset or branch protection requires a pull request |
+| `required-check` | required | The result job's check (its `name:` in the workflow, or `--check`) is a required status check |
+| `code-owner-review` | required | Pull requests need a code owner's approval |
+| `codeowners` | required | CODEOWNERS gives an owner to the workflow, the config, the root agent instruction files and itself |
+| `no-force-push`, `no-deletion` | required | Force pushes and deleting the branch are blocked |
+| `up-to-date`, `signed-commits` | recommended | The branch must be up to date before merging; commits must be signed |
+| `bypass`, `maintainers` | note | Who can bypass the rulesets, and whether one person maintains the repository alone |
+
+Rulesets and classic branch protection both count. A setting fails only when both were read and neither holds it; when either couldn't be read, it's unknown. The command exits 0 only when every required setting was read and holds, 1 otherwise, and 2 on bad input. Classic branch protection can only be read with admin access (`administration: read` for a fine-grained token, which a workflow's `GITHUB_TOKEN` can't get), and the collaborator list needs push access. With less, those answers are unknown and the report says so; settings held by rulesets, which any token that can read the repository sees, still pass. Organization-required workflows aren't read.
+
+The report doesn't change what CI result checks, and a compliant report isn't a guarantee: it says the settings that docs/TRUST_MODEL.md relies on are in place today. A solo maintainer who requires code-owner review blocks their own pull requests; docs/TRUST_MODEL.md, "Solo maintainers", has the options.
+
 ## Agent checks
 
 The template's `agents` job, an always-run job, uses three tools that work the same way (deterministic, no LLM):
@@ -147,7 +169,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
-`plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check). `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 

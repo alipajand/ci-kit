@@ -10,17 +10,20 @@
  *                 [--plan-evidence off|verify|recompute] [--bootstrap allow|require-inventory]
  *                                                           (NEEDS='${{ toJSON(needs) }}')
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
+ *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
+ *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult } from "../src/commands.mjs";
+import { runLint, runMergeConflict, runPlan, runResult, runSettings } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
-  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail]";
+  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
+  "[--repository <owner/name>] [--branch <name>] [--check <name>]";
 
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
@@ -52,6 +55,15 @@ async function main(argv) {
       });
     case "merge-conflict":
       return runMergeConflict({ token, fail: args.includes("--fail"), payload: eventPayload() });
+    case "settings":
+      return runSettings({
+        root,
+        configPath,
+        repository: arg(args, "repository", process.env.GITHUB_REPOSITORY ?? ""),
+        branch: arg(args, "branch", "main"),
+        check: arg(args, "check", ""),
+        token,
+      });
     default:
       process.stderr.write(`${USAGE}\n`);
       return 2;

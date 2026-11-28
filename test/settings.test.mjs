@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { resultCheckName, runSettings } from "../src/commands.mjs";
+import { normalizeConfig } from "../src/config.mjs";
+import { readSettings } from "../src/github.mjs";
+import { assessSettings, ownersFor } from "../src/settings.mjs";
+import { FIXTURE } from "./helpers.mjs";
+
+const REPO = "/repos/o/r";
+const EXPECT = { branch: "main", check: "CI result", policyPaths: [".github/workflows/ci.yml", ".github/ci-kit.json"] };
+
+const httpError = (status, message = "") =>
+  Object.assign(new Error(`HTTP ${status}`), { status, githubMessage: message });
+const file = (text) => ({ type: "file", encoding: "base64", content: Buffer.from(text).toString("base64") });
+
+/** The rules a well-protected branch reports (recorded shape of GET /rules/branches/{branch}). */
+const GOOD_RULES = [
+  { type: "deletion", ruleset_id: 1 },
+  { type: "non_fast_forward", ruleset_id: 1 },
+  { type: "required_signatures", ruleset_id: 1 },
+  {
+    type: "pull_request",
+    ruleset_id: 1,
+    parameters: { require_code_owner_review: true, required_approving_review_count: 1 },
+  },
+  {
+    type: "required_status_checks",
+    ruleset_id: 1,
+    parameters: {
+      strict_required_status_checks_policy: true,
+      required_status_checks: [{ context: "CI result" }, { context: "Analyze (actions)" }],
+    },
+  },
+];
+
+/** A fake API: path → value, or an error to throw. Every path the reader asks for is recorded. */
+function fakeApi(responses) {
+  const asked = [];
+  const get = async (path) => {
+    asked.push(path);
+    const key = Object.keys(responses).find((prefix) => path.startsWith(prefix));
+    if (key === undefined) {
+      throw httpError(404, "Not Found");
+    }
+    const answer = responses[key];
+    if (answer instanceof Error) {
+      throw answer;
+    }
+    return answer;
+  };
+  return { get, asked };
+}
+
+const GOOD = {
+  [`${REPO}/rules/branches/main`]: GOOD_RULES,
+  [`${REPO}/branches/main/protection`]: httpError(404, "Branch not protected"),
+  [`${REPO}/rulesets/1`]: { id: 1, bypass_actors: [] },
+  [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n"),
+  [`${REPO}/collaborators`]: [{ login: "a" }, { login: "b" }],
+};
+
+const JOBS = { jobs: { test: { paths: ["src/**"] } } };
+const statusOf = (report, id) => report.findings.find((finding) => finding.id === id).status;
+
+describe("settings", () => {
+  it("reads CODEOWNERS as GitHub does: last match wins, anchoring, directories, any depth", () => {
+    const text = [
+      "# comment",
+      "* @all",
+      "/.github/ @ci",
+      "docs/*.md @docs",
+      "*.js @js",
+      "/build @build",
+      "AGENTS.md",
+    ].join("\n");
+    assert.deepEqual(ownersFor(text, "src/a.ts"), ["@all"]);
+    assert.deepEqual(ownersFor(text, ".github/workflows/ci.yml"), ["@ci"]);
+    assert.deepEqual(ownersFor(text, "docs/a.md"), ["@docs"]);
+    assert.deepEqual(ownersFor(text, "docs/x/a.md"), ["@all"], "docs/*.md is anchored: one level");
+    assert.deepEqual(ownersFor(text, "lib/deep/a.js"), ["@js"], "a pattern without / matches at any depth");
+    assert.deepEqual(ownersFor(text, "build/out.txt"), ["@build"], "a directory name covers its contents");
+    assert.deepEqual(ownersFor(text, "AGENTS.md"), [], "a pattern with no owner unsets ownership");
+    assert.deepEqual(ownersFor("/.github/ @ci\n", "x/.github/a"), []);
+  });
+
+  it("passes a branch whose rulesets cover every required setting", async () => {
+    const { get, asked } = fakeApi(GOOD);
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+    assert.equal(report.compliant, true, JSON.stringify(report.findings));
+    assert.equal(statusOf(report, "up-to-date"), "pass");
+    assert.match(report.findings.find((f) => f.id === "bypass").detail, /no ruleset has bypass actors/);
+    assert.match(report.findings.find((f) => f.id === "maintainers").detail, /2 people can push/);
+    assert.ok(
+      asked.every((path) => path.startsWith(`${REPO}/`)),
+      "every read stays in the repository"
+    );
+  });
+
+  it("fails code-owner review and CODEOWNERS coverage, and notes a solo maintainer", async () => {
+    const rules = GOOD_RULES.map((rule) =>
+      rule.type === "pull_request"
+        ? { ...rule, parameters: { require_code_owner_review: false, required_approving_review_count: 0 } }
+        : rule
+    );
+    const { get } = fakeApi({
+      ...GOOD,
+      [`${REPO}/rules/branches/main`]: rules,
+      [`${REPO}/contents/.github/CODEOWNERS`]: file("src/ @dev\n"),
+      [`${REPO}/collaborators`]: [{ login: "solo" }],
+    });
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+    assert.equal(report.compliant, false);
+    assert.equal(statusOf(report, "code-owner-review"), "fail");
+    assert.equal(statusOf(report, "codeowners"), "fail");
+    assert.match(report.findings.find((f) => f.id === "codeowners").detail, /\.github\/workflows\/ci\.yml/);
+    assert.match(report.findings.find((f) => f.id === "maintainers").detail, /one person can push/);
+    assert.equal(report.failed, 2);
+  });
+
+  it("reports a setting the token can't read as unknown, never as compliant", async () => {
+    const { get } = fakeApi({
+      [`${REPO}/rules/branches/main`]: httpError(403),
+      [`${REPO}/branches/main/protection`]: httpError(403),
+      [`${REPO}/contents/.github/CODEOWNERS`]: httpError(403),
+      [`${REPO}/collaborators`]: httpError(403),
+    });
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+    assert.equal(report.compliant, false);
+    assert.equal(report.failed, 0);
+    for (const finding of report.findings) {
+      assert.equal(finding.status, "unknown", finding.id);
+    }
+    assert.match(report.findings[0].detail, /rules: HTTP 403; branch protection: HTTP 403/);
+    const odd = fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: { message: "?" } });
+    const shape = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: odd.get }), EXPECT);
+    assert.equal(statusOf(shape, "pull-request"), "unknown");
+    const many = fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: Array(100).fill({ type: "deletion" }) });
+    const paged = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: many.get }), EXPECT);
+    assert.equal(statusOf(paged, "no-deletion"), "unknown");
+  });
+
+  it("treats an ambiguous 404 for branch protection as unknown, and GitHub's 'not protected' as none", async () => {
+    const none = fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: [] });
+    const unprotected = assessSettings(
+      await readSettings({ repository: "o/r", branch: "main", get: none.get }),
+      EXPECT
+    );
+    assert.equal(statusOf(unprotected, "pull-request"), "fail");
+    const hidden = fakeApi({
+      ...GOOD,
+      [`${REPO}/rules/branches/main`]: [],
+      [`${REPO}/branches/main/protection`]: httpError(404, "Not Found"),
+    });
+    const unknown = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: hidden.get }), EXPECT);
+    assert.equal(statusOf(unknown, "pull-request"), "unknown");
+  });
+
+  it("passes settings that only classic branch protection holds", async () => {
+    const { get } = fakeApi({
+      ...GOOD,
+      [`${REPO}/rules/branches/main`]: [],
+      [`${REPO}/branches/main/protection`]: {
+        required_pull_request_reviews: { require_code_owner_reviews: true },
+        required_status_checks: { strict: true, contexts: ["CI result"] },
+        required_signatures: { enabled: true },
+        allow_force_pushes: { enabled: false },
+        allow_deletions: { enabled: false },
+      },
+    });
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+    assert.equal(report.compliant, true, JSON.stringify(report.findings));
+    assert.match(report.findings[0].detail, /branch protection/);
+  });
+
+  it("says when a ruleset hides its bypass list, and lists bypass actors it can see", async () => {
+    const hidden = fakeApi({ ...GOOD, [`${REPO}/rulesets/1`]: { id: 1 } });
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: hidden.get }), EXPECT);
+    assert.equal(statusOf(report, "bypass"), "unknown");
+    assert.equal(report.compliant, true, "bypass is a note: it doesn't decide compliance");
+    const shown = fakeApi({
+      ...GOOD,
+      [`${REPO}/rulesets/1`]: { id: 1, bypass_actors: [{ actor_type: "RepositoryRole", actor_id: 5 }] },
+    });
+    const listed = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: shown.get }), EXPECT);
+    assert.match(listed.findings.find((f) => f.id === "bypass").detail, /RepositoryRole 5/);
+  });
+
+  it("finds CODEOWNERS where GitHub looks, and fails when there is none", async () => {
+    const root = fakeApi({
+      ...GOOD,
+      [`${REPO}/contents/.github/CODEOWNERS`]: httpError(404, "Not Found"),
+      [`${REPO}/contents/CODEOWNERS`]: file("* @root\n"),
+    });
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: root.get }), EXPECT);
+    assert.match(report.findings.find((f) => f.id === "codeowners").detail, /^CODEOWNERS gives every/);
+    const missing = fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: httpError(404, "Not Found") });
+    const none = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: missing.get }), EXPECT);
+    assert.equal(statusOf(none, "codeowners"), "fail");
+    const odd = fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: { type: "dir" } });
+    const dir = assessSettings(await readSettings({ repository: "o/r", branch: "main", get: odd.get }), EXPECT);
+    assert.equal(statusOf(dir, "codeowners"), "unknown");
+  });
+
+  it("refuses a repository or branch it won't put in an API path, before any request", async () => {
+    const { get, asked } = fakeApi(GOOD);
+    await assert.rejects(readSettings({ repository: "o/r/x", branch: "main", get }), /owner\/name/);
+    await assert.rejects(readSettings({ repository: "o/r", branch: "../x", get }), /branch name/);
+    await assert.rejects(readSettings({ repository: "o/r", branch: "a?b", get }), /branch name/);
+    assert.deepEqual(asked, []);
+    const slash = fakeApi({ ...GOOD, [`${REPO}/rules/branches/release/1`]: GOOD_RULES });
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "release/1", get: slash.get }), {
+      ...EXPECT,
+      branch: "release/1",
+    });
+    assert.equal(statusOf(report, "codeowners"), "unknown");
+  });
+
+  it("names the result job's check from the workflow, and runs as a command", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(join(root, ".github/ci-kit.json"), '{"jobs":{"test":{"paths":["src/**"]}}}\n');
+    writeFileSync(join(root, "AGENTS.md"), "x\n");
+    writeFileSync(
+      join(root, ".github/workflows/ci.yml"),
+      "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n"
+    );
+    assert.equal(resultCheckName(root, normalizeConfig(JOBS)), "CI result");
+    assert.equal(resultCheckName(FIXTURE, normalizeConfig(JOBS)), "result", "no workflow: the job id");
+
+    const output = [];
+    const out = (line) => output.push(line);
+    const good = fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n") });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: good.get, out }), 0);
+    const bad = fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: file(".github/ @ci\n") });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: bad.get, out }), 1);
+    assert.equal(await runSettings({ root, repository: "nope", branch: "main", get: good.get, out }), 2);
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "a b", get: good.get, out }), 2);
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", check: "$(x)", get: good.get, out }), 2);
+    const text = output.join("\n");
+    assert.match(text, /ok {3}required-check: "CI result" is a required check/);
+    assert.match(text, /FAIL codeowners: \.github\/CODEOWNERS gives no owner to AGENTS\.md/);
+    assert.match(text, /Not shown compliant: 1 required setting\(s\) failed, 0 couldn't be read\./);
+    assert.doesNotMatch(text, /\$\(x\)/, "an invalid check name isn't echoed");
+    assert.equal(
+      await runSettings({ root: FIXTURE, configPath: "nope.json", repository: "o/r", branch: "main", out }),
+      2
+    );
+  });
+});

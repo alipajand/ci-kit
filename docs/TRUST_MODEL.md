@@ -11,7 +11,7 @@ What each ci-kit check proves, who controls its inputs, and what has to sit outs
 | The checkout (the merge commit): source, manifests, `.github/ci-kit.json` | The pull request author | Untrusted. |
 | The workflow file, and so every step and `with:` input, the result job included | The pull request author | GitHub runs the pull request's own copy. Untrusted unless review or a required workflow covers it. |
 | ci-kit's code | Whatever the workflow pins | ci-kit's own CI runs `$/plan`, the code under test. |
-| Repository rulesets, required checks, CODEOWNERS enforcement | Repository and organization admins | Read-only to ci-kit. |
+| Repository rulesets, required checks, CODEOWNERS enforcement | Repository and organization admins | Read-only to ci-kit: `ci-kit settings` reports them, and changes nothing. |
 
 ## What each check proves
 
@@ -33,7 +33,7 @@ One of these has to hold for the verdict to be trusted:
 2. **A required workflow.** An organization ruleset that requires a workflow from a protected repository or ref. The pull request can't edit it, so a CI result job there is independent of the pull request's workflow file.
 3. **A protected verifier** (planned, #24 and #26). A workflow that runs from the base branch, never executes pull request code, recomputes the plan with ci-kit from a trusted revision, reads the job results of the pull request's run through the API, and reports its own commit status. Until it ships, use 1 or 2.
 
-ci-kit can't change repository settings, and it doesn't read them yet: a settings check that can't read a setting will report it as unknown, never as compliant (#24).
+ci-kit can't change repository settings. `ci-kit settings` (README, "Settings check") reads the ones this section relies on: a required pull request, the result job as a required check, code-owner review, CODEOWNERS coverage of the policy files, and no force pushes or deletion. A setting its token can't read is reported as unknown, never as compliant. It doesn't read organization-required workflows, so option 2 is never shown compliant by it.
 
 ### Solo maintainers
 
