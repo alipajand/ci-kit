@@ -93,6 +93,25 @@ const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/"
 const baseName = (path) => path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
 const nameKey = (name) => name.toLowerCase();
 
+/**
+ * Every element below `element` named one of `names`, in any case: MSBuild's item, property and
+ * metadata names ignore case, so `<projectreference>` is a `<ProjectReference>`.
+ */
+function named(element, names) {
+  const keys = new Set([...names].map(nameKey));
+  const out = [];
+  const walk = (node) => {
+    for (const item of node.children) {
+      if (keys.has(nameKey(item.name))) {
+        out.push(item);
+      }
+      walk(item);
+    }
+  };
+  walk(element);
+  return out;
+}
+
 /** A path's `%XX` escapes decoded (`%2D` is `-`, `%3B` a `;` inside one item), or null for a control character. */
 function unescapeMsbuild(value) {
   const out = value.replace(/%([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
@@ -208,7 +227,7 @@ export function readSolution(text, path) {
 function scanMsbuild(element, projectDir, thisDir, project, imports) {
   const options = { thisDir, projectDir };
   const items = (item) => (item.attributes.Include ?? "").split(";").filter((part) => part.trim() !== "");
-  for (const reference of descendants(element, new Set(["ProjectReference"]))) {
+  for (const reference of named(element, new Set(["ProjectReference"]))) {
     for (const item of items(reference)) {
       const target = msbuildPath(projectDir, item, options);
       if (target.unknown || target.outside || target.glob || !PROJECT_FILE.test(target.path)) {
@@ -217,7 +236,7 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
       project.references.push(target.path);
     }
   }
-  for (const reference of descendants(element, new Set(["PackageReference"]))) {
+  for (const reference of named(element, new Set(["PackageReference"]))) {
     for (const item of items(reference)) {
       const name = PROPERTY.test(item) ? null : unescapeMsbuild(item.trim());
       if (name === null) {
@@ -226,7 +245,7 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
       project.packages.add(nameKey(name));
     }
   }
-  for (const alias of descendants(element, new Set(["PackageId", "AssemblyName"]))) {
+  for (const alias of named(element, new Set(["PackageId", "AssemblyName"]))) {
     // `$(MSBuildProjectName)` is the project file's name; any other property could make the alias
     // a name a PackageReference uses, which ci-kit wouldn't see. MSBuild decodes `%XX` in the
     // value, as a PackageReference's name is decoded, so `Acme%2ECore` is `Acme.Core`.
@@ -244,11 +263,11 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
       project.aliases.add(nameKey(value));
     }
   }
-  const [chooser] = descendants(element, IMPORT_PATHS);
+  const [chooser] = named(element, IMPORT_PATHS);
   if (chooser !== undefined) {
     return `the property ${chooser.name} chooses a file MSBuild imports, which ci-kit doesn't follow`;
   }
-  for (const item of descendants(element, new Set(["Import"]))) {
+  for (const item of named(element, new Set(["Import"]))) {
     const raw = item.attributes.Project ?? "";
     if (item.attributes.Sdk !== undefined) {
       // An SDK's file, relative to the SDK: outside, unless a property could lead anywhere or a
@@ -272,8 +291,8 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
     }
   }
   const files = [
-    ...[...FILE_ITEMS].flatMap((name) => descendants(element, new Set([name])).flatMap(items)),
-    ...descendants(element, new Set(["HintPath"])).map(textOf),
+    ...[...FILE_ITEMS].flatMap((name) => named(element, new Set([name])).flatMap(items)),
+    ...named(element, new Set(["HintPath"])).map(textOf),
   ];
   for (const file of files) {
     const target = msbuildPath(projectDir, file, options);

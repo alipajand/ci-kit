@@ -1795,6 +1795,30 @@ describe("dotnet adapter", () => {
         [],
         [/in the imported Directory.Build.props, the property CustomAfterMicrosoftCommonTargets chooses a file/],
       ],
+      // MSBuild's property names ignore case, in a project and in an imported file.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><directorybuildtargetspath>..\\build\\x.targets</directorybuildtargetspath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property directorybuildtargetspath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CUSTOMAFTERMICROSOFTCOMMONTARGETS>x.targets</CUSTOMAFTERMICROSOFTCOMMONTARGETS></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CUSTOMAFTERMICROSOFTCOMMONTARGETS chooses a file/],
+      ],
+      [
+        { "A.csproj": csproj("<PropertyGroup><packageid>Acme.$(Flavor)</packageid></PropertyGroup>") },
+        [],
+        [/the packageid "Acme\.\$\(Flavor\)" holds a property/],
+      ],
       [
         { "A.csproj": csproj('<Import Project="a.props;$(X)\\b.props" />'), "a.props": "<Project/>" },
         [],
@@ -1904,6 +1928,25 @@ describe("dotnet adapter", () => {
     );
     assert.deepEqual(found.unknown, []);
     assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared", "web>core"]);
+  });
+
+  it("reads item, property and metadata names in any case, as MSBuild does", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          '<ItemGroup><projectreference Include="..\\lib\\Lib.csproj" /><PACKAGEREFERENCE Include="Acme.Core" />' +
+            '<compile Include="..\\shared\\x.cs" /><Reference Include="Tool"><hintpath>..\\tool\\t.dll</hintpath></Reference></ItemGroup>'
+        ),
+        "lib/Lib.csproj": csproj(),
+        "core/Core.csproj": csproj("<PropertyGroup><packageid>Acme.Core</packageid></PropertyGroup>"),
+        "shared/Shared.csproj": csproj(),
+        "tool/Tool.csproj": csproj(),
+      },
+      ["app", "core", "lib", "shared", "tool"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>core", "app>lib", "app>shared", "app>tool"]);
   });
 
   it("reports a solution that is gone by the time it's read", () => {
