@@ -100,11 +100,7 @@
   "cases": [
     {
       "name": "a shared package affects its dependents",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["packages/shared/index.ts"]
-      },
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["packages/shared/index.ts"] },
       "expect": {
         "mode": "impact",
         "reason": "affects @acme/shared, @acme/ui, api, web",
@@ -113,102 +109,42 @@
     },
     {
       "name": "the * job takes workspaces no other job names",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["packages/ui/button.tsx"]
-      },
-      "expect": {
-        "mode": "impact",
-        "reason": "affects @acme/ui, web",
-        "run": ["test-web"]
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["packages/ui/button.tsx"] },
+      "expect": { "mode": "impact", "reason": "affects @acme/ui, web", "run": ["test-web"] }
     },
     {
       "name": "a workspace input affects its workspace",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["db/seed.sql"]
-      },
-      "expect": {
-        "mode": "impact",
-        "reason": "affects api",
-        "run": ["test-api"]
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["db/seed.sql"] },
+      "expect": { "mode": "impact", "reason": "affects api", "run": ["test-api"] }
     },
     {
       "name": "a path job and a workspace input together",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["db/migrations/0001.sql"]
-      },
-      "expect": {
-        "mode": "impact",
-        "reason": "affects api",
-        "run": ["migrations", "test-api"]
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["db/migrations/0001.sql"] },
+      "expect": { "mode": "impact", "reason": "affects api", "run": ["migrations", "test-api"] }
     },
     {
       "name": "no-impact files select nothing",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["docs/guide.txt", ".env.example"]
-      },
-      "expect": {
-        "mode": "impact",
-        "reason": "no workspace affected",
-        "run": []
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["docs/guide.txt", ".env.example"] },
+      "expect": { "mode": "impact", "reason": "no workspace affected", "run": [] }
     },
     {
       "name": "always-run paths select only the always-run jobs",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["scripts/ci/check.sh"]
-      },
-      "expect": {
-        "mode": "impact",
-        "reason": "no workspace affected",
-        "run": []
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["scripts/ci/check.sh"] },
+      "expect": { "mode": "impact", "reason": "no workspace affected", "run": [] }
     },
     {
       "name": "Markdown only skips everything",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["docs/a.md", "apps/api/README.md"]
-      },
-      "expect": {
-        "mode": "markdown",
-        "reason": "Markdown only: docs/a.md, apps/api/README.md",
-        "run": []
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["docs/a.md", "apps/api/README.md"] },
+      "expect": { "mode": "markdown", "reason": "Markdown only: docs/a.md, apps/api/README.md", "run": [] }
     },
     {
       "name": "excluded Markdown is planned like code",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["apps/web/content/page.md"]
-      },
-      "expect": {
-        "mode": "impact",
-        "reason": "affects web",
-        "run": ["test-web"]
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["apps/web/content/page.md"] },
+      "expect": { "mode": "impact", "reason": "affects web", "run": ["test-web"] }
     },
     {
       "name": "an unmapped file runs everything",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "changedFiles": ["pnpm-lock.yaml"]
-      },
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["pnpm-lock.yaml"] },
       "expect": {
         "mode": "full",
         "reason": "outside any mapped path: pnpm-lock.yaml",
@@ -217,15 +153,25 @@
     },
     {
       "name": "a second full branch runs everything",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "release",
-        "changedFiles": ["docs/a.md"]
-      },
+      "input": { "event": "pull_request", "baseRef": "release", "changedFiles": ["docs/a.md"] },
       "expect": {
         "mode": "full",
         "reason": "pull request into release",
         "run": ["migrations", "test-api", "test-web", "worker"]
+      }
+    },
+    {
+      "name": "a re-merge with no hand edits runs nothing",
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["apps/api/a.ts"],
+        "remerge": { "previous": "0123456789abcdef0123456789abcdef01234567", "edited": [] }
+      },
+      "expect": {
+        "mode": "remerge",
+        "reason": "re-merge of 012345678, which passed CI, with develop; no hand edits",
+        "run": []
       }
     },
     {
@@ -234,38 +180,18 @@
         "event": "pull_request",
         "baseRef": "develop",
         "changedFiles": ["apps/api/a.ts"],
-        "remerge": {
-          "previous": "0123456789abcdef0123456789abcdef01234567",
-          "edited": ["apps/api/a.ts"]
-        }
+        "remerge": { "previous": "0123456789abcdef0123456789abcdef01234567", "edited": ["apps/api/a.ts"] }
       },
-      "expect": {
-        "mode": "impact",
-        "reason": "affects api",
-        "run": ["test-api"]
-      }
+      "expect": { "mode": "impact", "reason": "affects api", "run": ["test-api"] }
     },
     {
       "name": "a merge conflict runs nothing",
-      "input": {
-        "event": "pull_request",
-        "baseRef": "develop",
-        "conflict": true,
-        "changedFiles": ["apps/api/a.ts"]
-      },
-      "expect": {
-        "mode": "conflict",
-        "reason": "merge conflict",
-        "run": []
-      }
+      "input": { "event": "pull_request", "baseRef": "develop", "conflict": true, "changedFiles": ["apps/api/a.ts"] },
+      "expect": { "mode": "conflict", "reason": "merge conflict", "run": [] }
     },
     {
       "name": "a manual run runs everything",
-      "input": {
-        "event": "workflow_dispatch",
-        "baseRef": "",
-        "changedFiles": []
-      },
+      "input": { "event": "workflow_dispatch", "baseRef": "", "changedFiles": [] },
       "expect": {
         "mode": "full",
         "reason": "workflow_dispatch event",

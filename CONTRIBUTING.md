@@ -25,7 +25,7 @@ CI runs the tests on every supported Node line: 22 (the `engines` floor) and 24.
 
 The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. CI pins one (`FC_SEED` in [ci.yml](.github/workflows/ci.yml)), so a pull request never fails on a seed nobody chose. The weekly [property-test workflow](.github/workflows/properties.yml) runs a random seed on each Node line and prints it in the log and the job summary. A failing property also prints its `seed`. Replay it locally with `FC_SEED=<seed> npm test`, or start the workflow by hand with that seed.
 
-`test/compat.test.mjs` checks that every config shape a 1.x release accepted still validates and plans the same. Each file in `test/fixtures/compat/` is one release's config with the values it normalizes to and the plans that release made, recorded by running every release's own `src/`. When a release adds a config key, add a fixture for it (`since` is that release). A failure there is a breaking change to a published config, so fix the code, not the fixture.
+`test/compat.test.mjs` checks that every config shape a 1.x release accepted still validates and plans the same. Each file in `test/fixtures/compat/` is one release's config with the values it normalizes to and the plans that release made, recorded by running every release's own `src/`. When a release adds a config key, add a fixture for it (`since` is that release). A failure there is a breaking change to a published config, so fix the code, not the fixture. A deliberate break, such as a security fix, keeps the fixture as the record of what the release did and goes in the test's `BREAKS` table with the release that made it, and in CHANGELOG.md.
 
 ## Roadmap issues and draft pull requests
 
