@@ -9,6 +9,11 @@
  *   (`node_modules`, `.git`, `vendor`, build caches) and no symbolic links followed at all, so
  *   nothing outside the root is ever listed. `createReader` reads only listed files, refuses one
  *   over the size cap and stops at a total byte budget.
+ * - Both recheck, just before they touch a directory or file, that no part of its path has become
+ *   a symbolic link since the listing (its real path must be the path itself), and a file is opened
+ *   with `O_NOFOLLOW`. Node has no descriptor-relative directory walk, so a concurrent writer in
+ *   the tree still has the short window between that check and the `readdir` or `open`. Discovery
+ *   is meant for a checkout nobody else is writing to.
  * - `discover` is pure: a file listing and a read function in, the `ci-kit.discovery/v1`
  *   document out. Every list in it is sorted, so the same tree gives the same bytes.
  *
@@ -18,7 +23,7 @@
  */
 
 import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
-import { join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
 import { globToRegExp } from "./glob.mjs";
 import { readWorkflow } from "./workflow.mjs";
@@ -75,15 +80,22 @@ const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
  * and never followed, so the listing can't leave the root.
  */
 export function listRepository(root, limits = LIMITS) {
+  const base = realpathSync(root);
   const files = [];
   const scan = { entries: 0, truncated: false, symlinks: 0, dirsSkipped: 0, dirsTooDeep: 0, dirsUnreadable: 0 };
   const queue = [""];
   for (let next = 0; next < queue.length && !scan.truncated; next++) {
     const dir = queue[next];
     const depth = dir === "" ? 0 : dir.split("/").length;
+    const full = dir ? join(base, dir) : base;
     let entries;
     try {
-      entries = readdirSync(dir ? join(root, dir) : root, { withFileTypes: true });
+      if (dir && realpathSync(full) !== full) {
+        // Listed as a directory, but a part of its path is a link now: don't descend.
+        scan.symlinks++;
+        continue;
+      }
+      entries = readdirSync(full, { withFileTypes: true });
     } catch {
       scan.dirsUnreadable++;
       continue;
@@ -121,15 +133,21 @@ export function listRepository(root, limits = LIMITS) {
  * isn't followed either.
  */
 export function createReader(root, files, limits = LIMITS) {
+  const base = realpathSync(root);
   const listed = new Set(files);
   const state = { bytesRead: 0 };
   const read = (path) => {
     if (!listed.has(path)) {
       return { skipped: "not listed" };
     }
+    const full = join(base, path);
     let fd;
     try {
-      fd = openSync(join(root, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const parent = dirname(full);
+      if (realpathSync(parent) !== parent) {
+        return { skipped: "a parent directory is a symbolic link now" };
+      }
+      fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     } catch {
       return { skipped: "unreadable" };
     }
@@ -191,12 +209,14 @@ export function readPnpmWorkspace(text) {
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex((line) => /^packages\s*:/.test(line));
   if (start === -1) {
-    return { packages: [], unsupported: null };
+    // A quoted, explicit (`? packages`) or flow-mapping key is valid YAML ci-kit doesn't read: say
+    // so rather than read no packages.
+    const other = lines.some((line) => /^\s*(?:"packages"|'packages'|packages)\s*:|^\s*\?|^\s*\{/.test(yamlCode(line)));
+    return other
+      ? { packages: null, unsupported: "packages is written in a form ci-kit doesn't read" }
+      : { packages: [], unsupported: null };
   }
-  const inline = lines[start]
-    .replace(/^packages\s*:/, "")
-    .replace(/\s+#.*$/, "")
-    .trim();
+  const inline = yamlCode(lines[start].replace(/^packages\s*:/, ""));
   if (inline.startsWith("[")) {
     const raw = /^\[[^[\]{}]*\]$/.test(inline)
       ? inline
@@ -215,19 +235,32 @@ export function readPnpmWorkspace(text) {
   }
   const packages = [];
   for (const line of lines.slice(start + 1)) {
-    if (line.trim() === "" || line.trimStart().startsWith("#")) {
+    const code = yamlCode(line);
+    if (code === "") {
       continue;
     }
-    if (!/^\s/.test(line)) {
+    // A block sequence may sit at the key's own indent (`packages:\n- a`); any other unindented
+    // line is the next key.
+    if (!/^\s/.test(line) && !/^-(\s|$)/.test(line)) {
       break;
     }
-    const item = line.trim().match(/^-\s+(.*?)(?:\s+#.*)?$/);
-    if (!item || /^[&*[{|>]/.test(item[1])) {
+    const value = /^-(\s|$)/.test(code) ? code.slice(1).trim() : "";
+    if (value === "" || /^[&*[{|>]/.test(value)) {
       return { packages: null, unsupported: "packages isn't a plain list" };
     }
-    packages.push(unquote(item[1]));
+    packages.push(unquote(value));
   }
   return { packages, unsupported: null };
+}
+
+/** A YAML line without a ` # comment`, trimmed, in one forward scan. */
+function yamlCode(line) {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t")) {
+      return line.slice(0, i).trim();
+    }
+  }
+  return line.trim();
 }
 
 const UNSUPPORTED = Symbol("unsupported");
@@ -292,8 +325,16 @@ function tomlKey(text) {
 }
 
 const TOML_STRING = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/;
+const BASIC_ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b" };
+/** A basic string's escapes decoded in one pass; `\\uXXXX` and `\\UXXXXXXXX` name a Unicode scalar. */
 const unescapeBasic = (text) =>
-  text.replace(/\\(["\\nt])/g, (_, char) => ({ n: "\n", t: "\t" })[char] ?? char).replace(/\\u[0-9A-Fa-f]{4}/g, "?");
+  text.replace(/\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))/g, (_, short, long, char) => {
+    if (char !== undefined) {
+      return BASIC_ESCAPES[char] ?? char;
+    }
+    const code = parseInt(short ?? long, 16);
+    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+  });
 
 /** A string or a list of strings; anything else is UNSUPPORTED. */
 function tomlValue(raw) {
@@ -335,11 +376,14 @@ function tomlValue(raw) {
  * With `inlineTables` (the ecosystem adapters), booleans, plain numbers and one-line inline
  * tables are read too, an inline table as dotted keys (`dep = { path = "../x" }` gives
  * `dep.path`), and the result has `malformed`: true when a line is neither a header nor a
- * `key = value`, so a file that isn't TOML can't read as one with nothing in it.
+ * `key = value`, so a file that isn't TOML can't read as one with nothing in it, and `tables`: the
+ * keys that are tables (a `[header]` or an inline table, `{}` included), so a caller can tell a
+ * table from a list it expects.
  */
 export function readToml(text, { inlineTables = false } = {}) {
   const values = new Map();
   const unsupported = new Set();
+  const tables = new Set();
   let malformed = false;
   const lines = text.split(/\r?\n/);
   let table = "";
@@ -353,6 +397,7 @@ export function readToml(text, { inlineTables = false } = {}) {
       const key = tomlKey(header[2]);
       table = key === null ? "\0" : header[1] ? `[[${key}]]` : key;
       malformed ||= key === null;
+      tables.add(table);
       continue;
     }
     const eq = code.indexOf("=");
@@ -377,7 +422,7 @@ export function readToml(text, { inlineTables = false } = {}) {
       raw += ` ${tomlCode(lines[++i]).trim()}`;
     }
     if (inlineTables) {
-      tomlRich(raw, full, values, unsupported);
+      tomlRich(raw, full, values, unsupported, tables);
       continue;
     }
     const value = tomlValue(raw);
@@ -387,7 +432,7 @@ export function readToml(text, { inlineTables = false } = {}) {
       values.set(full, value);
     }
   }
-  return inlineTables ? { values, unsupported, malformed } : { values, unsupported };
+  return inlineTables ? { values, unsupported, malformed, tables } : { values, unsupported };
 }
 
 /** The index of the first `char` in `text` outside strings, or -1. */
@@ -442,7 +487,7 @@ function splitInline(body) {
 }
 
 /** A value with booleans, numbers and inline tables read too (`readToml` with `inlineTables`). */
-function tomlRich(raw, key, values, unsupported) {
+function tomlRich(raw, key, values, unsupported, tables) {
   const text = raw.trim();
   if (text === "true" || text === "false") {
     values.set(key, text === "true");
@@ -458,6 +503,7 @@ function tomlRich(raw, key, values, unsupported) {
       unsupported.add(key);
       return;
     }
+    tables.add(key);
     for (const part of parts) {
       const eq = indexOutside(part, "=");
       const sub = eq > 0 ? tomlKey(part.slice(0, eq)) : null;
@@ -465,7 +511,7 @@ function tomlRich(raw, key, values, unsupported) {
         unsupported.add(key);
         return;
       }
-      tomlRich(part.slice(eq + 1), `${key}.${sub}`, values, unsupported);
+      tomlRich(part.slice(eq + 1), `${key}.${sub}`, values, unsupported, tables);
     }
     return;
   }
@@ -560,11 +606,11 @@ export function readGradleSettings(text) {
   const name = code.match(/\brootProject\.name\s*=\s*(?:"([^"$\\]*)"|'([^'$\\]*)')/);
   const projects = [];
   const include = /\binclude\b\s*\(?/g;
-  let match;
-  while ((match = include.exec(code))) {
-    const args = /^\s*((?:(?:"[^"$\\]*"|'[^'$\\]*')\s*,\s*)*(?:"[^"$\\]*"|'[^'$\\]*'))(?:\s*,)?\s*(\)|\n|;|$)/.exec(
-      code.slice(include.lastIndex)
-    );
+  // Sticky, from where each `include` ends: no copy of the rest of the file per include.
+  const literals = /\s*((?:(?:"[^"$\\]*"|'[^'$\\]*')\s*,\s*)*(?:"[^"$\\]*"|'[^'$\\]*'))(?:\s*,)?\s*(\)|\n|;|$)/y;
+  while (include.exec(code)) {
+    literals.lastIndex = include.lastIndex;
+    const args = literals.exec(code);
     if (!args) {
       unsupported.push("an include whose projects aren't string literals");
       continue;
@@ -594,27 +640,101 @@ const MAVEN_NESTED = [
   "pluginRepositories",
 ];
 
+// The Maven reader finds every tag with forward `indexOf` scans, never a lazy regular expression
+// to the end of the text, so a file of unclosed openers still parses in time linear in its size.
+
+/** The index of the next `<tag>` or `<tag ...>` opener (not `<tagX>`) at or after `from`, or -1. */
+function openerAt(xml, tag, from) {
+  for (let at = xml.indexOf(`<${tag}`, from); at !== -1; at = xml.indexOf(`<${tag}`, at + 1)) {
+    const next = xml[at + tag.length + 1];
+    if (next === ">" || next === "/" || next === " " || next === "\t" || next === "\n" || next === "\r") {
+      return at;
+    }
+  }
+  return -1;
+}
+
+/** `xml` without the spans from each `open` to the first `close` after it; null if one isn't closed. */
+function withoutSpans(xml, find, close) {
+  let out = "";
+  let from = 0;
+  for (let at = find(from); at !== -1; at = find(from)) {
+    const end = close(at);
+    if (end === -1) {
+      return null;
+    }
+    out += xml.slice(from, at);
+    from = end;
+  }
+  return out + xml.slice(from);
+}
+
+/** `xml` without its `<tag>…</tag>` blocks (each ends at the first closer, as before). */
+function withoutBlocks(xml, tag) {
+  return withoutSpans(
+    xml,
+    (from) => openerAt(xml, tag, from),
+    (at) => {
+      const head = xml.indexOf(">", at);
+      if (head === -1) {
+        return -1;
+      }
+      if (xml[head - 1] === "/") {
+        return head + 1;
+      }
+      const close = xml.indexOf(`</${tag}>`, head + 1);
+      return close === -1 ? -1 : close + tag.length + 3;
+    }
+  );
+}
+
+/** The trimmed text of each `<tag>…</tag>` (no attributes) in `xml`, in order. */
+function texts(xml, tag) {
+  const out = [];
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  for (let at = xml.indexOf(open); at !== -1;) {
+    const end = xml.indexOf(close, at + open.length);
+    if (end === -1) {
+      break;
+    }
+    out.push(xml.slice(at + open.length, end).trim());
+    at = xml.indexOf(open, end + close.length);
+  }
+  return out;
+}
+
 /**
  * `pom.xml`: the project's own `artifactId` and its `<modules>`. Modules declared only inside a
- * profile are unsupported (which ones apply depends on the build's flags).
+ * profile are unsupported (which ones apply depends on the build's flags), and so is a file with
+ * an unclosed comment or block.
  */
 export function readMavenPom(text) {
-  let xml = text.replace(/<!--[\s\S]*?-->/g, "");
   const unsupported = [];
-  const profiles = xml.match(/<profiles\b[\s\S]*?<\/profiles>/);
-  if (profiles && /<module>/.test(profiles[0])) {
+  let xml = withoutSpans(
+    text,
+    (from) => text.indexOf("<!--", from),
+    (at) => {
+      const end = text.indexOf("-->", at + 4);
+      return end === -1 ? -1 : end + 3;
+    }
+  );
+  if (xml === null) {
+    return { name: null, modules: [], unsupported: ["an unclosed comment"] };
+  }
+  if (texts(xml, "profiles").some((profiles) => profiles.includes("<module>"))) {
     unsupported.push("modules declared in a profile");
   }
   for (const tag of MAVEN_NESTED) {
-    xml = xml.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>`, "g"), "");
+    xml = withoutBlocks(xml, tag);
+    if (xml === null) {
+      return { name: null, modules: [], unsupported: [...unsupported, `an unclosed <${tag}>`] };
+    }
   }
-  const artifact = xml.match(/<artifactId>\s*([^<]*?)\s*<\/artifactId>/);
-  const name = artifact && artifact[1] !== "" && !artifact[1].includes("${") ? artifact[1] : null;
-  const modules = [];
-  const block = xml.match(/<modules>([\s\S]*?)<\/modules>/);
-  for (const item of block ? block[1].matchAll(/<module>\s*([^<]*?)\s*<\/module>/g) : []) {
-    modules.push(item[1].replace(/\/pom\.xml$/, ""));
-  }
+  const artifact = texts(xml, "artifactId")[0];
+  const name = artifact && !artifact.includes("<") && !artifact.includes("${") ? artifact : null;
+  const block = texts(xml, "modules")[0];
+  const modules = block === undefined ? [] : texts(block, "module").map((item) => item.replace(/\/pom\.xml$/, ""));
   return { name, modules, unsupported };
 }
 
