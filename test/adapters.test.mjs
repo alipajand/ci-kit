@@ -455,6 +455,19 @@ describe("rust adapter", () => {
       [],
       "a virtual workspace has none"
     );
+    // A root package with no name and a valid member: the root is unknown, the member still reads.
+    const mixed = scan("rust", {
+      "Cargo.toml": '[package]\nversion = "1"\n\n[workspace]\nmembers = ["crates/a"]\n',
+      "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+    });
+    assert.deepEqual(
+      mixed.components.map((item) => `${item.dir}=${item.name}`),
+      ["crates/a=a"]
+    );
+    assert.deepEqual(
+      mixed.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      [": no [package] name"]
+    );
     assert.deepEqual(unknown("[dependencies]\nx = { path = 1 }\n"), [": dependencies.x.path isn't a string"]);
     assert.deepEqual(unknown('[dependencies]\nx = { package = "a b" }\n'), [
       ": dependencies.x.package isn't a crate name",
