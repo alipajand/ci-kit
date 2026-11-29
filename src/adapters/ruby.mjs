@@ -1058,10 +1058,18 @@ function detect(reader) {
 /**
  * A gemspec one directory below `dir` that Bundler could take for the gem `name` in place of the
  * one in `dir` (its default glob reads `*.gemspec` in a path and in each directory directly below
- * it): one of that name, one whose name ci-kit can't read, or a link. Null when there is none.
- * Throws when a directory can't be listed.
+ * it): one of that name, one whose name ci-kit can't read, or a link. A link directly in `dir`
+ * may be a directory the glob reads through, so it counts too (a gemspec or Gemfile link there is
+ * read, and refused, as `dir`'s own). Null when there is none. Throws when a directory can't be
+ * listed.
  */
 function nestedGemspec(reader, dir, name) {
+  const linked = reader
+    .listLinks(dir)
+    .find((entry) => !entry.startsWith(".") && !GEMSPEC.test(entry) && !GEMFILES.includes(entry));
+  if (linked !== undefined) {
+    return `${joinPath(dir, linked)} (a symbolic link, which ci-kit doesn't follow)`;
+  }
   for (const child of reader.listDirs(dir).filter((entry) => !entry.startsWith("."))) {
     const listed = filesIn(reader, joinPath(dir, child));
     const link = listed.links.find((path) => GEMSPEC.test(path));

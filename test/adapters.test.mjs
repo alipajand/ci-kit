@@ -2204,6 +2204,12 @@ describe("ruby adapter", () => {
         [],
         [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
       ],
+      // A link in the path may be a directory the glob reads through.
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/shared": SYMLINK },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/shared \(a symbolic link, which ci-kit doesn't follow\)/],
+      ],
       // Another gem's gemspec below, or one in a dot directory, isn't a candidate.
       [
         {
@@ -2211,6 +2217,7 @@ describe("ruby adapter", () => {
           "gems/a/a.gemspec": spec("a"),
           "gems/a/vendor/b.gemspec": spec("b"),
           "gems/a/.git/a.gemspec": spec("a"),
+          "gems/a/.cache": SYMLINK,
         },
         [],
         [],
