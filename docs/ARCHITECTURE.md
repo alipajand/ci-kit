@@ -25,6 +25,7 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/result.mjs             the fail-closed result judge (pure)
         ├── src/evidence.mjs           canonical plan evidence and its checks (pure)
         ├── src/lint.mjs, workflow.mjs workflow rules and a minimal workflow YAML reader (pure)
+        ├── src/expression.mjs         a static evaluator for concurrency-group expressions (pure)
         ├── src/merge-conflict.mjs     polls the API for mergeability
         ├── src/verify.mjs             the protected verifier: a completed run judged against
         │                              the base's policy, through the API only

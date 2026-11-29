@@ -6,8 +6,9 @@
  * - `conflict`: a ready pull request GitHub can't merge. Selects no job; the run fails.
  * - `full`: every planned job. A ready pull request carrying one of `fullLabels`, a pull request
  *   into or a push to one of `fullBranches`, any push, any other event (a schedule, a manual run, a
- *   merge queue), a missing comparison base, a changed file nothing in the configuration places,
- *   or a change that reaches a component an ecosystem adapter couldn't read.
+ *   merge queue unless `mergeQueue` opts in), a missing comparison base, a changed file nothing in
+ *   the configuration places, or a change that reaches a component an ecosystem adapter couldn't
+ *   read.
  * - `remerge`: no longer produced. Until 1.3.2 it skipped every job when the head re-merged an
  *   earlier head that had passed; an earlier run doesn't verify the merge candidate
  *   (GHSA-6w26-j475-gv7x), so a `remerge` plan is now always unusable and the judge requires
@@ -17,7 +18,8 @@
  * - `impact`: the jobs the changed files select.
  *
  * Only `impact` and `markdown` can skip work, and only on a ready pull request into a
- * branch outside `fullBranches`. Everything else fails towards running.
+ * branch outside `fullBranches`, or on a merge group into one when the base's config opts in
+ * (`mergeQueuePlan`). Everything else fails towards running.
  */
 
 import { matchesAny } from "./glob.mjs";
@@ -82,14 +84,51 @@ export function isMarkdownOnly(config, changedFiles) {
 }
 
 /**
+ * Whether a `merge_group` run may plan from its own changes, as a scoped pull request does:
+ * `{ impact, why }`. Shared by the planner and the judge, so both decide alike. `impact` needs
+ * all of: `mergeQueue: { "plan": "impact" }` in a config read from the merge group's base commit
+ * (`configOrigin` "base", which config-source.mjs gives a merge group only from
+ * `merge_group.base_sha`); a well-formed base commit, head commit and branch in the event; the
+ * run's own commit as the head; and a target branch outside `fullBranches`. Otherwise `why` says
+ * what was missing ("" when the config doesn't opt in), and the merge group runs every job.
+ * Nothing from an earlier run is consulted: each merge group is planned from its own diff.
+ *
+ * @param {object} config normalised configuration
+ * @param {{ event: string, mergeGroup?: { baseSha: string, headSha: string, baseRef: string } | null,
+ *   runSha?: string, configOrigin?: string }} context
+ * @returns {{ impact: boolean, why: string }}
+ */
+export function mergeQueuePlan(config, { event, mergeGroup = null, runSha = "", configOrigin = "" }) {
+  if (event !== "merge_group" || config.mergeQueue?.plan !== "impact") {
+    return { impact: false, why: "" };
+  }
+  if (configOrigin !== "base") {
+    return { impact: false, why: "mergeQueue applies only to the base commit's config, read with config-source: base" };
+  }
+  if (!mergeGroup?.baseSha || !mergeGroup.headSha || !mergeGroup.baseRef) {
+    return { impact: false, why: "the event's merge group base, head or branch is missing or malformed" };
+  }
+  if (mergeGroup.headSha !== runSha) {
+    return { impact: false, why: "the run's commit isn't the merge group's head" };
+  }
+  if (config.fullBranches.includes(mergeGroup.baseRef)) {
+    return { impact: false, why: `merge queue into ${mergeGroup.baseRef}` };
+  }
+  return { impact: true, why: "" };
+}
+
+/**
  * @param {object} config normalised configuration
  * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
  *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
  *   labels?: string[], untrusted?: string,
- *   unknown?: { ecosystem: string, dir: string, manifest: string, reason: string }[] }} input
+ *   unknown?: { ecosystem: string, dir: string, manifest: string, reason: string }[],
+ *   queue?: { impact: boolean, why: string } }} input
  *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
  *   reason why, and the plan is then `full` whatever the change. `unknown` lists the components an
  *   ecosystem adapter couldn't read; a change that reaches one plans `full` (see `selectJobs`).
+ *   `queue` is `mergeQueuePlan`'s answer for a `merge_group` run: with `impact`, the merge group
+ *   is planned from `changedFiles` as a scoped pull request is; otherwise it runs every job.
  * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
  */
 export function planJobs(config, input) {
@@ -103,8 +142,10 @@ export function planJobs(config, input) {
     labels = [],
     untrusted = "",
     unknown = [],
+    queue = { impact: false, why: "" },
   } = input;
   const pullRequest = event === "pull_request";
+  const queued = event === "merge_group" && queue.impact === true;
   if (pullRequest && draft) {
     return { mode: "draft", reason: "draft pull request", jobs: allJobs(config, false) };
   }
@@ -122,8 +163,9 @@ export function planJobs(config, input) {
     const what = pullRequest ? "pull request into" : "push to";
     return { mode: "full", reason: `${what} ${baseRef}`, jobs: allJobs(config, true) };
   }
-  if (!pullRequest) {
-    return { mode: "full", reason: `${event || "unknown"} event`, jobs: allJobs(config, true) };
+  if (!pullRequest && !queued) {
+    const why = event === "merge_group" && queue.why ? ` (${queue.why})` : "";
+    return { mode: "full", reason: `${event || "unknown"} event${why}`, jobs: allJobs(config, true) };
   }
   if (!Array.isArray(changedFiles)) {
     return { mode: "full", reason: "no comparison base", jobs: allJobs(config, true) };
@@ -239,10 +281,13 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
  *
  * @param {object} config
  * @param {Record<string, string> | undefined} outputs the plan job's outputs (strings)
- * @param {{ event: string, baseRef: string, draft: boolean, labels?: string[] }} context
+ * @param {{ event: string, baseRef: string, draft: boolean, labels?: string[],
+ *   mergeGroup?: object | null, runSha?: string, configOrigin?: string }} context the run, and
+ *   for a merge group the judge's own config origin (see `mergeQueuePlan`)
  * @returns {string[]}
  */
-export function planProblems(config, outputs, { event, baseRef, draft, labels = [] }) {
+export function planProblems(config, outputs, context) {
+  const { event, baseRef, draft, labels = [] } = context;
   if (!outputs || typeof outputs !== "object") {
     return ["no outputs"];
   }
@@ -264,7 +309,10 @@ export function planProblems(config, outputs, { event, baseRef, draft, labels = 
   const pullRequest = event === "pull_request";
   const isDraft = pullRequest && draft;
   const forced = pullRequest && !draft ? fullLabelOf(config, labels) : "";
-  const scoped = pullRequest && !draft && !config.fullBranches.includes(baseRef) && !forced;
+  const queue = mergeQueuePlan(config, context);
+  const scoped = (pullRequest && !draft && !config.fullBranches.includes(baseRef) && !forced) || queue.impact;
+  // Why a merge group must run every job, when the config opts in but this one can't scope.
+  const queueWhy = queue.why ? ` (${queue.why})` : "";
   const selectsNothing = (mode) => {
     if (selected.length > 0) {
       problems.push(`a ${mode} plan selects ${selected.join(", ")}`);
@@ -289,7 +337,7 @@ export function planProblems(config, outputs, { event, baseRef, draft, labels = 
     case "markdown":
       if (!scoped) {
         problems.push(
-          `mode ${outputs.mode} for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job`
+          `mode ${outputs.mode} for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job${queueWhy}`
         );
       }
       if (!config.markdownOnly) {
@@ -300,7 +348,7 @@ export function planProblems(config, outputs, { event, baseRef, draft, labels = 
     case "impact":
       if (!scoped) {
         problems.push(
-          `mode impact for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job`
+          `mode impact for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job${queueWhy}`
         );
       }
       break;
