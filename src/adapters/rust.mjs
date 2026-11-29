@@ -152,10 +152,12 @@ function readCrate(reader, dir) {
     const list = values.get(key);
     // A table (`[workspace.members]`, `[[workspace.members]]`, `members = {}`, `members.x = ...`)
     // reads as no value: without this it would list no members.
-    const table =
-      tables.has(key) ||
-      tables.has(`[[${key}]]`) ||
-      [...values.keys()].some((other) => other.startsWith(`${key}.`) || other.startsWith(`[[${key}]].`));
+    // The reader marks an array of tables `[[name]]`, also inside a longer key.
+    const under = (other) => {
+      const bare = other.replace(/^\[\[(.*?)\]\]/, "$1");
+      return bare === key || bare.startsWith(`${key}.`);
+    };
+    const table = [...tables].some(under) || [...values.keys()].some((other) => other !== key && under(other));
     if (table || (list !== undefined && !Array.isArray(list))) {
       return { unknown: `${key} isn't a list of strings` };
     }
