@@ -307,8 +307,11 @@ export async function readSettings({ repository, branch, token, get = api, files
   };
   const repo = `/repos/${repository}`;
   let rules = await read(`${repo}/rules/branches/${branch}?per_page=100`);
-  if (rules.value && (!Array.isArray(rules.value) || rules.value.length >= 100)) {
-    rules = { unknown: Array.isArray(rules.value) ? "more than one page of rules" : "an unexpected answer" };
+  const isRule = (rule) => rule !== null && typeof rule === "object" && typeof rule.type === "string";
+  if (!rules.unknown && (!Array.isArray(rules.value) || !rules.value.every(isRule))) {
+    rules = { unknown: "an unexpected answer" };
+  } else if (!rules.unknown && rules.value.length >= 100) {
+    rules = { unknown: "more than one page of rules" };
   }
   const classic = await read(`${repo}/branches/${branch}/protection`, {
     absent: (error) => error.githubMessage === "Branch not protected",
@@ -328,17 +331,26 @@ export async function readSettings({ repository, branch, token, get = api, files
     rulesets = { unknown: rules.unknown };
   }
 
+  // The contents API answers 404 for a missing file and for a repository or ref the token can't
+  // see alike. A 404 means "no file" only once the branch's top directory has been read.
+  const top = branch.includes("/")
+    ? { unknown: "a branch name with a /" }
+    : await read(`${repo}/contents?ref=${branch}`);
+  const seen = Array.isArray(top.value);
+  const isBase64File = (body) =>
+    body?.type === "file" && body.encoding === "base64" && typeof body.content === "string";
+
   let codeowners = { value: null };
   for (const path of ["/.github/CODEOWNERS", "/CODEOWNERS", "/docs/CODEOWNERS"]) {
     const query = branch.includes("/") ? "" : `?ref=${branch}`;
-    const found = await read(`${repo}/contents${path}${query}`, { absent: () => true });
+    const found = await read(`${repo}/contents${path}${query}`, { absent: () => seen });
     if (found.unknown) {
       codeowners = found;
       break;
     }
     if (found.value) {
-      if (found.value.type !== "file" || found.value.encoding !== "base64") {
-        codeowners = { unknown: `${path.slice(1)} isn't a file` };
+      if (!isBase64File(found.value)) {
+        codeowners = { unknown: `${path.slice(1)} isn't a base64 file` };
       } else {
         codeowners = {
           value: { path: path.slice(1), text: Buffer.from(found.value.content, "base64").toString("utf8") },
@@ -370,13 +382,13 @@ export async function readSettings({ repository, branch, token, get = api, files
       };
       break;
     }
-    const found = await read(`${repo}/contents/${path}?ref=${branch}`, { absent: () => true });
+    const found = await read(`${repo}/contents/${path}?ref=${branch}`, { absent: () => seen });
     if (found.unknown) {
       branchFiles = found;
       break;
     }
-    if (found.value && (found.value.type !== "file" || found.value.encoding !== "base64")) {
-      branchFiles = { unknown: `${path} isn't a file` };
+    if (found.value && !isBase64File(found.value)) {
+      branchFiles = { unknown: `${path} isn't a base64 file` };
       break;
     }
     branchFiles.value[path] = found.value ? Buffer.from(found.value.content, "base64").toString("utf8") : null;
