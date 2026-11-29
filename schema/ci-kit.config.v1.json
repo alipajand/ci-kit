@@ -40,6 +40,12 @@
       "$ref": "#/$defs/stringList",
       "default": ["main"]
     },
+    "fullLabels": {
+      "description": "Pull request labels that force a full plan on a ready pull request. At most 50 printable characters each.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]{1,50}$" },
+      "default": []
+    },
     "workspaces": {
       "description": "Workspace directories, such as apps/api or apps/*.",
       "$ref": "#/$defs/globList",
@@ -86,7 +92,7 @@
       ]
     },
     "remerge": {
-      "description": "false, or the workflow file whose earlier passing run counts.",
+      "description": "Accepted for compatibility and ignored since 1.3.2 (GHSA-6w26-j475-gv7x): every merge candidate is planned from its own changes.",
       "default": false,
       "anyOf": [
         { "const": false },
