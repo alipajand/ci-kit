@@ -44,7 +44,10 @@ export const SKIP_REASONS = {
   fragment: "a fragment of a larger file",
 };
 
-const FENCE = /^(\s*)(`{3,}|~{3,})([\w-]*)\s*$/;
+// CommonMark: an opening fence may put whitespace before its info string, whose first word is the
+// language, and a backtick fence's info string holds no backtick. A closing fence is the marker alone.
+const OPEN = /^(\s*)(`{3,}|~{3,})(.*)$/;
+const CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
 const ANNOTATION = /^\s*<!-- doctest: ([a-z-]+)(.*?) -->\s*$/;
 
 /**
@@ -56,14 +59,15 @@ export function extractBlocks(text) {
   const lines = text.split("\n");
   const blocks = [];
   for (let i = 0; i < lines.length; i++) {
-    const open = FENCE.exec(lines[i]);
-    if (!open) continue;
-    const [, indent, ticks, lang] = open;
+    const open = OPEN.exec(lines[i]);
+    if (!open || (open[2][0] === "`" && open[3].includes("`"))) continue;
+    const [, indent, ticks, info] = open;
+    const lang = info.trim().split(/\s/)[0];
     const body = [];
     let j = i + 1;
     for (; j < lines.length; j++) {
-      const close = FENCE.exec(lines[j]);
-      if (close && close[2][0] === ticks[0] && close[2].length >= ticks.length && close[3] === "") break;
+      const close = CLOSE.exec(lines[j]);
+      if (close && close[1][0] === ticks[0] && close[1].length >= ticks.length) break;
       body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : lines[j]);
     }
     const above = ANNOTATION.exec(lines[i - 1] ?? "");

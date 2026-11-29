@@ -22,11 +22,11 @@ Put this in `.github/ci-kit.json`. `test` is a planned job: it runs when a chang
 }
 ```
 
-Unknown keys are errors, and so is a job that selects nothing. A broken config fails the plan, and CI result then requires every job.
+Unknown keys are errors, and so is a job that selects nothing. A broken config fails the plan, and CI result then requires every job. That covers the config the plan reads: with `config-source: base`, as in the workflow below, that's the base branch's, so a pull request that breaks `.github/ci-kit.json` doesn't fail its own plan. The workflow's `lint` step reads the pull request's config and fails on it, so a broken config can't merge.
 
 ## 2. The workflow
 
-The smallest workflow that follows every rule in [RULES.md](../../RULES.md). The [template](../../templates/.github/workflows/ci.yml) adds the merge-conflict check, the lint step, agent checks and plan evidence; start from it for a real repository.
+The smallest workflow that follows every rule in [RULES.md](../../RULES.md). The [template](../../templates/.github/workflows/ci.yml) adds the merge-conflict check, agent checks and plan evidence; start from it for a real repository.
 
 <!-- doctest: workflow -->
 ```yaml
@@ -75,6 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
       - run: npm ci && npm run build
 
   test:
@@ -104,17 +105,18 @@ jobs:
           needs: ${{ toJSON(needs) }}
 ```
 
-Replace the all-zero SHA with the commit of the release you adopt, for both `plan` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check the SHA.
+Replace the all-zero SHA with the commit of the release you adopt, for `plan`, `lint` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check the SHA.
 
 Three details carry the design:
 
 - `test` runs unless the plan succeeded **and** said `false`. A failed or skipped plan runs it.
 - `build` skips only on a Markdown-only plan.
 - `result` runs `if: always()` and needs every other job, so it sees every outcome, including a skip.
+- `lint`, in `build`, checks the workflows and the pull request's own config, which the plan doesn't read.
 
 ## 3. Lint it
 
-Run the linter from the repository root. In CI, the `lint` action does the same.
+Install the CLI first: the README's [Install and verify](../../README.md#install-and-verify) checks the package and adds it as an exact dev dependency. Then run the linter from the repository root, as `npx --no ci-kit lint`, or as below with `node_modules/.bin` on your `PATH`. In CI, the `lint` step does the same. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
 
 <!-- doctest: run -->
 ```bash
@@ -248,7 +250,7 @@ ci-kit lint
 
 <!-- doctest: output -->
 ```text
-::error file=.github/workflows/ci.yml,line=59,title=ci-kit result-job::The result job's `if:` lacks `always()`, so a failed job skips the judge.
+::error file=.github/workflows/ci.yml,line=60,title=ci-kit result-job::The result job's `if:` lacks `always()`, so a failed job skips the judge.
 ```
 
 Next: [monorepos](monorepo.md), [release jobs](release-jobs.md), [trusted config](trusted-config.md) and [merge queues](merge-queues.md).

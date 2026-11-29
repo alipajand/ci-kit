@@ -245,6 +245,33 @@ describe("doctest annotations", () => {
     );
   });
 
+  it("reads an info string after whitespace, and closes a fence only on a bare marker", () => {
+    const blocks = extractBlocks(
+      [
+        "<!-- doctest: dev -->",
+        "~~~ bash",
+        "npm test",
+        "~~~",
+        "~~~bash",
+        "echo tight",
+        "~~~",
+        "```  json title=x",
+        "```not-a-close",
+        "{}",
+        "```",
+        "```js `not a fence`",
+      ].join("\n")
+    );
+    assert.deepEqual(
+      blocks.map(({ line, lang, body, annotation }) => ({ line, lang, body, kind: annotation?.kind })),
+      [
+        { line: 2, lang: "bash", body: "npm test", kind: "dev" },
+        { line: 5, lang: "bash", body: "echo tight", kind: undefined },
+        { line: 8, lang: "json", body: "```not-a-close\n{}", kind: undefined },
+      ]
+    );
+  });
+
   it("reads a skip reason, and folds a bash block into commands", () => {
     const [block] = extractBlocks(
       "<!-- doctest: skip network: needs the API -->\n```bash\ngh api x \\\n  --jq .y # comment\n```"

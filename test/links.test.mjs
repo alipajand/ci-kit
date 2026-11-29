@@ -21,21 +21,30 @@ const DIRS = new Set([
 ]);
 const DOCS = TRACKED.filter((file) => file.endsWith(".md"));
 
+/** The fence `line` opens, or null. A backtick fence's info string holds no backtick (CommonMark). */
+function opensFence(line) {
+  const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  return marker && !(marker[1][0] === "`" && marker[2].includes("`")) ? marker[1] : null;
+}
+
+/** Whether `line` closes `fence`: the same character, at least as long, and nothing after it. */
+function closesFence(line, fence) {
+  const marker = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+  return Boolean(marker) && marker[1][0] === fence[0] && marker[1].length >= fence.length;
+}
+
 /** The text of a Markdown file with fenced blocks and inline code blanked, line numbers kept. */
 export function proseOf(text) {
   let fence = null;
   return text
     .split("\n")
     .map((line) => {
-      const marker = /^\s*(`{3,}|~{3,})/.exec(line);
       if (fence) {
-        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+        if (closesFence(line, fence)) fence = null;
         return "";
       }
-      if (marker) {
-        fence = marker[1];
-        return "";
-      }
+      fence = opensFence(line);
+      if (fence) return "";
       return line.replace(/(`+)(?:(?!\1).)+?\1/g, (code) => " ".repeat(code.length));
     })
     .join("\n");
@@ -47,11 +56,11 @@ export function anchorsOf(text) {
   const seen = new Map();
   let fence = null;
   for (const line of text.split("\n")) {
-    const marker = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length))) {
-      fence = fence ? null : marker[1];
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
       continue;
     }
+    fence = opensFence(line);
     const heading = fence ? null : /^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
     if (!heading) continue;
     // Strip HTML tags until none is left, then any bracket a nested or unclosed tag leaves:
@@ -75,30 +84,41 @@ export function anchorsOf(text) {
   return anchors;
 }
 
+// An inline link's destination and a reference definition's may start on the next line.
+const INLINE = /\]\([ \t]*\n?[ \t]*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/dg;
+const DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*<?([^\s>]+)>?[^\n]*/dgm;
+
 /** The links of a Markdown file: [{ line, target }]: inline, reference definitions, HTML and autolinks. */
 export function linksOf(text) {
   const links = [];
-  proseOf(text)
-    .split("\n")
-    .forEach((line, index) => {
-      for (const match of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-        links.push({ line: index + 1, target: match[1] });
-      }
-      const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
-      if (definition) links.push({ line: index + 1, target: definition[1] });
-      for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
-      // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
-      for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
-        links.push({ line: index + 1, target: match[1] });
-      // GitHub doesn't autolink a URL inside square brackets, a link's label or not (checked against
-      // its Markdown API), and an inline link's destination was read above: drop both before the scan.
-      const bare = (definition ? "" : line).replace(/!?\[[^\]]*\](?:\([^)]*\))?/g, " ").replace(/<[^>]*>/g, " ");
-      for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()[\]]+/gi)) {
-        const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
-        links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
-      }
-    });
-  return links;
+  const lineOf = (offset) => prose.slice(0, offset).split("\n").length;
+  let prose = proseOf(text);
+  // Inline links and definitions first, across lines, then blanked (newlines kept), so the line
+  // scan below doesn't read a destination again as a bare URL.
+  for (const pattern of [INLINE, DEFINITION]) {
+    for (const match of prose.matchAll(pattern)) {
+      links.push({ line: lineOf(match.indices[1][0]), target: match[1] });
+    }
+    // An inline link keeps the `]` that closes its label, which the bracket pass below drops.
+    const keep = pattern === INLINE ? 1 : 0;
+    prose = prose.replace(pattern, (match) => match.slice(0, keep) + match.slice(keep).replace(/[^\n]/g, " "));
+  }
+  prose.split("\n").forEach((line, index) => {
+    for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
+    // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
+    for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi)) {
+      links.push({ line: index + 1, target: match[1] });
+    }
+    // GitHub doesn't autolink a URL inside square brackets, a link's label or not (checked against
+    // its Markdown API): drop bracketed text before the scan.
+    const bare = line.replace(/!?\[[^\]]*\]/g, " ").replace(/<[^>]*>/g, " ");
+    for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()[\]]+/gi)) {
+      const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
+      links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
+    }
+  });
+  // In order of line; on one line, inline links and definitions before HTML and autolinks.
+  return links.sort((a, b) => a.line - b.line);
 }
 
 const anchorCache = new Map();
@@ -159,6 +179,37 @@ describe("link checker", () => {
       { line: 6, target: "docs/TRUST_MODEL.md" },
       { line: 7, target: "https://example.com" },
     ]);
+  });
+
+  it("closes a fence only on a bare marker", () => {
+    const text = ["```text", "```not-a-close", "[sample](NOPE.md)", "# Not a heading", "```", "[after](RULES.md)"].join(
+      "\n"
+    );
+    assert.deepEqual(linksOf(text), [{ line: 6, target: "RULES.md" }]);
+    assert.deepEqual([...anchorsOf(`${text}\n# Real`)], ["real"]);
+    // A backtick fence's info string holds no backtick: this line is inline code, not a fence.
+    assert.deepEqual(linksOf("```js `x` [y](RULES.md)"), [{ line: 1, target: "RULES.md" }]);
+  });
+
+  it("reads a destination that starts on the next line", () => {
+    const text = [
+      "A [broken](",
+      "NOPE.md",
+      ") link and [another](",
+      '  <RULES.md#supply-chain> "title"',
+      ").",
+      "",
+      "[ref]:",
+      "  https://example.org/ref",
+      "[same]: README.md",
+    ].join("\n");
+    assert.deepEqual(linksOf(text), [
+      { line: 2, target: "NOPE.md" },
+      { line: 4, target: "RULES.md#supply-chain" },
+      { line: 8, target: "https://example.org/ref" },
+      { line: 9, target: "README.md" },
+    ]);
+    assert.match(checkLink("README.md", linksOf(text)[0].target), /isn't a tracked file/);
   });
 
   it("makes GitHub's anchors", () => {

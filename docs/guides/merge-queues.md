@@ -1,6 +1,6 @@
 # Merge queues
 
-With a merge queue, GitHub tests each pull request merged onto the queue's tip before it lands, in a `merge_group` run. ci-kit plans every job on `merge_group`: the queue's commit isn't the one the pull request tested, so nothing may be skipped there.
+With a merge queue, GitHub tests each pull request merged onto the queue's tip before it lands, in a `merge_group` run. ci-kit plans every job on `merge_group`: the queue's commit isn't the one the pull request tested, so no planned or always-run job may be skipped there. Release jobs are the exception. CI result requires them only on a ready pull request into a `fullBranches` branch, so on the queue a skipped release job still passes. To require a job on the queued commit, list it in `jobs` or `alwaysRun`, not in `release.jobs`.
 
 Every sample here runs in CI (`test/docs.test.mjs`) against `src/lint.mjs`, `src/plan.mjs` and `src/result.mjs`.
 
@@ -165,6 +165,8 @@ ok   test: success (required)
 ```
 
 ## Lint
+
+With the CLI installed, as in [adopting](adopting.md#3-lint-it) (`npx --no ci-kit lint` runs it from the project):
 
 <!-- doctest: run -->
 ```bash
