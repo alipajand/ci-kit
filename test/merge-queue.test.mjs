@@ -354,7 +354,7 @@ describe("merge queue: anything unexpected plans every job", () => {
     );
   });
 
-  it("a base commit the clone doesn't have, a base without a config, or a base config that doesn't parse", () => {
+  it("a base commit the clone doesn't have, a base without a config, or a base config that doesn't parse or names a job no job id matches", () => {
     const s = queueCheckout([API_CHANGE]);
     // No repository: nothing to ask the API, so the read fails and nothing leaves the machine.
     const missing = { base: "c".repeat(40), head: s.head };
@@ -367,6 +367,13 @@ describe("merge queue: anything unexpected plans every job", () => {
       onBase: { ".github/ci-kit.json": configText({ mergeQueue: { plan: "always" } }) },
     });
     full(plan(invalid), "mergeQueue applies only to the base commit's config, read with config-source: base");
+    // The job id rule holds on the base's copy too: a job name no workflow job id can match.
+    for (const extra of [{ alwaysRun: ["lint $(id)"] }, { planJob: "plan job" }, { release: { jobs: ["a.b"] } }]) {
+      const badJob = queueCheckout([{ ...API_CHANGE, ".github/ci-kit.json": OPTED_IN }], {
+        onBase: { ".github/ci-kit.json": configText({ mergeQueue: { plan: "impact" }, ...extra }) },
+      });
+      full(plan(badJob), "mergeQueue applies only to the base commit's config, read with config-source: base");
+    }
     const absent = queueCheckout([{ ...API_CHANGE, ".github/ci-kit.json": OPTED_IN }], {
       onBase: { ".github/ci-kit.json": null },
     });
