@@ -17,7 +17,17 @@
  *   with other content is only replaced with an explicit flag, after its diff is shown.
  */
 
-import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -251,16 +261,19 @@ export function planWrite(root, path, content, { replace = false } = {}) {
  * content goes to a temporary file first. An `overwrite` renames it over the file; a `create`
  * links it into place, which fails rather than replace a file that appeared since the plan. Returns
  * the plans with `written` set, without their content. On a failure the error's `files` holds the
- * plans carried out before it, so a caller can say what was already written.
+ * plans carried out before it, the failing one too when its file was already in place (only the
+ * temporary file's removal failed), so a caller can say what was written. `remove` deletes a
+ * temporary file (a test replaces it).
  */
-export function applyWrites(root, plans, { dryRun = false } = {}) {
+export function applyWrites(root, plans, { dryRun = false, remove = rmSync } = {}) {
   const done = [];
   for (const { content, ...plan } of plans) {
     const write = !dryRun && (plan.action === "create" || plan.action === "overwrite");
     if (write) {
       try {
-        commit(root, plan, content);
+        commit(root, plan, content, remove);
       } catch (error) {
+        if (error.published) done.push({ ...plan, written: true });
         throw Object.assign(error, { files: done });
       }
     }
@@ -269,23 +282,37 @@ export function applyWrites(root, plans, { dryRun = false } = {}) {
   return done;
 }
 
-/** Writes one planned file, as applyWrites describes. */
-function commit(root, plan, content) {
+/**
+ * Writes one planned file, as applyWrites describes. The temporary file is removed only when this
+ * call created it: one that was already there (EEXIST) isn't ours to delete. An error thrown after
+ * the file is in place carries `published: true`.
+ */
+function commit(root, plan, content, remove) {
   const target = writeTarget(root, plan.path);
   mkdirSync(dirname(target), { recursive: true });
   writeTarget(root, plan.path);
   const temporary = `${target}.ci-kit-${process.pid}.tmp`;
+  const handle = openSync(temporary, "wx");
   try {
-    writeFileSync(temporary, content, { flag: "wx" });
+    try {
+      writeFileSync(handle, content);
+    } finally {
+      closeSync(handle);
+    }
     if (plan.action === "create") {
       linkSync(temporary, target);
-      rmSync(temporary, { force: true });
     } else {
       renameSync(temporary, target);
+      return;
     }
   } catch (error) {
-    rmSync(temporary, { force: true });
+    remove(temporary, { force: true });
     throw error;
+  }
+  try {
+    remove(temporary, { force: true });
+  } catch (error) {
+    throw Object.assign(error, { published: true });
   }
 }
 

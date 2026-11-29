@@ -273,6 +273,33 @@ describe("cli conventions", () => {
     assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b.txt"], "no temporary file is left");
   });
 
+  it("leaves a temporary file it didn't create, and reports a file in place when only cleanup failed", () => {
+    const root = temp();
+    const stray = join(root, `a.txt.ci-kit-${process.pid}.tmp`);
+    writeFileSync(stray, "not ours\n");
+    assert.throws(() => applyWrites(root, [planWrite(root, "a.txt", "mine\n")]), { code: "EEXIST" });
+    assert.equal(readFileSync(stray, "utf8"), "not ours\n");
+    assert.deepEqual(readdirSync(root), [`a.txt.ci-kit-${process.pid}.tmp`]);
+    rmSync(stray);
+
+    const plans = [planWrite(root, "a.txt", "mine\n"), planWrite(root, "b.txt", "mine\n")];
+    const remove = () => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    };
+    assert.throws(
+      () => applyWrites(root, plans, { remove }),
+      (error) => {
+        assert.equal(error.code, "EBUSY");
+        assert.deepEqual(
+          error.files.map((file) => [file.path, file.written]),
+          [["a.txt", true]]
+        );
+        return true;
+      }
+    );
+    assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
+  });
+
   it("gives every convention command a usage error, exit 2, on stderr", () => {
     for (const { name } of CONVENTION_COMMANDS) {
       const result = cli([name, "--no-such-option"]);
