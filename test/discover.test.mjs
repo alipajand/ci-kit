@@ -454,15 +454,14 @@ describe("ci-kit discover", () => {
     assert.ok(lines.includes("component node . ?::error::injected??"));
   });
 
-  it("exits 2 when an option is given without its value", () => {
-    for (const args of [["--root"], ["--json", "--root"]]) {
+  it("fails when an option is given without its value", () => {
+    for (const args of [["--root"], ["--json", "--root"], ["--root", "--json"]]) {
       const result = spawnSync(process.execPath, [CLI, "discover", ...args], {
         encoding: "utf8",
         cwd: join(TREES, "npm"),
       });
-      assert.equal(result.status, 2);
-      assert.equal(result.stdout, "");
-      assert.match(result.stderr, /^ci-kit: --root needs a value\nusage: ci-kit /);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "::error::ci-kit: --root needs a value\n");
     }
     // A directory whose name starts with `-` is still a value.
     const root = tree({ "-dir/package.json": '{"name":"dash"}' });

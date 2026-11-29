@@ -110,6 +110,12 @@ describe("evidence", () => {
       [canonicalJson({ ...good, pullRequest: "7" }), /pullRequest is malformed/],
       [canonicalJson({ ...good, checkout: 1 }), /checkout or compared/],
       [canonicalJson({ ...good, changes: { count: 1, digest: "md5:x" } }), /changes are malformed/],
+      // Not a string: no coercion, and no throw before the all-jobs fallback.
+      [canonicalJson({ ...good, changes: { count: 1, digest: { toString: null } } }), /changes are malformed/],
+      [
+        canonicalJson({ ...good, changes: { count: 1, digest: [`sha256:${"0".repeat(64)}`] } }),
+        /changes are malformed/,
+      ],
       [canonicalJson({ ...good, config: { ...good.config, digest: null } }), /config\.digest/],
       [canonicalJson({ ...good, jobs: { "test-api": "true" } }), /mode or jobs are malformed/],
     ];

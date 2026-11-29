@@ -32,6 +32,13 @@ describe("glob", () => {
     assert.equal(matchesAny(undefined, "x"), false);
   });
 
+  it("matches names with a newline, as git hands them over", () => {
+    assert.equal(globToRegExp(".claude/").test(".claude/rules/new\nrule.md"), true);
+    assert.equal(globToRegExp("docs/**").test("docs/a\nb.md"), true);
+    assert.equal(globToRegExp("*.md").test("a\nb.md"), true);
+    assert.equal(globToRegExp("*.md").test("a.md\nb"), false);
+  });
+
   it("rejects an empty pattern", () => {
     assert.throws(() => globToRegExp(""), /invalid glob/);
   });
