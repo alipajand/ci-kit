@@ -353,7 +353,7 @@ function rootSources(reader, sources) {
         ? /^/
         : new RegExp(
             `^${segment
-              .replace(/[.+^$(){}|]/g, "\\$&")
+              .replace(/[.+^$(){}|[\]\\]/g, "\\$&")
               .replace(/\*+/g, "[^/]*")
               .replace(/\?/g, "[^/]")}$`
           );

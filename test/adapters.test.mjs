@@ -2573,6 +2573,12 @@ describe("docker adapter", () => {
       ["cmd", "cmd/api", "lib", "libs", "pkg"],
       "[ matches anything"
     );
+    const literal = { ...files, "a.b1/x": "", "axb2/x": "", "a+b/x": "", Dockerfile: "FROM x\nCOPY a.b* a+* ./\n" };
+    assert.deepEqual(
+      scan("docker", literal).components.map((item) => item.dir),
+      ["a+b", "a.b1"],
+      "a wildcard's other characters are literal: . and + aren't regular expression syntax"
+    );
     const only = { ...files, Dockerfile: "FROM x\nCOPY go.mod cmd/api/main.go ./\n" };
     assert.deepEqual(
       scan("docker", only).components.map((item) => item.dir),
