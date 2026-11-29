@@ -164,15 +164,24 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
   }
 
   // The assets against SHA256SUMS, downloaded and hashed here, and against GitHub's own digests.
+  // What is attached is kept apart from what was downloaded and verified, and from what couldn't
+  // be read: an attached file that didn't answer is never taken for one that isn't there.
   const downloaded = new Map();
+  const unread = new Set();
+  const attached = new Set((release?.assets ?? []).map((asset) => asset.name));
   if (!release) {
     results.assets = results["release-immutable"].status === "fail" ? fail("no release") : unknown("no release read");
   } else {
-    results.assets = await checkAssets(release.assets ?? [], { repo, download, downloaded });
+    results.assets = await checkAssets(release.assets ?? [], { repo, download, downloaded, unread });
   }
+  /** An attached asset that wasn't verified: unknown when it couldn't be read, else a failure. */
+  const unverified = (name) =>
+    unread.has(name)
+      ? unknown(`the attached ${safe(name)} couldn't be read`)
+      : fail(`the attached ${safe(name)} didn't verify`);
 
   const tarballName = [...downloaded.keys()].find((name) => name.endsWith(".tgz"));
-  const sbomName = [...downloaded.keys()].find((name) => name.endsWith(".cdx.json"));
+  const sbomName = [...attached].find((name) => name.endsWith(".cdx.json"));
   const tarballBytes = tarballName && downloaded.get(tarballName);
   let sbomDocument;
 
@@ -180,6 +189,8 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     results.sbom = results.assets.status === "unknown" ? unknown("no tarball read") : fail("no verified tarball");
   } else if (!sbomName) {
     results.sbom = unknown("the release has no SBOM asset (releases before 1.4.0 don't)");
+  } else if (!downloaded.has(sbomName)) {
+    results.sbom = unverified(sbomName);
   } else if (!commit) {
     results.sbom = noCommit();
   } else {
@@ -229,6 +240,10 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
       results[id] = unknown("the release has no SBOM, so no SBOM attestation is expected");
       continue;
     }
+    if (predicateType === CYCLONEDX && !downloaded.has(sbomName)) {
+      results[id] = unverified(sbomName);
+      continue;
+    }
     if (predicateType === CYCLONEDX && sbomDocument === undefined) {
       results[id] =
         results.sbom.status === "unknown" ? unknown("the SBOM wasn't read") : fail("the SBOM can't be read");
@@ -236,6 +251,11 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     }
     const bundleName = `${tarballName}${bundleSuffix}`;
     const bundleBytes = downloaded.get(bundleName);
+    // GitHub's copy stands in only when no bundle is attached, never for one that didn't verify.
+    if (attached.has(bundleName) && !bundleBytes) {
+      results[id] = unverified(bundleName);
+      continue;
+    }
     const scratch = mkdtempSync(join(tmpdir(), "ci-kit-verify-"));
     try {
       const file = join(scratch, tarballName);
@@ -278,7 +298,7 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
   };
 }
 
-async function checkAssets(assets, { repo, download, downloaded }) {
+async function checkAssets(assets, { repo, download, downloaded, unread }) {
   const byName = new Map(assets.map((asset) => [asset.name, asset]));
   const sumsAsset = byName.get("SHA256SUMS");
   if (!sumsAsset) return fail("the release has no SHA256SUMS");
@@ -319,6 +339,7 @@ async function checkAssets(assets, { repo, download, downloaded }) {
       }
     } catch (error) {
       const result = requestFailed(error, safe(name));
+      if (result.status === "unknown") unread.add(name);
       (result.status === "unknown" ? unavailable : problems).push(result.detail);
     }
   }
@@ -340,6 +361,7 @@ async function checkAssets(assets, { repo, download, downloaded }) {
       }
     } catch (error) {
       const result = requestFailed(error, safe(asset.name));
+      if (result.status === "unknown") unread.add(asset.name);
       (result.status === "unknown" ? unavailable : problems).push(result.detail);
     }
   }

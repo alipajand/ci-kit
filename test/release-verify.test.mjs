@@ -444,6 +444,31 @@ describe("release verify: remote availability", () => {
     assert.match(digest.results.assets.detail, /r-1\.4\.0\.tgz\.sigstore\.json: GitHub's digest differs/);
     const down = await verify({}, { over: { "asset:r-1.4.0.tgz.sbom.sigstore.json": status(503) } });
     assert.equal(down.results.assets.status, "unknown");
+    // An attached bundle that didn't answer isn't replaced by GitHub's copy: its row stays unknown,
+    // and gh is run only for the other one.
+    assert.equal(down.results["sbom-attestation"].status, "unknown");
+    assert.match(
+      down.results["sbom-attestation"].detail,
+      /the attached r-1\.4\.0\.tgz\.sbom\.sigstore\.json couldn't be read/
+    );
+    assert.equal(down.results.attestation.status, "pass");
+    assert.deepEqual(
+      down.calls.attest.map((options) => options.predicateType),
+      ["https://slsa.dev/provenance/v1"]
+    );
+    // One that didn't match GitHub's digest fails its row too, rather than passing on GitHub's copy.
+    assert.equal(digest.results.attestation.status, "fail");
+    assert.match(digest.results.attestation.detail, /the attached r-1\.4\.0\.tgz\.sigstore\.json didn't verify/);
+  });
+
+  it("keeps an attached SBOM that didn't answer apart from a release without one", async () => {
+    const { results, calls } = await verify({}, { over: { "asset:r-1.4.0.cdx.json": status(503) } });
+    assert.equal(results.assets.status, "unknown");
+    for (const id of ["sbom", "sbom-attestation"]) {
+      assert.equal(results[id].status, "unknown", id);
+      assert.match(results[id].detail, /the attached r-1\.4\.0\.cdx\.json couldn't be read/, id);
+    }
+    assert.equal(calls.attest.length, 1);
   });
 
   it("keeps a confirmed asset failure when a later download gets no answer", async () => {

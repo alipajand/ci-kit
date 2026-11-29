@@ -221,6 +221,37 @@ describe("github", () => {
       }
     );
     assert.ok(pulled <= 8, `read ${pulled} chunks`);
+    // A body that won't be read, an oversized one, an error's or a redirect's, is cancelled.
+    const cancelled = [];
+    const watched = (name, init) =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(1));
+          },
+          cancel() {
+            cancelled.push(name);
+          },
+        }),
+        init
+      );
+    await withFetch(
+      () => watched("oversized", { headers: { "content-length": "99" } }),
+      () => assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4 }), /larger than 4/)
+    );
+    await withFetch(
+      () => watched("error", { status: 503 }),
+      () => assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", ""), (error) => error.status === 503)
+    );
+    const storage = "https://release-assets.githubusercontent.com/x";
+    await withFetch(
+      (url) =>
+        String(url) === storage
+          ? new Response("ok")
+          : watched("redirect", { status: 302, headers: { location: storage } }),
+      async () => assert.equal(String(await downloadAsset("/repos/a/b/releases/assets/1", "")), "ok")
+    );
+    assert.deepEqual(cancelled, ["oversized", "error", "redirect"]);
     await withFetch(
       () => new Response(null),
       async () => assert.equal((await downloadAsset("/repos/a/b/releases/assets/1", "")).length, 0)

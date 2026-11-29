@@ -15,6 +15,7 @@
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { GIT, isPlainBranch } from "./github.mjs";
 import { npmSbom, packTwiceInTemp, readTarball } from "./pack.mjs";
@@ -50,8 +51,12 @@ export const RELEASE_USAGE = [
   "                             [--branch <name>] [--signers <file>]",
 ].join("\n");
 
-// SemVer 2.0 without the numeric-identifier details: enough to keep anything odd out of a log.
-export const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+// SemVer 2.0: no empty identifier, and a numeric prerelease identifier has no leading zero (build
+// identifiers may have one).
+const PRERELEASE_ID = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+export const VERSION = new RegExp(
+  `^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-${PRERELEASE_ID}(?:\\.${PRERELEASE_ID})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`
+);
 // A release tag is `vX.Y.Z` or `vX.Y.Z-<prerelease>`, without build metadata: SemVer ignores `+…`
 // when ordering, so `v1.4.0+a` and `v1.4.0+b` would be two tags for one version (and GitHub's API
 // paths can't carry a `+`).
@@ -114,7 +119,11 @@ export function parseReleaseArgs(argv) {
 /** The GitHub `owner/name` package.json `repository` names, or undefined. */
 export function repositoryOf(pkg) {
   const url = typeof pkg?.repository === "string" ? pkg.repository : pkg?.repository?.url;
-  const match = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url ?? "");
+  // github.com itself, as the whole host: `notgithub.com` or `github.com.example` names another.
+  const match =
+    /^(?:(?:git\+)?(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(
+      url ?? ""
+    );
   if (match) return `${match[1]}/${match[2]}`;
   const short = /^(?:github:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(url ?? "");
   return short ? `${short[1]}/${short[2]}` : undefined;
@@ -185,11 +194,20 @@ export function filesGlob(pattern) {
   let out = "";
   for (let i = 0; i < source.length; i++) {
     const char = source[i];
-    if (char === "*" && source[i + 1] === "*") {
-      out += source[i + 2] === "/" ? "(?:[^/]+/)*" : ".*";
-      i += source[i + 2] === "/" ? 2 : 1;
-    } else if (char === "*") {
-      out += "[^/]*";
+    if (char === "*") {
+      // `**` is a globstar only as a whole path segment, as in npm's minimatch; anywhere else a
+      // run of stars is one `*`, which stays inside its segment (`lib/**.js` isn't `lib/**/*.js`).
+      let end = i;
+      while (source[end + 1] === "*") end++;
+      const whole =
+        end > i && (i === 0 || source[i - 1] === "/") && (end + 1 === source.length || source[end + 1] === "/");
+      if (whole && source[end + 1] === "/") {
+        out += "(?:[^/]+/)*";
+        i = end + 1;
+      } else {
+        out += whole ? ".*" : "[^/]*";
+        i = end;
+      }
     } else if (char === "?") {
       out += "[^/]";
     } else if (char === "[" && source.indexOf("]", i + 2) !== -1) {
@@ -447,6 +465,14 @@ const toStatus = ({ ok, detail }) => ({ status: ok ? "pass" : "fail", detail });
  * fact can be read, so nothing here is left unverified. A check that throws fails. `git`, `pack`
  * and `sbom` are injectable for tests.
  */
+/**
+ * Where git reads a `user.signingkey` file: `~/` is the home directory, and a relative path is
+ * relative to the checkout git runs in (`root`), not to this process's working directory.
+ */
+export function signingKeyPath(root, path, home = homedir()) {
+  return path.startsWith("~/") ? join(home, path.slice(2)) : resolve(root, path);
+}
+
 export function releaseCheck({
   root,
   tag: givenTag,
@@ -459,7 +485,7 @@ export function releaseCheck({
   git = readOnlyGit(root),
   pack = (dir) => packTwiceInTemp(dir, { offline: true }),
   sbom = (dir) => npmSbom(dir, { offline: true }),
-  readFile = (path) => readFileSync(path, "utf8"),
+  readFile = (path) => readFileSync(signingKeyPath(root, path), "utf8"),
 }) {
   const pkgRead = readJson(join(root, "package.json"));
   const pkg = pkgRead.value;

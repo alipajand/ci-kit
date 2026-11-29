@@ -23,8 +23,10 @@ import {
   renderReleaseCheck,
   renderReport,
   repositoryOf,
+  signingKeyPath,
   verdictOf,
 } from "../src/release.mjs";
+import { sshFingerprint } from "../src/signature.mjs";
 
 const CLI = join(import.meta.dirname, "..", "bin", "ci-kit.mjs");
 const SHA = "a".repeat(64);
@@ -46,6 +48,12 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@example.com",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
+};
+// The fixtures' own git runs: nothing inherited selects another repository or index (a hook's
+// GIT_INDEX_FILE or GIT_DIR, say), so setup and snapshots read the repository the CLI reads.
+const FIXTURE_ENV = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  ...GIT_ENV,
 };
 // Any registry or proxy request would fail: the check must not need one.
 const NO_NETWORK = {
@@ -103,9 +111,8 @@ function releasableRepo({ pkg = {}, changelog = CHANGELOG } = {}) {
   writeFileSync(join(root, "package-lock.json"), `${JSON.stringify(LOCK, null, 2)}\n`);
   mkdirSync(join(root, ".github"));
   writeFileSync(join(root, ".github", "release-signers"), `# test\n${FPR}\n`);
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, ...GIT_ENV } });
-  execFileSync("git", ["init", "-q", "--bare", origin], { env: { ...process.env, ...GIT_ENV } });
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", env: FIXTURE_ENV });
+  execFileSync("git", ["init", "-q", "--bare", origin], { env: FIXTURE_ENV });
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
   git("config", "tag.gpgsign", "false");
@@ -119,12 +126,13 @@ function releasableRepo({ pkg = {}, changelog = CHANGELOG } = {}) {
 
 /** Everything a tag, commit, push or ref change would alter, in the work tree and in origin. */
 function snapshot({ root, origin, git }) {
-  const bare = (...args) => execFileSync("git", ["--git-dir", origin, ...args], { encoding: "utf8" });
+  const bare = (...args) => execFileSync("git", ["--git-dir", origin, ...args], { encoding: "utf8", env: FIXTURE_ENV });
   return {
     refs: git("for-each-ref", "--format=%(refname) %(objectname)"),
     tags: git("tag", "--list"),
     head: git("rev-parse", "HEAD"),
-    symbolic: spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root, encoding: "utf8" }).stdout,
+    symbolic: spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: root, encoding: "utf8", env: FIXTURE_ENV })
+      .stdout,
     reflog: git("reflog", "--format=%H %gs"),
     commits: git("rev-list", "--all", "--count"),
     status: git("status", "--porcelain=v1", "--untracked-files=all"),
@@ -184,6 +192,11 @@ describe("release check arguments", () => {
     assert.match(parseReleaseArgs(["verify", "--tag", "v1.4.0+build.7"]).error, /vX\.Y\.Z/);
     assert.equal(isReleaseTag("v1.4.0+build.7"), false);
     assert.equal(isReleaseTag("v1.4.0-rc.1"), true);
+    // SemVer's identifiers: none empty, and no leading zero in a numeric prerelease one.
+    for (const tag of ["v1.0.0-alpha.1", "v1.0.0-0", "v1.0.0-0a.x-y"]) assert.equal(isReleaseTag(tag), true, tag);
+    for (const tag of ["v1.0.0-alpha..1", "v1.0.0-01", "v1.0.0-alpha.01", "v1.0.0-", "v1.0.0-.a"]) {
+      assert.equal(isReleaseTag(tag), false, tag);
+    }
     assert.match(parseReleaseArgs(["check", "--no-runtime-deps", "--no-runtime-deps"]).error, /given twice/);
     assert.match(parseReleaseArgs(["check", "--repository", "o/r"]).error, /unknown argument/);
     assert.match(parseReleaseArgs(["verify", "--only", "assets"]).error, /unknown argument/);
@@ -282,6 +295,14 @@ describe("pack contents against package.json files", () => {
     assert.ok(entryCovers("lib/**/[ab].js", "lib/x/y/a.js"));
     assert.ok(entryCovers("lib/**/[ab].js", "lib/b.js"));
     assert.ok(entryCovers("dist/**", "dist/x/y.js"));
+    // `**` is a globstar only as a whole segment; inside one it is a single `*` (npm's minimatch).
+    assert.ok(entryCovers("lib/**.js", "lib/a.js"));
+    assert.ok(!entryCovers("lib/**.js", "lib/nested/a.js"));
+    assert.ok(entryCovers("lib/**/*.js", "lib/a.js"));
+    assert.ok(entryCovers("lib/**/*.js", "lib/nested/a.js"));
+    assert.ok(entryCovers("a**b/c", "axyb/c"));
+    assert.ok(!entryCovers("a**b/c", "ax/yb/c"));
+    assert.ok(!checkPackFiles({ files: ["lib/**.js"] }, ["package.json", "lib/nested/a.js"]).ok);
     assert.ok(entryCovers("lib/?.js", "lib/a.js"));
     assert.ok(!entryCovers("lib/[]", "lib/a"), "`[]` closes no class, so it is literal");
     const pkg = { files: ["lib/[ab].js"] };
@@ -381,6 +402,31 @@ describe("pack contents against package.json files", () => {
       padded("b")
     );
     assert.deepEqual(readTarball(ok).paths, ["package.json", "lib/a.js", "lib/b.js"]);
+    // The pending pax size skips an extension header in between: a GNU long name keeps its own
+    // size, so the member after it, and its body, are still read rather than swallowed.
+    const big = "13 size=1024\n"; // 13 bytes, its own length included
+    const hiddenName = "package/node_modules/hidden/index.js";
+    const skipped = tar(
+      block("package/package.json", json.length),
+      padded(json),
+      block("PaxHeader", big.length, "x"),
+      padded(big),
+      block("././@LongLink", hiddenName.length, "L"),
+      padded(hiddenName),
+      block("package/short", 0),
+      Buffer.alloc(1024),
+      block("package/lib/b.js", 1),
+      padded("b")
+    );
+    assert.deepEqual(readTarball(skipped).paths, ["package.json", "node_modules/hidden/index.js", "lib/b.js"]);
+    // A link, a device or a vendor type isn't skipped: the checks couldn't account for it.
+    for (const type of ["1", "2", "3", "6", "7", "K", "S"]) {
+      assert.throws(
+        () => readTarball(tar(block("package/package.json", json.length), padded(json), block("package/x", 0, type))),
+        /isn't a file or a directory/,
+        type
+      );
+    }
     const badSize = pax("size=x");
     assert.throws(
       () => readTarball(tar(block("PaxHeader", badSize.length, "x"), padded(badSize))),
@@ -503,10 +549,17 @@ describe("release check with injected git and npm", () => {
     assert.ok(!seen.some((line) => line.startsWith("merge-base")), seen.join("\n"));
     for (const branch of ["refs/heads/main", "refs/remotes/origin/main"]) {
       const known = { [`show-ref --verify --quiet ${branch}`]: { status: 0, stdout: "" } };
-      const full = byId(releaseCheck({ root, branch, only: ["branch"], ...deps(known) }));
+      const calls = [];
+      const recorded = (args) => (calls.push(args.join(" ")), fakeGit(known)(args));
+      const full = byId(releaseCheck({ root, branch, only: ["branch"], ...deps(known), git: recorded }));
       assert.equal(full.branch.status, "pass", branch);
+      // The one ancestry test names the recorded HEAD commit and the full branch ref, nothing else.
+      assert.deepEqual(
+        calls.filter((line) => line.startsWith("merge-base")),
+        [`merge-base --is-ancestor ${"b".repeat(40)} ${branch}`],
+        branch
+      );
     }
-    assert.ok(seen.every((line) => !line.includes("--is-ancestor HEAD")));
     const odd = byId(
       releaseCheck({
         root,
@@ -566,8 +619,41 @@ describe("release check with injected git and npm", () => {
       assert.match(none.changelog.detail, /can't be read/);
       writeFileSync(join(empty, "package.json"), JSON.stringify({ version: "latest" }));
       assert.match(byId(releaseCheck({ root: empty, ...deps() })).version.detail, /no semver version/);
+      // An empty prerelease identifier isn't SemVer, so `--only version` can't pass it.
+      writeFileSync(join(empty, "package.json"), JSON.stringify({ version: "1.0.0-alpha..1" }));
+      const empties = byId(releaseCheck({ root: empty, only: ["version"], ...deps() }));
+      assert.equal(empties.version.status, "fail");
+      assert.match(empties.version.detail, /no semver version/);
     } finally {
       rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a relative SSH signing key in the checkout it checks, not the working directory", () => {
+    assert.equal(signingKeyPath("/checkout", "keys/release.pub"), "/checkout/keys/release.pub");
+    assert.equal(signingKeyPath("/checkout", "/abs/key.pub"), "/abs/key.pub");
+    assert.equal(signingKeyPath("/checkout", "~/.ssh/key.pub", "/home/me"), "/home/me/.ssh/key.pub");
+    const other = mkdtempSync(join(tmpdir(), "ci-kit-release-key-"));
+    try {
+      const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from("ssh-ed25519"), Buffer.alloc(36, 7)]);
+      mkdirSync(join(other, "keys"));
+      writeFileSync(join(other, "keys", "release.pub"), `ssh-ed25519 ${blob.toString("base64")} release\n`);
+      writeFileSync(join(other, "signers"), `${sshFingerprint(blob)}\n`);
+      assert.notEqual(process.cwd(), other);
+      const ssh = byId(
+        releaseCheck({
+          root: other,
+          only: ["signing-key"],
+          signersFile: join(other, "signers"),
+          ...deps({
+            "config --get gpg.format": { status: 0, stdout: "ssh\n" },
+            "config --get user.signingkey": { status: 0, stdout: "keys/release.pub\n" },
+          }),
+        })
+      );
+      assert.equal(ssh["signing-key"].status, "pass", ssh["signing-key"].detail);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
     }
   });
 
@@ -689,6 +775,22 @@ describe("release check with injected git and npm", () => {
     assert.equal(repositoryOf({ repository: "github:o/r" }), "o/r");
     assert.equal(repositoryOf({ repository: "o/r" }), "o/r");
     assert.equal(repositoryOf({ repository: "https://gitlab.com/o/r" }), undefined);
+    // GitHub's whole host, in the HTTPS, SSH and git forms; never a host that merely contains it.
+    for (const url of [
+      "git@github.com:o/r.git",
+      "ssh://git@github.com/o/r",
+      "git://github.com/o/r.git",
+      "https://github.com/o/r/",
+    ]) {
+      assert.equal(repositoryOf({ repository: url }), "o/r", url);
+    }
+    for (const url of [
+      "https://notgithub.com/o/r.git",
+      "https://github.com.example/o/r",
+      "https://x.test/github.com/o/r",
+    ]) {
+      assert.equal(repositoryOf({ repository: url }), undefined, url);
+    }
     assert.equal(repositoryOf(undefined), undefined);
   });
 

@@ -137,6 +137,15 @@ describe("SBOM accuracy", () => {
       lock: aliasLock,
     }).join();
     assert.match(skew, /lacks 1 runtime package/);
+    // The component's name doesn't prove an installed name: with `real` declared but installed only
+    // as `aliased`, a component named `real` with real's purl leaves `real` undeclared.
+    const declaresReal = { name: "p", version: "1.0.0", dependencies: { real: "^3.0.0" } };
+    const misnamed = sbomProblems({
+      sbom: sbom([{ name: "real", version: "3.0.0", purl }]),
+      pkg: declaresReal,
+      lock: aliasLock,
+    });
+    assert.deepEqual(misnamed, ["it lacks 1 declared dependenc(y/ies)"]);
     const broken = sbomProblems({
       sbom: sbom([{ name: "real", version: "3.0.0", purl: "pkg:npm/%E0%A4%A@3.0.0" }]),
       pkg: manifest,

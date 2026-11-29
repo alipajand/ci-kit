@@ -132,9 +132,12 @@ export function readTarball(gzipped) {
   for (let offset = 0; offset + 512 <= data.length;) {
     const block = data.subarray(offset, offset + 512);
     if (block.every((byte) => byte === 0)) break;
-    const size = paxSize ?? tarSize(block);
-    paxSize = undefined;
     const type = String.fromCharCode(block[156] || 0x30);
+    // A pax `size` belongs to the member it precedes, as npm's tar reader applies it: an extension
+    // header (`x`, `L`) keeps its own physical size and leaves the pending size for that member.
+    const extension = type === "x" || type === "L" || type === "g";
+    const size = extension ? tarSize(block) : (paxSize ?? tarSize(block));
+    if (!extension) paxSize = undefined;
     const end = offset + 512 + Math.ceil(size / 512) * 512;
     if (end > data.length) throw new Error("the tarball ends inside a member");
     const body = data.subarray(offset + 512, offset + 512 + size);
@@ -156,7 +159,11 @@ export function readTarball(gzipped) {
     const prefix = tarString(block, 257, 6) === "ustar" ? tarString(block, 345, 155) : "";
     const name = longName ?? (prefix ? `${prefix}/${tarString(block, 0, 100)}` : tarString(block, 0, 100));
     longName = undefined;
-    if (type !== "0") continue;
+    // npm pack writes files (and, from other tools, directories). Any other member, a link or a
+    // device or a vendor type that some readers unpack as a file, isn't one the checks can account
+    // for, so it is refused rather than skipped.
+    if (type === "5") continue;
+    if (type !== "0") throw new Error("the tarball has a member that isn't a file or a directory");
     if (!name.startsWith("package/")) throw new Error("the tarball has a file outside package/");
     const path = name.slice("package/".length);
     paths.push(path);

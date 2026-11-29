@@ -163,8 +163,11 @@ export async function downloadAsset(path, token = process.env.GITHUB_TOKEN, { ma
       "x-github-api-version": "2022-11-28",
     },
   });
+  // A response that isn't read is cancelled, so its connection isn't held while verification goes on.
+  const discard = (unread) => unread.body?.cancel().catch(() => {});
   let response = first;
   if (first.status >= 300 && first.status < 400) {
+    await discard(first);
     const location = new URL(first.headers.get("location") ?? "", "https://invalid.invalid");
     if (location.protocol !== "https:" || !ASSET_HOSTS.has(location.hostname)) {
       throw new Error("the asset download redirected somewhere other than GitHub's asset storage");
@@ -172,12 +175,14 @@ export async function downloadAsset(path, token = process.env.GITHUB_TOKEN, { ma
     response = await fetch(location, { redirect: "error", headers: { accept: "application/octet-stream" } });
   }
   if (!response.ok) {
+    await discard(response);
     const error = new Error(`HTTP ${response.status} for ${path}`);
     error.status = response.status;
     throw error;
   }
   const tooLarge = () => new Error(`the asset is larger than ${maxBytes} bytes`);
   if (Number(response.headers.get("content-length") ?? 0) > maxBytes) {
+    await discard(response);
     throw tooLarge();
   }
   // Counted as it streams, so a body with no (or a false) Content-Length stops at the cap.

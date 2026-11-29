@@ -124,11 +124,10 @@ export function sbomProblems({ sbom, pkg, lock, tarball, noRuntimeDependencies =
   const extra = [...components].filter((entry) => !runtime.has(entry));
   if (missing.length > 0) problems.push(`it lacks ${missing.length} runtime package(s) of the lockfile`);
   if (extra.length > 0) problems.push(`it lists ${extra.length} package(s) the lockfile has no runtime entry for`);
-  // A declared or bundled dependency goes by the name it is installed under, an alias included.
-  const names = new Set([
-    ...entries.filter((entry) => runtime.has(entry.id) && components.has(entry.id)).map((entry) => entry.installed),
-    ...(sbom.components ?? []).map((component) => component?.name),
-  ]);
+  // A declared or bundled dependency goes by the name it is installed under, an alias included,
+  // and only a lockfile entry the SBOM lists proves that name. A component's own name doesn't: an
+  // alias target's component is named `real` though nothing is installed as `real`.
+  const names = new Set(entries.filter((entry) => components.has(entry.id)).map((entry) => entry.installed));
   const manifest = tarball?.manifest ?? pkg ?? {};
   const declared = new Set(
     DECLARED.flatMap((field) => {
