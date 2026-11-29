@@ -823,11 +823,18 @@ export async function verifyRun({
     ? headGraph
     : { workspaces: mergeWorkspaces(baseGraph.workspaces, headGraph.workspaces) };
   const label = fullLabelRequested(config, labels);
+  // The verifier reads the workspace manifests only, not the ecosystem adapters' components, so it
+  // can't follow the edges `crossEcosystemEdges` derives between them: a job only such an edge
+  // selects would look optional here. Until it reads that graph, it requires every job.
+  const crossEcosystem =
+    config.crossEcosystemEdges === true
+      ? "crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required"
+      : "";
   const untrusted = approval
     ? `a policy change, approved at ${sha.slice(0, 9)}: every job is required`
     : label
       ? `label ${printable(label, 50)} requests full verification`
-      : (graph.untrusted ?? "");
+      : (graph.untrusted ?? crossEcosystem);
   const plan = planJobs(config, {
     event: "pull_request",
     baseRef,

@@ -1143,6 +1143,44 @@ describe("verifier full labels (#52)", () => {
   });
 });
 
+describe("verifier with crossEcosystemEdges (#76 review)", () => {
+  // The verifier doesn't read the adapters' component graph, so it can't follow a derived edge
+  // between ecosystems: with the edges on it requires every job rather than call one optional.
+  const crossed = (jobs, extra = {}) => {
+    const config = { ...JSON.parse(TEMPLATE_CONFIG), crossEcosystemEdges: true, ...extra };
+    return verify({
+      jobs,
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+  };
+
+  it("requires every job, so an impact run that skipped one fails", async () => {
+    const { code, text, check } = await crossed();
+    assert.equal(code, 1);
+    assert.match(
+      text,
+      /Plan \(recomputed\): full \(crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required\)/
+    );
+    assert.match(text, /FAIL test-web: skipped \(required\)/);
+    assert.equal(check.conclusion, "failure");
+  });
+
+  it("passes a run that ran every job", async () => {
+    const jobs = IMPACT_JOBS().map((entry) =>
+      entry.name === "End-to-end" ? entry : { ...entry, conclusion: "success" }
+    );
+    const { code, text } = await crossed(jobs);
+    assert.equal(code, 0, text);
+    assert.match(text, /Plan \(recomputed\): full/);
+  });
+
+  it("keeps the impact plan when the edges are off", async () => {
+    const { code, text } = await crossed(undefined, { crossEcosystemEdges: false });
+    assert.equal(code, 0, text);
+    assert.match(text, /Plan \(recomputed\): impact/);
+  });
+});
+
 describe("verifier API calls", () => {
   const withFetch = async (respond, body) => {
     const realFetch = globalThis.fetch;
