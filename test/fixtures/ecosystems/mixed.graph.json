@@ -1,0 +1,153 @@
+{
+  "version": "ci-kit.graph/v1",
+  "nodes": [
+    {
+      "name": "@mixed/app",
+      "components": [
+        {
+          "ecosystem": "node",
+          "dir": "web/app",
+          "manifest": "web/app/package.json"
+        }
+      ]
+    },
+    {
+      "name": "@mixed/client",
+      "components": [
+        {
+          "ecosystem": "node",
+          "dir": "web/client",
+          "manifest": "web/client/package.json"
+        }
+      ]
+    },
+    {
+      "name": "api",
+      "components": [
+        {
+          "ecosystem": "docker",
+          "dir": "libs/common",
+          "manifest": "compose.yaml"
+        },
+        {
+          "ecosystem": "docker",
+          "dir": "services/api",
+          "manifest": "compose.yaml"
+        }
+      ],
+      "inputs": [".dockerignore", "compose.yaml", "go.work"]
+    },
+    {
+      "name": "example.com/mixed/api",
+      "components": [
+        {
+          "ecosystem": "go",
+          "dir": "services/api",
+          "manifest": "services/api/go.mod"
+        }
+      ]
+    },
+    {
+      "name": "example.com/mixed/common",
+      "components": [
+        {
+          "ecosystem": "go",
+          "dir": "libs/common",
+          "manifest": "libs/common/go.mod"
+        }
+      ]
+    },
+    {
+      "name": "infra/lambda",
+      "components": [
+        {
+          "ecosystem": "terraform",
+          "dir": "infra/lambda",
+          "manifest": "infra/lambda/main.tf"
+        }
+      ]
+    },
+    {
+      "name": "infra/network",
+      "components": [
+        {
+          "ecosystem": "terraform",
+          "dir": "infra/network",
+          "manifest": "infra/network/main.tf"
+        }
+      ]
+    },
+    {
+      "name": "mixed",
+      "components": [
+        {
+          "ecosystem": "node",
+          "dir": "",
+          "manifest": "package.json"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "@mixed/app",
+      "to": "@mixed/client",
+      "kind": "build",
+      "provenance": {
+        "file": "web/app/package.json",
+        "line": 5
+      }
+    },
+    {
+      "from": "@mixed/client",
+      "to": "example.com/mixed/api",
+      "kind": "generated",
+      "provenance": {
+        "file": ".github/ci-kit.json"
+      }
+    },
+    {
+      "from": "api",
+      "to": "example.com/mixed/api",
+      "kind": "build",
+      "provenance": {
+        "file": "compose.yaml"
+      }
+    },
+    {
+      "from": "api",
+      "to": "example.com/mixed/common",
+      "kind": "build",
+      "provenance": {
+        "file": "compose.yaml"
+      }
+    },
+    {
+      "from": "example.com/mixed/api",
+      "to": "example.com/mixed/common",
+      "kind": "build",
+      "provenance": {
+        "file": "services/api/go.mod",
+        "line": 5
+      }
+    },
+    {
+      "from": "infra/lambda",
+      "to": "api",
+      "kind": "runtime",
+      "provenance": {
+        "file": ".github/ci-kit.json"
+      }
+    },
+    {
+      "from": "infra/lambda",
+      "to": "infra/network",
+      "kind": "build",
+      "provenance": {
+        "file": "infra/lambda/main.tf"
+      }
+    }
+  ],
+  "uncertain": [],
+  "unknown": []
+}

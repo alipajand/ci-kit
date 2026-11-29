@@ -23,6 +23,13 @@ export const DEFAULT_CONFIG_PATH = ".github/ci-kit.json";
  */
 export const MERGE_QUEUE_PLANS = ["full", "impact"];
 
+/**
+ * The kinds of a dependency edge (src/graph.mjs): `build` (a manifest declares it, or a build
+ * reads the component), `runtime` (it runs against it), `generated` (it is generated from it) and
+ * `declared` (the config says so, and names no other kind).
+ */
+export const EDGE_KINDS = Object.freeze(["build", "runtime", "generated", "declared"]);
+
 /** The configuration versions this ci-kit reads. */
 export const CONFIG_VERSIONS = [1];
 
@@ -36,6 +43,8 @@ const DEFAULTS = {
   workspaces: [],
   components: [],
   workspaceInputs: {},
+  workspaceDependencies: {},
+  crossEcosystemEdges: false,
   noImpact: [],
   alwaysRun: [],
   alwaysRunPaths: [],
@@ -143,6 +152,42 @@ function componentList(value, strict) {
   });
 }
 
+/**
+ * The `workspaceDependencies` key: name → the names it depends on, each a name or
+ * `{ "on": name, "kind": kind }`. Normalized to `{ name: [{ on, kind }] }`, with `kind`
+ * `declared` when the entry gives none. Built with `Object.fromEntries`, so a `__proto__` name
+ * stays an own key.
+ */
+function declaredDependencies(value) {
+  const entry = '{ "on": name, "kind": kind }';
+  if (!isObject(value)) {
+    fail(`workspaceDependencies must be an object of name → [names or ${entry}]`);
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([name, entries]) => {
+      if (name === "") {
+        fail("workspaceDependencies names must be non-empty");
+      }
+      const where = `workspaceDependencies[${JSON.stringify(name)}]`;
+      if (!Array.isArray(entries)) {
+        fail(`${where} must be a list of names or ${entry}`);
+      }
+      const edges = entries.map((given, index) => {
+        const item = typeof given === "string" ? { on: given } : given;
+        if (!isObject(item) || typeof item.on !== "string" || item.on === "") {
+          fail(`${where}[${index}] must be a non-empty name or ${entry}`);
+        }
+        onlyKeys(item, ["on", "kind"], `${where}[${index}]`);
+        if (Object.hasOwn(item, "kind") && !EDGE_KINDS.includes(item.kind)) {
+          fail(`${where}[${index}].kind must be one of ${EDGE_KINDS.join(", ")}`);
+        }
+        return { on: item.on, kind: item.kind ?? "declared" };
+      });
+      return [name, edges];
+    })
+  );
+}
+
 /** Validates a parsed configuration and fills in the defaults. */
 export function normalizeConfig(raw) {
   return checkJobRules(normalizeConfigShape(raw));
@@ -230,6 +275,12 @@ export function normalizeConfigShape(raw) {
   }
   for (const [name, patterns] of Object.entries(config.workspaceInputs)) {
     globList(patterns, `workspaceInputs.${name}`);
+  }
+
+  // New in 1.6.0, so held to the schema whether or not the config has a version.
+  config.workspaceDependencies = declaredDependencies(config.workspaceDependencies);
+  if (typeof config.crossEcosystemEdges !== "boolean") {
+    fail("crossEcosystemEdges must be a boolean");
   }
 
   if (config.markdownOnly !== false) {
