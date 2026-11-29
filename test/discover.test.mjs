@@ -599,6 +599,8 @@ describe("discovery manifest readers", () => {
       () => readGemspecName(fill("s.name = ")),
       () => readGemspecName(fill('"#{')),
       () => readGemspecName(fill("Gem::Specification.new(")),
+      () => readGemspecName(`${fill("Gem::Specification.new { ").slice(0, size / 2)}${"} ".repeat(10_000)}`),
+      () => readGemspecName(`${fill("Gem::Specification.new do ").slice(0, size / 2)}${"end\n".repeat(10_000)}`),
     ];
     for (const parse of cases) {
       const started = process.hrtime.bigint();
@@ -668,6 +670,7 @@ describe("discovery manifest readers", () => {
       "gems/dynamic/dynamic.gemspec": spec("File.basename(__dir__)"),
       "gems/none/none.gemspec": "Gem::Specification.new do |s|\nend\n",
       "gems/odd/odd.gemspec": spec('"not a gem name!"'),
+      "gems/evaled/evaled.gemspec": `Gem::Specification.new { |s| s.name = "a"; eval('s.name = "b"') }\n`,
       "gems/deep/deep.gemspec": `x = ${'"#{'.repeat(100)}\n`,
       "gems/two/one.gemspec": spec('"one"'),
       "gems/two/two.gemspec": spec('"two"'),
@@ -689,6 +692,7 @@ describe("discovery manifest readers", () => {
         ["gems/b", "gems/b/b.gemspec", "b"],
         ["gems/deep", "gems/deep/deep.gemspec", null],
         ["gems/dynamic", "gems/dynamic/dynamic.gemspec", null],
+        ["gems/evaled", "gems/evaled/evaled.gemspec", null],
         ["gems/none", "gems/none/none.gemspec", null],
         ["gems/odd", "gems/odd/odd.gemspec", null],
         ["gems/two", "gems/two/one.gemspec", "one"],
@@ -696,7 +700,7 @@ describe("discovery manifest readers", () => {
       ],
       "an unread gemspec is no component, and its directory is no application either"
     );
-    assert.deepEqual(document.ecosystems, [{ id: "ruby", confidence: "declared", tools: ["bundler"], components: 11 }]);
+    assert.deepEqual(document.ecosystems, [{ id: "ruby", confidence: "declared", tools: ["bundler"], components: 12 }]);
     assert.deepEqual(
       document.lockfiles.map((item) => [item.path, item.manager]),
       [
@@ -709,6 +713,7 @@ describe("discovery manifest readers", () => {
       "gems/big/big.gemspec: not read: over the size cap",
       `gems/deep/deep.gemspec: not Ruby ci-kit can read: strings interpolated more than 64 deep`,
       "gems/dynamic/dynamic.gemspec: the gem's name isn't a string ci-kit can read",
+      "gems/evaled/evaled.gemspec: it calls eval, which ci-kit doesn't follow",
       "gems/none/none.gemspec: no gem name ci-kit can read",
       "gems/odd/odd.gemspec: the gem's name isn't one RubyGems takes",
       "gems/two: gemspecs one.gemspec and two.gemspec: which gem owns the directory's files is ambiguous",

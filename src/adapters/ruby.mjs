@@ -818,6 +818,11 @@ function gemNameAt(tokens, at) {
     return tokens[at + 1].p === "=" ? stringOf(argumentsOf(tokens, at + 1)[0] ?? []) : null;
   }
   if (token.id === "new" && tokens[at - 1]?.p === "." && tokens[at - 2]?.id === "Specification") {
+    // A block form names nothing here. Rejecting it before reading arguments matters: without a
+    // parenthesis, the argument scan runs past the block, so nested blocks would be quadratic.
+    if (tokens[at + 1]?.p === "{" || tokens[at + 1]?.id === "do") {
+      return undefined;
+    }
     const first = argumentsOf(tokens, at)[0];
     if (first !== undefined && first[0]?.id !== "do" && first[0]?.p !== "{") {
       return stringOf(first);
@@ -837,13 +842,19 @@ function checkGemName(names) {
 
 /**
  * The name a gemspec's text gives, `{ name }` or `{ unknown }`, for discovery (src/discover.mjs).
- * It reads the name the way the adapter does and nothing else: no dependency, required file or
- * load path, which only the adapter's graph needs.
+ * It reads the name the way the adapter does: a gemspec that evaluates or loads code ci-kit doesn't
+ * follow (`eval`, `instance_eval`, `send` and the rest of `OPAQUE`) could set another name, so its
+ * name is unknown. It reads no dependency, required file or load path, which only the adapter's
+ * graph needs.
  */
 export function readGemspecName(text) {
   const read = tokenizeRuby(text);
   if (read.error) {
     return { unknown: `not Ruby ci-kit can read: ${read.error}` };
+  }
+  const odd = opaqueIn(read.tokens, OPAQUE);
+  if (odd !== null) {
+    return { unknown: odd };
   }
   const names = new Set();
   for (let at = 0; at < read.tokens.length; at++) {
