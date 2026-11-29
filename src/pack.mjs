@@ -97,50 +97,68 @@ function tarSize(block) {
   return text === "" ? 0 : parseInt(text, 8);
 }
 
-/** The `path` record of a pax extended header, if any. */
-function paxPath(data) {
+/** The records of a pax extended header, as a Map of keyword to value. */
+function paxRecords(data) {
+  const records = new Map();
   let offset = 0;
-  let path;
   while (offset < data.length) {
     const space = data.indexOf(0x20, offset);
     const length = Number(data.subarray(offset, space).toString("utf8"));
-    if (space === -1 || !Number.isInteger(length) || length <= 0)
+    if (space === -1 || !Number.isInteger(length) || length <= 0 || offset + length > data.length)
       throw new Error("the tarball has a malformed pax header");
     const record = data.subarray(space + 1, offset + length - 1).toString("utf8");
-    if (record.startsWith("path=")) path = record.slice(5);
+    const equals = record.indexOf("=");
+    if (equals <= 0) throw new Error("the tarball has a malformed pax header");
+    records.set(record.slice(0, equals), record.slice(equals + 1));
     offset += length;
   }
-  return path;
+  return records;
 }
 
 /**
  * The entries of a gzipped npm tarball: `{ paths, manifest }`. `paths` are the regular files,
- * relative to the `package/` directory npm packs into (a file outside it keeps its full name, so it
- * shows up as not covered), and `manifest` is the packed package.json, parsed. Understands ustar,
- * pax and GNU long names, which is all npm writes.
+ * relative to the `package/` directory npm packs into, and `manifest` is `package/package.json`,
+ * parsed. Understands ustar, pax (`path` and `size`) and GNU long names, which is all npm writes.
+ * Anything it can't read the way npm and tar would is an error, never a shorter list: a member that
+ * runs past the end, a regular file outside `package/`, a global pax header (npm writes none, and
+ * it could rename or resize later members).
  */
 export function readTarball(gzipped) {
   const data = gunzipSync(gzipped, { maxOutputLength: MAX_TARBALL });
   const paths = [];
   let manifest;
   let longName;
+  let paxSize;
   for (let offset = 0; offset + 512 <= data.length;) {
     const block = data.subarray(offset, offset + 512);
     if (block.every((byte) => byte === 0)) break;
-    const size = tarSize(block);
+    const size = paxSize ?? tarSize(block);
+    paxSize = undefined;
     const type = String.fromCharCode(block[156] || 0x30);
+    const end = offset + 512 + Math.ceil(size / 512) * 512;
+    if (end > data.length) throw new Error("the tarball ends inside a member");
     const body = data.subarray(offset + 512, offset + 512 + size);
-    offset += 512 + Math.ceil(size / 512) * 512;
-    if (type === "x" || type === "L") {
-      longName = type === "x" ? paxPath(body) : tarString(body, 0, body.length);
+    offset = end;
+    if (type === "g") throw new Error("the tarball has a global pax header, which npm never writes");
+    if (type === "x") {
+      const records = paxRecords(body);
+      if (records.has("path")) longName = records.get("path");
+      if (records.has("size")) {
+        if (!/^\d+$/.test(records.get("size"))) throw new Error("the tarball has a malformed pax size");
+        paxSize = Number(records.get("size"));
+      }
       continue;
     }
-    if (type === "g") continue;
+    if (type === "L") {
+      longName = tarString(body, 0, body.length);
+      continue;
+    }
     const prefix = tarString(block, 257, 6) === "ustar" ? tarString(block, 345, 155) : "";
     const name = longName ?? (prefix ? `${prefix}/${tarString(block, 0, 100)}` : tarString(block, 0, 100));
     longName = undefined;
     if (type !== "0") continue;
-    const path = name.startsWith("package/") ? name.slice("package/".length) : name;
+    if (!name.startsWith("package/")) throw new Error("the tarball has a file outside package/");
+    const path = name.slice("package/".length);
     paths.push(path);
     if (path === "package.json") {
       if (size > MAX_MANIFEST) throw new Error("the packed package.json is too large");

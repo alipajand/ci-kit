@@ -28,29 +28,59 @@ function describes(root, name, version) {
   return root.name === name || root.purl === purl(name, version);
 }
 
-/** The runtime packages of a v2 or v3 lockfile, as `name@version`: no root, dev or link entry. */
-export function lockRuntimePackages(lock) {
-  if (!lock || typeof lock !== "object" || typeof lock.packages !== "object" || lock.packages === null) {
-    throw new Error("package-lock.json has no packages map (lockfileVersion 2 or 3 is needed)");
+/**
+ * The runtime entries of a v2 or v3 lockfile: no root, dev or link entry. Each has the name it is
+ * installed under (the `node_modules/<name>` of its key, an alias for an aliased dependency) and its
+ * identity, `name@version` of the package it really is (the entry's `name` for an alias).
+ */
+export function lockRuntimeEntries(lock) {
+  const packages = lock?.packages;
+  if (!packages || typeof packages !== "object" || Array.isArray(packages) || !Object.hasOwn(packages, "")) {
+    throw new Error("package-lock.json has no packages map with a root entry (lockfileVersion 2 or 3 is needed)");
   }
-  const packages = new Set();
-  for (const [key, entry] of Object.entries(lock.packages)) {
+  const entries = [];
+  for (const [key, entry] of Object.entries(packages)) {
     if (key === "" || entry?.dev === true || entry?.devOptional === true || entry?.link === true) continue;
-    const name = typeof entry?.name === "string" ? entry.name : key.slice(key.lastIndexOf("node_modules/") + 13);
-    packages.add(id(name, entry?.version));
+    const installed = key.slice(key.lastIndexOf("node_modules/") + 13);
+    const name = typeof entry?.name === "string" ? entry.name : installed;
+    entries.push({ installed, id: id(name, entry?.version) });
   }
-  return packages;
+  return entries;
 }
 
-/** The package names bundled in a tarball: paths under `node_modules/`. */
+/** The runtime packages of a v2 or v3 lockfile, as `name@version` of the real package. */
+export const lockRuntimePackages = (lock) => new Set(lockRuntimeEntries(lock).map((entry) => entry.id));
+
+/**
+ * A component's identity, `name@version` of the package it is. npm 10 and 11 name an aliased
+ * dependency's component after the alias and npm 12 after the real package; the package URL names
+ * the real package in all of them, so it decides when it agrees with the version.
+ */
+function componentId(component) {
+  const match = /^pkg:npm\/([^?#]+)@([^@/?#]+)(?:[?#].*)?$/.exec(component?.purl ?? "");
+  if (match) {
+    try {
+      const name = match[1].split("/").map(decodeURIComponent).join("/");
+      const version = decodeURIComponent(match[2]);
+      if (version === component.version) return id(name, version);
+    } catch {
+      // A malformed escape: fall back to the name, which then has to match on its own.
+    }
+  }
+  return id(component?.name, component?.version);
+}
+
+/** The package names bundled in a tarball, at every `node_modules/` level, scoped ones included. */
 function bundledNames(paths) {
   const names = new Set();
   for (const path of paths) {
-    const match = /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path);
-    if (match) names.add(match[1]);
+    for (const match of path.matchAll(/(?<=^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)(?=\/)/g)) names.add(match[1]);
   }
   return names;
 }
+
+/** Whether a CycloneDX component nests other components. */
+const nests = (component) => Array.isArray(component?.components) && component.components.length > 0;
 
 /**
  * The problems with `sbom` for the package `pkg` (package.json), checked against `lock`
@@ -74,21 +104,31 @@ export function sbomProblems({ sbom, pkg, lock, tarball, noRuntimeDependencies =
     }
   }
   if (!Array.isArray(sbom.components ?? [])) return [...problems, "its components aren't a list"];
-  const components = new Set((sbom.components ?? []).map((c) => id(c?.name, c?.version)));
+  // npm sbom lists every package at the top level. A nested inventory would be counted as no
+  // inventory, so it is a problem, not something to skip.
+  if (nests(root) || (sbom.components ?? []).some(nests)) {
+    problems.push("it nests components, which npm sbom doesn't: every package must be a top-level component");
+  }
+  const components = new Set((sbom.components ?? []).map(componentId));
   if (noRuntimeDependencies && components.size > 0) {
     problems.push(`it lists ${components.size} component(s); this package has no runtime dependencies`);
   }
-  let runtime;
+  let entries;
   try {
-    runtime = lockRuntimePackages(lock);
+    entries = lockRuntimeEntries(lock);
   } catch (error) {
     return [...problems, error.message];
   }
+  const runtime = new Set(entries.map((entry) => entry.id));
   const missing = [...runtime].filter((entry) => !components.has(entry));
   const extra = [...components].filter((entry) => !runtime.has(entry));
   if (missing.length > 0) problems.push(`it lacks ${missing.length} runtime package(s) of the lockfile`);
   if (extra.length > 0) problems.push(`it lists ${extra.length} package(s) the lockfile has no runtime entry for`);
-  const names = new Set([...components].map((entry) => entry.slice(0, entry.lastIndexOf("@"))));
+  // A declared or bundled dependency goes by the name it is installed under, an alias included.
+  const names = new Set([
+    ...entries.filter((entry) => runtime.has(entry.id) && components.has(entry.id)).map((entry) => entry.installed),
+    ...(sbom.components ?? []).map((component) => component?.name),
+  ]);
   const manifest = tarball?.manifest ?? pkg ?? {};
   const declared = new Set(
     DECLARED.flatMap((field) => {

@@ -44,11 +44,18 @@ const SBOM = {
  * A published release as GitHub's API answers for it (the shapes of the real v1.3.1 answers),
  * with `over` replacing an answer by path: a value, or an Error with a `status`.
  */
-function world({ over = {}, assets: assetOver = {}, sums, attest = () => ({ status: "pass" }), lock = LOCK } = {}) {
+// What gh attestation verify answers for a good attestation: the verified statement's predicate.
+const attested = (options) => ({
+  status: "pass",
+  predicates: [options.predicateType.includes("cyclonedx") ? SBOM : {}],
+});
+
+function world({ over = {}, assets: assetOver = {}, sums, attest = attested, lock = LOCK } = {}) {
   const files = {
     "r-1.4.0.tgz": tarball(MANIFEST),
     "r-1.4.0.cdx.json": Buffer.from(JSON.stringify(SBOM)),
-    "r-1.4.0.tgz.sigstore.json": Buffer.from("{}"),
+    "r-1.4.0.tgz.sigstore.json": Buffer.from('{"provenance":1}'),
+    "r-1.4.0.tgz.sbom.sigstore.json": Buffer.from('{"sbom":1}'),
     ...assetOver,
   };
   const listed = Object.entries(files).filter(([name]) => !name.endsWith(".sigstore.json"));
@@ -339,6 +346,120 @@ describe("release verify: remote availability", () => {
     assert.equal(throws.results.attestation.status, "unknown");
   });
 
+  it("leaves the tag not verified when GitHub's signature verifier is down, and still fails a bad one", async () => {
+    const tagPath = `/repos/${REPO}/git/tags/${TAG_OBJECT}`;
+    const { deps } = world();
+    const object = await deps.get(tagPath);
+    for (const reason of ["gpgverify_unavailable", "gpgverify_error"]) {
+      const down = { ...object, verification: { verified: false, reason, signature: SIGNATURE } };
+      const { results } = await verify({}, { over: { [tagPath]: down } });
+      assert.equal(results["tag-signed"].status, "unknown", reason);
+      assert.match(results["tag-signed"].detail, new RegExp(reason));
+    }
+    const invalid = { ...object, verification: { verified: false, reason: "invalid", signature: SIGNATURE } };
+    assert.equal((await verify({}, { over: { [tagPath]: invalid } })).results["tag-signed"].status, "fail");
+  });
+
+  it("leaves the checks that need the tagged commit not verified when the tag can't be read", async () => {
+    const { report, results } = await verify({}, { over: { [`/repos/${REPO}/git/ref/tags/${TAG}`]: status(503) } });
+    for (const id of ["tag-signed", "tag-commit", "release-workflow", "sbom", "attestation", "sbom-attestation"]) {
+      assert.equal(results[id].status, "unknown", `${id}: ${results[id].detail}`);
+    }
+    assert.ok(!report.results.some((r) => r.status === "fail"));
+    // A tag that was read and is lightweight still fails them.
+    const lightweight = { object: { type: "commit", sha: COMMIT } };
+    const read = await verify({}, { over: { [`/repos/${REPO}/git/ref/tags/${TAG}`]: lightweight } });
+    for (const id of ["tag-commit", "release-workflow", "sbom", "attestation"]) {
+      assert.equal(read.results[id].status, "fail", id);
+    }
+  });
+
+  it("accepts the release workflow's path with the tag's ref appended, and nothing else appended", async () => {
+    const runs = `/repos/${REPO}/actions/workflows/release.yml/runs?event=push&head_sha=${COMMIT}&per_page=20`;
+    for (const path of [`.github/workflows/release.yml@${TAG}`, `.github/workflows/release.yml@refs/tags/${TAG}`]) {
+      const over = { [runs]: { workflow_runs: [{ id: 9, head_branch: TAG, path, conclusion: "success" }] } };
+      assert.equal((await verify({}, { over })).results["release-workflow"].status, "pass", path);
+    }
+    for (const path of [".github/workflows/release.yml@main", ".github/workflows/other.yml"]) {
+      const over = { [runs]: { workflow_runs: [{ id: 9, head_branch: TAG, path, conclusion: "success" }] } };
+      assert.equal((await verify({}, { over })).results["release-workflow"].status, "fail", path);
+    }
+  });
+
+  it("leaves the SBOM not verified when the lockfile read gets no answer, and fails a missing one", async () => {
+    const { deps } = world();
+    const offline = { ...deps, readAt: async () => Promise.reject(new Error("fetch failed")) };
+    const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: offline }));
+    assert.equal(report.sbom.status, "unknown");
+    assert.equal(report["sbom-attestation"].status, "unknown");
+    const gone = { ...deps, readAt: async () => Promise.reject(status(404)) };
+    assert.equal(
+      byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: gone })).sbom.status,
+      "fail"
+    );
+  });
+
+  it("passes the SBOM attestation only when the attested SBOM is the attached one", async () => {
+    const reordered = { components: [], metadata: SBOM.metadata, specVersion: "1.5", bomFormat: "CycloneDX" };
+    const same = await verify({}, { attest: () => ({ status: "pass", predicates: [{}, reordered] }) });
+    assert.equal(same.results["sbom-attestation"].status, "pass");
+    assert.match(same.results["sbom-attestation"].detail, /the attested SBOM is the attached one/);
+    const other = { ...SBOM, components: [{ name: "x", version: "1" }] };
+    const differs = await verify({}, { attest: () => ({ status: "pass", predicates: [other] }) });
+    assert.equal(differs.results["sbom-attestation"].status, "fail");
+    assert.match(differs.results["sbom-attestation"].detail, /isn't the attached one/);
+    assert.equal(differs.results.attestation.status, "pass");
+    const none = await verify({}, { attest: () => ({ status: "pass" }) });
+    assert.equal(none.results["sbom-attestation"].status, "fail");
+    // An unreadable SBOM can't be compared: the attestation row fails with it.
+    const bad = await verify({}, { assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
+    assert.equal(bad.results["sbom-attestation"].status, "fail");
+  });
+
+  it("verifies the attached Sigstore bundles, and exempts no other unlisted file", async () => {
+    const { calls, results } = await verify();
+    assert.deepEqual(
+      calls.attest.map((options) => options.bundle?.endsWith("bundle.sigstore.json")),
+      [true, true]
+    );
+    assert.match(results.attestation.detail, /the attached r-1\.4\.0\.tgz\.sigstore\.json/);
+    assert.match(results["sbom-attestation"].detail, /the attached r-1\.4\.0\.tgz\.sbom\.sigstore\.json/);
+    // Without an attached bundle, gh verifies GitHub's copy, and the row says so.
+    const { release } = world();
+    const noBundle = { ...release, assets: release.assets.filter((a) => a.name !== "r-1.4.0.tgz.sigstore.json") };
+    const fallback = await verify({}, { over: { [`/repos/${REPO}/releases/tags/${TAG}`]: noBundle } });
+    assert.equal(fallback.calls.attest[0].bundle, undefined);
+    assert.match(fallback.results.attestation.detail, /GitHub's copy \(no bundle attached\)/);
+    // Another .sigstore.json is an unlisted asset.
+    const stray = await verify({}, { assets: { "other.sigstore.json": Buffer.from("{}") } });
+    assert.match(stray.results.assets.detail, /1 attached asset\(s\) SHA256SUMS doesn't list/);
+    // A bundle whose bytes don't match GitHub's digest fails; one that can't be downloaded is unknown.
+    const wrong = {
+      ...release,
+      assets: release.assets.map((a) =>
+        a.name === "r-1.4.0.tgz.sigstore.json" ? { ...a, digest: `sha256:${"0".repeat(64)}` } : a
+      ),
+    };
+    const digest = await verify({}, { over: { [`/repos/${REPO}/releases/tags/${TAG}`]: wrong } });
+    assert.match(digest.results.assets.detail, /r-1\.4\.0\.tgz\.sigstore\.json: GitHub's digest differs/);
+    const down = await verify({}, { over: { "asset:r-1.4.0.tgz.sbom.sigstore.json": status(503) } });
+    assert.equal(down.results.assets.status, "unknown");
+  });
+
+  it("keeps a confirmed asset failure when a later download gets no answer", async () => {
+    const { release } = world();
+    const wrongDigest = {
+      ...release,
+      assets: release.assets.map((a) => (a.name === "r-1.4.0.tgz" ? { ...a, digest: `sha256:${"0".repeat(64)}` } : a)),
+    };
+    const { results } = await verify(
+      {},
+      { over: { [`/repos/${REPO}/releases/tags/${TAG}`]: wrongDigest, "asset:r-1.4.0.cdx.json": status(503) } }
+    );
+    assert.equal(results.assets.status, "fail");
+    assert.match(results.assets.detail, /r-1\.4\.0\.tgz: GitHub's digest differs/);
+  });
+
   it("fails a tag that points at another commit than the expected one", async () => {
     const { results } = await verify({ expectCommit: "e".repeat(40) });
     assert.match(results["tag-signed"].detail, /points at cccccccccccc, not eeeeeeeeeeee/);
@@ -504,7 +625,10 @@ describe("ci-kit release verify and verify-upgrade", () => {
       input: { attest: () => ({ status: "fail" }) },
     });
     assert.equal(failed.code, 1);
-    assert.match(failed.text, /^::error title=ci-kit release verify::attestation: gh attestation verify rejected it$/m);
+    assert.match(
+      failed.text,
+      /^::error title=ci-kit release verify::attestation: gh attestation verify rejected the attached r-1\.4\.0\.tgz\.sigstore\.json$/m
+    );
   });
 
   it("runs verify-upgrade and reports upgrade provenance", async () => {
@@ -543,5 +667,9 @@ describe("version order", () => {
       assert.ok(compareVersions(ordered[i + 1], ordered[i]) > 0, `${ordered[i + 1]} > ${ordered[i]}`);
     }
     assert.equal(compareVersions("1.0.0+build", "1.0.0"), 0);
+    // Exactly, beyond Number's precision.
+    assert.ok(compareVersions("1.0.0-rc.9007199254740993", "1.0.0-rc.9007199254740992") > 0);
+    assert.ok(compareVersions("9007199254740993.0.0", "9007199254740992.0.0") > 0);
+    assert.ok(compareVersions("1.9007199254740992.0", "1.9007199254740993.0") < 0);
   });
 });

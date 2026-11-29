@@ -16,7 +16,6 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { globToRegExp } from "./glob.mjs";
 import { GIT, isPlainBranch } from "./github.mjs";
 import { npmSbom, packTwiceInTemp, readTarball } from "./pack.mjs";
 import { checkSbom } from "./sbom.mjs";
@@ -53,7 +52,11 @@ export const RELEASE_USAGE = [
 
 // SemVer 2.0 without the numeric-identifier details: enough to keep anything odd out of a log.
 export const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-export const isReleaseTag = (tag) => typeof tag === "string" && tag.startsWith("v") && VERSION.test(tag.slice(1));
+// A release tag is `vX.Y.Z` or `vX.Y.Z-<prerelease>`, without build metadata: SemVer ignores `+…`
+// when ordering, so `v1.4.0+a` and `v1.4.0+b` would be two tags for one version (and GitHub's API
+// paths can't carry a `+`).
+export const isReleaseTag = (tag) =>
+  typeof tag === "string" && tag.startsWith("v") && !tag.includes("+") && VERSION.test(tag.slice(1));
 
 const SUBCOMMANDS = {
   check: { values: ["root", "tag", "branch", "only", "signers", "sbom", "tarball"], flags: ["no-runtime-deps"] },
@@ -69,7 +72,7 @@ const SHA = /^[0-9a-f]{40}$/;
  */
 export function parseReleaseArgs(argv) {
   const [command, ...rest] = argv;
-  const spec = SUBCOMMANDS[command];
+  const spec = Object.hasOwn(SUBCOMMANDS, command) ? SUBCOMMANDS[command] : undefined;
   if (!spec) return { error: "the release commands are check, verify and verify-upgrade" };
   const options = {};
   for (let i = 0; i < rest.length; i++) {
@@ -172,6 +175,38 @@ export function checkChangelog(text, version) {
 const hasGlob = (pattern) => /[*?[]/.test(pattern);
 const normalizeEntry = (entry) => entry.replace(/^\.\//, "").replace(/^\/+/, "");
 
+/**
+ * A package.json `files` glob as a RegExp, as npm (minimatch) reads it: `**` any depth, `*` and `?`
+ * within one path segment, and `[...]` a character class (`[!...]` or `[^...]` negated), which
+ * never matches `/`. A `[` with no closing `]` is literal.
+ */
+export function filesGlob(pattern) {
+  const source = pattern.endsWith("/") ? `${pattern}**` : pattern;
+  let out = "";
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i];
+    if (char === "*" && source[i + 1] === "*") {
+      out += source[i + 2] === "/" ? "(?:[^/]+/)*" : ".*";
+      i += source[i + 2] === "/" ? 2 : 1;
+    } else if (char === "*") {
+      out += "[^/]*";
+    } else if (char === "?") {
+      out += "[^/]";
+    } else if (char === "[" && source.indexOf("]", i + 2) !== -1) {
+      const end = source.indexOf("]", i + 2);
+      let body = source.slice(i + 1, end);
+      const negated = body[0] === "!" || body[0] === "^";
+      if (negated) body = body.slice(1);
+      body = body.replace(/[\\\]^]/g, "\\$&").replace(/\//g, "");
+      out += negated ? `[^/${body}]` : body === "" ? "(?!)" : `[${body}]`;
+      i = end;
+    } else {
+      out += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${out}$`, "s");
+}
+
 /** Whether a packed `path` is covered by one package.json `files` entry (npm's rules, simplified). */
 export function entryCovers(entry, path) {
   const pattern = normalizeEntry(entry);
@@ -181,17 +216,18 @@ export function entryCovers(entry, path) {
     return path === dir || path.startsWith(`${dir}/`);
   }
   // A glob that matches a directory takes everything under it, as in npm.
-  const re = globToRegExp(pattern);
+  const re = filesGlob(pattern);
   const parts = path.split("/");
   return parts.some((_, i) => re.test(parts.slice(0, i + 1).join("/")));
 }
 
-// npm packs these whatever `files` says.
-const ALWAYS_PACKED = /^(package\.json|(readme|license|licence)(\.[^/]*)?)$/i;
+// npm packs these at the package root whatever `files` says (npm-packlist: package.json, and
+// README, LICENSE, LICENCE and COPYING with any extension).
+const ALWAYS_PACKED = /^(package\.json|(readme|license|licence|copying)(\.[^/]*)?)$/i;
 
 /**
  * Compares the paths npm packs with package.json `files`. Each packed path must be covered by an
- * entry (or be one npm always packs: package.json, README, LICENSE, `main` and `bin`), no packed
+ * entry (or be one npm always packs: package.json, README, LICENSE, COPYING, `main` and `bin`), no packed
  * path may match a `!` entry, and each entry must cover at least one packed path, so a stale entry
  * or a directory that went missing shows.
  */
@@ -257,7 +293,8 @@ export function checkDocRefs({ repository, version, files, tagCommit }) {
         if (comment === undefined) {
           problems.push(`${where} has no "# vX.Y.Z" comment`);
         } else if (comment === "vX.Y.Z") {
-          if (pin !== ZERO_SHA) problems.push(`${where} pins a SHA with the "vX.Y.Z" placeholder`);
+          if (!path.startsWith("templates/")) problems.push(`${where} has the "vX.Y.Z" placeholder outside templates/`);
+          else if (pin !== ZERO_SHA) problems.push(`${where} pins a SHA with the "vX.Y.Z" placeholder`);
         } else if (comment !== `v${version}`) {
           problems.push(`${where} names ${printable(comment)}, not v${version}`);
         } else if (pin !== "<sha>" && !(SHA.test(pin) && tagCommit(comment) === pin)) {
@@ -310,8 +347,8 @@ export function renderReport({ heading, results, skipped = 0 }) {
 /**
  * A read-only git runner for `root`. Only the commands the checks need are allowed (`config` only
  * as `config --get`), so nothing that uses it can tag, commit, push or move a ref even by mistake.
- * Optional locks are off, so `git status` doesn't even refresh the index, and replace refs are
- * ignored.
+ * Optional locks are off, so `git status` doesn't even refresh the index; replace refs are ignored;
+ * and a partial clone never fetches a missing object.
  */
 export const READ_ONLY_GIT = ["status", "rev-parse", "show-ref", "merge-base", "ls-files", "cat-file", "config"];
 
@@ -323,7 +360,9 @@ export function readOnlyGit(root, { run = spawnSync } = {}) {
     const result = run("git", [...GIT, ...args], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+      // No lazy fetch: in a partial clone, `status` would otherwise fetch a missing object over the
+      // network. Without it, a check that needs an absent object fails rather than going online.
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     return { status: result.status ?? -1, stdout: result.stdout ?? "" };
@@ -332,20 +371,28 @@ export function readOnlyGit(root, { run = spawnSync } = {}) {
 
 /**
  * The local ref for a branch name: refs/heads/<name>, else refs/remotes/<name> (so `origin/main`
- * works), else the name itself when it is a full `refs/` name. Never a tag that shares the name.
+ * works), else the name itself when it is a full refs/heads/ or refs/remotes/ name. Never a tag,
+ * whether it shares the name or is named in full.
  */
 function branchRef(git, branch) {
-  const candidates = branch.startsWith("refs/") ? [branch] : [`refs/heads/${branch}`, `refs/remotes/${branch}`];
+  const candidates = /^refs\/(heads|remotes)\//.test(branch)
+    ? [branch]
+    : branch.startsWith("refs/")
+      ? []
+      : [`refs/heads/${branch}`, `refs/remotes/${branch}`];
   return candidates.find((ref) => git(["show-ref", "--verify", "--quiet", ref]).status === 0);
 }
 
 function checkBranch(git, branch) {
   const head = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (head.status !== 0) return { ok: false, detail: "HEAD isn't a commit" };
-  const sha = head.stdout.trim().slice(0, 12);
+  const commit = head.stdout.trim();
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) return { ok: false, detail: "HEAD isn't a commit" };
+  const sha = commit.slice(0, 12);
   const ref = branchRef(git, branch);
   if (!ref) return { ok: false, detail: `there is no local branch ${branch}` };
-  const contained = git(["merge-base", "--is-ancestor", "HEAD", ref]);
+  // The commit just read, not HEAD again: the row names the commit it tested.
+  const contained = git(["merge-base", "--is-ancestor", commit, ref]);
   if (contained.status === 0) return { ok: true, detail: `HEAD ${sha} is contained in ${branch}` };
   if (contained.status === 1) return { ok: false, detail: `HEAD ${sha} isn't contained in ${branch}` };
   return { ok: false, detail: `git couldn't tell whether HEAD is contained in ${branch}` };
@@ -448,7 +495,11 @@ export function releaseCheck({
       const paths = listed.stdout
         .split("\0")
         .filter((path) => (/\.md$/i.test(path) && path !== "CHANGELOG.md") || path.startsWith("templates/"));
-      const files = Object.fromEntries(paths.map((path) => [path, readText(join(root, path)) ?? ""]));
+      const files = Object.fromEntries(paths.map((path) => [path, readText(join(root, path))]));
+      const unread = paths.filter((path) => files[path] === undefined);
+      if (unread.length > 0) {
+        return { ok: false, detail: `${unread.length} tracked file(s) can't be read (${listOf(unread)})` };
+      }
       const tagCommit = (name) => {
         const found = git1("rev-parse", "--verify", "--quiet", `refs/tags/${name}^{commit}`);
         return found.status === 0 ? found.stdout.trim() : undefined;

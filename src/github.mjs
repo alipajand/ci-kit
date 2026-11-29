@@ -169,25 +169,37 @@ export async function downloadAsset(path, token = process.env.GITHUB_TOKEN, { ma
     error.status = response.status;
     throw error;
   }
-  const length = Number(response.headers.get("content-length") ?? 0);
-  if (length > maxBytes) {
-    throw new Error(`the asset is larger than ${maxBytes} bytes`);
+  const tooLarge = () => new Error(`the asset is larger than ${maxBytes} bytes`);
+  if (Number(response.headers.get("content-length") ?? 0) > maxBytes) {
+    throw tooLarge();
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) {
-    throw new Error(`the asset is larger than ${maxBytes} bytes`);
+  // Counted as it streams, so a body with no (or a false) Content-Length stops at the cap.
+  const chunks = [];
+  let size = 0;
+  if (response.body) {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        await response.body.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      chunks.push(chunk);
+    }
   }
-  return bytes;
+  return Buffer.concat(chunks, size);
 }
 
 /**
  * `gh attestation verify` for `file`: was it attested by `workflow` (a path in `repository`)
- * running for `sourceRef` at commit `sourceDigest`, with `predicateType`? Returns `{ status }`:
- * "pass", "fail", or "unknown" when gh isn't installed, isn't signed in or can't reach GitHub.
- * gh does its own (read-only) API calls; nothing else here runs it.
+ * running for `sourceRef` at commit `sourceDigest`, with `predicateType`? With `bundle` (an
+ * absolute path), gh verifies that Sigstore bundle instead of the copy it would fetch from GitHub.
+ * Returns `{ status, predicates }`: "pass" with the verified statements' predicates, "fail", or
+ * "unknown" when gh isn't installed, isn't signed in, can't reach GitHub or answers with output
+ * that can't be read. gh does its own (read-only) API calls; nothing else here runs it.
  */
 export function ghAttestationVerify({
   file,
+  bundle,
   repository,
   workflow,
   sourceRef,
@@ -201,8 +213,9 @@ export function ghAttestationVerify({
   if (!/^refs\/tags\/v[0-9A-Za-z.+-]+$/.test(sourceRef ?? "") || !/^[A-Za-z0-9_./-]+\.ya?ml$/.test(workflow ?? "")) {
     throw new Error("refusing an unexpected ref or workflow for gh attestation verify");
   }
-  if (!PREDICATES.has(predicateType) || typeof file !== "string" || !file.startsWith("/")) {
-    throw new Error("refusing an unexpected predicate type or file for gh attestation verify");
+  const absolute = (path) => typeof path === "string" && path.startsWith("/");
+  if (!PREDICATES.has(predicateType) || !absolute(file) || (bundle !== undefined && !absolute(bundle))) {
+    throw new Error("refusing an unexpected predicate type, file or bundle for gh attestation verify");
   }
   const args = [
     "attestation",
@@ -219,6 +232,9 @@ export function ghAttestationVerify({
     "--predicate-type",
     predicateType,
     "--deny-self-hosted-runners",
+    ...(bundle === undefined ? [] : ["--bundle", bundle]),
+    "--format",
+    "json",
   ];
   const result = run("gh", args, {
     encoding: "utf8",
@@ -230,7 +246,17 @@ export function ghAttestationVerify({
     return { status: "unknown", why: result.error.code === "ENOENT" ? "gh isn't installed" : "gh couldn't run" };
   }
   if (result.status === 0) {
-    return { status: "pass" };
+    let verified;
+    try {
+      verified = JSON.parse(`${result.stdout ?? ""}`);
+    } catch {
+      return { status: "unknown", why: "gh's answer can't be read" };
+    }
+    const statements = Array.isArray(verified) ? verified.map((entry) => entry?.verificationResult?.statement) : [];
+    if (statements.length === 0 || statements.some((statement) => statement?.predicateType !== predicateType)) {
+      return { status: "unknown", why: "gh's answer can't be read" };
+    }
+    return { status: "pass", predicates: statements.map((statement) => statement.predicate) };
   }
   const stderr = `${result.stderr ?? ""}`;
   if (

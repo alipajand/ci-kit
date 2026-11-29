@@ -237,17 +237,17 @@ npm run release:check               # the same, with --no-runtime-deps: ci-kit h
 
 | Check | Passes when |
 | --- | --- |
-| `version` | the tag (default `v` plus the package.json version) is `vX.Y.Z` and names the package.json version |
+| `version` | the tag (default `v` plus the package.json version) is `vX.Y.Z` or `vX.Y.Z-<prerelease>`, without `+` build metadata, and names the package.json version |
 | `changelog` | CHANGELOG.md has a `## X.Y.Z ` heading |
 | `changelog-date` | that heading reads `## X.Y.Z (YYYY-MM-DD)` with a real date |
 | `unreleased` | nothing is left under `## Unreleased` |
 | `doc-refs` | every `<owner>/<name>/<action>@<ref>` in the tracked Markdown and `templates/` has a `# vX.Y.Z` comment naming the version, and pins `<sha>` or the commit that tag points to locally (templates may keep the all-zero SHA with `# vX.Y.Z`) |
 | `clean-tree` | `git status` shows no changed or untracked file |
-| `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main` works too), judged with local git only |
+| `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main`, `refs/heads/…` and `refs/remotes/…` work too, a tag never does), judged with local git only |
 | `tag-absent` | the tag doesn't exist locally yet |
 | `signing-key` | git's `user.signingkey` (OpenPGP key ID or fingerprint, or SSH key) is one of the expected signers in `.github/release-signers` (or `--signers`) |
 | `pack-reproducible` | two `npm pack` runs give the same SHA-256 (the code `scripts/pack-check.mjs` uses) |
-| `pack-files` | every file in the packed tarball is covered by package.json `files` (or is one npm always ships), no `!` entry is shipped, and every entry ships something |
+| `pack-files` | every file in the packed tarball is covered by package.json `files` (`*`, `**`, `?` and `[...]` as npm reads them), or is one npm always ships (package.json, README, LICENSE, COPYING, `main`, `bin`); no `!` entry is shipped, and every entry ships something. A tarball that can't be read as tar reads it (a truncated member, a global pax header, a file outside `package/`) fails |
 | `sbom` | the CycloneDX SBOM (`npm sbom`, without the dev dependencies; or `--sbom`) names the package.json and the tarball's package, and lists exactly the lockfile's runtime packages, covering every declared and bundled dependency; with `--no-runtime-deps`, none at all |
 
 git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
@@ -262,10 +262,10 @@ node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--b
 | `tag-commit` | the tagged commit is on `--branch` (GitHub's compare says identical or ahead) |
 | `release-immutable` | the release names the tag, isn't a draft, and is immutable |
 | `release-workflow` | a successful push run of `.github/workflows/release.yml` for the tag and its commit exists |
-| `assets` | `SHA256SUMS` lists exactly one tarball, every listed asset downloads and hashes to its line (and to GitHub's own digest), and nothing else is attached but Sigstore bundles |
+| `assets` | `SHA256SUMS` lists exactly one tarball, every listed asset downloads and hashes to its line (and to GitHub's own digest), and nothing else is attached but the tarball's two Sigstore bundles (`<tarball>.sigstore.json` and `<tarball>.sbom.sigstore.json`), which also match GitHub's digest. A confirmed mismatch fails even when another download got no answer |
 | `sbom` | the published SBOM matches the downloaded tarball and the tag's package-lock.json; `not verified` for a release without one (before 1.4.0) |
-| `attestation` | `gh attestation verify` accepts the tarball's SLSA provenance, signed by `release.yml` at `refs/tags/<tag>` and the tagged commit, on a GitHub-hosted runner; `not verified` without `gh` or GitHub |
-| `sbom-attestation` | the same for the CycloneDX SBOM attestation |
+| `attestation` | `gh attestation verify` accepts the tarball's SLSA provenance, signed by `release.yml` at `refs/tags/<tag>` and the tagged commit, on a GitHub-hosted runner. It verifies the attached bundle when the release has one, else GitHub's copy (the row says which); `not verified` without `gh` or GitHub |
+| `sbom-attestation` | the same for the CycloneDX SBOM attestation, whose verified predicate must also be the attached SBOM |
 
 The repository defaults to `GITHUB_REPOSITORY`, then package.json `repository`; `GITHUB_TOKEN` is optional for a public repository. `gh` must be installed and signed in (or have `GH_TOKEN`) for the attestation checks.
 

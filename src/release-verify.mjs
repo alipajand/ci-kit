@@ -35,6 +35,10 @@ const SLSA = "https://slsa.dev/provenance/v1";
 const CYCLONEDX = "https://cyclonedx.org/bom";
 const SHA256SUMS_LINE = /^([0-9a-f]{64}) [ *]([A-Za-z0-9._+-]+)$/;
 
+// GitHub's reasons for `verified: false` that mean it couldn't check the signature, not that the
+// signature is bad.
+const UNAVAILABLE_REASONS = new Set(["gpgverify_unavailable", "gpgverify_error"]);
+
 const pass = (detail) => ({ status: "pass", detail });
 const fail = (detail) => ({ status: "fail", detail });
 const unknown = (detail) => ({ status: "unknown", detail });
@@ -82,6 +86,8 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
         results["tag-signed"] = fail(`${tag} doesn't point at a commit`);
       } else if (expectCommit && commit !== expectCommit) {
         results["tag-signed"] = fail(`${tag} points at ${commit.slice(0, 12)}, not ${expectCommit.slice(0, 12)}`);
+      } else if (verification.verified !== true && UNAVAILABLE_REASONS.has(verification.reason)) {
+        results["tag-signed"] = unknown(`GitHub couldn't check the tag's signature (${verification.reason})`);
       } else if (verification.verified !== true) {
         results["tag-signed"] = fail(
           `GitHub doesn't verify the tag's signature (${safe(verification.reason ?? "no reason")})`
@@ -99,6 +105,11 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     results["tag-signed"] = requestFailed(error, `tag ${tag}`);
   }
 
+  // Without a commit, the checks that need one are unknown when the tag couldn't be read, and fail
+  // when it was read and named no usable commit.
+  const tagUnread = !commit && results["tag-signed"].status === "unknown";
+  const noCommit = () => (tagUnread ? unknown("the tag couldn't be read") : fail("no tagged commit to look for"));
+
   if (commit) {
     try {
       const compare = await get(`${repo}/compare/${commit}...${branch}`);
@@ -111,7 +122,7 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
       results["tag-commit"] = requestFailed(error, `the compare with ${branch}`);
     }
   } else {
-    results["tag-commit"] = fail("no tagged commit to look for");
+    results["tag-commit"] = noCommit();
   }
 
   // The release: published, immutable, made by release.yml for this tag.
@@ -137,7 +148,10 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     try {
       const runs = await get(`${repo}/actions/workflows/release.yml/runs?event=push&head_sha=${commit}&per_page=20`);
       const ok = (runs?.workflow_runs ?? []).find(
-        (run) => run.head_branch === tag && run.path === RELEASE_WORKFLOW && run.conclusion === "success"
+        (run) =>
+          run.head_branch === tag &&
+          [RELEASE_WORKFLOW, `${RELEASE_WORKFLOW}@${tag}`, `${RELEASE_WORKFLOW}@refs/tags/${tag}`].includes(run.path) &&
+          run.conclusion === "success"
       );
       results["release-workflow"] = ok
         ? pass(`run ${Number(ok.id) || "?"} of ${RELEASE_WORKFLOW} succeeded for ${tag}`)
@@ -146,7 +160,7 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
       results["release-workflow"] = requestFailed(error, "the release workflow's runs");
     }
   } else {
-    results["release-workflow"] = fail("no tagged commit to look for");
+    results["release-workflow"] = noCommit();
   }
 
   // The assets against SHA256SUMS, downloaded and hashed here, and against GitHub's own digests.
@@ -160,65 +174,97 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
   const tarballName = [...downloaded.keys()].find((name) => name.endsWith(".tgz"));
   const sbomName = [...downloaded.keys()].find((name) => name.endsWith(".cdx.json"));
   const tarballBytes = tarballName && downloaded.get(tarballName);
+  let sbomDocument;
 
   if (!tarballBytes) {
     results.sbom = results.assets.status === "unknown" ? unknown("no tarball read") : fail("no verified tarball");
   } else if (!sbomName) {
     results.sbom = unknown("the release has no SBOM asset (releases before 1.4.0 don't)");
+  } else if (!commit) {
+    results.sbom = noCommit();
   } else {
+    let lockFile;
     try {
-      const tarball = readTarball(tarballBytes);
-      const lockFile = commit && (await readAt({ sha: commit, path: "package-lock.json", repository }));
-      if (!lockFile) {
-        results.sbom = commit ? fail("there is no package-lock.json at the tag") : fail("no tagged commit");
-      } else {
+      lockFile = await readAt({ sha: commit, path: "package-lock.json", repository });
+    } catch (error) {
+      // A 404 is a missing file; anything else (no answer, a 5xx) leaves the check unknown.
+      results.sbom = requestFailed(error, "package-lock.json at the tag");
+    }
+    if (!results.sbom) {
+      try {
+        if (!lockFile) throw Object.assign(new Error("missing"), { missing: true });
+        const tarball = readTarball(tarballBytes);
+        sbomDocument = JSON.parse(downloaded.get(sbomName).toString("utf8"));
         const check = checkSbom({
-          sbom: JSON.parse(downloaded.get(sbomName).toString("utf8")),
+          sbom: sbomDocument,
           pkg: tarball.manifest,
           lock: JSON.parse(lockFile.text),
           tarball,
         });
         results.sbom = check.ok ? pass(check.detail) : fail(check.detail);
+      } catch (error) {
+        results.sbom = error?.missing
+          ? fail("there is no package-lock.json at the tag")
+          : fail("the SBOM, tarball or lockfile can't be read");
       }
-    } catch (error) {
-      results.sbom = error?.status
-        ? requestFailed(error, "package-lock.json at the tag")
-        : fail("the SBOM, tarball or lockfile can't be read");
     }
   }
 
   // Provenance: gh checks the Sigstore bundle, the workflow identity, the tag ref and the commit.
-  for (const [id, predicateType, needsSbom] of [
-    ["attestation", SLSA, false],
-    ["sbom-attestation", CYCLONEDX, true],
+  // When the release attaches a bundle, gh verifies that attached bundle, not GitHub's copy. The
+  // SBOM attestation must also carry the attached SBOM as its predicate.
+  for (const [id, predicateType, bundleSuffix] of [
+    ["attestation", SLSA, ".sigstore.json"],
+    ["sbom-attestation", CYCLONEDX, ".sbom.sigstore.json"],
   ]) {
-    if (!tarballBytes || !commit) {
-      results[id] =
-        results.assets.status === "unknown" ? unknown("no tarball read") : fail("no verified tarball or commit");
+    if (!tarballBytes) {
+      results[id] = results.assets.status === "unknown" ? unknown("no tarball read") : fail("no verified tarball");
       continue;
     }
-    if (needsSbom && !sbomName) {
+    if (!commit) {
+      results[id] = noCommit();
+      continue;
+    }
+    if (predicateType === CYCLONEDX && !sbomName) {
       results[id] = unknown("the release has no SBOM, so no SBOM attestation is expected");
       continue;
     }
+    if (predicateType === CYCLONEDX && sbomDocument === undefined) {
+      results[id] =
+        results.sbom.status === "unknown" ? unknown("the SBOM wasn't read") : fail("the SBOM can't be read");
+      continue;
+    }
+    const bundleName = `${tarballName}${bundleSuffix}`;
+    const bundleBytes = downloaded.get(bundleName);
     const scratch = mkdtempSync(join(tmpdir(), "ci-kit-verify-"));
     try {
       const file = join(scratch, tarballName);
       writeFileSync(file, tarballBytes);
+      const bundle = bundleBytes && join(scratch, "bundle.sigstore.json");
+      if (bundle) writeFileSync(bundle, bundleBytes);
       const verdict = attest({
         file,
+        ...(bundle ? { bundle } : {}),
         repository,
         workflow: RELEASE_WORKFLOW,
         sourceRef: `refs/tags/${tag}`,
         sourceDigest: commit,
         predicateType,
       });
+      const source = bundle ? `the attached ${safe(bundleName)}` : "GitHub's copy (no bundle attached)";
+      const matches =
+        predicateType !== CYCLONEDX ||
+        (verdict.predicates ?? []).some((predicate) => canonical(predicate) === canonical(sbomDocument));
       results[id] =
-        verdict.status === "pass"
-          ? pass(`gh attestation verify: ${RELEASE_WORKFLOW} at refs/tags/${tag}, commit ${commit.slice(0, 12)}`)
-          : verdict.status === "fail"
-            ? fail("gh attestation verify rejected it")
-            : unknown(verdict.why ?? "gh couldn't verify it");
+        verdict.status === "pass" && matches
+          ? pass(
+              `gh attestation verify, ${source}: ${RELEASE_WORKFLOW} at refs/tags/${tag}, commit ${commit.slice(0, 12)}${predicateType === CYCLONEDX ? ", the attested SBOM is the attached one" : ""}`
+            )
+          : verdict.status === "pass"
+            ? fail("the attested SBOM isn't the attached one")
+            : verdict.status === "fail"
+              ? fail(`gh attestation verify rejected ${source}`)
+              : unknown(verdict.why ?? "gh couldn't verify it");
     } catch (error) {
       results[id] = unknown(`couldn't run gh attestation verify (${error?.message ? "refused" : "error"})`);
     } finally {
@@ -256,6 +302,7 @@ async function checkAssets(assets, { repo, download, downloaded }) {
     return fail("SHA256SUMS doesn't match GitHub's digest of it");
   }
   const problems = [];
+  const unavailable = [];
   for (const [name, digest] of listed) {
     const asset = byName.get(name);
     if (!asset) {
@@ -272,18 +319,44 @@ async function checkAssets(assets, { repo, download, downloaded }) {
       }
     } catch (error) {
       const result = requestFailed(error, safe(name));
-      if (result.status === "unknown") return result;
-      problems.push(result.detail);
+      (result.status === "unknown" ? unavailable : problems).push(result.detail);
     }
   }
-  // Anything attached is listed, SHA256SUMS itself, or a Sigstore bundle (checked by gh).
+  // Anything attached is listed, SHA256SUMS itself, or one of the tarball's two Sigstore bundles,
+  // which SHA256SUMS can't list (they are made after it) and gh verifies as attached.
+  const tarball = [...listed.keys()].find((name) => name.endsWith(".tgz"));
+  const bundles = new Set([`${tarball}.sigstore.json`, `${tarball}.sbom.sigstore.json`]);
   const unlisted = assets.filter(
-    (asset) => asset.name !== "SHA256SUMS" && !listed.has(asset.name) && !asset.name.endsWith(".sigstore.json")
+    (asset) => asset.name !== "SHA256SUMS" && !listed.has(asset.name) && !bundles.has(asset.name)
   );
   if (unlisted.length > 0) problems.push(`${unlisted.length} attached asset(s) SHA256SUMS doesn't list`);
-  return problems.length === 0
-    ? pass(`${listed.size} listed asset(s) downloaded and hashed: ${[...listed.keys()].map(safe).join(", ")}`)
-    : fail(problems.join("; "));
+  for (const asset of assets.filter((entry) => bundles.has(entry.name))) {
+    try {
+      const bytes = await download(`${repo}/releases/assets/${Number(asset.id)}`);
+      if (asset.digest && asset.digest !== `sha256:${sha256(bytes)}`) {
+        problems.push(`${safe(asset.name)}: GitHub's digest differs`);
+      } else {
+        downloaded.set(asset.name, bytes);
+      }
+    } catch (error) {
+      const result = requestFailed(error, safe(asset.name));
+      (result.status === "unknown" ? unavailable : problems).push(result.detail);
+    }
+  }
+  // A confirmed mismatch outweighs a download that didn't answer.
+  if (problems.length > 0) return fail(problems.join("; "));
+  if (unavailable.length > 0) return unknown(unavailable.join("; "));
+  return pass(`${listed.size} listed asset(s) downloaded and hashed: ${[...listed.keys()].map(safe).join(", ")}`);
+}
+
+/** JSON with sorted keys, to compare two documents whatever their key order. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -292,11 +365,13 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export function compareVersions(a, b) {
   const parse = (v) => {
     const [core, pre] = v.split("+")[0].split(/-(.*)/s);
-    return { nums: core.split(".").map(Number), pre: pre ? pre.split(".") : [] };
+    return { nums: core.split(".").map(BigInt), pre: pre ? pre.split(".") : [] };
   };
+  // Exact, as BigInt: 9007199254740993 and 9007199254740992 are different numbers.
+  const order = (p, q) => (p < q ? -1 : p > q ? 1 : 0);
   const x = parse(a);
   const y = parse(b);
-  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] - y.nums[i];
+  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return order(x.nums[i], y.nums[i]);
   if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
   for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
     const [p, q] = [x.pre[i], y.pre[i]];
@@ -304,7 +379,7 @@ export function compareVersions(a, b) {
     if (q === undefined) return 1;
     if (p === q) continue;
     const [pn, qn] = [/^\d+$/.test(p), /^\d+$/.test(q)];
-    if (pn && qn) return Number(p) - Number(q);
+    if (pn && qn) return order(BigInt(p), BigInt(q));
     if (pn !== qn) return pn ? -1 : 1;
     return p < q ? -1 : 1;
   }

@@ -43,16 +43,18 @@ function tarball(manifest) {
   return gzipSync(Buffer.concat([header, body, Buffer.alloc((512 - (body.length % 512)) % 512), Buffer.alloc(1024)]));
 }
 
+const SBOM = {
+  bomFormat: "CycloneDX",
+  specVersion: "1.5",
+  metadata: { component: { name: "fixture", version: "1.0.0" } },
+  components: [],
+};
+
 /** GitHub as the API answers for a published, signed, immutable release. Keyed by path and query. */
 function github() {
   const manifest = { name: "fixture", version: "1.0.0", files: ["lib/"] };
   const lock = { lockfileVersion: 3, packages: { "": { name: "fixture", version: "1.0.0" } } };
-  const sbom = {
-    bomFormat: "CycloneDX",
-    specVersion: "1.5",
-    metadata: { component: { name: "fixture", version: "1.0.0" } },
-    components: [],
-  };
+  const sbom = SBOM;
   const files = {
     "fixture-1.0.0.tgz": tarball(manifest),
     "fixture-1.0.0.cdx.json": Buffer.from(JSON.stringify(sbom)),
@@ -125,7 +127,14 @@ describe("ci-kit release can't write", () => {
       ["gh", null],
     ]) {
       const record = `{ printf '%s' ${name}; for a in "$@"; do printf '\\t%s' "$a"; done; printf '\\n'; } >> '${log}'`;
-      writeFileSync(join(bin, name), `#!/bin/sh\n${record}\n${real ? `exec '${real}' "$@"` : "exit 0"}\n`);
+      // The fake gh answers as gh attestation verify --format json does for a good attestation.
+      const statement = (type, predicate) =>
+        JSON.stringify([{ verificationResult: { statement: { predicateType: type, predicate } } }]);
+      const answer = [
+        `case "$*" in *cyclonedx*) printf '%s' '${statement("https://cyclonedx.org/bom", SBOM)}';;`,
+        `*) printf '%s' '${statement("https://slsa.dev/provenance/v1", {})}';; esac`,
+      ].join(" ");
+      writeFileSync(join(bin, name), `#!/bin/sh\n${record}\n${real ? `exec '${real}' "$@"` : answer}\n`);
       chmodSync(join(bin, name), 0o755);
     }
 
@@ -284,7 +293,11 @@ describe("ci-kit release can't write", () => {
       verify,
       /import \{ api, downloadAsset, ghAttestationVerify, readFileAtCommit \} from "\.\/github\.mjs";/
     );
-    // It writes one file: the downloaded tarball, into its own temporary directory, for gh.
-    assert.deepEqual(verify.match(/\bwriteFileSync\([^)]*\)/g), ["writeFileSync(file, tarballBytes)"]);
+    // It writes two files, both into its own temporary directory, for gh: the downloaded tarball
+    // and the downloaded Sigstore bundle.
+    assert.deepEqual(verify.match(/\bwriteFileSync\([^)]*\)/g), [
+      "writeFileSync(file, tarballBytes)",
+      "writeFileSync(bundle, bundleBytes)",
+    ]);
   });
 });

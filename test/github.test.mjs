@@ -137,7 +137,9 @@ describe("github", () => {
         assert.deepEqual(await api(`/repos/a/b/compare/${sha}...main`, "t"), { status: "ahead" });
         assert.deepEqual(await api(`/repos/a/b/compare/${sha}...${"d".repeat(40)}`, "t"), { status: "ahead" });
         assert.deepEqual(await api("/repos/a/b/git/ref/tags/v1.2.3", "t"), { status: "ahead" });
-        assert.equal(requests.length, 3);
+        // A dotted release branch, which the release commands accept.
+        assert.deepEqual(await api(`/repos/a/b/compare/${sha}...release/1.4`, "t"), { status: "ahead" });
+        assert.equal(requests.length, 4);
       }
     );
   });
@@ -204,6 +206,25 @@ describe("github", () => {
         await assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4 }), /larger than 4/);
       }
     );
+    // A stream with no Content-Length is cut off at the cap, not buffered whole first.
+    let pulled = 0;
+    const endless = new ReadableStream({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    await withFetch(
+      () => new Response(endless),
+      async () => {
+        await assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4096 }), /larger than 4096/);
+      }
+    );
+    assert.ok(pulled <= 8, `read ${pulled} chunks`);
+    await withFetch(
+      () => new Response(null),
+      async () => assert.equal((await downloadAsset("/repos/a/b/releases/assets/1", "")).length, 0)
+    );
   });
 
   describe("gh attestation verify", () => {
@@ -220,9 +241,13 @@ describe("github", () => {
       return { calls, run: (cmd, args, options) => (calls.push({ cmd, args, options }), result) };
     };
 
+    const statement = (predicateType, predicate = {}) =>
+      JSON.stringify([{ verificationResult: { statement: { predicateType, predicate } } }]);
+    const good = { status: 0, stdout: statement("https://slsa.dev/provenance/v1", { builder: 1 }) };
+
     it("pins the signer workflow, the tag ref, the commit and the predicate, and denies self-hosted runners", () => {
-      const { calls, run } = ran({ status: 0 });
-      assert.deepEqual(ghAttestationVerify({ ...valid, run }), { status: "pass" });
+      const { calls, run } = ran(good);
+      assert.deepEqual(ghAttestationVerify({ ...valid, run }), { status: "pass", predicates: [{ builder: 1 }] });
       assert.equal(calls[0].cmd, "gh");
       assert.deepEqual(calls[0].args, [
         "attestation",
@@ -239,8 +264,26 @@ describe("github", () => {
         "--predicate-type",
         "https://slsa.dev/provenance/v1",
         "--deny-self-hosted-runners",
+        "--format",
+        "json",
       ]);
       assert.equal(calls[0].options.env.GH_PROMPT_DISABLED, "1");
+    });
+
+    it("verifies an attached bundle instead of GitHub's copy when given one", () => {
+      const { calls, run } = ran(good);
+      assert.equal(ghAttestationVerify({ ...valid, bundle: "/tmp/b.sigstore.json", run }).status, "pass");
+      assert.deepEqual(calls[0].args.slice(-4), ["--bundle", "/tmp/b.sigstore.json", "--format", "json"]);
+      assert.throws(() => ghAttestationVerify({ ...valid, bundle: "b.json", run }), /refusing/);
+    });
+
+    it("is not verified when gh's answer can't be read or names another predicate", () => {
+      for (const stdout of ["", "not json", "[]", "{}", statement("https://cyclonedx.org/bom")]) {
+        assert.deepEqual(ghAttestationVerify({ ...valid, ...ran({ status: 0, stdout }) }), {
+          status: "unknown",
+          why: "gh's answer can't be read",
+        });
+      }
     });
 
     it("is not verified without gh or GitHub, and fails a rejection", () => {

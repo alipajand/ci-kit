@@ -96,6 +96,99 @@ describe("SBOM accuracy", () => {
     assert.match(sbomProblems({ sbom: sbom(RUNTIME), pkg, lock, tarball: { paths: [] } }).join(), /no package\.json/);
   });
 
+  it("rejects a lockfile whose packages aren't a map with a root entry", () => {
+    for (const bad of [
+      { lockfileVersion: 3, packages: [] },
+      { lockfileVersion: 3, packages: {} },
+    ]) {
+      assert.throws(() => lockRuntimePackages(bad), /packages map with a root entry/);
+      const verdict = checkSbom({
+        sbom: sbom([]),
+        pkg: { name: "p", version: "1.0.0" },
+        lock: bad,
+        noRuntimeDependencies: true,
+      });
+      assert.equal(verdict.ok, false);
+    }
+  });
+
+  it("identifies an aliased dependency by its purl, as npm 10, 11 and 12 write it", () => {
+    // `"aliased": "npm:real@3.0.0"`: npm 10 and 11 name the component "aliased", npm 12 "real"; the purl is real's.
+    const manifest = { name: "p", version: "1.0.0", dependencies: { aliased: "npm:real@3.0.0" } };
+    const aliasLock = { packages: { "": { name: "p" }, "node_modules/aliased": { name: "real", version: "3.0.0" } } };
+    const purl = "pkg:npm/real@3.0.0";
+    for (const name of ["aliased", "real"]) {
+      assert.deepEqual(
+        sbomProblems({ sbom: sbom([{ name, version: "3.0.0", purl }]), pkg: manifest, lock: aliasLock }),
+        [],
+        name
+      );
+    }
+    // A purl of another package, or of another version than the component's, doesn't stand in for it.
+    const wrong = sbomProblems({
+      sbom: sbom([{ name: "aliased", version: "3.0.0", purl: "pkg:npm/other@3.0.0" }]),
+      pkg: manifest,
+      lock: aliasLock,
+    }).join();
+    assert.match(wrong, /lacks 1 runtime package/);
+    const skew = sbomProblems({
+      sbom: sbom([{ name: "aliased", version: "3.0.0", purl: "pkg:npm/real@9.9.9" }]),
+      pkg: manifest,
+      lock: aliasLock,
+    }).join();
+    assert.match(skew, /lacks 1 runtime package/);
+    const broken = sbomProblems({
+      sbom: sbom([{ name: "real", version: "3.0.0", purl: "pkg:npm/%E0%A4%A@3.0.0" }]),
+      pkg: manifest,
+      lock: aliasLock,
+    });
+    assert.deepEqual(broken, [], "a malformed purl falls back to the name");
+    // Scoped purls are decoded.
+    const scoped = { packages: { "": {}, "node_modules/@s/b": { version: "2.0.0" } } };
+    assert.deepEqual(
+      sbomProblems({
+        sbom: sbom([{ name: "b", version: "2.0.0", purl: "pkg:npm/%40s/b@2.0.0?x=1" }]),
+        pkg: { name: "p", version: "1.0.0" },
+        lock: scoped,
+      }),
+      []
+    );
+  });
+
+  it("checks packages bundled at every node_modules level", () => {
+    const nested = {
+      paths: ["package.json", "node_modules/a/index.js", "node_modules/a/node_modules/@s/b/index.js"],
+      manifest: { name: "p", version: "1.0.0" },
+    };
+    const onlyA = { packages: { "": {}, "node_modules/a": { version: "1.0.0" } } };
+    const problems = sbomProblems({
+      sbom: sbom([{ name: "a", version: "1.0.0" }]),
+      pkg: nested.manifest,
+      lock: onlyA,
+      tarball: nested,
+    });
+    assert.match(problems.join(), /lacks 1 package\(s\) bundled in the tarball/);
+    const both = { packages: { ...onlyA.packages, "node_modules/a/node_modules/@s/b": { version: "2.0.0" } } };
+    const components = [
+      { name: "a", version: "1.0.0" },
+      { name: "@s/b", version: "2.0.0" },
+    ];
+    assert.deepEqual(sbomProblems({ sbom: sbom(components), pkg: nested.manifest, lock: both, tarball: nested }), []);
+  });
+
+  it("fails a nested component inventory instead of counting it as none", () => {
+    const none = { packages: { "": {} } };
+    const pkg0 = { name: "p", version: "1.0.0" };
+    const underRoot = sbom([], { name: "p", version: "1.0.0", components: [{ name: "x", version: "1" }] });
+    const underComponent = sbom([{ name: "a", version: "1.2.0", components: [{ name: "x", version: "1" }] }]);
+    for (const document of [underRoot, underComponent]) {
+      const verdict = checkSbom({ sbom: document, pkg: pkg0, lock: none, noRuntimeDependencies: true });
+      assert.equal(verdict.ok, false);
+      assert.match(verdict.detail, /nests components/);
+    }
+    assert.ok(checkSbom({ sbom: sbom([], { name: "p", version: "1.0.0", components: [] }), pkg: pkg0, lock: none }).ok);
+  });
+
   it("holds a package with no runtime dependencies to an empty component list", () => {
     const verdict = checkSbom({ sbom: sbom(RUNTIME), pkg, lock, noRuntimeDependencies: true });
     assert.equal(verdict.ok, false);

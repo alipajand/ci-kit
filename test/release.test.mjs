@@ -258,11 +258,39 @@ describe("pack contents against package.json files", () => {
     assert.ok(entryCovers(".", "anything"));
   });
 
+  it("reads character classes in files entries as npm does", () => {
+    // npm 11 packs lib/a.js and lib/b.js for "lib/[ab].js", and src/y.js but not src/x.js for "src/[!x].js".
+    assert.ok(entryCovers("lib/[ab].js", "lib/a.js"));
+    assert.ok(entryCovers("lib/[ab].js", "lib/b.js"));
+    assert.ok(!entryCovers("lib/[ab].js", "lib/c.js"));
+    assert.ok(entryCovers("lib/[a-c].js", "lib/c.js"));
+    assert.ok(entryCovers("src/[!x].js", "src/y.js"));
+    assert.ok(!entryCovers("src/[!x].js", "src/x.js"));
+    assert.ok(entryCovers("src/[^x].js", "src/y.js"));
+    assert.ok(!entryCovers("a[/]b", "a/b"), "a class never matches /");
+    assert.ok(!entryCovers("a[!b]c", "a/c"), "a negated class never matches / either");
+    assert.ok(entryCovers("lib/[ab", "lib/[ab"), "an unclosed [ is literal");
+    assert.ok(entryCovers("lib/**/[ab].js", "lib/x/y/a.js"));
+    assert.ok(entryCovers("lib/**/[ab].js", "lib/b.js"));
+    assert.ok(entryCovers("dist/**", "dist/x/y.js"));
+    assert.ok(entryCovers("lib/?.js", "lib/a.js"));
+    assert.ok(!entryCovers("lib/[]", "lib/a"), "`[]` closes no class, so it is literal");
+    const pkg = { files: ["lib/[ab].js"] };
+    assert.ok(checkPackFiles(pkg, ["package.json", "lib/a.js", "lib/b.js"]).ok);
+    assert.match(
+      checkPackFiles(pkg, ["lib/a.js", "lib/c.js"]).detail,
+      /1 packed path\(s\) no files entry covers \(lib\/c\.js\)/
+    );
+  });
+
   it("passes when every packed path is covered and every entry packs something", () => {
     const pkg = { files: ["lib/", "index.js"], main: "index.js", bin: { x: "./bin/x.js" } };
     const result = checkPackFiles(pkg, ["package.json", "README.md", "LICENSE", "lib/a.js", "index.js", "bin/x.js"]);
     assert.ok(result.ok, result.detail);
     assert.ok(checkPackFiles({ files: ["lib/"], bin: "cli.js" }, ["lib/a.js", "cli.js"]).ok);
+    // npm always packs COPYING at the root, as it does README and LICENSE; not one in a subdirectory.
+    assert.ok(checkPackFiles({ files: ["lib/"] }, ["lib/a.js", "COPYING", "COPYING.md", "copying.txt"]).ok);
+    assert.ok(!checkPackFiles({ files: ["lib/"] }, ["lib/a.js", "docs/COPYING"]).ok);
   });
 
   it("fails stray paths, excluded paths, stale entries and a missing files list", () => {
@@ -284,10 +312,9 @@ describe("pack contents against package.json files", () => {
       [long, "y", "x"],
       [`package/${"e/".repeat(60)}gnu.js`, "z", "L"],
       ["package/lib/", "", "5"],
-      ["outside.js", "w"],
     ]);
     const { paths, manifest } = readTarball(tgz);
-    assert.deepEqual(paths, ["package.json", "lib/a.js", long.slice(8), `${"e/".repeat(60)}gnu.js`, "outside.js"]);
+    assert.deepEqual(paths, ["package.json", "lib/a.js", long.slice(8), `${"e/".repeat(60)}gnu.js`]);
     assert.deepEqual(manifest, { name: "p", version: "1.0.0" });
   });
 
@@ -295,6 +322,63 @@ describe("pack contents against package.json files", () => {
     assert.throws(() => readTarball(Buffer.from("not gzip")));
     assert.throws(() => readTarball(tarball([["package/a", "x"]], { size: "9z" })), /malformed size/);
     assert.throws(() => readTarball(tarball([["package/a", "x", "x"]], { pax: "garbage" })), /malformed pax/);
+  });
+
+  it("refuses a tarball it can't read as npm and tar would, rather than listing less", () => {
+    const block = (name, size, type = "0") => {
+      const header = Buffer.alloc(512);
+      header.write(name, 0);
+      header.write(`${size.toString(8).padStart(11, "0")}\0`, 124);
+      header.write(type, 156);
+      header.write("ustar\0", 257);
+      return header;
+    };
+    const padded = (text) => {
+      const body = Buffer.from(text);
+      return Buffer.concat([body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+    };
+    const pax = (record) => `${record.length + 3} ${record}\n`;
+    const tar = (...parts) => gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
+    const json = '{"name":"p","version":"1.0.0"}';
+    // A last member that declares more bytes than the archive holds.
+    const truncated = gzipSync(
+      Buffer.concat([
+        block("package/package.json", json.length),
+        padded(json),
+        block("package/lib/a.js", 4096),
+        Buffer.alloc(512),
+      ])
+    );
+    assert.throws(() => readTarball(truncated), /ends inside a member/);
+    // A global pax header, which could rename or resize what follows.
+    const global = pax("path=package/lib/a.js");
+    assert.throws(
+      () => readTarball(tar(block("pax_global_header", global.length, "g"), padded(global))),
+      /global pax header/
+    );
+    // A regular file outside package/, including a package.json at the root.
+    assert.throws(() => readTarball(tar(block("package.json", json.length), padded(json))), /outside package\//);
+    assert.throws(() => readTarball(tar(block("lib/a.js", 1), padded("x"))), /outside package\//);
+    // A local pax size is the member's size, as tar reads it.
+    const sized = pax("size=3");
+    const ok = tar(
+      block("package/package.json", json.length),
+      padded(json),
+      block("PaxHeader", sized.length, "x"),
+      padded(sized),
+      block("package/lib/a.js", 0),
+      padded("abc"),
+      block("package/lib/b.js", 1),
+      padded("b")
+    );
+    assert.deepEqual(readTarball(ok).paths, ["package.json", "lib/a.js", "lib/b.js"]);
+    const badSize = pax("size=x");
+    assert.throws(
+      () => readTarball(tar(block("PaxHeader", badSize.length, "x"), padded(badSize))),
+      /malformed pax size/
+    );
+    const noEquals = pax("path");
+    assert.throws(() => readTarball(tar(block("PaxHeader", noEquals.length, "x"), padded(noEquals))), /malformed pax/);
   });
 });
 
@@ -307,6 +391,7 @@ describe("release check with injected git and npm", () => {
     writeFileSync(join(root, "package-lock.json"), JSON.stringify({ ...LOCK, packages: { "": { name: "p" } } }));
     mkdirSync(join(root, ".github"));
     writeFileSync(join(root, ".github", "release-signers"), `${FPR}\n`);
+    writeFileSync(join(root, "README.md"), "# p\n");
   });
   after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -363,11 +448,12 @@ describe("release check with injected git and npm", () => {
       "fail"
     );
     assert.equal(
-      fail({ "merge-base --is-ancestor HEAD refs/heads/main": { status: 1, stdout: "" } }).branch.status,
+      fail({ [`merge-base --is-ancestor ${"b".repeat(40)} refs/heads/main`]: { status: 1, stdout: "" } }).branch.status,
       "fail"
     );
     assert.match(
-      fail({ "merge-base --is-ancestor HEAD refs/heads/main": { status: 128, stdout: "" } }).branch.detail,
+      fail({ [`merge-base --is-ancestor ${"b".repeat(40)} refs/heads/main`]: { status: 128, stdout: "" } }).branch
+        .detail,
       /couldn't tell/
     );
     assert.match(fail({ "rev-parse --verify --quiet HEAD^{commit}": { status: 1, stdout: "" } }).branch.detail, /HEAD/);
@@ -395,8 +481,31 @@ describe("release check with injected git and npm", () => {
     };
     const report = byId(releaseCheck({ root, branch: "origin/main", only: ["branch"], ...deps(), git }));
     assert.ok(report.branch.status === "pass", report.branch.detail);
-    assert.ok(seen.includes("merge-base --is-ancestor HEAD refs/remotes/origin/main"), seen.join("\n"));
+    assert.ok(seen.includes(`merge-base --is-ancestor ${"b".repeat(40)} refs/remotes/origin/main`), seen.join("\n"));
     assert.ok(!seen.some((line) => line.includes("refs/tags/")), seen.join("\n"));
+  });
+
+  it("refuses a full tag ref as the branch, and tests the HEAD commit it read, not HEAD again", () => {
+    const seen = [];
+    const git = (args) => (seen.push(args.join(" ")), fakeGit()(args));
+    const tag = byId(releaseCheck({ root, branch: "refs/tags/v1.0.0", only: ["branch"], ...deps(), git }));
+    assert.equal(tag.branch.status, "fail");
+    assert.match(tag.branch.detail, /no local branch refs\/tags\/v1\.0\.0/);
+    assert.ok(!seen.some((line) => line.startsWith("merge-base")), seen.join("\n"));
+    for (const branch of ["refs/heads/main", "refs/remotes/origin/main"]) {
+      const known = { [`show-ref --verify --quiet ${branch}`]: { status: 0, stdout: "" } };
+      const full = byId(releaseCheck({ root, branch, only: ["branch"], ...deps(known) }));
+      assert.equal(full.branch.status, "pass", branch);
+    }
+    assert.ok(seen.every((line) => !line.includes("--is-ancestor HEAD")));
+    const odd = byId(
+      releaseCheck({
+        root,
+        only: ["branch"],
+        ...deps({ "rev-parse --verify --quiet HEAD^{commit}": { status: 0, stdout: "HEAD\n" } }),
+      })
+    );
+    assert.match(odd.branch.detail, /HEAD isn't a commit/);
   });
 
   it("fails the version check for a wrong or malformed tag without printing a malformed one", () => {
@@ -524,14 +633,21 @@ describe("release check with injected git and npm", () => {
   it("checks the docs' action refs against the version and the local tag commit", () => {
     const repository = "o/r";
     const tagged = "c".repeat(40);
-    const check = (text) =>
-      checkDocRefs({ repository, version: "1.2.0", files: { "README.md": text }, tagCommit: () => tagged });
-    assert.ok(check("uses: o/r/plan@<sha> # v1.2.0\nuses: o/r/plan@" + "0".repeat(40) + " # vX.Y.Z").ok);
+    const check = (text, path = "README.md") =>
+      checkDocRefs({ repository, version: "1.2.0", files: { [path]: text }, tagCommit: () => tagged });
+    assert.ok(check("uses: o/r/plan@<sha> # v1.2.0").ok);
+    // The all-zero placeholder belongs to templates/ only.
+    const zero = `uses: o/r/plan@${"0".repeat(40)} # vX.Y.Z: replace with a release commit SHA`;
+    assert.ok(check(zero, "templates/.github/workflows/ci.yml").ok);
+    assert.match(check(zero).detail, /README\.md:1 has the "vX\.Y\.Z" placeholder outside templates\//);
     assert.ok(check(`uses: o/r/result@${tagged} # v1.2.0`).ok);
     assert.match(check("uses: o/r/plan@<sha> # v1.1.0").detail, /names v1\.1\.0, not v1\.2\.0/);
     assert.match(check("uses: o/r/plan@<sha>").detail, /no "# vX\.Y\.Z" comment/);
     assert.match(check(`uses: o/r/plan@${"d".repeat(40)} # v1.2.0`).detail, /isn't the commit of v1\.2\.0/);
-    assert.match(check(`uses: o/r/plan@${"d".repeat(40)} # vX.Y.Z`).detail, /placeholder/);
+    assert.match(
+      check(`uses: o/r/plan@${"d".repeat(40)} # vX.Y.Z`, "templates/x.yml").detail,
+      /pins a SHA with the "vX\.Y\.Z" placeholder/
+    );
     assert.match(
       check("a o/r/a@<sha> # v1\nb o/r/b@<sha> # v2\nc o/r/c@<sha> # v3\nd o/r/d@<sha> # v4").detail,
       /4 ref\(s\) disagree: .*; …$/
@@ -542,6 +658,21 @@ describe("release check with injected git and npm", () => {
       releaseCheck({ root, only: ["doc-refs"], ...deps({ "ls-files -z": { status: 128, stdout: "" } }) })
     );
     assert.match(failing["doc-refs"].detail, /ls-files failed/);
+    // A tracked file that can't be read fails the check; an empty one is read and passes.
+    const missing = byId(
+      releaseCheck({
+        root,
+        only: ["doc-refs"],
+        ...deps({ "ls-files -z": { status: 0, stdout: "README.md\0GONE.md\0" } }),
+      })
+    );
+    assert.match(missing["doc-refs"].detail, /1 tracked file\(s\) can't be read \(GONE\.md\)/);
+    writeFileSync(join(root, "EMPTY.md"), "");
+    const empty = byId(
+      releaseCheck({ root, only: ["doc-refs"], ...deps({ "ls-files -z": { status: 0, stdout: "EMPTY.md\0" } }) })
+    );
+    assert.equal(empty["doc-refs"].status, "pass", empty["doc-refs"].detail);
+    rmSync(join(root, "EMPTY.md"));
   });
 
   it("knows the repository package.json names", () => {

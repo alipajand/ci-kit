@@ -113,13 +113,19 @@ describe("SSH signatures", () => {
     assert.deepEqual(signedByExpected(signature, [expected]), { ok: true, detail: `signed by ${expected}` });
     assert.match(signedByExpected(signature, [OWNER]).detail, /isn't an expected signer/);
 
-    // Another namespace isn't a git signature.
-    spawnSync("ssh-keygen", ["-Y", "sign", "-n", "file", "-f", join(dir, "key"), join(dir, "msg")], {
-      input: "y\n",
-      encoding: "utf8",
-    });
-    const other = readFileSync(join(dir, "msg.sig"), "utf8");
-    if (other !== signature) assert.equal(sshIssuer(other), undefined);
+    // Another namespace isn't a git signature: sign a separate file, so the check always runs.
+    writeFileSync(join(dir, "other"), "tag v1.0.0\n");
+    const otherSigned = spawnSync(
+      "ssh-keygen",
+      ["-Y", "sign", "-n", "file", "-f", join(dir, "key"), join(dir, "other")],
+      {
+        encoding: "utf8",
+      }
+    );
+    assert.equal(otherSigned.status, 0, otherSigned.stderr);
+    const other = readFileSync(join(dir, "other.sig"), "utf8");
+    assert.notEqual(other, signature);
+    assert.equal(sshIssuer(other), undefined);
     assert.equal(signedByExpected("-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----", []).ok, false);
   });
 
@@ -129,7 +135,9 @@ describe("SSH signatures", () => {
     const expected = fingerprintOf(join(dir, "key.pub"));
     const read = (path) => readFileSync(path, "utf8");
     assert.equal(sshFingerprint(Buffer.from(pub.split(" ")[1], "base64")), expected);
-    for (const signingKey of [`key::${pub.trim()}`, join(dir, "key"), join(dir, "key.pub")]) {
+    // A public key file under another name than *.pub, with no .pub beside it, is read as named.
+    writeFileSync(join(dir, "release-key"), pub);
+    for (const signingKey of [`key::${pub.trim()}`, join(dir, "key"), join(dir, "key.pub"), join(dir, "release-key")]) {
       const verdict = signingKeyIsExpected({ gpgFormat: "ssh", signingKey, signers: [expected], readFile: read });
       assert.ok(verdict.ok, verdict.detail);
     }
@@ -157,6 +165,16 @@ describe("git's OpenPGP signing key", () => {
       assert.ok(check(key, "openpgp").ok, key);
     }
     assert.ok(check("C64162BF1DC9041E").ok, "openpgp is git's default format");
+    // A v4 fingerprint's key ID is its end; not a 40-hex value that merely ends the same way.
+    assert.equal(check(`${"F".repeat(24)}C64162BF1DC9041E`).ok, false);
+  });
+
+  it("takes an OpenPGP v6 key ID from the start of its 64-hex fingerprint", () => {
+    const v6 = `ABCDEF0123456789${"0".repeat(48)}`;
+    const v6check = (signingKey) => signingKeyIsExpected({ gpgFormat: "openpgp", signingKey, signers: [v6] });
+    assert.ok(v6check("ABCDEF0123456789").ok);
+    assert.ok(v6check(v6).ok);
+    assert.equal(v6check("0".repeat(16)).ok, false, "the end of a v6 fingerprint isn't its key ID");
   });
 
   it("fails another key, no key, a name instead of a key ID and an unknown format", () => {

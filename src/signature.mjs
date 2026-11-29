@@ -164,11 +164,19 @@ export function signedByExpected(armored, signers) {
       ? { ok: true, detail: `signed by ${found}` }
       : { ok: false, detail: `signed by ${issuer.fingerprints[0]}, which isn't an expected signer` };
   }
-  const byId = issuer.keyIds.find((keyId) => openpgp.some((fpr) => fpr.endsWith(keyId)));
+  const byId = issuer.keyIds.find((keyId) => openpgp.some((fpr) => keyIdOf(fpr) === keyId));
   return byId
     ? { ok: true, detail: `signed by key ID ${byId}` }
     : { ok: false, detail: "the signature names no expected signer" };
 }
+
+/**
+ * The 16-hex key ID of an OpenPGP fingerprint: the last 64 bits of a v4 (40-hex) fingerprint, the
+ * first 64 bits of a v6 (64-hex) one (RFC 9580, 5.5.4).
+ */
+const keyIdOf = (fpr) => (fpr.length === 64 ? fpr.slice(0, 16) : fpr.slice(-16));
+
+const SSH_PUBLIC_KEY = /^(?:\S+\s+)?(ssh-[\w-]+|ecdsa-[\w-]+|sk-[\w@.-]+)\s+([A-Za-z0-9+/]+=*)/;
 
 /**
  * Whether git's configured signing key is an expected signer: `gpgFormat` and `signingKey` are
@@ -182,20 +190,31 @@ export function signingKeyIsExpected({ gpgFormat, signingKey, signers, readFile 
     if (!/^(?:[0-9A-F]{16}|[0-9A-F]{40}|[0-9A-F]{64})$/.test(keyId)) {
       return { ok: false, detail: "user.signingkey isn't a 16-hex key ID or a fingerprint" };
     }
-    return signers.some((fpr) => OPENPGP_FPR.test(fpr) && fpr.endsWith(keyId))
+    // A fingerprint matches exactly; a key ID matches the fingerprint's own key ID, by version.
+    const matches = (fpr) => (keyId.length === 16 ? keyIdOf(fpr) === keyId : fpr === keyId);
+    return signers.some((fpr) => OPENPGP_FPR.test(fpr) && matches(fpr))
       ? { ok: true, detail: `OpenPGP key ${keyId} is an expected signer` }
       : { ok: false, detail: `OpenPGP key ${keyId} isn't an expected signer` };
   }
   if (format === "ssh") {
-    let line = signingKey.startsWith("key::") ? signingKey.slice(5) : undefined;
-    if (line === undefined) {
-      try {
-        line = readFile(signingKey.endsWith(".pub") ? signingKey : `${signingKey}.pub`);
-      } catch {
-        return { ok: false, detail: "the SSH public key of user.signingkey can't be read" };
+    let match;
+    if (signingKey.startsWith("key::")) {
+      match = SSH_PUBLIC_KEY.exec(signingKey.slice(5).trim());
+    } else {
+      // git takes a public key file under any name, or a private key next to its `.pub`: the named
+      // file first, then the `.pub` beside it. Nothing read here is printed.
+      let read = false;
+      for (const path of signingKey.endsWith(".pub") ? [signingKey] : [signingKey, `${signingKey}.pub`]) {
+        try {
+          match = SSH_PUBLIC_KEY.exec(String(readFile(path)).trim());
+          read = true;
+        } catch {
+          continue;
+        }
+        if (match) break;
       }
+      if (!read) return { ok: false, detail: "the SSH public key of user.signingkey can't be read" };
     }
-    const match = /^(?:\S+\s+)?(ssh-[\w-]+|ecdsa-[\w-]+|sk-[\w@.-]+)\s+([A-Za-z0-9+/]+=*)/.exec(line.trim());
     if (!match) return { ok: false, detail: "user.signingkey isn't an SSH public key" };
     const fingerprint = sshFingerprint(Buffer.from(match[2], "base64"));
     return signers.includes(fingerprint)
