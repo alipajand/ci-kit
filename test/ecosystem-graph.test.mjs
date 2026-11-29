@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
 
 const ENV = { GITHUB_EVENT_NAME: "pull_request" };
@@ -29,7 +30,7 @@ function planner(ecosystem) {
   const plan = (changes, options = {}) => {
     const { root, base, head } = pullRequestCheckout(changes, { ...options, fixture });
     const result = run("plan", root, { payload: pr(base, head), env: ENV });
-    return { ...result, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
+    return { ...result, root, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
   };
   /** The fixture's config with `components` (and anything else) replaced, as JSON text. */
   const withConfig = (patch) => `${JSON.stringify({ ...config, ...patch }, null, 2)}\n`;
@@ -406,6 +407,20 @@ describe("rust components on a pull request", () => {
     );
   });
 
+  it("still runs test-server for a vendored change when the pull request drops the patch", () => {
+    const unpatched = plan(
+      {
+        "vendor/acme-vendored/src/lib.rs": "pub const VERSION: u32 = 2;\n",
+        "Cargo.toml":
+          '[workspace]\nmembers = ["crates/*", "apps/server"]\nexclude = ["crates/scratch"]\n\n[workspace.dependencies]\nacme-proto = { path = "crates/proto" }\n',
+      },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["Cargo.toml"] }) } }
+    );
+    assert.equal(unpatched.outputs.mode, "impact", unpatched.outputs.reason);
+    assert.equal(unpatched.jobs["test-server"], true, "the base patches acme-vendored, which the server uses");
+    assert.equal(unpatched.jobs["test-core"], false);
+  });
+
   it("still runs test-server when the pull request adds a crate inside the server crate", () => {
     const config = withConfig({ components: [{ adapter: "rust", include: ["tools/*", "apps/server/plugins/*"] }] });
     const nested = plan(
@@ -433,6 +448,11 @@ describe("rust components on a pull request", () => {
     });
     assert.equal(added.jobs["test-core"], true);
     assert.equal(added.jobs["test-proto"], true, "proto depends on core, which now depends on util");
+    const head = scanAdapter("rust", checkoutReader(added.root), { include: ["tools/*"], withCommands: false });
+    assert.ok(
+      head.edges.some((edge) => edge.from === "crates/core" && edge.to === "libs/util"),
+      "the head graph has the new core -> util edge"
+    );
   });
 
   it("plans full for a crate only the pull request declares", () => {
