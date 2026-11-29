@@ -391,8 +391,10 @@ export async function readSettings({ repository, branch, token, get = api, files
     body?.type === "file" &&
     body.encoding === "base64" &&
     typeof body.content === "string" &&
-    // Buffer.from skips what isn't base64, so a corrupt answer would decode to the wrong text.
-    /^[A-Za-z0-9+/\r\n]*={0,2}\s*$/.test(body.content);
+    // Buffer.from skips what isn't base64 and tolerates bad padding, so a corrupt answer would
+    // decode to the wrong text: only content that is its own canonical encoding counts.
+    Buffer.from(body.content.replace(/[\r\n]/g, ""), "base64").toString("base64") ===
+      body.content.replace(/[\r\n]/g, "");
 
   let codeowners = { value: null };
   for (const path of ["/.github/CODEOWNERS", "/CODEOWNERS", "/docs/CODEOWNERS"]) {
