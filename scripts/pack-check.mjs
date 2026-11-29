@@ -3,7 +3,8 @@
  * Reproducible-tarball check. Packs the package twice with `npm pack --ignore-scripts`, each time
  * into a fresh directory, and fails unless the two tarballs are byte for byte the same. With
  * `--expect` or `--sums` it also compares the digest with a published one, which is how a release
- * is rebuilt and checked locally. It needs Node and npm only: not ci-kit, not the dev dependencies.
+ * is rebuilt and checked locally. It needs Node and npm only: not the dev dependencies. The packing
+ * itself is src/pack.mjs, which `ci-kit release check` shares.
  *
  *   node scripts/pack-check.mjs [--dir <path>] [--out <dir>] [--expect <sha256> | --sums <SHA256SUMS>]
  *
@@ -11,33 +12,19 @@
  * or the digest doesn't match the expected one, and 2 on a usage error.
  */
 
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { npmPack, packTwice, sha256 } from "../src/pack.mjs";
+
+export { npmPack, sha256 };
 
 export const USAGE =
   "usage: node scripts/pack-check.mjs [--dir <path>] [--out <dir>] [--expect <sha256> | --sums <SHA256SUMS>]";
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const OPTIONS = new Set(["--dir", "--out", "--expect", "--sums"]);
-
-export function sha256(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
-}
-
-/** Packs `dir` into the empty directory `dest` and returns the tarball's name and digest. */
-export function npmPack(dir, dest) {
-  execFileSync("npm", ["pack", "--ignore-scripts", "--silent", "--pack-destination", dest], {
-    cwd: dir,
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-  const tarballs = readdirSync(dest).filter((name) => name.endsWith(".tgz"));
-  if (tarballs.length !== 1) throw new Error(`npm pack wrote ${tarballs.length} tarballs, expected 1`);
-  return { filename: tarballs[0], path: join(dest, tarballs[0]), sha256: sha256(join(dest, tarballs[0])) };
-}
 
 /**
  * The digest SHA256SUMS lists for `filename`, or undefined. Accepts both `sha256sum` line forms
@@ -79,9 +66,8 @@ export function main(argv, { pack = npmPack, stdout = process.stdout, stderr = p
   const dir = resolve(options.dir ?? ".");
   const scratch = mkdtempSync(join(tmpdir(), "ci-kit-pack-"));
   try {
-    const first = pack(dir, mkdtempSync(join(scratch, "a-")));
-    const second = pack(dir, mkdtempSync(join(scratch, "b-")));
-    if (first.filename !== second.filename || first.sha256 !== second.sha256) {
+    const { first, second, same } = packTwice(dir, scratch, { pack });
+    if (!same) {
       stderr.write(
         `pack-check: two packs of the same tree differ (${first.filename} ${first.sha256}, ` +
           `${second.filename} ${second.sha256}). The tarball isn't reproducible.\n`
