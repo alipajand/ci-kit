@@ -20,7 +20,7 @@ import {
 import { imageKey, readDockerfile } from "../src/adapters/docker.mjs";
 import { msbuildPath, readSolution } from "../src/adapters/dotnet.mjs";
 import { readGoDirectives } from "../src/adapters/go.mjs";
-import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { accessorOf, scanScript, tokenizeGradle } from "../src/adapters/jvm.mjs";
 import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
@@ -1206,14 +1206,39 @@ describe("jvm adapter", () => {
   });
 
   it("reads many project(...) calls in one script in linear time", () => {
-    // Each call's closing ) is found from its argument on, not from the script's first token.
-    const deps = Array.from({ length: 40000 }, () => '    implementation(project(":lib"))').join("\n");
-    const started = performance.now();
+    // Each call's closing ) is found from its argument on, not from the script's first token. The
+    // test counts the scan's token reads, not the time it takes, so a slow runner can't fail it:
+    // a scan from the first token reads about calls² / 2 tokens, one from the argument a few per
+    // token.
+    const script = (calls) =>
+      `dependencies {\n${'    implementation(project(":lib"))\n'.repeat(calls)}}\nproject(":lib") {\n}\n`;
+    const readsFor = (calls) => {
+      const text = script(calls);
+      const { tokens } = tokenizeGradle(text);
+      let reads = 0;
+      const counted = new Proxy(tokens, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) {
+            reads++;
+          }
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const scanned = scanScript(counted, text, "app", ":app");
+      assert.equal(scanned.unknown, undefined);
+      assert.deepEqual([...scanned.configures], [":lib"]);
+      return { reads, tokens: tokens.length };
+    };
+    const small = readsFor(2000);
+    const large = readsFor(4000);
+    // A bounded number of reads per token, and twice the calls no more than twice the reads.
+    assert.ok(large.reads <= 8 * large.tokens, `${large.reads} reads of ${large.tokens} tokens`);
+    assert.ok(large.reads <= 2.2 * small.reads, `${small.reads} reads, then ${large.reads} for twice the calls`);
+    // The whole adapter, on a script that large, still reads the edges.
     const found = scan("jvm", {
       "settings.gradle.kts": 'include(":app", ":lib")\n',
-      "app/build.gradle.kts": `dependencies {\n${deps}\n}\nproject(":lib") {\n}\n`,
+      "app/build.gradle.kts": script(40000),
     });
-    assert.ok(performance.now() - started < 2000, "one scan per script, not one per call");
     assert.deepEqual(found.unknown, []);
     assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
   });
