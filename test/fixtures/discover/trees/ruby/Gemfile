@@ -1,0 +1,4 @@
+source "https://rubygems.org"
+
+gem "acme-core", path: "gems/acme-core"
+gem "acme-cli", path: "gems/acme-cli"

@@ -1,0 +1,9 @@
+services:
+  api:
+    build: ./services/api
+  worker:
+    build:
+      context: .
+      dockerfile: services/worker/worker.Dockerfile
+  web:
+    build: ./web

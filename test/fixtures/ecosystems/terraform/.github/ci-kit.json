@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "terraform", "include": ["stacks/*", "modules/policies"] }],
+  "jobs": {
+    "plan-network": { "workspaces": ["modules/network"] },
+    "plan-app": { "workspaces": ["modules/app"] },
+    "plan-edge": { "workspaces": ["stacks/edge"] },
+    "plan-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}
