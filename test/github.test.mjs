@@ -13,6 +13,7 @@ import {
   runContext,
   setOutputs,
 } from "../src/github.mjs";
+import { onDisk } from "./platform.mjs";
 
 /** A git repository with one commit holding `files`; returns its root and commit SHA. */
 function repository(files) {
@@ -73,7 +74,7 @@ describe("github", () => {
 
   it("returns changed file names verbatim: non-ASCII, spaces, tabs and newlines (#15)", () => {
     const { root, sha: base } = repository({ "a.ts": "a" });
-    const names = ["apps/api/\u00e4.ts", "docs/ a b .md", "x\ty.md", "new\nline.md", "\u65e5\u672c.md"];
+    const names = onDisk(["apps/api/\u00e4.ts", "docs/ a b .md", "x\ty.md", "new\nline.md", "\u65e5\u672c.md"]);
     for (const name of names) {
       mkdirSync(join(root, name, ".."), { recursive: true });
       writeFileSync(join(root, name), "x");

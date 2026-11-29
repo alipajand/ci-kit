@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { after, before, describe, it } from "node:test";
 import { runRelease } from "../src/commands.mjs";
@@ -631,9 +631,10 @@ describe("release check with injected git and npm", () => {
   });
 
   it("reads a relative SSH signing key in the checkout it checks, not the working directory", () => {
-    assert.equal(signingKeyPath("/checkout", "keys/release.pub"), "/checkout/keys/release.pub");
-    assert.equal(signingKeyPath("/checkout", "/abs/key.pub"), "/abs/key.pub");
-    assert.equal(signingKeyPath("/checkout", "~/.ssh/key.pub", "/home/me"), "/home/me/.ssh/key.pub");
+    // Paths on this platform: D:\\checkout\\keys\\release.pub on Windows.
+    assert.equal(signingKeyPath("/checkout", "keys/release.pub"), resolve("/checkout", "keys", "release.pub"));
+    assert.equal(signingKeyPath("/checkout", "/abs/key.pub"), resolve("/abs/key.pub"));
+    assert.equal(signingKeyPath("/checkout", "~/.ssh/key.pub", "/home/me"), join("/home/me", ".ssh", "key.pub"));
     const other = mkdtempSync(join(tmpdir(), "ci-kit-release-key-"));
     try {
       const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from("ssh-ed25519"), Buffer.alloc(36, 7)]);

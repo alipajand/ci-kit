@@ -36,3 +36,10 @@ export const SYSTEM_ENV = WINDOWS
         .map((name) => [name, process.env[name]])
     )
   : {};
+
+/**
+ * The file names of `names` this platform's file system can hold. Windows (NTFS) refuses control
+ * characters such as a tab or a newline in a name, so a test that writes files there keeps the
+ * rest (non-ASCII, spaces); git reads names the same way everywhere.
+ */
+export const onDisk = (names) => (WINDOWS ? names.filter((name) => !/[\u0000-\u001f]/.test(name)) : names);

@@ -185,9 +185,11 @@ jobs:
   # The CLI and the test suite on macOS and Windows: paths, line endings, how npm and git start.
   # Node 24 only; the Node lines are the Linux job's. A leg per runner image, named "CLI tests
   # (<image>)"; CI result judges the matrix as one job, so a failure on either fails it.
-  # Coverage and formatting are the Linux job's gates. On Windows one suite skips, with its reason:
+  # Coverage and formatting are the Linux job's gates. On Windows two things skip, with a reason:
   # test/release-no-write.test.mjs records programs through #!/bin/sh wrappers on PATH, which
-  # Windows never starts. It runs here on macOS. The guides' bash samples run in Git Bash.
+  # Windows never starts, and the FIFO case of the discovery reader (Windows has no FIFOs). Both
+  # run here on macOS. File names with a tab or a newline, which NTFS refuses, aren't written
+  # there. The guides' bash samples run in Git Bash.
   platforms:
     name: CLI tests
     needs: changes

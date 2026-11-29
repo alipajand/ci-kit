@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  constants,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -252,13 +253,22 @@ describe("discovery scan bounds", () => {
     assert.deepEqual(read("../secret.json"), { skipped: "not listed" });
     rmSync(join(root, "package.json"));
     symlinkSync(join(outside, "secret.json"), join(root, "package.json"));
-    assert.deepEqual(read("package.json"), { skipped: "a symbolic link now" });
+    // With O_NOFOLLOW the open refuses the link; without it (Windows) the open follows it, and the
+    // check after the open finds the path isn't the file it opened. Either way nothing is read.
+    assert.deepEqual(read("package.json"), {
+      skipped: constants.O_NOFOLLOW === undefined ? "replaced while it was opened" : "a symbolic link now",
+    });
     rmSync(join(root, "package.json"));
     mkdirSync(join(root, "package.json"));
     assert.deepEqual(read("package.json"), { skipped: "not a regular file" });
   });
 
   it("opens a FIFO swapped in after the listing without blocking, and doesn't read it", (t) => {
+    if (process.platform === "win32") {
+      // Git Bash's mkfifo makes an MSYS emulation, not a FIFO Windows opens as one.
+      t.skip("Windows has no FIFOs");
+      return;
+    }
     const root = tree({ "package.json": "{}" });
     rmSync(join(root, "package.json"));
     if (spawnSync("mkfifo", [join(root, "package.json")]).status !== 0) {
