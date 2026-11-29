@@ -864,50 +864,51 @@ describe("ci-kit generate: the command", () => {
     assert.match(npm, /^ {10}npm run test$/m);
   });
 
-  it("writes every run as a block scalar, so a quoted directory with `: ` stays one YAML string", () => {
-    // `run: npm ci --prefix 'tools/cli: beta'` is a plain scalar YAML can't read (`: ` starts a
-    // mapping); a block scalar keeps the line as written.
-    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-colon-"));
-    mkdirSync(join(repo, ".github"));
-    mkdirSync(join(repo, "tools/cli: beta"), { recursive: true });
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", private: true }));
-    writeFileSync(
-      join(repo, "tools/cli: beta/package.json"),
-      JSON.stringify({ name: "cli", scripts: { test: "node --test" } })
-    );
-    writeFileSync(join(repo, "tools/cli: beta/package-lock.json"), "{}");
-    writeFileSync(
-      join(repo, ".github/ci-kit.json"),
-      JSON.stringify({
-        components: [{ adapter: "node", include: ["tools/*"] }],
-        jobs: { cli: { workspaces: ["cli"] } },
-      })
-    );
-    const generated = generateFiles(repo);
-    const text = workflowOf(generated).content;
-    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
-    // Each step's `run` value, decoded as YAML does: a `|` block is its indented lines; anything
-    // else is a plain scalar, which must not hold `: ` or ` #`.
-    const lines = text.split("\n");
-    const runs = [];
-    lines.forEach((line, index) => {
-      const run = /^( *)run:(.*)$/.exec(line);
-      if (!run) return;
-      const value = run[2].trim();
-      if (value !== "|") {
-        assert.doesNotMatch(value, /: | #/, `line ${index + 1} is a plain scalar YAML misreads: ${line}`);
-        runs.push(value);
-        return;
-      }
-      const body = [];
-      for (let at = index + 1; at < lines.length && (lines[at].startsWith(`${run[1]}  `) || lines[at] === ""); at++) {
-        body.push(lines[at].slice(run[1].length + 2));
-      }
-      runs.push(body.join("\n").trimEnd());
+  // `run: npm ci --prefix 'tools/cli: beta'` is a plain scalar YAML can't read (`: ` starts a
+  // mapping, ` #` a comment); a block scalar keeps the line as written. Windows allows no `:` in a
+  // file name, so there only the ` #` directory is made.
+  const hazards = ["cli #beta", ...(process.platform === "win32" ? [] : ["cli: beta"])];
+  for (const name of hazards)
+    it(`writes every run as a block scalar, so a quoted directory ${JSON.stringify(name)} stays one YAML string`, () => {
+      const dir = `tools/${name}`;
+      const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-yaml-"));
+      mkdirSync(join(repo, ".github"));
+      mkdirSync(join(repo, dir), { recursive: true });
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", private: true }));
+      writeFileSync(join(repo, dir, "package.json"), JSON.stringify({ name: "cli", scripts: { test: "node --test" } }));
+      writeFileSync(join(repo, dir, "package-lock.json"), "{}");
+      writeFileSync(
+        join(repo, ".github/ci-kit.json"),
+        JSON.stringify({
+          components: [{ adapter: "node", include: ["tools/*"] }],
+          jobs: { cli: { workspaces: ["cli"] } },
+        })
+      );
+      const generated = generateFiles(repo);
+      const text = workflowOf(generated).content;
+      assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+      // Each step's `run` value, decoded as YAML does: a `|` block is its indented lines; anything
+      // else is a plain scalar, which must not hold `: ` or ` #`.
+      const lines = text.split("\n");
+      const runs = [];
+      lines.forEach((line, index) => {
+        const run = /^( *)run:(.*)$/.exec(line);
+        if (!run) return;
+        const value = run[2].trim();
+        if (value !== "|") {
+          assert.doesNotMatch(value, /: | #/, `line ${index + 1} is a plain scalar YAML misreads: ${line}`);
+          runs.push(value);
+          return;
+        }
+        const body = [];
+        for (let at = index + 1; at < lines.length && (lines[at].startsWith(`${run[1]}  `) || lines[at] === ""); at++) {
+          body.push(lines[at].slice(run[1].length + 2));
+        }
+        runs.push(body.join("\n").trimEnd());
+      });
+      assert.ok(runs.includes(`npm ci --prefix '${dir}'`), runs.join("\n---\n"));
+      assert.ok(runs.includes(`npm --prefix '${dir}' run test`), runs.join("\n---\n"));
     });
-    assert.ok(runs.includes("npm ci --prefix 'tools/cli: beta'"), runs.join("\n---\n"));
-    assert.ok(runs.includes("npm --prefix 'tools/cli: beta' run test"), runs.join("\n---\n"));
-  });
 
   it("keeps a module discovery finds outside the adapter's own scan in the derived config", () => {
     const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-nested-"));
