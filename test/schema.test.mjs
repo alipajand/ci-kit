@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { describe, it } from "node:test";
 import fc from "fast-check";
 import { CONFIG_KEYS, CONFIG_VERSIONS, normalizeConfig } from "../src/config.mjs";
@@ -32,6 +33,7 @@ const validatorError = (config) => {
   }
 };
 const versioned = (config) => ({ ...config, version: 1 });
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 const base = { jobs: { test: { paths: ["src/**"] } } };
 
@@ -41,34 +43,41 @@ const VALIDATOR_ONLY = /is in both|only one job may claim|isn't in release\.jobs
 
 const GENERATED_BASE = { version: 1, jobs: { test: { paths: ["src/**"] } } };
 
+const unescapePointer = (part) => part.replaceAll("~1", "/").replaceAll("~0", "~");
+
 /**
- * Whether the schema and the validator agree on a generated versioned config. A validator-only
- * rule can stop the validator before it reaches a key the schema also rejects: both reject, which
- * is agreement, but only if the schema has a reason of its own. So the top-level keys the schema
- * flags go back to the base config's values (or are removed), and the rest must still agree. A
- * validator-only rejection with nothing else wrong must pass the schema.
+ * Whether `schema` and the validator agree on a generated versioned config. A validator-only rule
+ * can stop the validator before it reaches a value the schema also rejects. Both reject, which is
+ * agreement only if the validator would reject that value too, so each piece the schema flags (a
+ * top-level key, or one job under `jobs`) is checked on its own: the base config plus that piece,
+ * without whatever tripped the validator-only rule. A validator-only rejection with nothing else
+ * wrong must pass the schema.
  */
-function agrees(config) {
+function agrees(config, schema = CONFIG_SCHEMA) {
   const message = validatorError(config);
-  const errors = schemaErrors(config);
+  const errors = validate(config, schema);
   if (!message || !VALIDATOR_ONLY.test(message)) {
     return (errors.length === 0) === (message === null);
   }
   if (errors.length === 0) {
     return true;
   }
-  const flagged = new Set(errors.map(({ pointer }) => pointer.split("/")[1]).filter(Boolean));
-  if (flagged.size === 0) {
-    return false;
-  }
-  const reduced = { ...config };
-  for (const key of flagged) {
-    delete reduced[key];
-    if (Object.hasOwn(GENERATED_BASE, key)) {
-      reduced[key] = GENERATED_BASE[key];
+  const pieces = new Map();
+  for (const { pointer } of errors) {
+    const [, key, job] = pointer.split("/").map(unescapePointer);
+    if (key === undefined) {
+      return false;
     }
+    const isolated = structuredClone(GENERATED_BASE);
+    if (key === "jobs" && job !== undefined && isObject(config.jobs)) {
+      isolated.jobs[job] = config.jobs[job];
+    } else {
+      isolated[key] = config[key];
+    }
+    pieces.set(JSON.stringify(isolated), isolated);
   }
-  return agrees(reduced);
+  // A piece that is the whole config can't be split further: both reject it.
+  return [...pieces.values()].every((isolated) => isDeepStrictEqual(isolated, config) || agrees(isolated, schema));
 }
 
 describe("schemas", () => {
@@ -278,6 +287,23 @@ describe("config schema", () => {
     // With lint restored, only the validator-only rule is left, and the schema must accept it.
     assert.equal(agrees({ ...both, lint: {} }), true);
     assert.deepEqual(schemaErrors({ ...both, lint: {} }), []);
+  });
+
+  it("catches a schema that drifts on a value the validator-only rule hides", () => {
+    // A drifted schema that wrongly rejects the workspace "api". The validator reports the two "*"
+    // jobs first, but job c checked on its own shows the schema rejecting what the validator takes.
+    const drifted = structuredClone(CONFIG_SCHEMA);
+    drifted.$defs.selector.properties.workspaces = {
+      type: "array",
+      items: { type: "string", minLength: 1, pattern: "^(?!api$)" },
+    };
+    const hidden = {
+      version: 1,
+      jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] }, c: { workspaces: ["api"] } },
+    };
+    assert.match(validatorError(hidden), /only one job may claim/);
+    assert.equal(agrees(hidden), true);
+    assert.equal(agrees(hidden, drifted), false);
   });
 
   it("agrees with the validator on generated configs", () => {
