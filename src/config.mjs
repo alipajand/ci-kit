@@ -2,6 +2,12 @@
  * The repository's ci-kit configuration (`.github/ci-kit.json` by default) and its validation.
  * A configuration error always throws: the plan then fails, and the result judge requires every
  * job, so a broken configuration can never skip one.
+ *
+ * `version` names the configuration contract. A config without one is legacy version 1 and is
+ * read exactly as before. A config that says `"version": 1` is also held to the published schema
+ * (schema/ci-kit.config.v1.json) where the legacy reading is lenient: no unknown keys inside
+ * `markdownOnly`, `remerge`, `release`, `manual` or `lint`, and no null or wrong-typed nested
+ * values. Any other version is an error, so a config written for a newer ci-kit fails closed.
  */
 
 import { readFileSync } from "node:fs";
@@ -9,6 +15,9 @@ import { join } from "node:path";
 import { globToRegExp } from "./glob.mjs";
 
 export const DEFAULT_CONFIG_PATH = ".github/ci-kit.json";
+
+/** The configuration versions this ci-kit reads. */
+export const CONFIG_VERSIONS = [1];
 
 const DEFAULTS = {
   workflow: ".github/workflows/ci.yml",
@@ -29,8 +38,13 @@ const DEFAULTS = {
   lint: { ignore: {} },
 };
 
-const KEYS = new Set([...Object.keys(DEFAULTS), "$schema", "jobs"]);
-const JOB_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const KEYS = new Set([...Object.keys(DEFAULTS), "$schema", "version", "jobs"]);
+
+/** Every top-level key a config may have; the schema's properties must be exactly these. */
+export const CONFIG_KEYS = [...KEYS];
+// A workflow job id. `__proto__` is refused: assigned into a plain object it sets the prototype
+// instead of adding a key, so the job would vanish from the plan without an error.
+const JOB_NAME = /^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$/;
 
 const fail = (message) => {
   throw new Error(`ci-kit config: ${message}`);
@@ -50,8 +64,50 @@ const globList = (value, where) => {
   return value;
 };
 
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Fails on a key of `object` that isn't in `allowed`: a versioned config's nested objects. */
+const onlyKeys = (object, allowed, where) => {
+  for (const key of Object.keys(object)) {
+    if (!allowed.includes(key)) {
+      fail(`${where} has unknown key "${key}"`);
+    }
+  }
+};
+
+/** The config's version: 1 when it has none (legacy), or a thrown error for any unsupported one. */
+function configVersion(raw) {
+  if (!Object.hasOwn(raw, "version")) {
+    return 1;
+  }
+  if (!CONFIG_VERSIONS.includes(raw.version)) {
+    const given = typeof raw.version === "number" ? String(raw.version) : JSON.stringify(raw.version);
+    fail(`version ${given} isn't supported: this ci-kit reads version ${CONFIG_VERSIONS.join(", ")}`);
+  }
+  return raw.version;
+}
+
+/**
+ * `object[key]` as a list, or `[]` when it's absent. The legacy reading also takes null for
+ * absent; a versioned config doesn't.
+ */
+const optionalList = (object, key, strict) =>
+  strict && Object.hasOwn(object, key) ? object[key] : (object[key] ?? []);
+
+/** `object[key]` when it's given, else `{}`: a versioned config's optional nested object. */
+const optionalObject = (object, key) => (Object.hasOwn(object, key) ? object[key] : {});
+
 /** Validates a parsed configuration and fills in the defaults. */
 export function normalizeConfig(raw) {
+  return checkJobRules(normalizeConfigShape(raw));
+}
+
+/**
+ * The checks a JSON Schema can express (schema/ci-kit.config.v1.json), with the defaults filled
+ * in. normalizeConfig adds the rules across fields (checkJobRules); the schema tests compare this
+ * with the schema directly.
+ */
+export function normalizeConfigShape(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     fail("must be a JSON object");
   }
@@ -60,7 +116,13 @@ export function normalizeConfig(raw) {
       fail(`unknown key "${key}"`);
     }
   }
-  const config = { ...DEFAULTS, ...raw };
+  // A versioned config is held to the schema where the legacy reading is lenient.
+  const strict = Object.hasOwn(raw, "version");
+  const version = configVersion(raw);
+  if (strict && Object.hasOwn(raw, "$schema") && typeof raw.$schema !== "string") {
+    fail("$schema must be a string");
+  }
+  const config = { ...DEFAULTS, ...raw, version };
   for (const key of ["workflow", "planJob", "resultJob"]) {
     if (typeof config[key] !== "string" || config[key] === "") {
       fail(`${key} must be a non-empty string`);
@@ -85,7 +147,6 @@ export function normalizeConfig(raw) {
     fail("jobs must be an object of job id → selector");
   }
   const jobs = {};
-  let wildcard = 0;
   for (const [job, selector] of Object.entries(config.jobs)) {
     if (!JOB_NAME.test(job)) {
       fail(`job id "${job}" must be a workflow job id`);
@@ -98,25 +159,20 @@ export function normalizeConfig(raw) {
         fail(`jobs.${job} has unknown key "${key}"`);
       }
     }
-    const workspaces = selector.workspaces ? stringList(selector.workspaces, `jobs.${job}.workspaces`) : [];
-    const paths = selector.paths ? globList(selector.paths, `jobs.${job}.paths`) : [];
+    const given = (key) => (strict ? Object.hasOwn(selector, key) : Boolean(selector[key]));
+    const workspaces = given("workspaces") ? stringList(selector.workspaces, `jobs.${job}.workspaces`) : [];
+    const paths = given("paths") ? globList(selector.paths, `jobs.${job}.paths`) : [];
     if (workspaces.length === 0 && paths.length === 0) {
       fail(`jobs.${job} selects nothing: give it workspaces, paths or both`);
-    }
-    if (workspaces.includes("*")) {
-      wildcard += 1;
     }
     jobs[job] = { workspaces, paths };
   }
   if (Object.keys(jobs).length === 0) {
     fail("jobs must name at least one planned job");
   }
-  if (wildcard > 1) {
-    fail('only one job may claim the "*" workspace');
-  }
   config.jobs = jobs;
 
-  if (typeof config.workspaceInputs !== "object" || Array.isArray(config.workspaceInputs)) {
+  if (!isObject(config.workspaceInputs)) {
     fail("workspaceInputs must be an object of workspace name → globs");
   }
   for (const [name, patterns] of Object.entries(config.workspaceInputs)) {
@@ -126,11 +182,14 @@ export function normalizeConfig(raw) {
   if (config.markdownOnly !== false) {
     if (config.markdownOnly === true) {
       config.markdownOnly = { exclude: [] };
-    } else if (typeof config.markdownOnly !== "object" || Array.isArray(config.markdownOnly)) {
+    } else if (!isObject(config.markdownOnly)) {
       fail("markdownOnly must be false, true or { exclude: [globs] }");
     } else {
+      if (strict) {
+        onlyKeys(config.markdownOnly, ["exclude"], "markdownOnly");
+      }
       config.markdownOnly = {
-        exclude: globList(config.markdownOnly.exclude ?? [], "markdownOnly.exclude"),
+        exclude: globList(optionalList(config.markdownOnly, "exclude", strict), "markdownOnly.exclude"),
       };
     }
   }
@@ -144,35 +203,48 @@ export function normalizeConfig(raw) {
     ) {
       fail('remerge must be false or { "workflow": "<file name>.yml" }');
     }
+    if (strict) {
+      onlyKeys(config.remerge, ["workflow"], "remerge");
+    }
   }
 
-  if (!config.release || typeof config.release !== "object") {
+  if (!config.release || typeof config.release !== "object" || (strict && Array.isArray(config.release))) {
     fail("release must be { jobs: [job ids] }");
   }
-  config.release = { jobs: stringList(config.release.jobs ?? [], "release.jobs") };
+  if (strict) {
+    onlyKeys(config.release, ["jobs"], "release");
+  }
+  config.release = { jobs: stringList(optionalList(config.release, "jobs", strict), "release.jobs") };
 
   if (config.manual !== false) {
     const manual = config.manual;
-    if (!manual || typeof manual !== "object" || Array.isArray(manual)) {
+    if (!isObject(manual)) {
       fail("manual must be false or an object");
     }
+    if (strict) {
+      onlyKeys(manual, ["event", "jobs", "pinnedSha"], "manual");
+      if (Object.hasOwn(manual, "pinnedSha") && typeof manual.pinnedSha !== "boolean") {
+        fail("manual.pinnedSha must be a boolean");
+      }
+    }
     config.manual = {
-      event: manual.event ?? "workflow_dispatch",
-      jobs: stringList(manual.jobs ?? [], "manual.jobs"),
+      event: strict && Object.hasOwn(manual, "event") ? manual.event : (manual.event ?? "workflow_dispatch"),
+      jobs: stringList(optionalList(manual, "jobs", strict), "manual.jobs"),
       pinnedSha: manual.pinnedSha === true,
     };
-    if (typeof config.manual.event !== "string") {
+    if (typeof config.manual.event !== "string" || (strict && config.manual.event === "")) {
       fail("manual.event must be an event name");
-    }
-    for (const job of config.manual.jobs) {
-      if (!config.release.jobs.includes(job)) {
-        fail(`manual.jobs names "${job}", which isn't in release.jobs`);
-      }
     }
   }
 
-  const ignore = config.lint?.ignore ?? {};
-  if (typeof ignore !== "object" || Array.isArray(ignore)) {
+  if (strict) {
+    if (!isObject(config.lint)) {
+      fail("lint must be { ignore: { rule: [workflow globs] } }");
+    }
+    onlyKeys(config.lint, ["ignore"], "lint");
+  }
+  const ignore = strict ? optionalObject(config.lint, "ignore") : (config.lint?.ignore ?? {});
+  if (!isObject(ignore)) {
     fail("lint.ignore must be an object of rule → workflow globs");
   }
   for (const [rule, patterns] of Object.entries(ignore)) {
@@ -180,9 +252,22 @@ export function normalizeConfig(raw) {
   }
   config.lint = { ignore };
 
+  return config;
+}
+
+/** The rules across fields that no JSON Schema can express. Returns the config, or throws. */
+function checkJobRules(config) {
+  if (Object.values(config.jobs).filter(({ workspaces }) => workspaces.includes("*")).length > 1) {
+    fail('only one job may claim the "*" workspace');
+  }
+  for (const job of config.manual ? config.manual.jobs : []) {
+    if (!config.release.jobs.includes(job)) {
+      fail(`manual.jobs names "${job}", which isn't in release.jobs`);
+    }
+  }
   const seen = new Map();
   for (const [group, names] of [
-    ["jobs", Object.keys(jobs)],
+    ["jobs", Object.keys(config.jobs)],
     ["alwaysRun", config.alwaysRun],
     ["release.jobs", config.release.jobs],
     ["planJob", [config.planJob]],
