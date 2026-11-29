@@ -26,12 +26,14 @@
  * tokenize, an `include`, `includeBuild` or `project(...)` whose argument isn't a string literal,
  * `includeFlat`, `buildFileName`, a settings script applied from another file, a `projectDir`
  * other than the literal form, an applied script whose path ci-kit can't resolve or that isn't
- * there, a `configure` block or another project's `allprojects` in a project's build, a module or
+ * there, an `apply` whose argument is a map or whose `from` isn't first, a `configure` block or
+ * another project's `allprojects` in a project's build, a module or
  * included build with no manifest where it points, both the Groovy and the Kotlin form of one
  * file, and a directory two components claim. Settings plugins that add projects are not seen:
  * their files belong to no component (and plan full) or to a project above them. A `project(...)`
- * or accessor that names a project the settings don't include is unknown, so a dependency on such
- * a project can't drop its dependents.
+ * or accessor that names a project the settings don't include is unknown (an accessor may end in
+ * one member of the dependency, such as `.path`), so a dependency on such a project can't drop its
+ * dependents.
  */
 
 import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
@@ -227,6 +229,8 @@ const isLiteral = (token) => token?.s !== undefined && token.literal;
 const bare = (tokens, i) => !isP(tokens[i - 1], ".");
 const PROJECT_PATH = /^:?[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*$/;
 const QUOTED_PATH = /["'](:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*)["']/g;
+/** What may follow a type-safe project accessor: a member of the dependency it returns. */
+const DEPENDENCY_MEMBERS = new Set(["dependencyProject", "path", "name", "group", "version"]);
 const ACCESSOR = /\bprojects((?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)/g;
 const ROOT_PREFIX = /^\$(?:rootDir|\{(?:project\.|rootProject\.)?rootDir\}|\{rootProject\.projectDir\})\//;
 const PROJECT_PREFIX = /^\$(?:projectDir|\{(?:project\.)?projectDir\})\//;
@@ -333,8 +337,8 @@ function readSettings(reader) {
     } else if (isId(token, "includeFlat") || isId(token, "buildFileName")) {
       return unknown(`${token.id}, which ci-kit doesn't read`);
     } else if (
-      (isId(token, "from") && applies(tokens, i)) ||
-      (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{"))
+      (isId(token, "from") && (applies(tokens, i) || laterFrom(tokens, i))) ||
+      (isId(token, "apply") && bare(tokens, i) && (isP(tokens[i + 1], "{") || !applyRead(tokens, i)))
     ) {
       // An applied settings script may include projects ci-kit wouldn't see.
       return unknown("a settings script applied from another file, which ci-kit doesn't read");
@@ -368,15 +372,43 @@ function readSettings(reader) {
 
 /**
  * Whether `token` ends a statement: the end of the file, `;`, `}`, or a name that starts the next
- * line. A name on the same line continues the expression (`file("apps") child "app"`, `as String`).
+ * line. A name on the same line continues the expression (`file("apps") child "app"`, `as String`),
+ * and so does `as` on the next one: Kotlin reads `file("apps")\n    as? F ?: file("b")` as one.
  */
 const ends = (token) =>
-  token === undefined || isP(token, ";") || isP(token, "}") || (token.id !== undefined && token.nl === true);
+  token === undefined ||
+  isP(token, ";") ||
+  isP(token, "}") ||
+  (token.id !== undefined && token.nl === true && token.id !== "as");
 
 /** Whether `from` at `tokens[i]` is `apply from: ...` or `apply(from = ...)`. */
 const applies = (tokens, i) =>
   (isP(tokens[i + 1], ":") || isP(tokens[i + 1], "=")) &&
   (isId(tokens[i - 1], "apply") || (isP(tokens[i - 1], "(") && isId(tokens[i - 2], "apply")));
+
+/** The named arguments of an `apply` ci-kit reads: the others are maps it can't see into. */
+const APPLY_KEYS = new Set(["plugin", "from", "to"]);
+
+/**
+ * Whether the bare `apply` at `tokens[i]` takes arguments ci-kit reads: `apply plugin: ...`,
+ * `apply(from = ...)` and the other named forms, `apply<P>()`, or the plugins block's `apply false`.
+ * A map (`apply([from: 'x'])`, `apply(opts)`, `apply(mapOf("from" to "x"))`) may name a script.
+ */
+function applyRead(tokens, i) {
+  const named = (k) => APPLY_KEYS.has(tokens[k]?.id) && (isP(tokens[k + 1], ":") || isP(tokens[k + 1], "="));
+  const flag = (k) => isId(tokens[k], "false") || isId(tokens[k], "true");
+  const next = tokens[i + 1];
+  return (
+    named(i + 1) ||
+    flag(i + 1) ||
+    isP(next, "<") ||
+    (isP(next, "(") && (named(i + 2) || (flag(i + 2) && isP(tokens[i + 3], ")"))))
+  );
+}
+
+/** Whether `from` at `tokens[i]` is an `apply`'s named argument after another: `apply plugin: 'x', from: 'y'`. */
+const laterFrom = (tokens, i) =>
+  (isP(tokens[i + 1], ":") || isP(tokens[i + 1], "=")) && isP(tokens[i - 1], ",") && inApply(tokens, i);
 
 /** How far back `inApply` looks for the `apply` an argument belongs to. */
 const MAX_APPLY_LOOKBACK = 256;
@@ -511,12 +543,16 @@ function scanScript(tokens, text, dir, projectPath) {
       return { unknown: "an apply with a to target, which ci-kit doesn't place" };
     } else if (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{")) {
       return { unknown: "an apply { } block, which ci-kit doesn't read" };
+    } else if (isId(token, "apply") && bare(tokens, i) && !applyRead(tokens, i)) {
+      return { unknown: "an apply whose arguments ci-kit doesn't read" };
     } else if (isId(token, "from") && applies(tokens, i)) {
       const script = scriptPath(tokens, i + 2, dir, isP(tokens[i - 1], "("));
       if (script === null) {
         return { unknown: "an applied script whose path ci-kit can't resolve" };
       }
       scripts.push(script);
+    } else if (isId(token, "from") && laterFrom(tokens, i)) {
+      return { unknown: "an apply whose from isn't its first argument, which ci-kit doesn't read" };
     } else if ((isId(token, "subprojects") || isId(token, "allprojects")) && bare(tokens, i)) {
       configuresBelow = true;
     } else if (
@@ -796,14 +832,24 @@ function dependencies(reader, found) {
       }
     }
     for (const chain of build.accessors) {
-      // `projects.libs.core.dependencyProject` names `libs.core`: the longest known prefix.
+      // `projects.libs.core.dependencyProject` names `libs.core`: the longest known prefix, followed
+      // by at most one member of the dependency. Anything else after it, such as `projects.parent.feature`,
+      // may be a project a settings plugin adds, which ci-kit can't place.
       const parts = chain.split(".");
+      let n = parts.length;
       let to;
-      for (let n = parts.length; n > 0 && to === undefined; n--) {
+      for (; n > 0 && to === undefined; n--) {
         to = byAccessor.get(parts.slice(0, n).join("."));
       }
+      const rest = parts.slice(n + 1);
       if (to === undefined) {
         unplaced(build.dir, build.path, `an accessor projects.${chain} that names no project the settings include`);
+      } else if (rest.length > 1 || (rest.length === 1 && !DEPENDENCY_MEMBERS.has(rest[0]))) {
+        unplaced(
+          build.dir,
+          build.path,
+          `an accessor projects.${chain} that names a project the settings don't include`
+        );
       }
       link(from, to);
     }
