@@ -99,6 +99,10 @@ describe("lint rules", () => {
     assert.deepEqual(rules(GOOD.replace("persist-credentials: false", "persist-credentials: true")), [
       "checkout-credentials",
     ]);
+    // The same text inside another input's value isn't the input.
+    const hidden = "ref: |\n            persist-credentials: false";
+    assert.deepEqual(rules(GOOD.replace("persist-credentials: false", hidden)), ["checkout-credentials"]);
+    assert.deepEqual(rules(GOOD.replace("persist-credentials: false", 'persist-credentials: "false" # q')), []);
   });
 
   it("requires ready_for_review when drafts are skipped", () => {
@@ -199,6 +203,15 @@ describe("plan wiring", () => {
       '          config-source: "base" # quoted\n          needs:'
     );
     assert.deepEqual(quoted, []);
+    // A `config-source:` line inside another input's value isn't the input.
+    const hidden = broken(
+      "          config-source: base\n          needs:",
+      "          note: |\n            config-source: base\n          needs:"
+    );
+    assert.match(
+      hidden.join(),
+      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
+    );
   });
 
   it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
@@ -212,6 +225,20 @@ describe("plan wiring", () => {
       /plan-isolation: Step `actions\/setup-node@0{40}` runs in `changes` before the plan/
     );
     assert.match(broken(plan, "      - run: ./tamper.sh\n" + plan).join(), /plan-isolation: Step `run` runs/);
+    // A local action named plan isn't ci-kit's plan, and a `uses:` line inside a multiline name
+    // isn't the step's action.
+    const local = "      - uses: ./tools/plan\n      - name: Install\n        run: npm ci\n\n";
+    assert.match(
+      broken(plan, local + plan).join(),
+      /plan-isolation: Step `\.\/tools\/plan`.*plan-isolation: Step `Install`/s
+    );
+    const named =
+      "      - name: |\n          uses: actions/checkout@0000000000000000000000000000000000000000\n" +
+      "          persist-credentials: false\n        run: npm ci\n\n";
+    assert.match(broken(plan, named + plan).join(), /plan-isolation: Step `run` runs/);
+    const unclosed =
+      '      - name: "Checkout\n        uses: actions/checkout@0000000000000000000000000000000000000000"\n';
+    assert.match(broken(plan, unclosed + "        run: npm ci\n\n" + plan).join(), /plan-isolation: Step `run` runs/);
     const ignored = broken(
       plan,
       "      # ci-kit-ignore: plan-isolation reads nothing the plan uses\n      - name: Install\n        run: npm ci\n" +

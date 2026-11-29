@@ -177,3 +177,61 @@ export function stepAround(lines, index) {
   }
   return lines.slice(start, end);
 }
+
+/** Whether a value that opens a quote (`"…` or `'…`) closes it on the same line. */
+function closesQuote(value) {
+  const quote = value[0];
+  for (let i = 1; i < value.length; i++) {
+    if (quote === '"' && value[i] === "\\") {
+      i++;
+    } else if (value[i] === quote) {
+      if (quote === "'" && value[i + 1] === "'") {
+        i++;
+      } else {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The keys of the step holding lines[index], read only at the step's own key indentation, so
+ * text inside a block or multi-line scalar (a `name: |`, say) is never taken for a key. Null when
+ * a quoted value runs past its line: its continuation could put text at that indentation, and a
+ * caller must then treat the step as unreadable, never as a harmless one.
+ */
+export function stepFields(lines, index) {
+  let start = index;
+  while (start > 0 && !lines[start].trimStart().startsWith("- ")) {
+    start--;
+  }
+  const lead = lines[start].match(/^\s*-\s+/)?.[0].length;
+  if (lead === undefined) {
+    return null;
+  }
+  const own = lines.slice();
+  own[start] = " ".repeat(lead) + lines[start].slice(lead);
+  const keys = keysAt(own, start, start + stepAround(lines, start).length, lead);
+  for (const entry of keys.values()) {
+    const value = own[entry.line].slice(own[entry.line].indexOf(":") + 1).trim();
+    if (/^["']/.test(value) && !closesQuote(value)) {
+      return null;
+    }
+  }
+  return keys;
+}
+
+/** The keys under a step field (its `with:` inputs, say), read the same way; empty when none. */
+export function fieldKeys(lines, entry) {
+  if (!entry) {
+    return new Map();
+  }
+  const indent = childIndent(lines, entry.line + 1, entry.end);
+  return indent > lines[entry.line].match(/^\s*(?:-\s+)?/)[0].length
+    ? keysAt(lines, entry.line + 1, entry.end, indent)
+    : new Map();
+}
+
+/** A field's one-line value without quotes; empty for a block scalar or a missing field. */
+export const scalarOf = (entry) => (entry && !/^[|>]/.test(entry.inline) ? unquote(entry.inline) : "");

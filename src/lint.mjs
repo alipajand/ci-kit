@@ -13,7 +13,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { matchesAny } from "./glob.mjs";
-import { needsList, readWorkflow, stepAround, usesLines, valueOf } from "./workflow.mjs";
+import { fieldKeys, needsList, readWorkflow, scalarOf, stepFields, usesLines, valueOf } from "./workflow.mjs";
 
 export const RULES = {
   permissions: "The workflow sets top-level `permissions:` (least privilege, usually `contents: read`).",
@@ -69,10 +69,11 @@ export function lintWorkflow(file, text, config = null) {
     }
   }
   for (const { line, ref } of usesLines(wf.lines)) {
-    if (
-      /^actions\/checkout@/.test(ref) &&
-      !/^\s*persist-credentials:\s*false\s*(#.*)?$/m.test(stepAround(wf.lines, line).join("\n"))
-    ) {
+    // Only the step's own `with:` input counts, not the same text inside another input's value.
+    // An unreadable step (null) is reported too.
+    const fields = /^actions\/checkout@/.test(ref) ? stepFields(wf.lines, line) : undefined;
+    const credentials = scalarOf(fieldKeys(wf.lines, fields?.get("with")).get("persist-credentials"));
+    if (fields === null || (fields?.get("uses")?.line === line && credentials !== "false")) {
       add(
         "checkout-credentials",
         line,
@@ -238,21 +239,26 @@ function stepsBeforePlan(wf, job) {
       }
     }
   }
-  const PLAN = /(^|\/)plan(@[0-9a-f]{40})?$/;
   const outside = [];
   for (const start of starts) {
-    const text = stepAround(wf.lines, start).join("\n");
-    const uses = text.match(/^\s*(?:-\s+)?uses:\s*["']?([^\s"'#]+)/m)?.[1] ?? "";
-    if (PLAN.test(uses)) {
+    // A step read from its own keys only: a `uses:` line inside a multiline name isn't its action.
+    const fields = stepFields(wf.lines, start);
+    const uses = scalarOf(fields?.get("uses"));
+    if (fields && isCiKit(uses, "plan")) {
       return outside;
     }
-    if (!/^actions\/checkout@/.test(uses)) {
-      const name = text.match(/^\s*(?:-\s+)?name:\s*["']?([^"'#\n]*?)["']?\s*(#.*)?$/m)?.[1] || uses || "run";
-      outside.push({ line: start, name });
+    if (!fields || !/^actions\/checkout@/.test(uses)) {
+      outside.push({ line: start, name: scalarOf(fields?.get("name")) || uses || "run" });
     }
   }
   return [];
 }
+
+/**
+ * Whether `ref` is ci-kit's `name` action (`plan`, `result`): `<owner>/ci-kit/<name>@<ref>`, or
+ * `$/<name>` and `./<name>` in ci-kit's own repository. A local `./tools/plan` isn't.
+ */
+const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+|[$.]/${name})$`).test(ref);
 
 /**
  * The `config-source` of the ci-kit `name` step (`plan`, `result`) in `job`, with its line, or
@@ -262,14 +268,14 @@ function configSourceOf(wf, job, name) {
   if (!job) {
     return null;
   }
-  const action = new RegExp(`(^|/)${name}(@[0-9a-f]{40})?$`);
-  const step = usesLines(wf.lines).find(({ line, ref }) => line > job.start && line < job.end && action.test(ref));
-  if (!step) {
-    return null;
+  for (const { line, ref } of usesLines(wf.lines)) {
+    const fields = line > job.start && line < job.end && isCiKit(ref, name) ? stepFields(wf.lines, line) : null;
+    if (fields?.get("uses")?.line === line) {
+      const source = scalarOf(fieldKeys(wf.lines, fields.get("with")).get("config-source"));
+      return { line, source: source || "workspace" };
+    }
   }
-  const text = stepAround(wf.lines, step.line).join("\n");
-  const match = text.match(/^\s*config-source:\s*["']?([A-Za-z-]+)["']?\s*(#.*)?$/m);
-  return { line: step.line, source: match ? match[1] : "workspace" };
+  return null;
 }
 
 /** Lints every workflow in the repository, with the plan-wiring rules for the configured one. */
