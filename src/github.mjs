@@ -75,6 +75,16 @@ export const escapeData = (text) => String(text).replace(/%/g, "%25").replace(/\
 /** A workflow command's property value (`file=`, `title=`), escaped as the runner expects. */
 export const escapeProperty = (text) => escapeData(text).replace(/:/g, "%3A").replace(/,/g, "%2C");
 
+/**
+ * An error message fit for the log: control characters other than tab and line breaks (an ESC
+ * from a config key, say) become `?`, and it is cut at `max` characters. Escape it (`escapeData`)
+ * before it goes into a workflow command.
+ */
+export function errorText(text, max = 500) {
+  const clean = String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "?");
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
 /** Appends Markdown to the job summary, when there is one. */
 export function summary(markdown) {
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -338,7 +348,11 @@ export async function readSettings({ repository, branch, token, get = api, files
     : await read(`${repo}/contents?ref=${branch}`);
   const seen = Array.isArray(top.value);
   const isBase64File = (body) =>
-    body?.type === "file" && body.encoding === "base64" && typeof body.content === "string";
+    body?.type === "file" &&
+    body.encoding === "base64" &&
+    typeof body.content === "string" &&
+    // Buffer.from skips what isn't base64, so a corrupt answer would decode to the wrong text.
+    /^[A-Za-z0-9+/\r\n]*={0,2}\s*$/.test(body.content);
 
   let codeowners = { value: null };
   for (const path of ["/.github/CODEOWNERS", "/CODEOWNERS", "/docs/CODEOWNERS"]) {
