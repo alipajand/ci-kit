@@ -119,6 +119,9 @@ function readModule(reader, dir) {
   const replaces = [];
   for (const { verb, args } of parsed.directives) {
     if (verb === "require") {
+      if (args.length !== 2) {
+        return { unknown: "a require directive that isn't a module path and a version" };
+      }
       requires.push(args[0]);
     } else if (verb === "replace") {
       const target = localTarget(dir, args);
@@ -179,18 +182,17 @@ function detect(reader) {
 function components(reader, { include = [] } = {}) {
   const unknown = [];
   const found = [];
+  // dir → its entry. A directory queued as optional (a glob match) becomes required when a use or
+  // replace reaches it later, even once it has been read: the absence check runs after the walk.
   const queue = [];
-  const queued = new Set();
-  // A directory a glob lists first may be required later (a path or replace points at it).
-  const required = new Set();
-  const absent = [];
-  const enqueue = (dir, isRequired) => {
-    if (isRequired) {
-      required.add(dir);
-    }
-    if (!queued.has(dir)) {
-      queued.add(dir);
-      queue.push(dir);
+  const queued = new Map();
+  const enqueue = (dir, required) => {
+    const entry = queued.get(dir);
+    if (entry) {
+      entry.required ||= required;
+    } else {
+      queued.set(dir, { dir, required, absent: false });
+      queue.push(queued.get(dir));
     }
   };
   const work = readWork(reader);
@@ -207,7 +209,8 @@ function components(reader, { include = [] } = {}) {
   members.literal.forEach((dir) => enqueue(dir, true));
   members.globbed.forEach((dir) => enqueue(dir, false));
   for (let at = 0; at < queue.length; at++) {
-    const dir = queue[at];
+    const entry = queue[at];
+    const { dir } = entry;
     const manifest = joinPath(dir, "go.mod");
     if (!isPlainDir(dir)) {
       unknown.push({ dir, manifest, reason: "the directory name isn't one ci-kit reads" });
@@ -215,7 +218,7 @@ function components(reader, { include = [] } = {}) {
     }
     const got = readModule(reader, dir);
     if (got.absent) {
-      absent.push(dir);
+      entry.absent = true;
       continue;
     }
     if (got.unknown) {
@@ -225,8 +228,10 @@ function components(reader, { include = [] } = {}) {
     found.push({ name: got.module, dir, manifest });
     got.replaces.forEach((target) => enqueue(target.dir, true));
   }
-  for (const dir of absent.filter((item) => required.has(item))) {
-    unknown.push({ dir, manifest: joinPath(dir, "go.mod"), reason: "no go.mod where a use or replace points" });
+  for (const { dir, required, absent } of queue) {
+    if (required && absent) {
+      unknown.push({ dir, manifest: joinPath(dir, "go.mod"), reason: "no go.mod where a use or replace points" });
+    }
   }
   return { components: found.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0)), unknown };
 }

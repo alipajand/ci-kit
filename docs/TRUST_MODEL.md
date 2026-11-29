@@ -4,26 +4,26 @@ What each ci-kit check proves, who controls its inputs, and what has to sit outs
 
 ## Who controls what on a pull request run
 
-| Input | Controlled by | Notes |
-| --- | --- | --- |
-| The event payload (`pull_request.base.sha`, `head.sha`, `draft`), `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` | GitHub | Every job of one run sees the same values. |
-| The base commit and its `.github/ci-kit.json` | Whoever can merge to the base branch | Trusted once branch protection holds. |
-| The checkout (the merge commit): source, manifests, `.github/ci-kit.json` | The pull request author | Untrusted. |
-| The workflow file, and so every step and `with:` input, the result job included | The pull request author | GitHub runs the pull request's own copy. Untrusted unless review or a required workflow covers it. |
-| ci-kit's code | Whatever the workflow pins | ci-kit's own CI runs `$/plan`, the code under test. |
-| Repository rulesets, required checks, CODEOWNERS enforcement | Repository and organization admins | Read-only to ci-kit: `ci-kit settings` reports them, and changes nothing. |
+| Input                                                                                                                  | Controlled by                        | Notes                                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| The event payload (`pull_request.base.sha`, `head.sha`, `draft`), `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` | GitHub                               | Every job of one run sees the same values.                                                         |
+| The base commit and its `.github/ci-kit.json`                                                                          | Whoever can merge to the base branch | Trusted once branch protection holds.                                                              |
+| The checkout (the merge commit): source, manifests, `.github/ci-kit.json`                                              | The pull request author              | Untrusted.                                                                                         |
+| The workflow file, and so every step and `with:` input, the result job included                                        | The pull request author              | GitHub runs the pull request's own copy. Untrusted unless review or a required workflow covers it. |
+| ci-kit's code                                                                                                          | Whatever the workflow pins           | ci-kit's own CI runs `$/plan`, the code under test.                                                |
+| Repository rulesets, required checks, CODEOWNERS enforcement                                                           | Repository and organization admins   | Read-only to ci-kit: `ci-kit settings` reports them, and changes nothing.                          |
 
 ## What each check proves
 
-| Check | Proves | Doesn't prove |
-| --- | --- | --- |
-| `config-source: base` | The policy comes from the base commit, not the pull request | That the plan step used it, if the workflow is edited |
-| Plan output shape (`planProblems`) | The outputs are well formed and fit the event | That they fit the change |
-| `plan-evidence: verify` | The plan's evidence names this run, workflow, event, commit, pull request, ci-kit version and config, byte for byte, and agrees with its outputs. A stale plan, a plan of another commit, or a plan made from another config (the mixed-source case) is unusable | That a trusted planner wrote it: the evidence is self-reported, and a hostile step can write a self-consistent copy |
-| `plan-evidence: recompute` | The judge's own run of the planner, with its config and checkout, selects nothing the plan skipped, over the same changed files | That the judge itself ran unmodified: on a pull request it is a step of the same editable workflow |
-| `ci-kit lint` | The workflow is wired the way the rules require | Anything, once the pull request edits the workflow to drop the lint step |
+| Check                              | Proves                                                                                                                                                                                                                                                           | Doesn't prove                                                                                                       |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `config-source: base`              | The policy comes from the base commit, not the pull request                                                                                                                                                                                                      | That the plan step used it, if the workflow is edited                                                               |
+| Plan output shape (`planProblems`) | The outputs are well formed and fit the event                                                                                                                                                                                                                    | That they fit the change                                                                                            |
+| `plan-evidence: verify`            | The plan's evidence names this run, workflow, event, commit, pull request, ci-kit version and config, byte for byte, and agrees with its outputs. A stale plan, a plan of another commit, or a plan made from another config (the mixed-source case) is unusable | That a trusted planner wrote it: the evidence is self-reported, and a hostile step can write a self-consistent copy |
+| `plan-evidence: recompute`         | The judge's own run of the planner, with its config and checkout, selects nothing the plan skipped, over the same changed files                                                                                                                                  | That the judge itself ran unmodified: on a pull request it is a step of the same editable workflow                  |
+| `ci-kit lint`                      | The workflow is wired the way the rules require                                                                                                                                                                                                                  | Anything, once the pull request edits the workflow to drop the lint step                                            |
 
-**Consistency is not authenticity.** `verify` and `recompute` catch a plan that is wrong for this run: a mixed-source plan, a replayed plan, a planner that saw other inputs, a plan step replaced or fed by an earlier step. They can't catch an edit that rewrites the result step too. Inside a workflow the pull request controls, no step can.
+**Consistency is not authenticity.** `verify` catches a plan whose evidence is wrong for this run: a mixed-source plan, a replayed plan, a plan of another commit. A planner that saw other inputs, or a plan step replaced or fed by an earlier step, can write evidence that is consistent with this run: `verify` accepts it, and only `recompute` catches it, when its plan selects less than the judge's own. Neither can catch an edit that rewrites the result step too. Inside a workflow the pull request controls, no step can.
 
 ## What enforces policy, then
 
@@ -49,19 +49,18 @@ With `config-source: base` and no config on the base yet (the pull request that 
 
 CI result narrows that gap with two inventories:
 
-| Inventory | Source | Trusted? | Check |
-| --- | --- | --- | --- |
-| The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes | Each job must be in `needs`, and so succeed |
-| The jobs the checkout's `.github/ci-kit.json` names | The pull request | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
+| Inventory                                                                                          | Source                                      | Trusted?          | Check                                                           |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------- | ----------------- | --------------------------------------------------------------- |
+| The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes               | Each job must be in `needs`, and so succeed                     |
+| The jobs the checkout's `.github/ci-kit.json` names                                                | The pull request                            | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
 
-When the base has no copy of the workflow, or no job of that id, there is no trusted inventory. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
+When the base has no copy of the workflow, no job of that id, or a job ci-kit can't read as plain block YAML (a whole-job alias such as `result: *gate`, a merge key, an alias in `needs`), there is no trusted inventory. A config in the checkout that is there but doesn't load fails CI result rather than dropping the jobs it names. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
 
 ## Recompute requirements
 
 `plan-evidence: recompute` replans in the result job, so that job needs:
 
 - a checkout of the same commit as the plan (the default merge commit), with the full tree (no `sparse-checkout`);
-- enough history for the comparison: `fetch-depth: 2` for a pull request's merge commit, `fetch-depth: 0` when `remerge` is on (the re-merge check walks the head's parents);
-- with `remerge` on, `actions: read`, for the same lookup the plan makes.
+- enough history for the comparison: `fetch-depth: 2` for a pull request's merge commit.
 
 Missing any of these makes the plan unusable, so every planned job must have succeeded. That fails closed, but it also fails honest runs that skipped work, so wire it as the template does.

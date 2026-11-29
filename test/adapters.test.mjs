@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   ADAPTERS,
   ADAPTER_IDS,
   ADAPTER_VERSION,
+  SYMLINK,
   checkoutReader,
   commitReader,
   memoryReader,
@@ -137,6 +139,20 @@ describe("adapter readers", () => {
     writeFileSync(join(root, "src/a.sln"), "x");
     symlinkSync(join(root, "src/a.sln"), join(root, "src/linked.sln"));
     assert.deepEqual(checkoutReader(root).listFiles("src"), ["a.sln", "b.csproj"], "no directory, no link");
+    assert.deepEqual(checkoutReader(root).listLinks("src"), ["linked.sln"]);
+    // At a commit, a link is listed as one and refused when read, not read as its target's path.
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x");
+    const linked = commitReader(root, git("rev-parse", "HEAD"));
+    assert.deepEqual(linked.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    assert.equal(linked.read("src/a.sln"), "x");
+    const memoryLinks = memoryReader({ "a.sln": SYMLINK, "b.sln": "" });
+    assert.deepEqual([memoryLinks.listFiles(""), memoryLinks.listLinks("")], [["b.sln"], ["a.sln"]]);
+    assert.throws(() => memoryLinks.read("a.sln"), /symbolic link/);
     assert.deepEqual(checkoutReader(root).listFiles("missing"), []);
     const { root: clone, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, "dotnet") });
     assert.deepEqual(commitReader(clone, base).listFiles("src/Acme.Core"), ["Acme.Core.csproj", "Guard.cs"]);
@@ -226,6 +242,21 @@ describe("node adapter", () => {
       ": packages isn't a plain list",
     ]);
     assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": new Error("io") }), [": unreadable: io"]);
+    // A quoted or flow-mapping packages key is valid YAML ci-kit doesn't read, not an empty workspace.
+    for (const yaml of ['"packages": ["a"]\n', "'packages':\n  - a\n", "{ packages: [a] }\n", "? packages\n: [a]\n"]) {
+      assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": yaml }), [
+        ": packages is written in a form ci-kit doesn't read",
+      ]);
+    }
+    assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": "catalog:\n  react: ^18\n" }), []);
+  });
+
+  it("reports a literal member with no package.json, but not a glob match", () => {
+    const files = { "package.json": pkg({ workspaces: ["a", "p/*"] }), "p/x/README.md": "" };
+    assert.deepEqual(unknownOf("node", files), ["a: no package.json where a workspace or the config's include names"]);
+    assert.deepEqual(unknownOf("node", { "p/x/README.md": "" }, ["missing", "p/*"]), [
+      "missing: no package.json where a workspace or the config's include names",
+    ]);
   });
 
   it("follows path protocols and workspace aliases, and refuses odd names and non-objects", () => {
@@ -264,6 +295,21 @@ describe("node adapter", () => {
     assert.equal(commandsWith({ root: { packageManager: "yarn@4.1.0" } }).a.build, "yarn workspace a run build");
     assert.equal(commandsWith({ files: { "bun.lockb": "\0" } }).a.build, "bun run --filter a build");
     assert.equal(commandsWith({ files: { "pnpm-lock.yaml": "" } }).a.build, "pnpm --filter a run build");
+    // A package only the config's include names isn't a workspace: it runs in its own directory.
+    const included = (extra) =>
+      scan(
+        "node",
+        {
+          ...tree(extra),
+          "tools/my report/package.json": pkg({ name: "report", scripts: { test: "t" } }),
+          ...extra.files,
+        },
+        ["tools/*"]
+      ).commands["tools/my report"].test;
+    assert.equal(included({}), "npm --prefix 'tools/my report' run test");
+    assert.equal(included({ files: { "pnpm-lock.yaml": "" } }), "pnpm --dir 'tools/my report' run test");
+    assert.equal(included({ root: { packageManager: "yarn@4.1.0" } }), "yarn --cwd 'tools/my report' run test");
+    assert.equal(included({ files: { "bun.lock": "" } }), "bun --cwd 'tools/my report' run test");
     assert.deepEqual(ADAPTERS.node.detect(memoryReader(tree({ files: { "yarn.lock": "" } }))), {
       detected: true,
       tools: ["yarn"],
@@ -308,6 +354,63 @@ describe("python adapter", () => {
     ]);
     assert.deepEqual(unknown('[tool.uv.workspace]\nmembers = ["a"]\n', { "a/pyproject.toml": "nonsense" }), [
       "a: not TOML ci-kit can read",
+    ]);
+    // A list written as a table, or an array of dependency tables, isn't read as nothing.
+    assert.deepEqual(unknown("[tool.uv.workspace]\nmembers = {}\n"), [
+      ": tool.uv.workspace.members is a table, not a list",
+    ]);
+    assert.deepEqual(unknown('[dependency-groups.dev]\nx = ["a"]\n'), [
+      ": dependency-groups.dev is a table, not a list",
+    ]);
+    assert.deepEqual(unknown('[[tool.poetry.dependencies.core]]\npath = "packages/core"\n'), [
+      ": tool.poetry.dependencies.core is an array of tables, which ci-kit doesn't read",
+    ]);
+    assert.deepEqual(unknown('[[tool.other]]\nx = "y"\n'), [], "an unrelated array of tables is fine");
+  });
+
+  it("reads dotted group and extra names, and escaped dependency names", () => {
+    const found = scan(
+      "python",
+      {
+        "api/pyproject.toml": [
+          "[project]",
+          'name = "acme-api"',
+          "[project.optional-dependencies]",
+          '"extra.x" = ["acme-util"]',
+          "[dependency-groups]",
+          '"test.unit" = ["acme-core"]',
+          'dev = ["\\u0061cme-lib"]',
+        ].join("\n"),
+        "core/pyproject.toml": '[project]\nname = "acme-core"\n',
+        "lib/pyproject.toml": '[project]\nname = "acme-lib"\n',
+        "util/pyproject.toml": '[project]\nname = "acme-util"\n',
+      },
+      ["api", "core", "lib", "util"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["api>core", "api>lib", "api>util"]
+    );
+  });
+
+  it("keeps a directory required when a path dependency reaches a glob match, before or after", () => {
+    const tree = (order) => ({
+      "pyproject.toml": '[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+      "packages/gone/README.md": "",
+      [order]: '[project]\nname = "a"\n[tool.uv.sources]\ngone = { path = "../gone" }\n',
+    });
+    // packages/z reaches packages/gone after the walk has read it as an optional glob match.
+    assert.deepEqual(unknownOf("python", tree("packages/z/pyproject.toml")), [
+      "packages/gone: no pyproject.toml where a member or path dependency points",
+    ]);
+    const before = {
+      "pyproject.toml":
+        '[project]\nname = "root"\n[tool.uv.sources]\ngone = { path = "packages/gone" }\n[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+      "packages/gone/README.md": "",
+    };
+    assert.deepEqual(unknownOf("python", before), [
+      "packages/gone: no pyproject.toml where a member or path dependency points",
     ]);
   });
 
@@ -404,6 +507,27 @@ describe("go adapter", () => {
       ["pkg/b: no go.mod where a use or replace points"],
       "a replace target the include glob listed first is still required"
     );
+    // A require is a module path and a version; a trailing comment doesn't count.
+    assert.deepEqual(unknown({ "go.mod": "module a\nrequire example.com/lib\n" }), [
+      ": a require directive that isn't a module path and a version",
+    ]);
+    assert.deepEqual(unknown({ "go.mod": "module a\nrequire (\n\texample.com/lib v1.0.0 extra\n)\n" }), [
+      ": a require directive that isn't a module path and a version",
+    ]);
+    assert.deepEqual(unknown({ "go.mod": "module a\nrequire example.com/lib v1.0.0 // indirect\n" }), []);
+  });
+
+  it("keeps a directory required when a replace reaches a glob match", () => {
+    const files = {
+      "go.work": "use ./app\n",
+      "app/go.mod": "module example.com/app\nreplace example.com/missing => ../libs/missing\n",
+      "libs/missing/README.md": "",
+    };
+    const found = scanAdapter("go", memoryReader(files), { include: ["libs/*"] });
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["libs/missing: no go.mod where a use or replace points"]
+    );
   });
 });
 
@@ -480,6 +604,26 @@ describe("rust adapter", () => {
     const unknown = (root, extra = {}) => unknownOf("rust", { "Cargo.toml": root, ...extra });
     assert.deepEqual(unknown("[package\n"), [": not TOML ci-kit can read"]);
     assert.deepEqual(unknown('[package]\nname = "a b"\n'), [": the package name isn't a valid crate name"]);
+    assert.deepEqual(unknown('[package]\nversion = "1"\n'), [": no [package] name"], "a root package needs a name");
+    assert.deepEqual(unknown('package.version = "1"\n'), [": no [package] name"]);
+    assert.deepEqual(
+      unknown('[workspace]\n\n[workspace.package]\nversion = "1"\n'),
+      [],
+      "a virtual workspace has none"
+    );
+    // A root package with no name and a valid member: the root is unknown, the member still reads.
+    const mixed = scan("rust", {
+      "Cargo.toml": '[package]\nversion = "1"\n\n[workspace]\nmembers = ["crates/a"]\n',
+      "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+    });
+    assert.deepEqual(
+      mixed.components.map((item) => `${item.dir}=${item.name}`),
+      ["crates/a=a"]
+    );
+    assert.deepEqual(
+      mixed.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      [": no [package] name"]
+    );
     assert.deepEqual(unknown("[dependencies]\nx = { path = 1 }\n"), [": dependencies.x.path isn't a string"]);
     assert.deepEqual(unknown('[dependencies]\nx = { package = "a b" }\n'), [
       ": dependencies.x.package isn't a crate name",
@@ -514,11 +658,17 @@ describe("jvm adapter", () => {
     assert.equal(root.name, "project");
     assert.equal(root.children[0].text, "x & AB <y>");
     assert.equal(root.children[1].name, "b");
+    assert.equal(readXml('<p a="&#9;&amp;&#x10000;">&#xD;</p>').root.text, "\r");
     const errors = {
       '<!DOCTYPE p [<!ENTITY x "y">]><p/>': /DOCTYPE/,
       "<p>&x;</p>": /entity/,
       "<p>&amp</p>": /entity/,
       "<p>&#0;</p>": /entity/,
+      "<p>&#1;</p>": /entity/,
+      "<p>&#xD800;</p>": /entity/,
+      "<p>&#xFFFE;</p>": /entity/,
+      '<p a="&x;"/>': /entity/,
+      "<p a='&amp'/>": /entity/,
       "<p></q>": /doesn't close/,
       "</p>": /doesn't close/,
       "<p>": /isn't closed/,
@@ -551,6 +701,13 @@ describe("jvm adapter", () => {
       { s: "$v", literal: false },
       { s: "t\n", literal: true },
       { s: "q", literal: true },
+    ]);
+    // \u and the simple escapes decode; anything else, or a backslash in a triple-quoted string, isn't a literal.
+    assert.deepEqual(tokenizeGradle("\"li\\u0062\" \"\\$x\\t\" \"a\\qb\" '''a\\b'''").tokens, [
+      { s: "lib", literal: true },
+      { s: "$x\t", literal: true },
+      { s: "a\\qb", literal: false },
+      { s: "a\\b", literal: false },
     ]);
     assert.match(tokenizeGradle("/* x").error, /comment/);
     assert.match(tokenizeGradle('"x\n"').error, /string/);
@@ -632,7 +789,7 @@ describe("jvm adapter", () => {
       unknown(pom("r", "<modules><module>a</module></modules>"), {
         "a/pom.xml": pom("a", "<parent><relativePath>../gone</relativePath></parent>"),
       }),
-      ["gone: no pom.xml or Gradle project where a module, parent or the config's include points"]
+      ["gone: no pom.xml where a Maven module or parent points"]
     );
     assert.deepEqual(
       unknown(pom("r", "<modules><module>a</module><module>b</module></modules>"), { "b/pom.xml": new Error("io") }, [
@@ -642,11 +799,79 @@ describe("jvm adapter", () => {
       ]),
       [
         ': the member pattern "bad dir" isn\'t one ci-kit reads',
-        "a: no pom.xml or Gradle project where a module, parent or the config's include points",
+        "a: no pom.xml where a Maven module or parent points",
         "b: unreadable: io",
-        "c: no pom.xml or Gradle project where a module, parent or the config's include points",
+        "c: no pom.xml or Gradle project where the config's include points",
       ]
     );
+  });
+
+  it("keeps a module's missing pom unknown even when Gradle builds the directory", () => {
+    const files = {
+      "pom.xml": pom("r", "<modules><module>app</module></modules>"),
+      "settings.gradle": "include 'app', 'g'\n",
+    };
+    assert.deepEqual(unknownOf("jvm", files), ["app: no pom.xml where a Maven module or parent points"]);
+    assert.deepEqual(unknownOf("jvm", { "settings.gradle": "include 'g'\n" }, ["g"]), []);
+  });
+
+  it("selects each Maven component through its own reactor", () => {
+    const found = scan(
+      "jvm",
+      {
+        "pom.xml": pom("r", "<modules><module>a</module></modules>"),
+        "a/pom.xml": pom("a", "<modules><module>b</module></modules>"),
+        "a/b/pom.xml": pom("b"),
+        "s/pom.xml": pom("s"),
+        "n/pom.xml": pom("n", "<modules><module>m</module><module>../o</module></modules>"),
+        "n/m/pom.xml": pom("m"),
+        "o/pom.xml": pom("o"),
+      },
+      ["s", "n"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(Object.fromEntries(Object.entries(found.commands).map(([dir, item]) => [dir, item.test])), {
+      "": "mvn test",
+      a: "mvn -pl a -am test",
+      "a/b": "mvn -pl a/b -am test",
+      n: "mvn -f n/pom.xml test",
+      "n/m": "mvn -f n/pom.xml -pl m -am test",
+      o: "mvn -f n/pom.xml -pl ../o -am test",
+      s: "mvn -f s/pom.xml test",
+    });
+  });
+
+  it("activates the profiles that list a module only they list, within its reactor", () => {
+    const profile = (id, modules) =>
+      `<profile>${id === null ? "" : `<id>${id}</id>`}<modules>${modules.map((m) => `<module>${m}</module>`).join("")}</modules></profile>`;
+    const found = scan(
+      "jvm",
+      {
+        "pom.xml": pom(
+          "r",
+          `<modules><module>a</module></modules><profiles>${profile("x", ["p"])}${profile("y", ["p", "a"])}${profile(null, ["q"])}</profiles>`
+        ),
+        "a/pom.xml": pom("a"),
+        "p/pom.xml": pom("p", `<profiles>${profile("deep", ["d"])}</profiles>`),
+        "p/d/pom.xml": pom("d"),
+        "q/pom.xml": pom("q"),
+        // n lists o in a profile, but o's reactor is the root: n's profile isn't activated.
+        "n/pom.xml": pom("n", `<profiles>${profile("other", ["../q"])}</profiles>`),
+      },
+      ["n"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(Object.fromEntries(Object.entries(found.commands).map(([dir, item]) => [dir, item.test])), {
+      "": "mvn test",
+      a: "mvn -pl a -am test",
+      n: "mvn -f n/pom.xml test",
+      p: "mvn -pl p -am -P x,y test",
+      "p/d": "mvn -pl p/d -am -P deep,x,y test",
+      q: "mvn -pl q -am -P default test",
+    });
+    assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
+      ": a profile with modules whose id isn't a literal name",
+    ]);
   });
 
   it("reads Gradle projects, builds, relocations, accessors, scripts and subprojects", () => {
@@ -657,6 +882,9 @@ describe("jvm adapter", () => {
       "a/build.gradle":
         "dependencies { implementation project(':b:c'); implementation project('x') }\napply from: \"$rootDir/lib/d/common.gradle\"\n",
       "a/x/build.gradle": "",
+      "lib/d/common.gradle":
+        "dependencies { implementation project(':b') }\napply from: \"$rootDir/lib/d/common.gradle\"\n",
+      "b/c/own.gradle": "",
       "b/build.gradle.kts": "subprojects { }\n",
       "b/c/build.gradle.kts":
         'dependencies { implementation(projects.d) }\napply(from = file("$projectDir/own.gradle"))\nproject()\n',
@@ -670,6 +898,7 @@ describe("jvm adapter", () => {
       ["a=:a", "b=:b", "b/c=:b:c", "buildSrc=buildSrc", "lib/d=:d", "logic=logic"]
     );
     assert.deepEqual(edgesOf(found), [
+      "a>b",
       "a>b/c",
       "a>buildSrc",
       "a>lib/d",
@@ -690,7 +919,40 @@ describe("jvm adapter", () => {
       test: "./gradlew :a:test",
     });
     assert.deepEqual(found.commands.logic, { build: "./gradlew -p logic build" });
+    const moved = scan("jvm", {
+      "settings.gradle":
+        "include ':a'\nproject(':a').projectDir = file('moved')\ninclude ':a:b', ':x:y'\nproject(':x').projectDir = file('m')\n",
+    });
+    assert.deepEqual(
+      moved.components.map((item) => `${item.dir}=${item.name}`),
+      ["m=:x", "moved=:a", "moved/b=:a:b", "x/y=:x:y"]
+    );
     assert.deepEqual(ADAPTERS.jvm.detect(memoryReader({ "build.gradle": "" })).tools, ["gradle"]);
+  });
+
+  it("reads the root build and configure blocks as edges", () => {
+    const found = scan("jvm", {
+      "settings.gradle": "include ':app', ':lib', ':other', ':p:q:r'\n",
+      "build.gradle": "project(':app') {\n  dependencies { implementation project(':lib') }\n}\nsubprojects { }\n",
+      "other/build.gradle": "project(':app') { }\n",
+      "p/build.gradle": "subprojects { }\n",
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), [
+      "app>lib",
+      "app>other",
+      "lib>app",
+      "other>app",
+      "other>lib",
+      "p>app",
+      "p>lib",
+      "p/q>app",
+      "p/q>lib",
+      "p/q>p",
+      "p/q/r>app",
+      "p/q/r>lib",
+      "p/q/r>p",
+    ]);
   });
 
   it("reports the Gradle it can't read as unknown", () => {
@@ -710,6 +972,7 @@ describe("jvm adapter", () => {
       'rootProject.children.each { it.projectDir = file("x") }':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       '"x': "not Gradle code ci-kit can read: a string that isn't closed",
+      'include ":a" + suffix': "an include whose projects aren't string literals",
     };
     for (const [text, reason] of Object.entries(notRead)) {
       assert.deepEqual(settings(text), [`: ${reason}`], text);
@@ -739,6 +1002,34 @@ describe("jvm adapter", () => {
         "y: both settings.gradle and settings.gradle.kts",
       ]
     );
+    const build = (text, extra = {}) =>
+      unknownOf("jvm", { "settings.gradle": "include 'a'\n", "a/build.gradle": text, ...extra });
+    assert.deepEqual(build("apply from: 'gone.gradle'\n"), ["a: the applied script a/gone.gradle isn't there"]);
+    assert.deepEqual(build("apply from: 'x.gradle'\n", { "a/x.gradle": new Error("io") }), [
+      "a: the applied script a/x.gradle is unreadable: io",
+    ]);
+    assert.deepEqual(build("apply from: 'x.gradle'\n", { "a/x.gradle": "'" }), [
+      "a: the applied script a/x.gradle isn't Gradle code ci-kit can read: a string that isn't closed",
+    ]);
+    assert.deepEqual(build("apply from: 'x.gradle'\n", { "a/x.gradle": "project(name)\n" }), [
+      "a: the applied script a/x.gradle has a project(...) whose path isn't a string literal",
+    ]);
+    const chain = Object.fromEntries(
+      Array.from({ length: 70 }, (_, n) => [`a/s${n}.gradle`, `apply from: 's${n + 1}.gradle'\n`])
+    );
+    assert.deepEqual(build("apply from: 's0.gradle'\n", chain), ["a: more applied scripts than ci-kit reads"]);
+    assert.deepEqual(build('dependencies { implementation(project(":lib-" + variant)) }\n'), [
+      "a: a project(...) whose path isn't a string literal",
+    ]);
+    assert.deepEqual(build("configure(subprojects) { }\n"), [
+      "a: a configure block, whose targets ci-kit doesn't read",
+    ]);
+    assert.deepEqual(build("rootProject.allprojects { }\n"), [
+      "a: a allprojects block on another project, whose targets ci-kit doesn't read",
+    ]);
+    assert.deepEqual(build("", { "build.gradle": "project(name)\n" }), [
+      ": a project(...) whose path isn't a string literal",
+    ]);
     // One directory, two components: neither is trusted.
     const both = scan("jvm", {
       "pom.xml": pom("r", "<modules><module>a</module></modules>"),
@@ -790,6 +1081,29 @@ describe("dotnet adapter", () => {
     assert.match(msbuildPath("src/a", "@(Items)").unknown, /property/);
     assert.match(msbuildPath("src/a", "%(Identity).cs").unknown, /property/);
     assert.match(msbuildPath("src/a", "  ").unknown, /empty/);
+    // $(MSBuildProjectDirectory) has no trailing separator; $(MSBuildThisFileDirectory) has one.
+    assert.match(msbuildPath("src/App", "$(MSBuildProjectDirectory).Shared/Shared.csproj").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)"), { unknown: "an empty path" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)x.props", { thisDir: "build" }), {
+      path: "build/x.props",
+    });
+    assert.deepEqual(msbuildPath("build", "$(MSBuildProjectDirectory)\\x.cs", { projectDir: "src/a" }), {
+      path: "src/a/x.cs",
+    });
+    // %XX escapes decode after the property check; an escaped * is a character, not a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "..\\shared%2Dfiles\\Used.cs"), { path: "src/shared-files/Used.cs" });
+    assert.deepEqual(msbuildPath("", "a%3Bb.cs"), { path: "a;b.cs" });
+    assert.deepEqual(msbuildPath("", "a%2A.cs"), { path: "a*.cs" });
+    assert.deepEqual(msbuildPath("", "a%2Db.csproj", { escaped: false }), { path: "a%2Db.csproj" });
+    assert.match(msbuildPath("", "a%00.cs").unknown, /control character/);
+    // A wildcard outside the repository is still a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "/opt/*.props"), { outside: true, glob: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\*.targets"), { outside: true, glob: true });
+    // After an external prefix, only a version property may follow.
+    assert.match(msbuildPath("src/a", "$(NuGetPackageRoot)$(CustomTargets)").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props"), {
+      outside: true,
+    });
   });
 
   it("reads .sln and .slnx solutions, skipping solution folders, and refuses the rest", () => {
@@ -912,6 +1226,56 @@ describe("dotnet adapter", () => {
       [{ "A.csproj": csproj('<Import Project="$(Shared)\\x.targets" />') }, [], [/Import/]],
       [{ "a/A.csproj": csproj('<Import Project="..\\*.targets" />') }, ["a"], [/Import "\.\.\\\\\*\.targets"/]],
       [{ "A.csproj": csproj('<Import Project="..\\outside.targets" />') }, [], []],
+      [{ "A.csproj": csproj('<Import Project="/opt/*.props" />') }, [], [/Import "\/opt\/\*\.props"/]],
+      [
+        { "A.csproj": csproj('<Import Project="$(X).props" Sdk="Microsoft.NET.Sdk" />') },
+        [],
+        [/Import "\$\(X\)\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />') }, [], []],
+      [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { "A.csproj": csproj(), "Directory.Build.props": new Error("io") },
+        [],
+        [": Directory.Build.props is unreadable: io"],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Other/>" },
+        [],
+        [/imported x.props isn't an MSBuild file/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Project>" },
+        [],
+        [/imported x.props isn't a file ci-kit can read: the <Project>/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": new Error("io") },
+        [],
+        [/imported x.props isn't a file ci-kit can read: unreadable: io/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="x.props" />'),
+          "x.props": `<Project>${item("ProjectReference", "$(X)")}</Project>`,
+        },
+        [],
+        [/^: in the imported x.props, the ProjectReference "\$\(X\)"/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="i0.props" />'),
+          ...Object.fromEntries(
+            Array.from({ length: 70 }, (_, n) => [
+              `i${n}.props`,
+              `<Project><Import Project="i${n + 1}.props" /></Project>`,
+            ])
+          ),
+        },
+        [],
+        [": more imported files than ci-kit reads"],
+      ],
       [{ "A.csproj": csproj(item("Compile", "$(Gen)\\x.cs")) }, [], [/the item "\$\(Gen\)\\\\x.cs"/]],
       [
         {
@@ -954,6 +1318,50 @@ describe("dotnet adapter", () => {
     assert.deepEqual(conflict.components, [], "neither project owns the directory");
   });
 
+  it("reads imported files and the nearest Directory.Build files in the project's context", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj('<Import Project="..\\build\\Common.props" />'),
+        "build/Build.csproj": csproj(),
+        // Items resolve from the project (app), $(MSBuildThisFileDirectory) and imports from this file.
+        "build/Common.props":
+          '<Project><ItemGroup><Compile Include="../shared/Used.cs" /><None Include="$(MSBuildThisFileDirectory)tool.json" /></ItemGroup><Import Project="More.props" /><Import Project="Missing.props" /></Project>',
+        "build/More.props":
+          '<Project><ItemGroup><ProjectReference Include="..\\lib\\Lib.csproj" /></ItemGroup><Import Project="Common.props" /></Project>',
+        "shared/Shared.csproj": csproj(),
+        "lib/Lib.csproj": csproj(),
+        // lib's nearest Directory.Build.props is its own, so the root one doesn't apply to it.
+        "lib/Directory.Build.props": "<Project/>",
+        "Directory.Build.props":
+          '<Project><ItemGroup><Analyzer Include="$(MSBuildThisFileDirectory)tools/an/An.dll" /></ItemGroup></Project>',
+        "tools/an/An.csproj": csproj(),
+      },
+      ["app", "build", "shared", "tools/an"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.dir),
+      ["app", "build", "lib", "shared", "tools/an"]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "app>build",
+      "app>lib",
+      "app>shared",
+      "app>tools/an",
+      "build>tools/an",
+      "shared>tools/an",
+    ]);
+  });
+
+  it("reports a solution that is gone by the time it's read", () => {
+    const listed = { ...memoryReader({}), listFiles: (dir) => (dir === "" ? ["x.sln"] : []) };
+    assert.deepEqual(
+      scanAdapter("dotnet", listed).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      ["x.sln: the solution isn't there any more"]
+    );
+  });
+
   it("detects solutions and project files at the root, and builds dotnet commands", () => {
     assert.deepEqual(ADAPTERS.dotnet.detect(memoryReader({ "global.json": "{}" })), {
       detected: false,
@@ -985,6 +1393,9 @@ describe("dotnet adapter", () => {
         test: "dotnet test a/A.fsproj",
       },
     });
+    // A file name that isn't one plain shell word is quoted.
+    const quoted = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "x", manifest: "a/My App's.csproj" }]);
+    assert.equal(quoted.a.build, "dotnet build 'a/My App'\\''s.csproj'");
   });
 });
 
@@ -1267,7 +1678,7 @@ describe("component graphs in the plan", () => {
       ...input(["lib/x.py"]),
       remerge: { previous: "a".repeat(40), edited: ["lib/x.py"] },
     });
-    assert.equal(remerge.mode, "full", "a re-merge can't skip a change it can't place");
+    assert.equal(remerge.mode, "full", "a remerge input, ignored since 1.3.2, can't skip a change it can't place");
     const elsewhere = normalizeConfig({ ...config, components: ["python"], noImpact: ["docs/**"] });
     assert.equal(planJobs(elsewhere, input(["docs/a.txt"])).mode, "impact");
     const odd = selectJobs(
@@ -1329,6 +1740,16 @@ describe("readToml", () => {
       assert.deepEqual([...readToml(bad, { inlineTables: true }).unsupported], ["a"], bad);
     }
     assert.equal(readToml("[x.'y]", { inlineTables: true }).malformed, true);
+    assert.deepEqual([...readToml("[t]\na = {}\n[[u]]\n", { inlineTables: true }).tables], ["t", "t.a", "[[u]]"]);
+  });
+
+  it("decodes basic-string escapes in one pass", () => {
+    const value = (raw) => readToml(`a = "${raw}"`).values.get("a");
+    assert.equal(value("\\u006cib"), "lib");
+    assert.equal(value("\\U0001F600"), "\u{1F600}");
+    assert.equal(value("a\\\\u0041"), "a\\u0041", "an escaped backslash isn't the start of an escape");
+    assert.equal(value('\\t\\n\\"'), '\t\n"');
+    assert.equal(value("\\uD800"), "\ufffd");
   });
 });
 

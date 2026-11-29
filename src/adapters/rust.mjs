@@ -33,6 +33,7 @@ const WORKSPACE_DEPENDENCY = new RegExp(`^workspace\\.dependencies\\.(${CRATE})(
 const PATCH_PATH = new RegExp(`^patch\\..+\\.(${CRATE})\\.path$`);
 const REPLACE_PATH = new RegExp(`^replace\\.(${CRATE})(?::[^.]*(?:\\.[^.]*)*)?\\.path$`);
 const WORKSPACE_HEADER = /^\s*\[\s*workspace\s*\]\s*(?:#.*)?$/m;
+const PACKAGE_HEADER = /^\s*\[\s*package\s*\]\s*(?:#.*)?$/m;
 
 /** How names compare: crates.io treats case, `-` and `_` as the same. */
 export const crateKey = (name) => name.toLowerCase().replace(/-/g, "_");
@@ -134,6 +135,8 @@ function readCrate(reader, dir) {
   return {
     crate: {
       name: name ?? null,
+      // A [package] table, even one without a name: only a virtual workspace may have none.
+      package: PACKAGE_HEADER.test(got.text) || keys.some((key) => key.startsWith("package.")),
       dependencies: [...dependencies.values()],
       workspace: WORKSPACE_HEADER.test(got.text) || keys.some((key) => key.startsWith("workspace.")),
       members: lists["workspace.members"],
@@ -217,7 +220,7 @@ function components(reader, { include = [] } = {}) {
     }
     if (got.crate.name !== null) {
       found.push({ name: got.crate.name, dir, manifest });
-    } else if (dir !== "") {
+    } else if (dir !== "" || got.crate.package) {
       unknown.push({ dir, manifest, reason: "no [package] name" });
       continue;
     }

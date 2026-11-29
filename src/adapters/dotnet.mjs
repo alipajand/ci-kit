@@ -12,18 +12,30 @@
  * naming it (by project name, `PackageId` or `AssemblyName`, case ignored as NuGet does, even when
  * the package would come from a feed: counting it only adds impact), an `<Import>` of a file in
  * its directory, or a file item (`Compile`, `Content`, `None` and the like, and a `HintPath`) in
- * its directory. A component also depends on every component whose directory holds its own, and
+ * its directory. A project is read with its imports inside the repository and its nearest
+ * `Directory.Build.props` and `Directory.Build.targets`, transitively: items resolve from the
+ * project's directory, imports and `$(MSBuildThisFileDirectory)` from the importing file's. A component also depends on every component whose directory holds its own, and
  * the other way round: MSBuild's default globs and `Directory.Build.props` reach down into nested
  * directories. `Condition` attributes are ignored, which can only add edges.
  *
  * What the adapter can't read is unknown: XML that isn't well formed or has a DOCTYPE, a solution
  * line it doesn't read, a project entry that isn't an MSBuild project file, a reference, package,
  * import or item that holds a property it doesn't know, a wildcard in a reference or import, a
- * reference that leaves the repository, a solution or reference pointing at no project file, an
- * `include` directory with neither, and two project files in one directory.
+ * reference that leaves the repository, an imported file that isn't MSBuild it can read, more
+ * than `MAX_IMPORTS` imported files, a solution or reference pointing at no project file, a project
+ * file or solution that is a symbolic link, an `include` directory with neither, and two project
+ * files in one directory.
  */
 
-import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
+import {
+  ADAPTER_VERSION,
+  dedupeEdges,
+  expandSources,
+  isPlainDir,
+  joinPath,
+  resolveRel,
+  shellQuote,
+} from "./patterns.mjs";
 import { tryRead } from "./reader.mjs";
 import { descendants, readXml, textOf } from "./xml.mjs";
 
@@ -36,8 +48,14 @@ const SLN_PROJECT = /^Project\("\{([0-9A-Fa-f-]+)\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"
 /** Properties that name a directory outside the repository: the SDK, MSBuild, NuGet's cache. */
 const EXTERNAL =
   /^\$\((?:MSBuildExtensionsPath(?:32|64)?|MSBuildToolsPath|MSBuildBinPath|MSBuildSDKsPath|MSBuildFrameworkToolsPath|VSToolsPath|NuGetPackageRoot)\)/i;
-/** Properties that name the project's own directory. */
-const OWN_DIR = /^\$\((?:MSBuildThisFileDirectory|MSBuildProjectDirectory)\)\/?/i;
+/** Properties that may follow an external prefix: they name a version, not a place. */
+const VERSION_PROPERTY = /\$\((?:MSBuildToolsVersion|VisualStudioVersion)\)/gi;
+/** The directory of the file being read, with its trailing separator. */
+const THIS_DIR = /^\$\(MSBuildThisFileDirectory\)\/*/i;
+/** The project's directory, without a trailing separator: only a separator or the end may follow. */
+const PROJECT_DIR = /^\$\(MSBuildProjectDirectory\)(?:\/+|$)/i;
+const PROPERTY = /[$@%]\(/;
+const MAX_IMPORTS = 64;
 /** Items whose `Include` names files the build reads. */
 const FILE_ITEMS = new Set([
   "Compile",
@@ -55,33 +73,57 @@ const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/"
 const baseName = (path) => path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
 const nameKey = (name) => name.toLowerCase();
 
+/** A path's `%XX` escapes decoded (`%2D` is `-`, `%3B` a `;` inside one item), or null for a control character. */
+function unescapeMsbuild(value) {
+  const out = value.replace(/%([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  return /[\x00-\x1f\x7f]/.test(out) ? null : out;
+}
+
 /**
  * An MSBuild path, `\` or `/`, from directory `dir`: `{ path, glob }` (a repository path; `glob`
- * when it has a wildcard, `path` then being the directory before it), `{ outside }` when it names
- * a file outside the repository, or `{ unknown }`.
+ * when it has a wildcard, `path` then being the directory before it), `{ outside, glob }` when it
+ * names a file outside the repository, or `{ unknown }`. `$(MSBuildThisFileDirectory)` is
+ * `thisDir`, the directory of the file being read, and `$(MSBuildProjectDirectory)` is
+ * `projectDir`; both default to `dir`. `escaped` decodes MSBuild's `%XX` escapes (a solution's
+ * paths aren't escaped).
  */
-export function msbuildPath(dir, raw) {
-  let value = raw.trim().replace(/\\/g, "/");
-  if (EXTERNAL.test(value)) {
-    return { outside: true };
+export function msbuildPath(dir, raw, { thisDir = dir, projectDir = dir, escaped = true } = {}) {
+  const trimmed = raw.trim();
+  let value = trimmed.replace(/\\/g, "/");
+  const unread = { unknown: `${JSON.stringify(trimmed)} holds a property ci-kit doesn't read` };
+  const external = EXTERNAL.exec(value);
+  if (external) {
+    // Outside the repository, unless a property after the prefix could lead anywhere.
+    return PROPERTY.test(value.slice(external[0].length).replace(VERSION_PROPERTY, "")) ? unread : { outside: true };
   }
-  value = value.replace(OWN_DIR, "");
-  if (/[$@%]\(/.test(value)) {
-    return { unknown: `${JSON.stringify(raw.trim())} holds a property ci-kit doesn't read` };
+  let base = dir;
+  if (THIS_DIR.test(value)) {
+    [value, base] = [value.replace(THIS_DIR, ""), thisDir];
+  } else if (PROJECT_DIR.test(value)) {
+    [value, base] = [value.replace(PROJECT_DIR, ""), projectDir];
+  }
+  // Anything else, `$(MSBuildProjectDirectory).Shared/x` included, is a property ci-kit doesn't read.
+  if (PROPERTY.test(value)) {
+    return unread;
   }
   if (value === "") {
     return { unknown: "an empty path" };
   }
   const wildcard = value.search(/[*?]/);
-  const literal = wildcard === -1 ? value : value.slice(0, wildcard).replace(/[^/]*$/, "");
-  if (/^\/|^[A-Za-z]:/.test(literal)) {
-    return { outside: true };
+  const glob = wildcard !== -1;
+  let literal = glob ? value.slice(0, wildcard).replace(/[^/]*$/, "") : value;
+  if (escaped) {
+    literal = unescapeMsbuild(literal);
+    if (literal === null) {
+      return { unknown: `${JSON.stringify(trimmed)} escapes a control character` };
+    }
+    literal = literal.replace(/\\/g, "/");
   }
-  const path = literal === "" ? dir : resolveRel(dir, literal);
+  const path = /^\/|^[A-Za-z]:/.test(literal) ? null : literal === "" ? base : resolveRel(base, literal);
   if (path === null) {
-    return { outside: true };
+    return glob ? { outside: true, glob } : { outside: true };
   }
-  return wildcard === -1 ? { path } : { path, glob: true };
+  return glob ? { path, glob } : { path };
 }
 
 /**
@@ -123,7 +165,7 @@ export function readSolution(text, path) {
   }
   const projects = [];
   for (const entry of entries) {
-    const target = msbuildPath(dir, entry);
+    const target = msbuildPath(dir, entry, { escaped: false });
     if (target.unknown || target.outside || target.glob || !PROJECT_FILE.test(target.path)) {
       return { unknown: `the project ${JSON.stringify(entry)} isn't an MSBuild project file ci-kit can read` };
     }
@@ -133,9 +175,79 @@ export function readSolution(text, path) {
 }
 
 /**
+ * Reads one MSBuild file's root `element` into `project` for the project in `projectDir`;
+ * `thisDir` is the file's own directory. Items resolve from the project's directory and imports
+ * from the file's, as MSBuild resolves them. Local imports are appended to `imports`. Returns
+ * null, or why ci-kit can't read the file.
+ */
+function scanMsbuild(element, projectDir, thisDir, project, imports) {
+  const options = { thisDir, projectDir };
+  const items = (item) => (item.attributes.Include ?? "").split(";").filter((part) => part.trim() !== "");
+  for (const reference of descendants(element, new Set(["ProjectReference"]))) {
+    for (const item of items(reference)) {
+      const target = msbuildPath(projectDir, item, options);
+      if (target.unknown || target.outside || target.glob || !PROJECT_FILE.test(target.path)) {
+        return `the ProjectReference ${JSON.stringify(item.trim())} isn't a project file ci-kit can read`;
+      }
+      project.references.push(target.path);
+    }
+  }
+  for (const reference of descendants(element, new Set(["PackageReference"]))) {
+    for (const item of items(reference)) {
+      const name = PROPERTY.test(item) ? null : unescapeMsbuild(item.trim());
+      if (name === null) {
+        return `the PackageReference ${JSON.stringify(item.trim())} holds a property ci-kit doesn't read`;
+      }
+      project.packages.add(nameKey(name));
+    }
+  }
+  for (const alias of descendants(element, new Set(["PackageId", "AssemblyName"]))) {
+    const value = textOf(alias);
+    if (value !== "" && !value.includes("$(")) {
+      project.aliases.add(nameKey(value));
+    }
+  }
+  for (const item of descendants(element, new Set(["Import"]))) {
+    const raw = item.attributes.Project ?? "";
+    if (item.attributes.Sdk !== undefined) {
+      // An SDK's file, relative to the SDK: outside, unless a property could lead anywhere.
+      if (PROPERTY.test(raw)) {
+        return `the Import ${JSON.stringify(raw)} isn't a path ci-kit can read`;
+      }
+      continue;
+    }
+    const target = msbuildPath(thisDir, raw, options);
+    if (target.unknown || target.glob) {
+      return `the Import ${JSON.stringify(raw)} isn't a path ci-kit can read`;
+    }
+    if (target.path !== undefined) {
+      project.reads.push(target);
+      imports.push(target.path);
+    }
+  }
+  const files = [
+    ...[...FILE_ITEMS].flatMap((name) => descendants(element, new Set([name])).flatMap(items)),
+    ...descendants(element, new Set(["HintPath"])).map(textOf),
+  ];
+  for (const file of files) {
+    const target = msbuildPath(projectDir, file, options);
+    if (target.unknown) {
+      return `the item ${JSON.stringify(file.trim())} holds a path ci-kit can't read`;
+    }
+    if (target.path !== undefined) {
+      project.reads.push(target);
+    }
+  }
+  return null;
+}
+
+/**
  * An MSBuild project file: `{ absent }`, `{ unknown }` or `{ project }` with the project files it
  * references, the packages it names, its own aliases, and the repository paths it imports or
- * reads (`{ path, glob }`).
+ * reads (`{ path, glob }`). The files it imports, and the nearest `Directory.Build.props` and
+ * `Directory.Build.targets` above it (MSBuild imports them by itself), are read as part of it,
+ * transitively, each once. An imported file that isn't there is skipped: its import can only
+ * be conditional.
  */
 function readProject(reader, manifest) {
   const got = tryRead(reader, manifest);
@@ -153,69 +265,70 @@ function readProject(reader, manifest) {
     return { unknown: "the root element isn't <Project>" };
   }
   const dir = dirOf(manifest);
-  const references = [];
-  const packages = new Set();
-  const aliases = new Set([nameKey(baseName(manifest))]);
-  const reads = [];
-  const items = (element) => (element.attributes.Include ?? "").split(";").filter((item) => item.trim() !== "");
-  for (const element of descendants(xml.root, new Set(["ProjectReference"]))) {
-    for (const item of items(element)) {
-      const target = msbuildPath(dir, item);
-      if (target.unknown || target.outside || target.glob || !PROJECT_FILE.test(target.path)) {
-        return { unknown: `the ProjectReference ${JSON.stringify(item.trim())} isn't a project file ci-kit can read` };
+  const project = { references: [], packages: new Set(), aliases: new Set([nameKey(baseName(manifest))]), reads: [] };
+  const imports = [];
+  const reason = scanMsbuild(xml.root, dir, dir, project, imports);
+  if (reason !== null) {
+    return { unknown: reason };
+  }
+  for (const name of ["Directory.Build.props", "Directory.Build.targets"]) {
+    for (let at = dir; ; at = dirOf(at)) {
+      const path = joinPath(at, name);
+      const found = tryRead(reader, path);
+      if (found.error) {
+        return { unknown: `${path} is ${found.error}` };
       }
-      references.push(target.path);
-    }
-  }
-  for (const element of descendants(xml.root, new Set(["PackageReference"]))) {
-    for (const item of items(element)) {
-      if (/[$@%]\(/.test(item)) {
-        return { unknown: `the PackageReference ${JSON.stringify(item.trim())} holds a property ci-kit doesn't read` };
+      if (!found.absent) {
+        project.reads.push({ path });
+        imports.push(path);
+        break;
       }
-      packages.add(nameKey(item.trim()));
+      if (at === "") {
+        break;
+      }
     }
   }
-  for (const element of descendants(xml.root, new Set(["PackageId", "AssemblyName"]))) {
-    const value = textOf(element);
-    if (value !== "" && !value.includes("$(")) {
-      aliases.add(nameKey(value));
-    }
-  }
-  for (const element of descendants(xml.root, new Set(["Import"]))) {
-    if (element.attributes.Sdk !== undefined && element.attributes.Project === undefined) {
+  const seen = new Set([manifest]);
+  for (let at = 0; at < imports.length; at++) {
+    const path = imports[at];
+    if (seen.has(path)) {
       continue;
     }
-    const raw = element.attributes.Project ?? "";
-    const target = element.attributes.Sdk !== undefined ? { outside: true } : msbuildPath(dir, raw);
-    if (target.unknown || target.glob) {
-      return { unknown: `the Import ${JSON.stringify(raw)} isn't a path ci-kit can read` };
+    seen.add(path);
+    if (seen.size > MAX_IMPORTS + 1) {
+      return { unknown: "more imported files than ci-kit reads" };
     }
-    if (target.path !== undefined) {
-      reads.push(target);
+    const file = tryRead(reader, path);
+    if (file.absent) {
+      continue;
     }
-  }
-  const files = [
-    ...[...FILE_ITEMS].flatMap((name) => descendants(xml.root, new Set([name])).flatMap(items)),
-    ...descendants(xml.root, new Set(["HintPath"])).map(textOf),
-  ];
-  for (const file of files) {
-    const target = msbuildPath(dir, file);
-    if (target.unknown) {
-      return { unknown: `the item ${JSON.stringify(file.trim())} holds a path ci-kit can't read` };
+    const imported = file.error ? { error: file.error } : readXml(file.text);
+    if (imported.error) {
+      return { unknown: `the imported ${path} isn't a file ci-kit can read: ${imported.error}` };
     }
-    if (target.path !== undefined) {
-      reads.push(target);
+    if (imported.root.name !== "Project") {
+      return { unknown: `the imported ${path} isn't an MSBuild file: its root element isn't <Project>` };
+    }
+    const why = scanMsbuild(imported.root, dir, dirOf(path), project, imports);
+    if (why !== null) {
+      return { unknown: `in the imported ${path}, ${why}` };
     }
   }
-  return { project: { references, packages, aliases, reads } };
+  return { project };
 }
 
-/** The project and solution files directly in `dir`. */
+const isManifest = (name) => PROJECT_FILE.test(name) || SOLUTION_FILE.test(name);
+
+/** The project and solution files directly in `dir`, and the symbolic links named like one. */
 function filesIn(reader, dir) {
   const names = reader.listFiles(dir);
   return {
     projects: names.filter((name) => PROJECT_FILE.test(name)).map((name) => joinPath(dir, name)),
     solutions: names.filter((name) => SOLUTION_FILE.test(name)).map((name) => joinPath(dir, name)),
+    links: reader
+      .listLinks(dir)
+      .filter(isManifest)
+      .map((name) => joinPath(dir, name)),
   };
 }
 
@@ -226,7 +339,7 @@ function detect(reader) {
   } catch {
     return { detected: false, tools: [], evidence: [] };
   }
-  const evidence = [...listed.solutions, ...listed.projects].sort(compare);
+  const evidence = [...listed.solutions, ...listed.projects, ...listed.links].sort(compare);
   for (const file of ["global.json", "Directory.Build.props", "Directory.Packages.props"]) {
     if (evidence.length > 0 && !tryRead(reader, file).absent) {
       evidence.push(file);
@@ -267,13 +380,20 @@ function components(reader, { include = [] } = {}) {
       unknown.push({ dir, manifest: dir || ".", reason: `unreadable: ${error.message}` });
       continue;
     }
-    if (required && listed.projects.length === 0 && listed.solutions.length === 0) {
+    for (const link of listed.links) {
+      unknown.push({ dir, manifest: link, reason: "a symbolic link, which ci-kit doesn't follow" });
+    }
+    if (required && listed.projects.length === 0 && listed.solutions.length === 0 && listed.links.length === 0) {
       unknown.push({ dir, manifest: dir, reason: "no project or solution file where the config's include points" });
     }
     listed.projects.forEach(enqueue);
     for (const solution of listed.solutions) {
       const got = tryRead(reader, solution);
-      const read = got.error ? { unknown: got.error } : readSolution(got.text, solution);
+      const read = got.error
+        ? { unknown: got.error }
+        : got.absent
+          ? { unknown: "the solution isn't there any more" }
+          : readSolution(got.text, solution);
       if (read.unknown) {
         unknown.push({ dir, manifest: solution, reason: read.unknown });
       } else {
@@ -365,10 +485,11 @@ function dependencies(reader, found) {
 function commands(reader, found) {
   const out = {};
   for (const component of found) {
+    const manifest = shellQuote(component.manifest);
     out[component.dir] = {
-      build: `dotnet build ${component.manifest}`,
-      lint: `dotnet format ${component.manifest} --verify-no-changes`,
-      test: `dotnet test ${component.manifest}`,
+      build: `dotnet build ${manifest}`,
+      lint: `dotnet format ${manifest} --verify-no-changes`,
+      test: `dotnet test ${manifest}`,
     };
   }
   return out;

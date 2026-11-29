@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
 
 const ENV = { GITHUB_EVENT_NAME: "pull_request" };
@@ -29,7 +30,7 @@ function planner(ecosystem) {
   const plan = (changes, options = {}) => {
     const { root, base, head } = pullRequestCheckout(changes, { ...options, fixture });
     const result = run("plan", root, { payload: pr(base, head), env: ENV });
-    return { ...result, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
+    return { ...result, root, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
   };
   /** The fixture's config with `components` (and anything else) replaced, as JSON text. */
   const withConfig = (patch) => `${JSON.stringify({ ...config, ...patch }, null, 2)}\n`;
@@ -406,6 +407,20 @@ describe("rust components on a pull request", () => {
     );
   });
 
+  it("still runs test-server for a vendored change when the pull request drops the patch", () => {
+    const unpatched = plan(
+      {
+        "vendor/acme-vendored/src/lib.rs": "pub const VERSION: u32 = 2;\n",
+        "Cargo.toml":
+          '[workspace]\nmembers = ["crates/*", "apps/server"]\nexclude = ["crates/scratch"]\n\n[workspace.dependencies]\nacme-proto = { path = "crates/proto" }\n',
+      },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["Cargo.toml"] }) } }
+    );
+    assert.equal(unpatched.outputs.mode, "impact", unpatched.outputs.reason);
+    assert.equal(unpatched.jobs["test-server"], true, "the base patches acme-vendored, which the server uses");
+    assert.equal(unpatched.jobs["test-core"], false);
+  });
+
   it("still runs test-server when the pull request adds a crate inside the server crate", () => {
     const config = withConfig({ components: [{ adapter: "rust", include: ["tools/*", "apps/server/plugins/*"] }] });
     const nested = plan(
@@ -433,6 +448,11 @@ describe("rust components on a pull request", () => {
     });
     assert.equal(added.jobs["test-core"], true);
     assert.equal(added.jobs["test-proto"], true, "proto depends on core, which now depends on util");
+    const head = scanAdapter("rust", checkoutReader(added.root), { include: ["tools/*"], withCommands: false });
+    assert.ok(
+      head.edges.some((edge) => edge.from === "crates/core" && edge.to === "libs/util"),
+      "the head graph has the new core -> util edge"
+    );
   });
 
   it("plans full for a crate only the pull request declares", () => {
@@ -516,7 +536,7 @@ describe("jvm components on a pull request", () => {
     isFull(plan({ ...MODEL, "legacy/model/pom.xml": null }));
     const pointed = plan({ "legacy/model": null });
     isFull(pointed);
-    assert.match(pointed.outputs.reason, /legacy\/model\/pom\.xml \(no pom\.xml or Gradle project where a module/);
+    assert.match(pointed.outputs.reason, /legacy\/model\/pom\.xml \(no pom\.xml where a Maven module or parent points/);
     const gone = plan({
       "legacy/model": null,
       "legacy/pom.xml":
@@ -525,6 +545,18 @@ describe("jvm components on a pull request", () => {
     });
     assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
     assert.equal(gone.jobs["test-legacy"], true, "legacy-service depends on legacy-model on the base");
+  });
+
+  it("reads an applied script's dependencies into the project that applies it", () => {
+    const APP = { "app/src/main/kotlin/acme/Main.kt": "package acme\n\nfun main() = Unit\n" };
+    const SCRIPT = "libs/util-io/version.gradle";
+    const applied = plan(APP, {
+      onBase: { [SCRIPT]: "ext.v = '1'\ndependencies { implementation project(':app') }\n" },
+    });
+    assert.equal(applied.outputs.mode, "impact", applied.outputs.reason);
+    assert.equal(applied.jobs["test-api"], true, "services/api applies a script that depends on :app");
+    assert.equal(plan(APP).jobs["test-api"], false, "without that script line, the api doesn't use the app");
+    isFull(plan({ ...APP, [SCRIPT]: null }));
   });
 
   it("still runs test-core when the pull request deletes its build file", () => {
@@ -627,42 +659,71 @@ describe("dotnet components on a pull request", () => {
     );
   });
 
+  // The solution at the root belongs to no component, so a pull request that edits it plans full.
+  // These variants change the solution on the base instead, so only the base's graph keeps a job.
+  const SLN = fixture("Acme.sln");
+  const WITHOUT_WORKER = SLN.replace(/Project\("\{F2A71F9B[^\n]*\nEndProject\n/, "");
+  const WITHOUT_CORE = SLN.replace(/Project\("\{FAE04EC0[^\n]*Acme\.Core\.csproj[^\n]*\nEndProject\n/, "");
+
   it("still runs test-worker when the pull request renames the project file", () => {
-    const renamed = plan({
-      ...WORKER,
-      [WORKER_PROJECT]: null,
-      "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT),
-      "Acme.sln": fixture("Acme.sln").replace("Acme.Worker.fsproj", "Acme.Worker2.fsproj"),
-    });
-    assert.equal(renamed.status, 0, renamed.stdout);
+    const renamed = plan(
+      { ...WORKER, [WORKER_PROJECT]: null, "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT) },
+      {
+        onBase: {
+          ".github/ci-kit.json": withConfig({
+            components: [{ adapter: "dotnet", include: ["tools/*", "src/Acme.Worker"] }],
+          }),
+          "Acme.sln": WITHOUT_WORKER,
+        },
+      }
+    );
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
     assert.equal(renamed.jobs["test-worker"], true, "the base's graph still calls src/Acme.Worker Acme.Worker");
+    // Renaming it in the solution too edits a root file, which plans full.
+    isFull(
+      plan({
+        ...WORKER,
+        [WORKER_PROJECT]: null,
+        "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT),
+        "Acme.sln": SLN.replace("Acme.Worker.fsproj", "Acme.Worker2.fsproj"),
+      })
+    );
   });
 
-  it("still runs test-worker when the pull request drops the project from the solution", () => {
-    const dropped = plan({
-      ...WORKER,
-      "Acme.sln": fixture("Acme.sln").replace(/Project\("\{F2A71F9B[^\n]*\nEndProject\n/, ""),
-    });
-    assert.equal(dropped.status, 0, dropped.stdout);
-    assert.equal(dropped.jobs["test-worker"], true);
+  it("still runs test-worker when the pull request stops reaching the project", () => {
+    // On the base, the solution doesn't list Acme.Worker: Acme.Api's reference reaches it.
+    const reaching = fixture(API_PROJECT).replace(
+      "<ProjectReference ",
+      '<ProjectReference Include="..\\Acme.Worker\\Acme.Worker.fsproj" />\n    <ProjectReference '
+    );
+    assert.notEqual(reaching, fixture(API_PROJECT));
+    const dropped = plan(
+      { ...WORKER, [API_PROJECT]: fixture(API_PROJECT) },
+      { onBase: { "Acme.sln": WITHOUT_WORKER, [API_PROJECT]: reaching } }
+    );
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-worker"], true, "on the base, src/Acme.Worker is Acme.Worker");
+    isFull(plan({ ...WORKER, "Acme.sln": WITHOUT_WORKER }));
   });
 
   it("still runs test-core when the pull request deletes its project file", () => {
     const pointed = plan({ ...CORE, "src/Acme.Core/Acme.Core.csproj": null });
     isFull(pointed);
     assert.match(pointed.outputs.reason, /Acme\.Core\.csproj \(no project file where a solution or ProjectReference/);
-    const gone = plan({
+    const unreferenced = {
       ...CORE,
       "src/Acme.Core/Acme.Core.csproj": null,
-      "Acme.sln": fixture("Acme.sln").replace(/Project\("\{FAE04EC0[^\n]*Acme\.Core\.csproj[^\n]*\nEndProject\n/, ""),
       [API_PROJECT]: csproj(),
       [WORKER_PROJECT]: csproj(),
       "tests/Acme.Api.Tests/Acme.Api.Tests.csproj": csproj(),
       "tools/Acme.Gen/Acme.Gen.csproj": csproj(),
-    });
-    assert.equal(gone.status, 0, gone.stdout);
+    };
+    // On the base, the solution doesn't list Acme.Core: the references reach it.
+    const gone = plan(unreferenced, { onBase: { "Acme.sln": WITHOUT_CORE } });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
     assert.equal(gone.jobs["test-core"], true, "on the base, src/Acme.Core is Acme.Core");
     assert.equal(gone.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base");
+    isFull(plan({ ...unreferenced, "Acme.sln": WITHOUT_CORE }));
   });
 
   it("still runs the dependents' jobs when the pull request drops the references while changing the dependency", () => {

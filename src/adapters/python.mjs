@@ -55,8 +55,9 @@ const needed = (key) => NEEDED.some((prefix) => key === prefix || key.startsWith
 
 const REQUIREMENT_LISTS = [
   /^project\.dependencies$/,
-  /^project\.optional-dependencies\.[^.]+$/,
-  /^dependency-groups\.[^.]+$/,
+  // An extra's or a group's name may hold dots (`"test.unit" = [...]`): the rest of the key is it.
+  /^project\.optional-dependencies\..+$/,
+  /^dependency-groups\..+$/,
   /^build-system\.requires$/,
   /^tool\.uv\.dev-dependencies$/,
 ];
@@ -77,13 +78,29 @@ function readProject(reader, dir) {
   if (got.error) {
     return { unknown: got.error };
   }
-  const { values, unsupported, malformed } = readToml(got.text, { inlineTables: true });
+  const { values, unsupported, malformed, tables } = readToml(got.text, { inlineTables: true });
   if (malformed) {
     return { unknown: "not TOML ci-kit can read" };
   }
   const unread = [...unsupported].filter(needed).sort();
   if (unread.length > 0) {
     return { unknown: `${unread[0]} isn't a value ci-kit can read` };
+  }
+  // An array of tables (`[[tool.poetry.dependencies.core]]`) comes back as `[[...]].key`.
+  const arrays = [...values.keys(), ...unsupported, ...tables]
+    .map((key) => key.match(/^\[\[([^\]]+)\]\]/)?.[1])
+    .filter((key) => key !== undefined && needed(key))
+    .sort();
+  if (arrays.length > 0) {
+    return { unknown: `${arrays[0]} is an array of tables, which ci-kit doesn't read` };
+  }
+  // A list key written as a table (`members = {}`, `[dependency-groups.dev]`) isn't a list.
+  const LISTS = ["tool.uv.workspace.members", "tool.uv.workspace.exclude"];
+  const tabled = [...tables]
+    .filter((key) => LISTS.includes(key) || REQUIREMENT_LISTS.some((re) => re.test(key)))
+    .sort();
+  if (tabled.length > 0) {
+    return { unknown: `${tabled[0]} is a table, not a list` };
   }
   const rawName = values.get("project.name") ?? values.get("tool.poetry.name");
   if (rawName !== undefined && (typeof rawName !== "string" || !NAME.test(rawName))) {
@@ -183,25 +200,25 @@ function components(reader, { include = [] } = {}) {
   unknown.push(...members.unknown);
 
   // Breadth first from the root and the members: `required` directories must hold a project.
+  // A directory queued as optional (a glob match) becomes required when a path dependency reaches
+  // it later, even once it has been read: the absence check runs after the walk.
   const queue = [];
-  const queued = new Set();
-  // A directory a glob lists first may be required later (a path or replace points at it).
-  const required = new Set();
-  const absent = [];
-  const enqueue = (dir, isRequired) => {
-    if (isRequired) {
-      required.add(dir);
-    }
-    if (!queued.has(dir)) {
-      queued.add(dir);
-      queue.push(dir);
+  const queued = new Map();
+  const enqueue = (dir, required) => {
+    const entry = queued.get(dir);
+    if (entry) {
+      entry.required ||= required;
+    } else {
+      queued.set(dir, { dir, required, absent: false });
+      queue.push(queued.get(dir));
     }
   };
   enqueue("", false);
   members.literal.forEach((dir) => enqueue(dir, true));
   members.globbed.forEach((dir) => enqueue(dir, false));
   for (let at = 0; at < queue.length; at++) {
-    const dir = queue[at];
+    const entry = queue[at];
+    const { dir } = entry;
     const manifest = joinPath(dir, "pyproject.toml");
     if (!isPlainDir(dir)) {
       unknown.push({ dir, manifest, reason: "the directory name isn't one ci-kit reads" });
@@ -209,7 +226,7 @@ function components(reader, { include = [] } = {}) {
     }
     const got = dir === "" ? root : readProject(reader, dir);
     if (got.absent) {
-      absent.push(dir);
+      entry.absent = true;
       continue;
     }
     if (got.unknown) {
@@ -223,12 +240,14 @@ function components(reader, { include = [] } = {}) {
     }
     got.project.paths.forEach((path) => enqueue(path, true));
   }
-  for (const dir of absent.filter((item) => required.has(item))) {
-    unknown.push({
-      dir,
-      manifest: joinPath(dir, "pyproject.toml"),
-      reason: "no pyproject.toml where a member or path dependency points",
-    });
+  for (const { dir, required, absent } of queue) {
+    if (required && absent) {
+      unknown.push({
+        dir,
+        manifest: joinPath(dir, "pyproject.toml"),
+        reason: "no pyproject.toml where a member or path dependency points",
+      });
+    }
   }
   return { components: found.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0)), unknown };
 }
