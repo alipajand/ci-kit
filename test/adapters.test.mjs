@@ -21,6 +21,7 @@ import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
 import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
+import { tokenizeRuby } from "../src/adapters/ruby.mjs";
 import { crateKey } from "../src/adapters/rust.mjs";
 import { cachedReader, MAX_MANIFEST_BYTES, tryRead } from "../src/adapters/reader.mjs";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
@@ -987,6 +988,221 @@ describe("dotnet adapter", () => {
   });
 });
 
+describe("ruby adapter", () => {
+  const spec = (name, body = "") => `Gem::Specification.new do |s|\n  s.name = "${name}"\n${body}end\n`;
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("tokenizes Ruby without evaluating it: heredocs, % literals, regular expressions, labels and symbols", () => {
+    const { tokens } = tokenizeRuby(
+      'a = <<~A + <<-\'B\'\n  x #{y}\n  A\n  raw #{z}\n  B\nx = c ? "a" : :b\ny = { path: "p", "k": 1, :s => 2 }\nz = a / b\nw = f(/re"/) % 3\n`ls`; %q(a(b)); %w[a b]; %r{x}i; %s(sym); ?c; $: << "lib"; @v; Foo::Bar\n=begin\ngem "hidden"\n=end\na.\n  b\nc\n  .d\n__END__\ngem "after"'
+    );
+    const strings = tokens.filter((token) => token.s !== undefined).map((token) => `${token.s}:${token.literal}`);
+    assert.deepEqual(strings, [
+      "  x #{y}:false",
+      "  raw #{z}:true",
+      "a:true",
+      "p:true",
+      "ls:false",
+      "a(b):true",
+      "a b:false",
+      "c:true",
+      "lib:true",
+    ]);
+    assert.deepEqual(
+      tokens
+        .filter((token) => token.key !== undefined || token.sym !== undefined)
+        .map((token) => token.key ?? `:${token.sym}`),
+      [":b", "path", "k", ":s", ":sym"]
+    );
+    assert.equal(tokens.filter((token) => token.re !== undefined).length, 2);
+    assert.ok(!tokens.some((token) => token.id === "gem"), "comments and __END__ are dropped");
+    assert.equal(tokens.filter((token) => token.nl).length, 8, "a trailing . or a leading . continues the line");
+    const errors = {
+      "foo /x/": /a \/ after a name/,
+      '"abc': /string/,
+      "'abc": /string/,
+      '"#{a': /string/,
+      "%q(abc": /% literal/,
+      "x = /abc": /regular expression/,
+      ':"abc': /symbol/,
+      "<<~X\nnope": /heredoc/,
+      "a = <<~X": /heredoc/,
+      "=begin\nx": /=begin/,
+    };
+    for (const [text, error] of Object.entries(errors)) {
+      assert.match(tokenizeRuby(text).error, error, text);
+    }
+    assert.deepEqual(tokenizeRuby("﻿a \\\nb\r\nc").tokens, [{ id: "a" }, { id: "b" }, { nl: true }, { id: "c" }]);
+    assert.deepEqual(tokenizeRuby("\"a\\\"b\\\\c\\#d\" 'e\\'f\\g'").tokens, [
+      { s: 'a"b\\c#d', literal: true },
+      { s: "e'f\\g", literal: true },
+    ]);
+  });
+
+  it("reads path gems, gemspec paths, path blocks, eval_gemfile, required files and applications", () => {
+    const found = scan(
+      "ruby",
+      {
+        Gemfile:
+          'source "https://rubygems.org"\ngem "a", path: "gems/a"\ngem("b", "~> 1", :path => "gems/b")\ngemspec path: "gems/c", name: "c"\npath "engines" do\n  gem "d"\nend\neval_gemfile "more.rb"\ngem "rails", github: "rails/rails"\ngem "x", require: false if true\n',
+        "more.rb": 'gem "e", path: "gems/e"\neval_gemfile "Gemfile"\n',
+        "gems/a/a.gemspec": spec("a", '  s.add_dependency "B"\n'),
+        "gems/b/b.gemspec":
+          'require_relative "lib/b/version"\nrequire "b/extra"\nrequire "json"\nGem::Specification.new("b") { |s| s.version = B::VERSION }\n',
+        "gems/b/lib/b/version.rb": 'module B\n  VERSION = "1.0"\nend\n',
+        "gems/b/lib/b/extra.rb": "module B; end\n",
+        "gems/c/c.gemspec": spec("c", '  s.add_runtime_dependency("shared".freeze)\n'),
+        "gems/e/e.gemspec": spec("e", '  require_relative "../../shared/version"\n'),
+        "shared/version.rb": 'VERSION = "2"\n',
+        "shared/shared.gemspec": spec("shared"),
+        "engines/d/d.gemspec": spec("d"),
+        "engines/d/inner/inner.gemspec": spec("inner"),
+        "engines/group/f/f.gemspec": spec("f"),
+        "apps/web/Gemfile": 'gem "a", path: "../../gems/a"\n',
+        "apps/docs/README.md": "",
+      },
+      ["apps/*", "shared"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((component) => `${component.dir}=${component.name}`),
+      [
+        "apps/web=web",
+        "engines/d=d",
+        "engines/d/inner=inner",
+        "engines/group/f=f",
+        "gems/a=a",
+        "gems/b=b",
+        "gems/c=c",
+        "gems/e=e",
+        "shared=shared",
+      ]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "apps/web>gems/a",
+      "engines/d>engines/d/inner",
+      "engines/d/inner>engines/d",
+      "gems/a>gems/b",
+      "gems/c>shared",
+      "gems/e>shared",
+    ]);
+    assert.deepEqual(
+      scan("ruby", { "root.gemspec": spec("root"), Gemfile: 'gemspec\ngem "a", path: "a"\n', "a/a.gemspec": spec("a") })
+        .edges,
+      [
+        { from: "", to: "a" },
+        { from: "a", to: "" },
+      ]
+    );
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const cases = [
+      [{ Gemfile: "gem name\n" }, [], [/a gem whose name or version isn't a string/]],
+      [{ Gemfile: 'gem "a", version\n' }, [], [/a gem whose name or version/]],
+      [{ Gemfile: 'gem "a", path: dir\n' }, [], [/a gem path: that isn't a string/]],
+      [{ Gemfile: 'gem "a", path: "../a"\n' }, [], [/the gem path: "\.\.\/a" isn't a directory in the repository/]],
+      [{ Gemfile: 'gem "a", **opts\n' }, [], [/a gem whose name or version/]],
+      [{ Gemfile: 'gem "a", "#{k}" => "b"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", path: "a"\n' }, [], ["a: no gemspec where a Gemfile's path points"]],
+      [{ Gemfile: 'gemspec glob: "*.gemspec"\n' }, [], [/a gemspec call/]],
+      [{ Gemfile: 'gemspec path: "../x"\n' }, [], [/gemspec path:/]],
+      [{ Gemfile: "path dir do\nend\n" }, [], [/a path block/]],
+      [{ Gemfile: 'path "../x" do\nend\n' }, [], [/the path "\.\.\/x"/]],
+      [{ Gemfile: 'path "engines" do\nend\n' }, [], ["engines: no gemspec where a path block points"]],
+      [{ Gemfile: "eval_gemfile file\n" }, [], [/an eval_gemfile ci-kit can't read/]],
+      [{ Gemfile: 'eval_gemfile "x.rb"\n' }, [], [/no file where eval_gemfile "x\.rb" points/]],
+      [{ Gemfile: 'eval_gemfile "x.rb"\n', "x.rb": "gem name\n" }, [], [/x\.rb: a gem whose name/]],
+      [{ Gemfile: 'instance_eval File.read("x")\n' }, [], [/it calls instance_eval/]],
+      [{ Gemfile: 'send :gem, "a"\n' }, [], [/it calls send/]],
+      [{ Gemfile: 'require_relative "x"\n' }, [], [/no file where require_relative "x" points/]],
+      [{ Gemfile: 'require_relative "../x"\n' }, [], [/leaves the repository/]],
+      [{ Gemfile: "require name\n" }, [], [/a require ci-kit can't read/]],
+      [{ Gemfile: 'require_relative "x"\n', "x.rb": 'gem "a"\n' }, [], [/x\.rb: it calls gem/]],
+      [{ Gemfile: 'require_relative "x"\n', "x.rb": '"abc' }, [], [/x\.rb: not Ruby ci-kit can read/]],
+      [{ Gemfile: '$LOAD_PATH.unshift "../other/lib"\n' }, [], [/a load path other than the gem's own lib/]],
+      [{ Gemfile: "foo /x/\n" }, [], [/not Ruby ci-kit can read: a \/ after a name/]],
+      [{ Gemfile: "", "gems.rb": "" }, [], [": Gemfile is in the same directory"]],
+      [{ Gemfile: "", ".bundle/config": '---\nBUNDLE_GEMFILE: "other/Gemfile"\n' }, [], [/BUNDLE_GEMFILE/]],
+      [{ "a.gemspec": "Gem::Specification.new do |s|\nend\n" }, [], [/no gem name ci-kit can read/]],
+      [{ "a.gemspec": "Gem::Specification.new do |s|\n  s.name = NAME\nend\n" }, [], [/the gem's name isn't a string/]],
+      [{ "a.gemspec": "Gem::Specification.new(name) do |s|\nend\n" }, [], [/the gem's name isn't a string/]],
+      [{ "a.gemspec": spec("a", '  s.name = "b"\n') }, [], [/more than one gem name/]],
+      [{ "a.gemspec": spec("-a") }, [], [/isn't one RubyGems takes/]],
+      [{ "a.gemspec": spec("a", "  s.add_dependency dep\n") }, [], [/a add_dependency whose name isn't a string/]],
+      [
+        { "a.gemspec": spec("a", '  s.dependencies << Gem::Dependency.new("b")\n') },
+        [],
+        [/it calls Dependency|it calls dependencies/],
+      ],
+      [{ "a.gemspec": "Gem::Specification.load('b.gemspec')\n" }, [], [/it calls load/]],
+      [{ "a.gemspec": "x", "b.gemspec": "y" }, [], [": a.gemspec is in the same directory"]],
+      [{ "a.gemspec": new Error("boom") }, [], [/unreadable: boom/]],
+      [{ "x/README.md": "" }, ["x"], ["x: no gemspec or Gemfile where the config's include points"]],
+      [{ Gemfile: 'gem "a", path: "we ird"\n' }, [], [/isn't a directory in the repository ci-kit can read/]],
+    ];
+    for (const [files, include, expected] of cases) {
+      const got = unknownOf("ruby", files, include);
+      assert.equal(got.length, expected.length, `${JSON.stringify(files)} → ${JSON.stringify(got)}`);
+      expected.forEach((want, at) =>
+        typeof want === "string" ? assert.equal(got[at], want) : assert.match(got[at], want)
+      );
+    }
+    let depth = {};
+    for (let at = 0; at < 12; at++) {
+      depth[`g${at}.rb`] = `eval_gemfile "g${at + 1}.rb"\n`;
+    }
+    assert.match(unknownOf("ruby", { Gemfile: 'eval_gemfile "g0.rb"\n', ...depth })[0], /nests too deep/);
+    depth = { Gemfile: 'path "e" do\nend\n', "e/a/a.gemspec": spec("a") };
+    const broken = {
+      ...memoryReader(depth),
+      listDirs: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.match(scanAdapter("ruby", broken).unknown[0].reason, /unreadable: boom/);
+  });
+
+  it("detects Bundler at the root, and builds conventional commands", () => {
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ ".ruby-version": "3.3" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ "gems.rb": "", "a.gemspec": "", "gems.locked": "" })), {
+      detected: true,
+      tools: ["bundler"],
+      evidence: ["gems.rb", "a.gemspec", "gems.locked"],
+    });
+    const broken = {
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.deepEqual(ADAPTERS.ruby.detect(broken), { detected: false, tools: [], evidence: [] });
+    assert.deepEqual(
+      scanAdapter("ruby", broken).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [".: unreadable: boom"]
+    );
+    const reader = memoryReader({ "root.gemspec": "", "a/gems.rb": "" });
+    assert.deepEqual(
+      ADAPTERS.ruby.commands(reader, [
+        { dir: "", name: "root", manifest: "root.gemspec" },
+        { dir: "a", name: "a", manifest: "a/gems.rb" },
+      ]),
+      {
+        "": { build: "gem build root.gemspec", lint: "bundle exec rubocop .", test: "bundle exec rake test" },
+        a: {
+          lint: "BUNDLE_GEMFILE=a/gems.rb bundle exec rubocop a",
+          test: "BUNDLE_GEMFILE=a/gems.rb bundle exec rake -C a test",
+        },
+      }
+    );
+  });
+});
+
 describe("component graphs in the plan", () => {
   const config = normalizeConfig({
     components: ["python"],
@@ -1085,8 +1301,8 @@ describe("the components config key", () => {
 
   it("refuses anything else", () => {
     const refuses = (value, message) => assert.throws(() => components(value), message);
-    refuses("go", /components must be a list of adapters \(dotnet, go, jvm, node, python, rust\)/);
-    refuses(["ruby"], /components\[0\] isn't an adapter: use dotnet, go, jvm, node, python, rust/);
+    refuses("go", /components must be a list of adapters \(dotnet, go, jvm, node, python, ruby, rust\)/);
+    refuses(["haskell"], /components\[0\] isn't an adapter: use dotnet, go, jvm, node, python, ruby, rust/);
     refuses([["go"]], /components\[0\] must be an adapter id/);
     refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
     refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);

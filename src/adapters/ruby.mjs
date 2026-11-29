@@ -1,0 +1,1045 @@
+/**
+ * The `ruby` adapter: Bundler and RubyGems, read statically. Neither Ruby nor Bundler runs.
+ *
+ * Components are the gems (a directory with one `*.gemspec`) that the root `Gemfile` (or
+ * `gems.rb`) reaches: a `gem "x", path: "dir"`, a `gemspec path: "dir"`, the gemspecs a
+ * `path "dir" do ... end` block offers (in `dir`, the directories in it and those one level further, as Bundler looks), a root
+ * gemspec, and the same in every `eval_gemfile` file and in each component's own Gemfile,
+ * transitively. An `include` directory is a gem too, or an application when it has a Gemfile and
+ * no gemspec. A gem's name is its gemspec's `name`; an application's is its directory's name.
+ *
+ * A component depends on another when its gemspec's `add_dependency`,
+ * `add_runtime_dependency` or `add_development_dependency`, or its Gemfile's `gem`, names it
+ * (case ignored; counted even when Bundler would fetch the gem from a server, which only adds
+ * impact), when its Gemfile points a `path:` or `gemspec path:` at it, when it requires or
+ * evaluates a file in it, and when one directory holds the other.
+ *
+ * The files are read with a tokenizer, never evaluated. What could add a dependency the tokens
+ * don't show is unknown: a gem name, path, version or dependency that isn't a string literal, a
+ * file that evaluates or loads code ci-kit doesn't follow (`eval`, `instance_eval`, `load`,
+ * `send`, `method`, `define_method`, `Gem::Specification.load`, `Gem::Dependency` and the like), a
+ * required file that does any of that or requires further, a load path other than the gem's own
+ * `lib`, a `path:` that leaves the repository or holds no gemspec, two gemspecs in one directory,
+ * both a `Gemfile` and a `gems.rb`, a `BUNDLE_GEMFILE` in the root `.bundle/config`, and Ruby the
+ * tokenizer can't read.
+ */
+
+import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
+import { tryRead } from "./reader.mjs";
+
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+const GEMFILES = ["Gemfile", "gems.rb"];
+const GEMSPEC = /\.gemspec$/;
+const GEM_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const DEPENDENCY_CALLS = new Set(["add_dependency", "add_runtime_dependency", "add_development_dependency"]);
+/** Calls that run, load or reach code ci-kit doesn't read: a file that makes one is unknown. */
+const OPAQUE = new Set([
+  "eval",
+  "instance_eval",
+  "class_eval",
+  "module_eval",
+  "instance_exec",
+  "class_exec",
+  "module_exec",
+  "load",
+  "send",
+  "__send__",
+  "public_send",
+  "method",
+  "define_method",
+  "alias",
+  "alias_method",
+  "autoload",
+  "const_get",
+  "instance_variable_get",
+  "instance_variable_set",
+]);
+/** What a gemspec may not touch: dependencies added any other way than the calls above. */
+const GEMSPEC_OPAQUE = new Set(["Dependency", "dependencies"]);
+/** What a required file may not mention: it would change the gem's dependencies or load more. */
+const REQUIRED_OPAQUE = new Set([
+  ...OPAQUE,
+  ...GEMSPEC_OPAQUE,
+  ...DEPENDENCY_CALLS,
+  "require",
+  "require_relative",
+  "gem",
+  "gemspec",
+  "eval_gemfile",
+  "Specification",
+]);
+const ASSIGNS = new Set(["=", "||=", "&&=", "+="]);
+const LOAD_PATHS = new Set(["$LOAD_PATH", "$:", "$-I"]);
+const OWN_LIB = new Set(["lib", "./lib", "../lib"]);
+const MAX_EVAL_DEPTH = 10;
+
+const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1);
+const nameKey = (name) => name.toLowerCase();
+
+// ---------------------------------------------------------------------------------------------
+// The tokenizer.
+
+/** Keywords after which an expression starts, so `/`, `%`, `<<`, `?` and `:` open a literal. */
+const STARTERS = new Set([
+  "if",
+  "unless",
+  "while",
+  "until",
+  "and",
+  "or",
+  "not",
+  "return",
+  "when",
+  "case",
+  "in",
+  "do",
+  "then",
+  "else",
+  "elsif",
+  "yield",
+  "begin",
+]);
+/** A line ending in one of these continues on the next. */
+const CONTINUES = new Set([
+  ",",
+  ".",
+  "&.",
+  "(",
+  "[",
+  "{",
+  "||",
+  "&&",
+  "=",
+  "=>",
+  "+",
+  "-",
+  "*",
+  "/",
+  "<<",
+  "?",
+  ":",
+  "::",
+  "==",
+  "!=",
+  "+=",
+  "-=",
+  "||=",
+  "&&=",
+  "=~",
+]);
+const OPERATORS = [
+  "**=",
+  "<=>",
+  "===",
+  "...",
+  "<<=",
+  ">>=",
+  "&&=",
+  "||=",
+  "==",
+  "!=",
+  "=~",
+  "!~",
+  "<=",
+  ">=",
+  "&&",
+  "||",
+  "<<",
+  ">>",
+  "**",
+  "::",
+  "=>",
+  "->",
+  "&.",
+  "..",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "|=",
+  "&=",
+  "^=",
+];
+const CLOSERS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+const IDENT_START = /[A-Za-z_\u0080-￿]/;
+const IDENT = /[\w\u0080-￿]/;
+
+/** Whether `token` ends a value, so what follows is an operator rather than a literal. */
+const endsValue = (token) =>
+  token !== undefined &&
+  ((token.id !== undefined && !STARTERS.has(token.id)) ||
+    token.s !== undefined ||
+    token.num !== undefined ||
+    token.sym !== undefined ||
+    token.re !== undefined ||
+    token.gvar !== undefined ||
+    token.p === ")" ||
+    token.p === "]" ||
+    token.p === "}");
+
+/**
+ * Ruby source as tokens: `{ id }`, `{ key }` (a `name:` label), `{ sym }`, `{ s, literal }` (a
+ * string; `literal` when it has no interpolation or escape ci-kit doesn't decode), `{ re }`,
+ * `{ num }`, `{ gvar }`, `{ p }` and `{ nl }` (the end of a statement), or `{ error }`. Comments,
+ * `=begin` blocks and what follows `__END__` are dropped. A heredoc is a string.
+ */
+export function tokenizeRuby(text) {
+  const src = text.replace(/^﻿/, "");
+  const n = src.length;
+  const tokens = [];
+  const heredocs = [];
+  let i = 0;
+  let depth = 0;
+  const last = () => tokens[tokens.length - 1];
+  const spaceBefore = () => i > 0 && /\s/.test(src[i - 1]);
+  const startsExpression = () => !endsValue(last());
+  /** After an identifier, `x /y` and `x %w` read as a literal argument in Ruby, `x / y` doesn't. */
+  const argumentLike = () => last()?.id !== undefined && spaceBefore() && i + 1 < n && !/\s/.test(src[i + 1]);
+
+  /** A quoted body from `from` (after the opening delimiter): `{ end, value, literal }` or null. */
+  const quoted = (from, close, open, interpolates) => {
+    let at = from;
+    let value = "";
+    let literal = true;
+    let nest = 0;
+    while (at < n) {
+      const c = src[at];
+      if (c === "\\") {
+        const next = src[at + 1];
+        if (next === undefined) {
+          return null;
+        }
+        if (next === close || next === "\\" || (open !== undefined && next === open)) {
+          value += next;
+        } else if (!interpolates) {
+          value += `\\${next}`;
+        } else if (next === "#") {
+          value += next;
+        } else {
+          literal = false;
+          value += next;
+        }
+        at += 2;
+        continue;
+      }
+      if (interpolates && c === "#" && src[at + 1] === "{") {
+        literal = false;
+        const end = interpolation(at + 2);
+        if (end === null) {
+          return null;
+        }
+        at = end;
+        continue;
+      }
+      if (interpolates && c === "#" && (src[at + 1] === "@" || src[at + 1] === "$")) {
+        literal = false;
+      }
+      if (open !== undefined && c === open) {
+        nest++;
+      } else if (c === close) {
+        if (nest === 0) {
+          return { end: at + 1, value, literal };
+        }
+        nest--;
+      }
+      value += c;
+      at++;
+    }
+    return null;
+  };
+
+  /** The index after the `}` that closes an interpolation starting at `from`, or null. */
+  const interpolation = (from) => {
+    let at = from;
+    let nest = 0;
+    while (at < n) {
+      const c = src[at];
+      if (c === '"' || c === "'" || c === "`") {
+        const inner = quoted(at + 1, c, undefined, c !== "'");
+        if (inner === null) {
+          return null;
+        }
+        at = inner.end;
+        continue;
+      }
+      if (c === "{") {
+        nest++;
+      } else if (c === "}") {
+        if (nest === 0) {
+          return at + 1;
+        }
+        nest--;
+      }
+      at++;
+    }
+    return null;
+  };
+
+  const newline = () => {
+    const prev = last();
+    if (depth > 0 || prev === undefined || prev.nl || (prev.p !== undefined && CONTINUES.has(prev.p))) {
+      return;
+    }
+    const rest = src.slice(i + 1).match(/^[ \t\r]*(&?\.)(?!\.)/);
+    if (rest) {
+      return;
+    }
+    tokens.push({ nl: true });
+  };
+
+  /** Reads the pending heredocs' bodies, from the line after `i`; false when one isn't closed. */
+  const readHeredocs = () => {
+    let at = i + 1;
+    for (const doc of heredocs.splice(0)) {
+      const lines = [];
+      for (;;) {
+        if (at >= n) {
+          return false;
+        }
+        const end = src.indexOf("\n", at);
+        const line = src.slice(at, end === -1 ? n : end).replace(/\r$/, "");
+        at = end === -1 ? n + 1 : end + 1;
+        if ((doc.indented ? line.trim() : line) === doc.id) {
+          break;
+        }
+        lines.push(line);
+      }
+      const body = lines.join("\n");
+      doc.token.s = body;
+      doc.token.literal = doc.raw || !/#[{@$]/.test(body);
+    }
+    i = at - 1;
+    return true;
+  };
+
+  while (i < n) {
+    const c = src[i];
+    const lineStart = i === 0 || src[i - 1] === "\n";
+    if (lineStart && /^=begin(?:\s|$)/.test(src.slice(i, i + 7))) {
+      const end = src.slice(i).search(/\n=end(?:\s|$)/);
+      if (end === -1) {
+        return { error: "a =begin comment that isn't closed" };
+      }
+      const after = src.indexOf("\n", i + end + 1);
+      i = after === -1 ? n : after;
+      continue;
+    }
+    if (lineStart && /^__END__\r?(?:\n|$)/.test(src.slice(i, i + 9))) {
+      break;
+    }
+    if (c === "\n") {
+      newline();
+      if (heredocs.length > 0 && !readHeredocs()) {
+        return { error: "a heredoc that isn't closed" };
+      }
+      i++;
+      continue;
+    }
+    if (c === " " || c === "\t" || c === "\r" || c === "\f" || c === "\v") {
+      i++;
+      continue;
+    }
+    if (c === "\\" && (src[i + 1] === "\n" || (src[i + 1] === "\r" && src[i + 2] === "\n"))) {
+      i += src[i + 1] === "\n" ? 2 : 3;
+      continue;
+    }
+    if (c === "#") {
+      const end = src.indexOf("\n", i);
+      i = end === -1 ? n : end;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const body = quoted(i + 1, c, undefined, c !== "'");
+      if (body === null) {
+        return { error: "a string that isn't closed" };
+      }
+      i = body.end;
+      if (c !== "`" && src[i] === ":" && src[i + 1] !== ":" && last()?.p !== "?") {
+        tokens.push({ key: body.value, literal: body.literal });
+        i++;
+      } else {
+        tokens.push({ s: body.value, literal: c !== "`" && body.literal });
+      }
+      continue;
+    }
+    if (c === "%" && (startsExpression() || argumentLike())) {
+      const match = src.slice(i).match(/^%([qQwWiIrsx]?)([^\w\s])/);
+      if (match) {
+        const [whole, kind, open] = match;
+        const close = CLOSERS[open] ?? open;
+        const body = quoted(i + whole.length, close, CLOSERS[open] ? open : undefined, !/[qwis]/.test(kind));
+        if (body === null) {
+          return { error: "a % literal that isn't closed" };
+        }
+        i = body.end;
+        if (kind === "r") {
+          i += src.slice(i).match(/^[imxounse]*/)[0].length;
+          tokens.push({ re: body.value });
+        } else if (kind === "s") {
+          tokens.push({ sym: body.value });
+        } else {
+          tokens.push({ s: body.value, literal: (kind === "" || kind === "q" || kind === "Q") && body.literal });
+        }
+        continue;
+      }
+    }
+    if (c === "/" && (startsExpression() || argumentLike())) {
+      if (!startsExpression()) {
+        return { error: "a / after a name, which ci-kit can't read" };
+      }
+      const body = quoted(i + 1, "/", undefined, true);
+      if (body === null) {
+        return { error: "a regular expression that isn't closed" };
+      }
+      i = body.end;
+      i += src.slice(i).match(/^[imxounse]*/)[0].length;
+      tokens.push({ re: body.value });
+      continue;
+    }
+    if (c === "<" && src[i + 1] === "<" && (startsExpression() || argumentLike())) {
+      const match = src.slice(i).match(/^<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/);
+      if (match && (match[1] !== "" || match[2] !== "" || /^[A-Z_]/.test(match[3]))) {
+        const token = { s: "", literal: false };
+        tokens.push(token);
+        heredocs.push({ id: match[3], indented: match[1] !== "", raw: match[2] === "'", token });
+        i += match[0].length;
+        continue;
+      }
+    }
+    if (c === "?" && startsExpression() && i + 1 < n && !/\s/.test(src[i + 1])) {
+      const width = src[i + 1] === "\\" ? 3 : 2;
+      if (i + width >= n || !IDENT.test(src[i + width])) {
+        tokens.push({ s: src.slice(i + 1, i + width), literal: width === 2 });
+        i += width;
+        continue;
+      }
+    }
+    if (c === ":" && src[i + 1] !== ":" && (startsExpression() || spaceBefore())) {
+      if (src[i + 1] === '"') {
+        const body = quoted(i + 2, '"', undefined, true);
+        if (body === null) {
+          return { error: "a symbol that isn't closed" };
+        }
+        tokens.push({ sym: body.value, literal: body.literal });
+        i = body.end;
+        continue;
+      }
+      const match = src.slice(i + 1).match(/^[A-Za-z_\u0080-￿][\w\u0080-￿]*[?!=]?/);
+      if (match) {
+        tokens.push({ sym: match[0] });
+        i += 1 + match[0].length;
+        continue;
+      }
+    }
+    if (c === "$") {
+      const match = src.slice(i).match(/^\$(?:[A-Za-z_]\w*|\d+|-\w|[!@&`'+~=/\\,;.<>_*$?:"])/);
+      if (match) {
+        tokens.push({ gvar: match[0] });
+        i += match[0].length;
+        continue;
+      }
+    }
+    if (c === "@" || IDENT_START.test(c)) {
+      const match = src.slice(i).match(/^@{0,2}[A-Za-z_\u0080-￿][\w\u0080-￿]*/);
+      if (match) {
+        let word = match[0];
+        let end = i + word.length;
+        if ((src[end] === "?" || src[end] === "!") && src[end + 1] !== "=" && !word.startsWith("@")) {
+          word += src[end];
+          end++;
+        }
+        if (src[end] === ":" && src[end + 1] !== ":" && !word.startsWith("@") && last()?.p !== "?") {
+          tokens.push({ key: word, literal: true });
+          i = end + 1;
+        } else {
+          tokens.push({ id: word });
+          i = end;
+        }
+        continue;
+      }
+    }
+    if (/\d/.test(c)) {
+      const match = src.slice(i).match(/^(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)r?i?/);
+      tokens.push({ num: match[0] });
+      i += match[0].length;
+      continue;
+    }
+    const operator = OPERATORS.find((item) => src.startsWith(item, i)) ?? c;
+    if (operator === "(" || operator === "[") {
+      depth++;
+    } else if ((operator === ")" || operator === "]") && depth > 0) {
+      depth--;
+    }
+    tokens.push({ p: operator });
+    i += operator.length;
+  }
+  if (heredocs.length > 0) {
+    return { error: "a heredoc that isn't closed" };
+  }
+  return { tokens };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calls and their arguments.
+
+const ENDS_STATEMENT = new Set(["do", "end", "if", "unless", "while", "until", "rescue"]);
+
+/** The arguments of the call whose name is at `at`: lists of tokens, split at top-level commas. */
+function argumentsOf(tokens, at) {
+  let k = at + 1;
+  const paren = tokens[k]?.p === "(";
+  if (paren) {
+    k++;
+  }
+  const args = [[]];
+  let depth = 0;
+  for (; k < tokens.length; k++) {
+    const token = tokens[k];
+    if (depth === 0) {
+      if (paren ? token.p === ")" : token.nl || token.p === ";" || token.p === "}" || ENDS_STATEMENT.has(token.id)) {
+        break;
+      }
+      if (token.p === ",") {
+        args.push([]);
+        continue;
+      }
+    }
+    if (token.p === "(" || token.p === "[" || token.p === "{") {
+      depth++;
+    } else if (token.p === ")" || token.p === "]" || token.p === "}") {
+      depth--;
+      if (depth < 0) {
+        break;
+      }
+    }
+    args[args.length - 1].push(token);
+  }
+  return args.filter((arg) => arg.length > 0);
+}
+
+/** A string literal argument (`"x"`, `'x'`, `%q<x>`, optionally `.freeze`), or null. */
+function stringOf(arg) {
+  const [first, ...rest] = arg;
+  const frozen = rest.length === 0 || (rest.length === 2 && rest[0].p === "." && rest[1].id === "freeze");
+  return first?.s !== undefined && first.literal && frozen ? first.s : null;
+}
+
+/** An argument as `{ key, value }` (`key: v`, `:key => v`, `"key" => v`), or `{ positional }`. */
+function optionOf(arg) {
+  if (arg[0]?.key !== undefined) {
+    return { key: arg[0].literal ? arg[0].key : null, value: arg.slice(1) };
+  }
+  if ((arg[0]?.sym !== undefined || arg[0]?.s !== undefined) && arg[1]?.p === "=>") {
+    const key = arg[0].sym ?? (arg[0].literal ? arg[0].s : null);
+    return { key, value: arg.slice(2) };
+  }
+  return { positional: arg };
+}
+
+/** Whether the token before `at` makes the name at `at` a method on some object. */
+const onObject = (tokens, at) => [".", "&.", "::"].includes(tokens[at - 1]?.p);
+
+// ---------------------------------------------------------------------------------------------
+// Files.
+
+/** Tokens of a file, `{ tokens }`, `{ absent }` or `{ unknown }`. */
+function tokensOf(reader, path) {
+  const got = tryRead(reader, path);
+  if (got.absent) {
+    return { absent: true };
+  }
+  if (got.error) {
+    return { unknown: got.error };
+  }
+  const read = tokenizeRuby(got.text);
+  return read.error ? { unknown: `not Ruby ci-kit can read: ${read.error}` } : { tokens: read.tokens };
+}
+
+/** The first name in `tokens` from `names`, as a reason, or null. */
+function opaqueIn(tokens, names) {
+  const found = tokens.find((token) => token.id !== undefined && names.has(token.id));
+  return found ? `it calls ${found.id}, which ci-kit doesn't follow` : null;
+}
+
+/** Whether the load path the file sets up is its own `lib` (string literals ci-kit can see). */
+function loadPathReason(tokens) {
+  if (!tokens.some((token) => LOAD_PATHS.has(token.gvar))) {
+    return null;
+  }
+  const lines = [[]];
+  for (const token of tokens) {
+    if (token.nl) {
+      lines.push([]);
+    } else {
+      lines[lines.length - 1].push(token);
+    }
+  }
+  const strings = [];
+  for (const line of lines) {
+    if (line.some((token) => LOAD_PATHS.has(token.gvar))) {
+      strings.push(...line.filter((token) => token.s !== undefined));
+    }
+  }
+  tokens.forEach((token, at) => {
+    if (token.id === "expand_path" || token.id === "join") {
+      const first = argumentsOf(tokens, at)[0];
+      if (first?.[0]?.s !== undefined) {
+        strings.push(first[0]);
+      }
+    }
+  });
+  const odd = strings.find((token) => !token.literal || !OWN_LIB.has(token.s));
+  return odd ? "a load path other than the gem's own lib" : null;
+}
+
+/**
+ * The files `tokens` requires, from `file`: `{ reads }` (repository paths ci-kit read and found
+ * inert) or `{ unknown }`. `require_relative` resolves from the file's directory; `require` from
+ * its `lib` when the file is there, and is a library otherwise.
+ */
+function requiresOf(reader, tokens, file) {
+  const reads = [];
+  for (let at = 0; at < tokens.length; at++) {
+    const name = tokens[at].id;
+    if (name !== "require" && name !== "require_relative") {
+      continue;
+    }
+    const args = argumentsOf(tokens, at);
+    const target = args.length === 1 ? stringOf(args[0]) : null;
+    if (target === null || onObject(tokens, at)) {
+      return { unknown: `a ${name} ci-kit can't read` };
+    }
+    const withRb = /\.rb$/.test(target) ? target : `${target}.rb`;
+    const from = name === "require" ? joinPath(dirOf(file), "lib") : dirOf(file);
+    const path = resolveRel(from, withRb);
+    if (path === null) {
+      if (name === "require") {
+        continue;
+      }
+      return { unknown: `the require_relative ${JSON.stringify(target)} leaves the repository` };
+    }
+    const required = tokensOf(reader, path);
+    if (required.absent) {
+      if (name === "require") {
+        continue;
+      }
+      return { unknown: `no file where require_relative ${JSON.stringify(target)} points` };
+    }
+    if (required.unknown) {
+      return { unknown: `${path}: ${required.unknown}` };
+    }
+    const odd = opaqueIn(required.tokens, REQUIRED_OPAQUE) ?? loadPathReason(required.tokens);
+    if (odd !== null) {
+      return { unknown: `${path}: ${odd}` };
+    }
+    reads.push(path);
+  }
+  return { reads };
+}
+
+/**
+ * A gemspec: `{ absent }`, `{ unknown }` or `{ gemspec: { name, dependencies, reads } }`, where
+ * `dependencies` are the names it adds and `reads` the files it requires.
+ */
+function readGemspec(reader, path) {
+  const got = tokensOf(reader, path);
+  if (!got.tokens) {
+    return got;
+  }
+  const { tokens } = got;
+  const odd = opaqueIn(tokens, OPAQUE) ?? opaqueIn(tokens, GEMSPEC_OPAQUE) ?? loadPathReason(tokens);
+  if (odd !== null) {
+    return { unknown: odd };
+  }
+  const names = new Set();
+  const dependencies = new Set();
+  for (let at = 0; at < tokens.length; at++) {
+    const token = tokens[at];
+    if (token.id === "name" && tokens[at - 1]?.p === "." && ASSIGNS.has(tokens[at + 1]?.p)) {
+      const value = tokens[at + 1].p === "=" ? stringOf(argumentsOf(tokens, at + 1)[0] ?? []) : null;
+      if (value === null) {
+        return { unknown: "the gem's name isn't a string ci-kit can read" };
+      }
+      names.add(value);
+    }
+    if (token.id === "new" && tokens[at - 1]?.p === "." && tokens[at - 2]?.id === "Specification") {
+      const first = argumentsOf(tokens, at)[0];
+      if (first !== undefined && first[0]?.id !== "do" && first[0]?.p !== "{") {
+        const value = stringOf(first);
+        if (value === null) {
+          return { unknown: "the gem's name isn't a string ci-kit can read" };
+        }
+        names.add(value);
+      }
+    }
+    if (DEPENDENCY_CALLS.has(token.id)) {
+      const value = stringOf(argumentsOf(tokens, at)[0] ?? []);
+      if (value === null) {
+        return { unknown: `a ${token.id} whose name isn't a string ci-kit can read` };
+      }
+      dependencies.add(nameKey(value));
+    }
+  }
+  if (names.size !== 1) {
+    return { unknown: names.size === 0 ? "no gem name ci-kit can read" : "more than one gem name" };
+  }
+  const [name] = names;
+  if (!GEM_NAME.test(name)) {
+    return { unknown: "the gem's name isn't one RubyGems takes" };
+  }
+  const required = requiresOf(reader, tokens, path);
+  if (required.unknown) {
+    return { unknown: required.unknown };
+  }
+  return { gemspec: { name, dependencies, reads: required.reads } };
+}
+
+/**
+ * A Gemfile and the files it evaluates: `{ absent }`, `{ unknown }`, or `{ gemfile }` with the gem
+ * names it uses, the directories its `path:` and `gemspec` options point at, the directories its
+ * `path` blocks offer, and the files it reads (evaluated or required).
+ */
+function readGemfile(reader, path, depth = 0, seen = new Set()) {
+  const got = tokensOf(reader, path);
+  if (!got.tokens) {
+    return got;
+  }
+  const { tokens } = got;
+  const odd = opaqueIn(tokens, OPAQUE) ?? loadPathReason(tokens);
+  if (odd !== null) {
+    return { unknown: odd };
+  }
+  const dir = dirOf(path);
+  const gemfile = { names: new Set(), points: [], blocks: [], reads: [] };
+  const pointAt = (raw, why) => {
+    const target = resolveRel(dir, raw);
+    if (target === null || !isPlainDir(target)) {
+      return `the ${why} ${JSON.stringify(raw)} isn't a directory in the repository ci-kit can read`;
+    }
+    gemfile.points.push(target);
+    return null;
+  };
+  seen.add(path);
+  for (let at = 0; at < tokens.length; at++) {
+    const call = tokens[at].id;
+    if (call !== "gem" && call !== "gemspec" && call !== "path" && call !== "eval_gemfile") {
+      continue;
+    }
+    if (call === "path" && onObject(tokens, at)) {
+      continue;
+    }
+    const args = argumentsOf(tokens, at).map(optionOf);
+    const positional = args.filter((arg) => arg.positional).map((arg) => stringOf(arg.positional));
+    const options = new Map(args.filter((arg) => !arg.positional).map((arg) => [arg.key, arg.value]));
+    if (options.has(null)) {
+      return { unknown: `a ${call} option ci-kit can't read` };
+    }
+    const optionString = (key) => (options.has(key) ? stringOf(options.get(key)) : undefined);
+    if (call === "gem") {
+      const [name, ...versions] = positional;
+      if (name === undefined || name === null || !GEM_NAME.test(name) || versions.includes(null)) {
+        return { unknown: "a gem whose name or version isn't a string ci-kit can read" };
+      }
+      gemfile.names.add(nameKey(name));
+      if (options.has("path")) {
+        const target = optionString("path");
+        if (target === null) {
+          return { unknown: "a gem path: that isn't a string ci-kit can read" };
+        }
+        const reason = pointAt(target, "gem path:");
+        if (reason !== null) {
+          return { unknown: reason };
+        }
+      }
+    } else if (call === "gemspec") {
+      const target = options.has("path") ? optionString("path") : ".";
+      if (positional.length > 0 || target === null || options.has("glob") || optionString("name") === null) {
+        return { unknown: "a gemspec call ci-kit can't read" };
+      }
+      const reason = pointAt(target, "gemspec path:");
+      if (reason !== null) {
+        return { unknown: reason };
+      }
+    } else if (call === "path") {
+      if (positional.length !== 1 || positional[0] === null || options.has("glob")) {
+        return { unknown: "a path block ci-kit can't read" };
+      }
+      const target = resolveRel(dir, positional[0]);
+      if (target === null || !isPlainDir(target)) {
+        return {
+          unknown: `the path ${JSON.stringify(positional[0])} isn't a directory in the repository ci-kit can read`,
+        };
+      }
+      gemfile.blocks.push(target);
+    } else {
+      const target = positional.length === 1 && positional[0] !== null ? resolveRel(dir, positional[0]) : null;
+      if (target === null) {
+        return { unknown: "an eval_gemfile ci-kit can't read" };
+      }
+      if (seen.has(target)) {
+        continue;
+      }
+      if (depth >= MAX_EVAL_DEPTH) {
+        return { unknown: "eval_gemfile nests too deep" };
+      }
+      const inner = readGemfile(reader, target, depth + 1, seen);
+      if (!inner.gemfile) {
+        return {
+          unknown: inner.absent
+            ? `no file where eval_gemfile ${JSON.stringify(positional[0])} points`
+            : `${target}: ${inner.unknown}`,
+        };
+      }
+      inner.gemfile.names.forEach((name) => gemfile.names.add(name));
+      gemfile.points.push(...inner.gemfile.points);
+      gemfile.blocks.push(...inner.gemfile.blocks);
+      gemfile.reads.push(target, ...inner.gemfile.reads);
+    }
+  }
+  const required = requiresOf(reader, tokens, path);
+  if (required.unknown) {
+    return { unknown: required.unknown };
+  }
+  gemfile.reads.push(...required.reads);
+  return { gemfile };
+}
+
+/** The gemspecs and Gemfiles directly in `dir`. */
+function filesIn(reader, dir) {
+  const names = reader.listFiles(dir);
+  return {
+    gemspecs: names.filter((name) => GEMSPEC.test(name)).map((name) => joinPath(dir, name)),
+    gemfiles: GEMFILES.filter((name) => names.includes(name)).map((name) => joinPath(dir, name)),
+  };
+}
+
+/**
+ * What a directory holds: `{ gemspec?, gemfile?, unknown: [] }`, where `gemspec` is
+ * `{ path, ...readGemspec }` and `gemfile` is `{ path, ...readGemfile }`.
+ */
+function readDir(reader, dir) {
+  const unknown = [];
+  let listed;
+  try {
+    listed = filesIn(reader, dir);
+  } catch (error) {
+    return { unknown: [{ dir, manifest: dir || ".", reason: `unreadable: ${error.message}` }], listed: false };
+  }
+  const out = { unknown, listed: true, gemspecFiles: listed.gemspecs.length, gemfileFiles: listed.gemfiles.length };
+  if (listed.gemspecs.length > 1) {
+    unknown.push({ dir, manifest: listed.gemspecs[1], reason: `${listed.gemspecs[0]} is in the same directory` });
+  } else if (listed.gemspecs.length === 1) {
+    const read = readGemspec(reader, listed.gemspecs[0]);
+    if (read.unknown) {
+      unknown.push({ dir, manifest: listed.gemspecs[0], reason: read.unknown });
+    } else {
+      out.gemspec = { path: listed.gemspecs[0], ...read.gemspec };
+    }
+  }
+  if (listed.gemfiles.length > 1) {
+    unknown.push({ dir, manifest: listed.gemfiles[1], reason: `${listed.gemfiles[0]} is in the same directory` });
+  } else if (listed.gemfiles.length === 1) {
+    const read = readGemfile(reader, listed.gemfiles[0]);
+    if (read.unknown) {
+      unknown.push({ dir, manifest: listed.gemfiles[0], reason: read.unknown });
+    } else {
+      out.gemfile = { path: listed.gemfiles[0], ...read.gemfile };
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The adapter.
+
+function detect(reader) {
+  let listed;
+  try {
+    listed = filesIn(reader, "");
+  } catch {
+    return { detected: false, tools: [], evidence: [] };
+  }
+  const evidence = [...listed.gemfiles, ...listed.gemspecs];
+  if (evidence.length > 0) {
+    for (const file of ["Gemfile.lock", "gems.locked", ".ruby-version"]) {
+      if (!tryRead(reader, file).absent) {
+        evidence.push(file);
+      }
+    }
+  }
+  const detected = evidence.length > 0;
+  return { detected, tools: detected ? ["bundler"] : [], evidence };
+}
+
+/** The directories a `path` block offers: `dir`, the directories in it and those one level further, skipping dot directories. */
+function blockDirs(reader, dir) {
+  const below = (parent) =>
+    reader
+      .listDirs(parent)
+      .filter((name) => !name.startsWith("."))
+      .map((name) => joinPath(parent, name));
+  const one = below(dir);
+  return [dir, ...one, ...one.flatMap(below)];
+}
+
+function components(reader, { include = [] } = {}) {
+  const unknown = [];
+  const members = expandSources(reader, [["the config's include", include]]);
+  unknown.push(...members.unknown);
+  const config = tryRead(reader, ".bundle/config");
+  if (config.text !== undefined && /^\s*BUNDLE_GEMFILE\s*:/m.test(config.text)) {
+    unknown.push({ dir: "", manifest: ".bundle/config", reason: "BUNDLE_GEMFILE names another Gemfile" });
+  }
+
+  // dir → why it is read: null (it may hold nothing), "include" (a gem or an application, required),
+  // "glob" (a gem or an application, optional) or the reason it must hold a gemspec.
+  const queue = [];
+  const queued = new Map();
+  const enqueue = (dir, why) => {
+    if (!queued.has(dir)) {
+      queue.push(dir);
+    }
+    if (!queued.has(dir) || (why !== null && queued.get(dir) === null)) {
+      queued.set(dir, why);
+    }
+  };
+  enqueue("", null);
+  members.literal.forEach((dir) => enqueue(dir, "include"));
+  members.globbed.forEach((dir) => enqueue(dir, "glob"));
+
+  const found = new Map();
+  for (let at = 0; at < queue.length; at++) {
+    const dir = queue[at];
+    const why = queued.get(dir);
+    if (!isPlainDir(dir)) {
+      unknown.push({ dir, manifest: dir, reason: "the directory name isn't one ci-kit reads" });
+      continue;
+    }
+    const read = readDir(reader, dir);
+    unknown.push(...read.unknown);
+    if (!read.listed) {
+      continue;
+    }
+    if (read.gemspec) {
+      found.set(dir, { name: read.gemspec.name, dir, manifest: read.gemspec.path });
+    } else if (read.gemspecFiles === 0) {
+      const included = why === "include" || why === "glob";
+      if (included && read.gemfile && dir !== "") {
+        found.set(dir, { name: baseOf(dir), dir, manifest: read.gemfile.path });
+      } else if (why === "include" && read.gemfileFiles === 0) {
+        unknown.push({ dir, manifest: dir, reason: "no gemspec or Gemfile where the config's include points" });
+      } else if (why !== null && !included) {
+        unknown.push({ dir, manifest: dir, reason: why });
+      }
+    }
+    if (read.gemfile) {
+      read.gemfile.points.forEach((target) => enqueue(target, "no gemspec where a Gemfile's path points"));
+      for (const block of read.gemfile.blocks) {
+        let dirs;
+        try {
+          dirs = blockDirs(reader, block);
+        } catch (error) {
+          unknown.push({ dir: block, manifest: read.gemfile.path, reason: `unreadable: ${error.message}` });
+          continue;
+        }
+        const offered = dirs.filter((candidate) => {
+          try {
+            return filesIn(reader, candidate).gemspecs.length > 0;
+          } catch {
+            return true;
+          }
+        });
+        if (offered.length === 0) {
+          unknown.push({ dir: block, manifest: read.gemfile.path, reason: "no gemspec where a path block points" });
+        }
+        offered.forEach((candidate) => enqueue(candidate, null));
+      }
+    }
+  }
+  const list = [...found.values()].sort((a, b) => compare(a.dir, b.dir));
+  return { components: list, unknown };
+}
+
+function dependencies(reader, found) {
+  const byName = new Map();
+  for (const component of found) {
+    const key = nameKey(component.name);
+    byName.set(key, [...(byName.get(key) ?? []), component.dir]);
+  }
+  const dirs = new Set(found.map((component) => component.dir));
+  const holds = (dir, path) => dir === "" || path === dir || path.startsWith(`${dir}/`);
+  const ownerOf = (path) => {
+    let best;
+    for (const dir of dirs) {
+      if (holds(dir, path) && (best === undefined || dir.length > best.length)) {
+        best = dir;
+      }
+    }
+    return best;
+  };
+  const edges = [];
+  const link = (from, to) => {
+    if (to !== undefined && to !== from) {
+      edges.push({ from, to });
+    }
+  };
+  for (const component of found) {
+    const from = component.dir;
+    const read = readDir(reader, from);
+    const names = new Set([...(read.gemspec?.dependencies ?? []), ...(read.gemfile?.names ?? [])]);
+    for (const name of names) {
+      (byName.get(name) ?? []).forEach((to) => link(from, to));
+    }
+    (read.gemfile?.points ?? []).forEach((target) => link(from, dirs.has(target) ? target : undefined));
+    [...(read.gemspec?.reads ?? []), ...(read.gemfile?.reads ?? [])].forEach((path) => link(from, ownerOf(path)));
+    for (const other of dirs) {
+      if (other !== from && (holds(other, from) || holds(from, other))) {
+        link(from, other);
+      }
+    }
+  }
+  return { edges: dedupeEdges(edges), unknown: [] };
+}
+
+function commands(reader, found) {
+  const out = {};
+  for (const component of found) {
+    const { dir, manifest } = component;
+    const gemfile = GEMFILES.map((name) => joinPath(dir, name)).find(
+      (path) => path === manifest || !tryRead(reader, path).absent
+    );
+    const bundle = gemfile !== undefined && dir !== "" ? `BUNDLE_GEMFILE=${gemfile} bundle exec` : "bundle exec";
+    out[dir] = {
+      ...(GEMSPEC.test(manifest)
+        ? { build: dir === "" ? `gem build ${manifest}` : `gem build -C ${dir} ${baseOf(manifest)}` }
+        : {}),
+      lint: `${bundle} rubocop ${dir === "" ? "." : dir}`,
+      test: dir === "" ? `${bundle} rake test` : `${bundle} rake -C ${dir} test`,
+    };
+  }
+  return out;
+}
+
+export const rubyAdapter = Object.freeze({
+  id: "ruby",
+  version: ADAPTER_VERSION,
+  capabilities: Object.freeze({
+    manifests: ["Gemfile", "gems.rb", "*.gemspec"],
+    tools: ["bundler", "rubygems"],
+    members: ["Gemfile path: and gemspec path:", "path blocks", "eval_gemfile", "root gemspec", "config include"],
+    dependencies: [
+      "add_dependency, add_runtime_dependency, add_development_dependency",
+      "Gemfile gem by name or path",
+      "required and evaluated files",
+      "nested directories",
+    ],
+    commands: ["build", "lint", "test"],
+  }),
+  detect,
+  components,
+  dependencies,
+  commands,
+});

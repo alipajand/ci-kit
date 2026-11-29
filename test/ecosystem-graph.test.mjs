@@ -1,6 +1,6 @@
 /**
  * Threat: with the `components` key, the component graph comes from manifests the pull request
- * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files, .sln, .slnx and MSBuild project files). Renaming a
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files, .sln, .slnx and MSBuild project files, Gemfiles and gemspecs). Renaming a
  * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
  * component, declaring a new component, or breaking a manifest could take a change away from the
  * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
@@ -727,5 +727,122 @@ describe("dotnet components on a pull request", () => {
     });
     isFull(second);
     assert.match(second.outputs.reason, /is in the same directory/);
+  });
+});
+
+describe("ruby components on a pull request", () => {
+  const { plan, withConfig } = planner("ruby");
+  const fixture = (path) => readFileSync(join(ECOSYSTEMS, "ruby", path), "utf8");
+  const CORE = {
+    "gems/acme-core/lib/acme/core.rb": "module Acme\n  module Core\n    def self.answer = 43\n  end\nend\n",
+  };
+  const BILLING = { "engines/billing/lib/billing.rb": "module Acme\n  module Billing\n    RATE = 2\n  end\nend\n" };
+  const BILLING_SPEC = "engines/billing/acme-billing.gemspec";
+  const ADMIN_GEMFILE = "engines/admin/Gemfile";
+
+  it("plans a change by its gem and every component that depends on it", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, { "test-core": true, "test-billing": true, "test-web": true, "test-rest": true });
+    const billing = plan(BILLING);
+    assert.equal(billing.outputs.mode, "impact", billing.outputs.reason);
+    assert.deepEqual(billing.jobs, { "test-core": false, "test-billing": true, "test-web": true, "test-rest": true });
+    const web = plan({ "apps/web/app/application.rb": "class Application\nend\n" });
+    assert.equal(web.outputs.mode, "impact", web.outputs.reason);
+    assert.deepEqual(web.jobs, { "test-core": false, "test-billing": false, "test-web": true, "test-rest": false });
+  });
+
+  it("still runs test-billing when the pull request renames the gem", () => {
+    const renamed = plan({
+      ...BILLING,
+      [BILLING_SPEC]: fixture(BILLING_SPEC).replace('"acme-billing"', '"acme-billing2"'),
+    });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-billing"], true, "the base's graph still calls engines/billing acme-billing");
+  });
+
+  it("still runs test-billing and test-core when the pull request deletes their gemspecs", () => {
+    const billing = plan({ ...BILLING, [BILLING_SPEC]: null });
+    assert.equal(billing.outputs.mode, "impact", billing.outputs.reason);
+    assert.equal(billing.jobs["test-billing"], true, "on the base, engines/billing is acme-billing");
+    assert.equal(billing.jobs["test-web"], true);
+    const core = plan({ ...CORE, "gems/acme-core/acme-core.gemspec": null });
+    isFull(core);
+    assert.match(core.outputs.reason, /gems\/acme-core \(no gemspec where a Gemfile's path points/);
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the dependencies while changing the gem", () => {
+    const dropped = plan({
+      ...CORE,
+      [BILLING_SPEC]: fixture(BILLING_SPEC).replace('  s.add_dependency "acme-core", "~> 1.4"\n', ""),
+      [ADMIN_GEMFILE]: 'source "https://rubygems.org"\n\ngemspec\n',
+      "engines/admin/acme-admin.gemspec": fixture("engines/admin/acme-admin.gemspec").replace("acme-billing", "rack"),
+    });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-billing"], true, "acme-billing depends on acme-core on the base");
+    assert.equal(dropped.jobs["test-web"], true, "web reaches acme-core through acme-admin on the base");
+  });
+
+  it("still runs test-core when the pull request adds a gem inside acme-core", () => {
+    const config = withConfig({ components: [{ adapter: "ruby", include: ["apps/*", "gems/acme-core/plugins/*"] }] });
+    const nested = plan(
+      {
+        "gems/acme-core/plugins/decoy/decoy.gemspec": 'Gem::Specification.new "decoy" do |s|\nend\n',
+        "gems/acme-core/plugins/decoy/lib/decoy.rb": "module Decoy\n  V = 1\nend\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "gems/acme-core/plugins/decoy/lib/decoy.rb": "module Decoy\nend\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-core"], true, "on the base, gems/acme-core/plugins is part of acme-core");
+  });
+
+  it("adds a gem's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      ...BILLING,
+      "gems/acme-core/acme-core.gemspec": fixture("gems/acme-core/acme-core.gemspec").replace(
+        '  spec.require_paths = ["lib"]\n',
+        '  spec.require_paths = ["lib"]\n  spec.add_dependency "acme-billing"\n'
+      ),
+    });
+    assert.equal(added.outputs.mode, "impact", added.outputs.reason);
+    assert.equal(added.jobs["test-core"], true, "acme-core now depends on acme-billing");
+  });
+
+  it("plans full for a gem only the pull request declares, or a root Bundler file", () => {
+    isFull(
+      plan({
+        "engines/fresh/fresh.gemspec": 'Gem::Specification.new "fresh" do |s|\nend\n',
+        "engines/fresh/lib/fresh.rb": "",
+      })
+    );
+    isFull(plan({ ...BILLING, "Gemfile.lock": `${fixture("Gemfile.lock")}\n` }));
+    isFull(plan({ ...BILLING, "gemfiles/tools.rb": 'gem "acme-lint", path: "../tools/acme-lint"\ngem "rack"\n' }));
+    isFull(plan({ ...BILLING, ".bundle/config": '---\nBUNDLE_GEMFILE: "apps/web/Gemfile"\n' }));
+  });
+
+  it("plans full when the base's gemspec doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...BILLING, [BILLING_SPEC]: fixture(BILLING_SPEC) },
+      { onBase: { [BILLING_SPEC]: 'Gem::Specification.new "acme-billing' } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /acme-billing\.gemspec \(not Ruby ci-kit can read/);
+  });
+
+  it("plans full when the pull request's files hold what ci-kit can't read", () => {
+    const computed = fixture(BILLING_SPEC).replace('s.add_dependency "acme-core"', "s.add_dependency CORE");
+    isFull(plan({ ...CORE, [BILLING_SPEC]: computed }));
+    const hidden = `require_relative "lib/deps"\n${fixture(BILLING_SPEC)}`;
+    isFull(
+      plan({
+        ...CORE,
+        [BILLING_SPEC]: hidden,
+        "engines/billing/lib/deps.rb": "def deps(s) = s.add_dependency('acme-core')\n",
+      })
+    );
+    isFull(plan({ ...CORE, [ADMIN_GEMFILE]: 'instance_eval File.read("../../Gemfile.shared")\n' }));
+    isFull(
+      plan({ ...CORE, [ADMIN_GEMFILE]: 'Dir["../../gems/*"].each { |dir| gem File.basename(dir), path: dir }\n' })
+    );
   });
 });
