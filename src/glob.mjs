@@ -7,6 +7,8 @@
  * - A pattern without `/` other than a trailing one matches at the root only, as in `.gitignore`
  *   anchoring: write `** /name` (without the space) to match at any depth.
  * - A trailing `/` means "everything under this directory" (`docs/` is `docs/**`).
+ * - Wildcards match any character a file name can hold, a newline included: git hands the
+ *   planner names as they are (`-z`), and `.claude/` must still match `.claude/a\nb.md`.
  */
 
 const cache = new Map();
@@ -43,7 +45,7 @@ export function globToRegExp(pattern) {
       out += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  const re = new RegExp(`^${out}$`);
+  const re = new RegExp(`^${out}$`, "s");
   cache.set(pattern, re);
   return re;
 }
