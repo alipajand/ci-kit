@@ -13,6 +13,7 @@ Any other `command` fails the step. The inputs and outputs are those of the acti
 
 Pin a commit SHA, not a tag, and keep the tag as a comment:
 
+<!-- doctest: skip template: CI_KIT_VERSION and <sha> are filled in when the listing is rendered -->
 ```yaml
 - uses: <this repository>@<sha> # CI_KIT_VERSION
   with:
