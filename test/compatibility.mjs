@@ -155,7 +155,7 @@ The actions need a runner that supports their \`runs.using\` runtime: GitHub-hos
 
 ## Events and modes
 
-How \`plan\` answers each situation, with a config whose \`fullBranches\` is \`["main"]\` and \`fullLabels\` is \`["ci:full"]\`, with \`markdownOnly\` on and two jobs, one mapped to \`src/**\` and one to \`site/**\`. "Planned jobs" says whether every planned job, some or none runs. Only \`pull_request\` and \`push\` are told apart; every other event plans everything, so a merge queue, a manual run or a schedule never skips a job. The README's [Modes](../README.md#modes) describes each mode.
+How \`plan\` answers each situation, with a config whose \`fullBranches\` is \`["main"]\` and \`fullLabels\` is \`["ci:full"]\`, with \`markdownOnly\` on and two jobs, one mapped to \`src/**\` and one to \`site/**\`. "Planned jobs" says whether every planned job, some or none runs. Only \`pull_request\` and \`push\` are told apart; every other event plans everything, so a merge queue, a manual run or a schedule never skips a job. A merge queue plans from its own changes only when the base's config sets \`mergeQueue\`, which this one doesn't ([Merge queues](../README.md#merge-queues)). The README's [Modes](../README.md#modes) describes each mode.
 
 ${events}
 

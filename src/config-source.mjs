@@ -5,6 +5,9 @@
  *   own merge commit, so the pull request can edit the policy that plans and judges it.
  * - `base`: on a `pull_request` run, the pull request's base commit (`pull_request.base.sha` from
  *   the event, which GitHub writes). A change to the config then applies only once it's merged.
+ *   On a `merge_group` run, the merge group's base commit (`merge_group.base_sha`), when its
+ *   config opts in to merge queue planning (`mergeQueue: { "plan": "impact" }`); otherwise, and
+ *   whenever that config can't be read, the checkout, exactly as before (`mergeGroupConfig`).
  *   Every other event reads the checkout, which is already on the branch it runs for.
  *
  * The choice is an action input, set in the workflow, never a config key: a config can't vouch
@@ -48,7 +51,7 @@ export async function resolveConfig({
   }
   if (source === "workspace" || event !== "pull_request") {
     const text = readCheckoutConfig(root, configPath);
-    return {
+    const checkout = {
       origin: "workspace",
       config: parseConfig(text, configPath),
       path: configPath,
@@ -57,6 +60,10 @@ export async function resolveConfig({
       changed: false,
       digest: digestOf(text),
     };
+    if (source === "base" && event === "merge_group") {
+      return mergeGroupConfig({ checkout, text, configPath, payload, repository, token, readAt, root });
+    }
+    return checkout;
   }
   const path = repositoryPath(configPath);
   const sha = payload?.pull_request?.base?.sha ?? "";
@@ -82,6 +89,49 @@ export async function resolveConfig({
     sha,
     via: found.via,
     changed: head === null ? revParse(root, "HEAD") !== "" : head !== found.text,
+    digest: digestOf(found.text),
+  };
+}
+
+/**
+ * The config for a `merge_group` run under `config-source: base`. The merge group's base commit
+ * (`merge_group.base_sha`, the target branch's tip that GitHub built the group on) holds the
+ * trusted config. When that config opts in to `mergeQueue: { "plan": "impact" }`, it is the
+ * config, with origin `base`. In every other case the result is `checkout`, the same answer as
+ * before merge queue planning existed: a base SHA that isn't a full commit SHA, a base commit
+ * with no config, a config that doesn't read or doesn't parse, or one that doesn't opt in. The
+ * checkout's origin is `workspace`, which `mergeQueuePlan` never scopes, so each of those plans
+ * every job, and a merge group's own copy of the config can't opt itself in.
+ */
+async function mergeGroupConfig({ checkout, text, configPath, payload, repository, token, readAt, root }) {
+  const sha = payload?.merge_group?.base_sha ?? "";
+  if (typeof sha !== "string" || !COMMIT_SHA.test(sha) || /^0+$/.test(sha)) {
+    return checkout;
+  }
+  let path;
+  let found;
+  let config;
+  try {
+    path = repositoryPath(configPath);
+    found = await readAt({ root, sha, path, repository, token });
+    if (found === null) {
+      return checkout;
+    }
+    config = parseConfig(found.text, `${path} at the merge group's base commit ${sha.slice(0, 9)}`);
+  } catch {
+    // Unreadable or invalid on the base: plan as if the base hadn't opted in, which runs everything.
+    return checkout;
+  }
+  if (config.mergeQueue?.plan !== "impact") {
+    return checkout;
+  }
+  return {
+    origin: "base",
+    config,
+    path,
+    sha,
+    via: found.via,
+    changed: text !== found.text,
     digest: digestOf(found.text),
   };
 }

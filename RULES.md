@@ -29,6 +29,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 9. **Every job sets `timeout-minutes`.** The default is six hours. _Lint (`timeout`)._
 10. **Set `concurrency` per pull request with `cancel-in-progress`**, and per commit for pushes, so a newer push cancels an older run but one merge never cancels another's validation. _Lint (`concurrency`)._
+    A workflow triggered by `merge_group` gives each merge group its own group (its commit: `${{ github.event.pull_request.number || github.sha }}`), since GitHub keeps one pending run per group and a shared one lets a queued run cancel or replace another. _Lint (`merge-queue`)._
 11. **Run only what the change needs.** Map jobs to workspaces and paths in `.github/ci-kit.json`, and skip Markdown-only pull requests. Anything unmapped runs everything.
 12. **Pin runner images** (`ubuntu-24.04`, not `ubuntu-latest`), so an image upgrade is a change you make, not one that happens to you.
 
@@ -65,6 +66,10 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 29. **The plan job only plans.** Before `ci-kit/plan`, run nothing but `actions/checkout`. Any other step could run pull request code that rewrites the config, the clone or the event file the plan reads. _Lint (`plan-isolation`)._
 30. **Bind the verdict to the plan's evidence.** Forward the plan's `evidence` output and set `plan-evidence: recompute` on `ci-kit/result`. `verify` makes a plan from another config, run or commit unusable; only `recompute` also makes a plan that selects less than the judge's own unusable, which is what a replaced plan step writing self-consistent evidence produces. An unusable plan makes every planned job required. This checks consistency, not authenticity: rule 28, or a required workflow, still has to protect the workflow file (docs/TRUST_MODEL.md). _Lint (`plan-evidence`)._
 31. **Verify the run from outside it.** Add the protected verifier (`templates/.github/workflows/ci-kit-verify.yml`) and, once it has passed an end-to-end test, make its **ci-kit verify** check a required check, next to or in place of CI result. It runs from the default branch on `workflow_run`, executes no pull request code, checks the run's identity and job inventory, recomputes the plan from the base's policy, and fails a pull request that changes a workflow, a local action or the config. Post it with a token from a GitHub App only the verifier's environments hold the key to, and pin the required check to that App's `integration_id` (docs/VERIFIER_SETUP.md). Until then it isn't independently trusted. Merge a policy change only through the audited approval, never a bypass. It is not a human review (docs/TRUST_MODEL.md, "Solo maintainers").
+
+## Merge queues
+
+32. **Plan a merge group from its own changes only with the base's config.** `mergeQueue: { "plan": "impact" }` plans a `merge_group` run from its base commit to its head, with the config read from that base commit, and only into a branch outside `fullBranches`. Without the key, or with anything ci-kit can't check, every job runs. Trigger on `merge_group` (`types: [checks_requested]`), set `config-source: base` on the plan and result steps, and require CI result in the ruleset that turns the queue on. No earlier run is reused. _Lint (`merge-queue`), ci-kit plan and result._
 
 ## Silencing a rule
 

@@ -1,0 +1,28 @@
+{
+  "action": "checks_requested",
+  "merge_group": {
+    "head_sha": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+    "head_ref": "refs/heads/gh-readonly-queue/develop/pr-7-d6fde92930d4715a2b49857d24b940956b26d2d3",
+    "base_sha": "d6fde92930d4715a2b49857d24b940956b26d2d3",
+    "base_ref": "refs/heads/develop",
+    "head_commit": {
+      "id": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+      "tree_id": "31b122c26a97cf9af023e9ddab94a82c6e77b0ea",
+      "message": "Merge pull request #7 from acme/feature\n\nCall the shared client from api",
+      "timestamp": "2026-11-20T10:15:02Z",
+      "author": { "name": "Mona Lisa", "email": "mona@example.com" },
+      "committer": { "name": "GitHub", "email": "noreply@github.com" }
+    }
+  },
+  "repository": {
+    "id": 186853002,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxODY4NTMwMDI=",
+    "name": "repo",
+    "full_name": "acme/repo",
+    "private": true,
+    "owner": { "login": "acme", "id": 6811672, "type": "Organization" },
+    "default_branch": "develop"
+  },
+  "organization": { "login": "acme", "id": 6811672 },
+  "sender": { "login": "github-merge-queue[bot]", "id": 118344674, "type": "Bot" }
+}

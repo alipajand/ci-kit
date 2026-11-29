@@ -347,3 +347,76 @@ describe("repositories", () => {
     assert.match(found[0].message, /ci\.yml doesn't exist/);
   });
 });
+
+describe("merge-queue rule", () => {
+  const QUEUED = GOOD.replace(
+    "    types: [opened, synchronize, reopened, ready_for_review]\n",
+    "    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n    types: [checks_requested]\n"
+  );
+  const withGroup = (group, text = QUEUED) => text.replace("concurrency:\n  group: x\n", group);
+  const findings = (text, config = null) =>
+    lintWorkflow(".github/workflows/x.yml", text, config).filter((f) => f.rule === "merge-queue");
+
+  it("passes a concurrency group that differs for each merge group", () => {
+    for (const group of [
+      "concurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+      "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\n",
+      "concurrency: ci-${{ github.ref_name }}\n",
+      "concurrency:\n  group: ${{ github.head_ref || github.run_id }}\n",
+      "concurrency:\n  group: q-${{ github.event.merge_group.head_sha }}\n",
+      "",
+    ]) {
+      assert.deepEqual(findings(withGroup(group)), [], group);
+    }
+    assert.deepEqual(findings(TEMPLATE, TEMPLATE_CONFIG), []);
+  });
+
+  it("flags a group every queued run shares, at the workflow or a job", () => {
+    for (const group of [
+      "concurrency:\n  group: x\n",
+      "concurrency:\n  group: ${{ github.workflow }}\n  cancel-in-progress: false\n",
+      "concurrency: ${{ github.workflow }}-${{ github.head_ref }}\n",
+      "concurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}\n",
+      "concurrency:\n  group: ${{ github.refs }}-${{ github.sha_x }}\n",
+    ]) {
+      const found = findings(withGroup(group));
+      assert.equal(found.length, 1, group);
+      assert.equal(found[0].line, 9, group);
+      assert.match(found[0].message, /The workflow's concurrency group is the same for every merge group/);
+    }
+    const job = withGroup("").replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    concurrency: build\n");
+    assert.match(findings(job)[0].message, /Job `build`'s concurrency group/);
+    assert.deepEqual(findings(GOOD), [], "no merge_group trigger, no finding");
+  });
+
+  it("requires the trigger and config-source: base when the config sets mergeQueue impact", () => {
+    const queue = normalizeConfig({
+      ...JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8")),
+      mergeQueue: { plan: "impact" },
+    });
+    assert.deepEqual(findings(TEMPLATE, queue), []);
+    const untriggered = TEMPLATE.replace("  merge_group:\n    types: [checks_requested]\n", "");
+    assert.match(
+      findings(untriggered, queue)
+        .map((f) => f.message)
+        .join(),
+      /doesn't trigger on `merge_group`/
+    );
+    assert.deepEqual(findings(untriggered, TEMPLATE_CONFIG), [], "without the key, no trigger is needed");
+    const fromCheckout = TEMPLATE.replace(
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+      ""
+    );
+    const found = findings(fromCheckout, queue);
+    assert.equal(found.length, 1);
+    assert.match(found[0].message, /set `config-source: base` on the plan and result steps/);
+    assert.deepEqual(findings(fromCheckout, normalizeConfig({ ...queue, mergeQueue: { plan: "full" } })), []);
+  });
+
+  it("is silenced inline like any rule", () => {
+    const ignored = withGroup(
+      "concurrency: # ci-kit-ignore: merge-queue one queue run at a time on purpose\n  group: x\n"
+    );
+    assert.deepEqual(findings(ignored), []);
+  });
+});

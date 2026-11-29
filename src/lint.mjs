@@ -32,7 +32,17 @@ export const RULES = {
   "plan-isolation": "Nothing but actions/checkout runs in the plan job before the ci-kit plan step.",
   "plan-evidence":
     "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
+  "merge-queue":
+    "A workflow triggered by `merge_group` gives each merge group its own concurrency group, and `mergeQueue` planning has the trigger and `config-source: base`.",
 };
+
+/**
+ * A concurrency group that differs for each merge group: its commit, its ref (which names the
+ * pull request and the base commit) or the run. `github.head_ref` alone is empty on a merge group,
+ * so every queued run would share one group.
+ */
+const PER_MERGE_GROUP =
+  /\bgithub\.(?:sha|ref|ref_name|run_id)(?![\w.])|\bgithub\.event\.merge_group\.head_(?:sha|ref)(?![\w.])/;
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
 
@@ -52,6 +62,25 @@ export function lintWorkflow(file, text, config = null) {
   const triggered = wf.triggers.has("pull_request") || wf.triggers.has("push");
   if (triggered && !wf.top.has("concurrency") && !wf.jobs.every((job) => job.keys.has("concurrency"))) {
     add("concurrency", 0, "No `concurrency:`; superseded pull request runs keep running.");
+  }
+  if (wf.triggers.has("merge_group")) {
+    // One shared group lets a newer queued run cancel, or replace while pending, an older one:
+    // GitHub keeps one pending run per group even without cancel-in-progress.
+    const groups = [
+      [wf.top.get("concurrency"), "The workflow's"],
+      ...wf.jobs.map((job) => [job.keys.get("concurrency"), `Job \`${job.id}\`'s`]),
+    ];
+    for (const [entry, whose] of groups) {
+      const group = entry && (entry.inline || valueOf(fieldKeys(wf.lines, entry).get("group")));
+      if (entry && !PER_MERGE_GROUP.test(group)) {
+        add(
+          "merge-queue",
+          entry.line,
+          `${whose} concurrency group is the same for every merge group, so one queued run cancels or replaces ` +
+            "another. Include the commit: `${{ github.event.pull_request.number || github.sha }}`."
+        );
+      }
+    }
   }
   for (const job of wf.jobs) {
     if (job.keys.has("runs-on") && !job.keys.has("timeout-minutes")) {
@@ -206,6 +235,23 @@ function lintPlanWiring(file, wf, config) {
   // any plan that fits the event.
   const planned = configSourceOf(wf, planJob, "plan");
   const judged = configSourceOf(wf, result, "result");
+  if (config.mergeQueue?.plan === "impact") {
+    if (!wf.triggers.has("merge_group")) {
+      add(
+        "merge-queue",
+        0,
+        'The config sets `mergeQueue: { "plan": "impact" }`, but the workflow doesn\'t trigger on `merge_group`.'
+      );
+    }
+    if (planned && planned.source !== "base") {
+      add(
+        "merge-queue",
+        planned.line,
+        "`mergeQueue` applies only to the config read from the merge group's base commit: set `config-source: base` " +
+          "on the plan and result steps, or every merge group runs every job."
+      );
+    }
+  }
   if (planned && judged && planned.source !== judged.source) {
     add(
       "config-source",
