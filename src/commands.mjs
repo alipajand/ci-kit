@@ -21,6 +21,7 @@ import {
 import {
   api,
   changedFilesBetween,
+  errorText,
   escapeData,
   escapeProperty,
   isPlainBranch,
@@ -462,7 +463,7 @@ export async function runSettings({
     config = loadConfig(root, configPath);
     configFile = repositoryPath(configPath);
   } catch (error) {
-    out(`::error::${escapeData(error.message)}`);
+    out(`::error::${escapeData(errorText(error.message))}`);
     return 2;
   }
   try {
