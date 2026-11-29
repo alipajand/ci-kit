@@ -37,7 +37,7 @@ import {
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
-import { isAgentInstruction, planJobs } from "./plan.mjs";
+import { isAgentInstruction, mergeQueuePlan, planJobs } from "./plan.mjs";
 import {
   CHECKS,
   RELEASE_USAGE,
@@ -163,11 +163,14 @@ function pullRequestRange(root, payload) {
  * conflict lookup and `planJobs`. Shared by the plan and by the judge when it
  * recomputes the plan (`plan-evidence: recompute`), so both run the same code on the same inputs.
  * `checkConflict: false` skips the merge-conflict lookup (the judge fails a conflict anyway).
+ * `configOrigin` is where `config` came from (config-source.mjs): a merge group is planned from
+ * its changes only with the base commit's config (`mergeQueuePlan`).
  */
 export async function computePlan({
   root,
   config,
   untrusted = "",
+  configOrigin = "",
   context,
   payload,
   token,
@@ -187,6 +190,7 @@ export async function computePlan({
 
   let changedFiles = null;
   let compared = null;
+  let queue = mergeQueuePlan(config, { ...context, configOrigin });
   let workspaces = readWorkspaces(root, config.workspaces);
   const adapters = config.components ?? [];
   let components = adapters.length > 0 ? readComponentsInCheckout(root, adapters) : { components: [], unknown: [] };
@@ -207,6 +211,25 @@ export async function computePlan({
   } else if (context.event === "push") {
     compared = { base: context.before, head: context.after };
     changedFiles = changedFilesBetween(root, context.before, context.after);
+  } else if (queue.impact) {
+    // A merge group: everything between the target branch's tip and the group's commit, which
+    // holds every pull request queued ahead of this one as well as its own. A two-dot diff
+    // compares the two trees, whatever the history between them.
+    const head = revParse(root, "HEAD");
+    if (head !== context.mergeGroup.headSha) {
+      queue = { impact: false, why: "the checkout isn't the merge group's head commit" };
+    } else {
+      const base = context.mergeGroup.baseSha;
+      compared = { base, head };
+      changedFiles = changedFilesBetween(root, base, head);
+      if (changedFiles !== null && config.workspaces.length > 0) {
+        // As on a pull request: the base's graph too, so the group's manifests only add impact.
+        workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, base, config.workspaces), workspaces);
+      }
+      if (changedFiles !== null && adapters.length > 0) {
+        components = mergeComponentGraphs(readComponentsAtCommit(root, base, adapters), components);
+      }
+    }
   }
 
   const plan = planJobs(config, {
@@ -219,6 +242,7 @@ export async function computePlan({
     unknown: components.unknown,
     labels: context.labels,
     untrusted,
+    queue,
   });
   return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
 }
@@ -240,8 +264,9 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
   const config = source.config ?? loadConfig(root, configPath);
   const untrusted = source.origin === "bootstrap" ? `no trusted config: ${source.path} isn't on the base yet` : "";
   if (source.origin === "base" && source.changed) {
+    const what = context.event === "merge_group" ? "merge group" : "pull request";
     log(
-      `::notice::This pull request changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
+      `::notice::This ${what} changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
     );
   }
   if (config.remerge) {
@@ -255,6 +280,7 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
     root,
     config,
     untrusted,
+    configOrigin: source.origin,
     context,
     payload,
     token,
@@ -308,7 +334,16 @@ export async function planEvidenceProblems({ mode, root, source, needs, context,
   const quiet = () => {};
   let own;
   try {
-    own = await computePlan({ root, config, context, payload, token, checkConflict: false, say: quiet });
+    own = await computePlan({
+      root,
+      config,
+      configOrigin: source.origin,
+      context,
+      payload,
+      token,
+      checkConflict: false,
+      say: quiet,
+    });
   } catch (error) {
     return { problems: [`the judge couldn't recompute the plan (${error.message})`], lines };
   }
@@ -372,7 +407,12 @@ export async function runResult({
   }
   let verdict;
   if (source.config) {
-    verdict = verifyResults(source.config, needs, { ...context, sha }, { planProblems: checked.problems });
+    verdict = verifyResults(
+      source.config,
+      needs,
+      { ...context, sha, configOrigin: source.origin },
+      { planProblems: checked.problems }
+    );
   } else {
     const inventory = await bootstrapInventory({
       root,

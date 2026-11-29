@@ -10,17 +10,22 @@ name: CI
 #   but CI result when it changes only Markdown.
 # - A pull request into main runs everything, including the release jobs (e2e). A push to main
 #   runs every planned job, since the merged commit is not the one the pull request tested.
+# - A merge queue's run (merge_group) runs every planned job, or with `mergeQueue: { "plan":
+#   "impact" }` in the base's config the jobs its changes need, unless it merges into main. The
+#   trigger does nothing until a ruleset turns the merge queue on.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
-# A newer push cancels a pull request's older run; a push to main is grouped by its commit, so a
-# later merge never cancels an earlier one's validation.
+# A newer push cancels a pull request's older run; a push to main and each merge queue entry are
+# grouped by their commit, so a later merge or queue entry never cancels an earlier one's run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -230,7 +235,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # On a pull request the judge reads the config from the base commit; on every other event,
+      # On a pull request the judge reads the config from the base commit; on a merge group from
+      # the group's base commit when that config sets mergeQueue impact; on every other event,
       # from the commit it runs on. With plan-evidence: recompute it also replans from this
       # checkout, so it needs the full history and tree. Nothing of the checkout runs.
       - name: Checkout repository
