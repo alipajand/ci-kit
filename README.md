@@ -86,10 +86,10 @@ gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit
 gh release verify v1.3.2 --repo alipajand/ci-kit
 ```
 
-From the first release that includes this workflow (planned for 1.4.0; 1.3.2 and earlier have none), each release also carries a CycloneDX SBOM (`ci-kit-<version>.cdx.json`, from `npm sbom`, without the dev dependencies: it lists no components, because ci-kit has no runtime dependencies) and a signed SBOM attestation for the tarball. The release workflow publishes nothing unless the tarball is reproducible: it packs it twice, and a separate job packs the tag again on a fresh runner, and all three SHA-256 digests must match. To check the SBOM attestation:
+From the first release that includes this workflow (planned for 1.4.0; 1.3.2 and earlier have none), each release also carries a CycloneDX SBOM (`alipajand-ci-kit-<version>.cdx.json`, from `npm sbom`, without the dev dependencies: it lists no components, because ci-kit has no runtime dependencies) and a signed SBOM attestation for the tarball. The release workflow publishes nothing unless the tarball is reproducible: it packs it twice, and a separate job packs the tag again on a fresh runner, and all three SHA-256 digests must match. To check the SBOM attestation:
 
 ```bash
-gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
+gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
 ```
 
 You can rebuild a release yourself and compare it with the published tarball. `npm pack` writes fixed timestamps and file modes, so the same tree packed by the same npm version gives the same bytes; the release notes name the Node and npm versions the release was packed with. In a clean checkout of the tag:
@@ -106,6 +106,54 @@ npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
 ```
 
 `v1.3.0` packed with npm 12.2.1 on Node 24.22.1 reproduces the released `ci-kit-1.3.0.tgz`: `d2d1b68573771e1cdb5fd8bde2e0b45301466778cad7ef8137e1165c20c71847`.
+
+### Install and verify
+
+| Channel                                                                     | Status                                                                                        |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| The four actions, pinned to a release commit SHA                            | the supported way to run ci-kit in CI                                                         |
+| The CLI, run from GitHub at a pinned commit                                 | available                                                                                     |
+| The release tarball on each GitHub release                                  | available from 1.2.1: `ci-kit-<version>.tgz`, and `alipajand-ci-kit-<version>.tgz` from 1.4.0 |
+| npm: [`@alipajand/ci-kit`](https://www.npmjs.com/package/@alipajand/ci-kit) | prepared for 1.4.0, not yet published                                                         |
+| GitHub Marketplace, through a separate listing repository                   | prepared for 1.4.0, not yet listed                                                            |
+
+The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
+
+**Actions.** Resolve the tag to its commit, check that the release is signed and immutable, and pin that SHA:
+
+```bash
+gh api repos/alipajand/ci-kit/commits/v1.3.2 --jq .sha
+gh release verify v1.3.2 --repo alipajand/ci-kit
+```
+
+**CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
+
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
+```
+
+**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. The commands are chained with `&&`, so a failed check stops the run before the tarball is executed. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz`:
+
+```bash
+gh release download v1.3.2 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS &&
+  sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
+  gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
+  npm exec --yes --package="$PWD/ci-kit-1.3.2.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
+```
+
+**npm, from 1.4.0.** The release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
+
+Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them at the root of the project that will use ci-kit. The install adds the package as an exact dev dependency, changing package.json and the lockfile: `npm audit signatures` checks the project's declared dependencies, and would skip a package installed with `--no-save`. `npx --no` refuses to fetch anything that isn't installed:
+
+```bash
+VERSION=1.4.0   # the release you adopt
+npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
+  npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
+  npm audit signatures &&
+  npx --no ci-kit lint
+```
+
+`--ignore-scripts` skips the install scripts of every package the command installs, not only ci-kit's (it has none). If it also installed a dependency of your project that needs its install script, a native module say, run `npm rebuild` at the project root before you build.
 
 ## Configuration
 

@@ -1,5 +1,5 @@
 {
-  "name": "ci-kit",
+  "name": "@alipajand/ci-kit",
   "version": "1.3.2",
   "description": "Change-impact planning, a fail-closed result gate and workflow rules for GitHub Actions. Node built-ins only.",
   "keywords": [
@@ -20,11 +20,13 @@
     "url": "git+https://github.com/alipajand/ci-kit.git"
   },
   "author": "Ali Pajand",
-  "private": true,
   "type": "module",
   "license": "MIT",
   "bin": {
     "ci-kit": "bin/ci-kit.mjs"
+  },
+  "exports": {
+    "./package.json": "./package.json"
   },
   "files": [
     "bin/",
@@ -38,6 +40,11 @@
   ],
   "engines": {
     "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\" \"test/**/*.test.js\"",
