@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+        uses: alipajand/ci-kit/plan@7fc8dec4ce23c5739fd883adaacd22785ec4a7ba # v1.3.2
         with:
           config-source: base
 
@@ -98,13 +98,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+      - uses: alipajand/ci-kit/result@7fc8dec4ce23c5739fd883adaacd22785ec4a7ba # v1.3.2
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
 ```
 
-Pin `alipajand/ci-kit/plan` and `result` to the commit of the release you adopt, as above for v1.3.1. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check it.
+Pin `alipajand/ci-kit/plan` and `result` to the commit of the release you adopt, as above for v1.3.2. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check it.
 
 Three details carry the design:
 

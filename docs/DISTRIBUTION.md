@@ -4,13 +4,13 @@ How ci-kit reaches its users. From v1.4.0, ci-kit is meant to ship through two m
 
 ## Channels
 
-| Channel | Status | How a consumer uses it |
-| --- | --- | --- |
-| GitHub Actions at a pinned commit | Available | `uses: alipajand/ci-kit/plan@<sha> # v1.3.1` (also `result`, `merge-conflict`, `lint`) |
-| CLI from GitHub | Available | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` |
-| Release tarball | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation |
-| npm: `@alipajand/ci-kit` | Prepared for v1.4.0 | `npx --yes @alipajand/ci-kit@<version> lint` |
-| GitHub Marketplace | Prepared for v1.4.0 | the listing repository's action, `command: plan` and so on |
+| Channel                           | Status               | How a consumer uses it                                                                                                                              |
+| --------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.3.2` (also `result`, `merge-conflict`, `lint`)                                                              |
+| CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                      |
+| Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation |
+| npm: `@alipajand/ci-kit`          | Prepared for v1.4.0  | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                        |
+| GitHub Marketplace                | Prepared for v1.4.0  | the listing repository's action, `command: plan` and so on                                                                                          |
 
 The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](../README.md#install-and-verify) section has the commands that check each channel.
 
@@ -29,19 +29,19 @@ The package is `@alipajand/ci-kit`, and the command it installs stays `ci-kit` (
 
 - `npm view @alipajand/ci-kit` answered 404 on 2026-11-28, so the name is unpublished. The scope must belong to the owner's npm account (user `alipajand`) or to an npm organization of that name. The owner confirms this on npmjs.com.
 - The unscoped `ci-kit` was also unpublished, but `cikit` exists (created 2024-03-03). npm's name guidelines ask for names "not spelled in a similar way to another package name", and its typosquatting protection blocks such names. A scoped name avoids that question.
-- From v1.4.0, the release tarball is `alipajand-ci-kit-<version>.tgz`. Releases up to v1.3.1 keep `ci-kit-<version>.tgz`.
+- From v1.4.0, the release tarball is `alipajand-ci-kit-<version>.tgz`. Releases up to v1.3.2 keep `ci-kit-<version>.tgz`.
 
 ### package.json
 
-| Field | Value | Why |
-| --- | --- | --- |
-| `name` | `@alipajand/ci-kit` | see above |
-| `bin` | `ci-kit` → `bin/ci-kit.mjs` | the package's one supported interface |
-| `exports` | `{ "./package.json": "./package.json" }` | no module entry point (see [Supported entry points](#supported-entry-points)) |
-| `files` | `bin/`, `src/`, the four action directories, `templates/` | the release tarball, unchanged |
-| `repository`, `bugs`, `homepage`, `license` | GitHub URLs, `MIT` | provenance needs "a public `repository` that matches (case-sensitive)" the publishing repository, and trusted publishing needs `repository.url` to match exactly |
-| `publishConfig` | `access: public`, `provenance: true`, `registry: https://registry.npmjs.org/` | "By default, scoped packages are published with private visibility". `access` and `registry` are documented `publishConfig` keys, and the provenance page documents `"publishConfig": { "provenance": true }`. The registry is pinned so a user-level `.npmrc` can't redirect a publish. |
-| `private` | removed | npm refuses to publish a private package, and the first publish needs the release tarball to be publishable |
+| Field                                       | Value                                                                         | Why                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                                      | `@alipajand/ci-kit`                                                           | see above                                                                                                                                                                                                                                                                                |
+| `bin`                                       | `ci-kit` → `bin/ci-kit.mjs`                                                   | the package's one supported interface                                                                                                                                                                                                                                                    |
+| `exports`                                   | `{ "./package.json": "./package.json" }`                                      | no module entry point (see [Supported entry points](#supported-entry-points))                                                                                                                                                                                                            |
+| `files`                                     | `bin/`, `src/`, the four action directories, `templates/`                     | the release tarball, unchanged                                                                                                                                                                                                                                                           |
+| `repository`, `bugs`, `homepage`, `license` | GitHub URLs, `MIT`                                                            | provenance needs "a public `repository` that matches (case-sensitive)" the publishing repository, and trusted publishing needs `repository.url` to match exactly                                                                                                                         |
+| `publishConfig`                             | `access: public`, `provenance: true`, `registry: https://registry.npmjs.org/` | "By default, scoped packages are published with private visibility". `access` and `registry` are documented `publishConfig` keys, and the provenance page documents `"publishConfig": { "provenance": true }`. The registry is pinned so a user-level `.npmrc` can't redirect a publish. |
+| `private`                                   | removed                                                                       | npm refuses to publish a private package, and the first publish needs the release tarball to be publishable                                                                                                                                                                              |
 
 `test/package.test.mjs` checks these fields. It also asserts `npm pack --dry-run`'s file list: exactly the tracked files under `files`, plus `LICENSE`, `README.md` and `package.json`.
 
@@ -110,6 +110,7 @@ Done once, before tagging v1.4.0:
    ```
 
    `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the docs don't say which of the two wins. If npm stops with a provenance error, nothing has been published. Retry with `NPM_CONFIG_PROVENANCE=false`, the other switch the trusted-publishing page documents.
+
 6. Add the trusted publisher as in step 3, then set `NPM_PUBLISH` to `true`. From v1.4.1 on, every release publishes through the workflow, with provenance.
 
 After the first publication, on either path:
@@ -172,6 +173,7 @@ For each ci-kit release from v1.4.0:
    ```
 
    Commit `action.yml`, plus `README.md` rendered the same way from `README.template.md`, to the listing repository. Sign the commit.
+
 5. In the listing repository, draft a release with the same tag (`v1.4.0`):
    - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;
    - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;

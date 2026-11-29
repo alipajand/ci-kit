@@ -21,7 +21,7 @@ The actions need a runner that supports their `runs.using` runtime: GitHub-hoste
 
 ## Events and modes
 
-How `plan` answers each situation, with a config whose `fullBranches` is `["main"]`, with `markdownOnly` on and two jobs, one mapped to `src/**` and one to `site/**`. "Planned jobs" says whether every planned job, some or none runs. Only `pull_request` and `push` are told apart; every other event plans everything, so a merge queue, a manual run or a schedule never skips a job. The README's [Modes](../README.md#modes) describes each mode.
+How `plan` answers each situation, with a config whose `fullBranches` is `["main"]` and `fullLabels` is `["ci:full"]`, with `markdownOnly` on and two jobs, one mapped to `src/**` and one to `site/**`. "Planned jobs" says whether every planned job, some or none runs. Only `pull_request` and `push` are told apart; every other event plans everything, so a merge queue, a manual run or a schedule never skips a job. The README's [Modes](../README.md#modes) describes each mode.
 
 | Event | Mode | Planned jobs | Reason |
 | --- | --- | --- | --- |
@@ -29,8 +29,9 @@ How `plan` answers each situation, with a config whose `fullBranches` is `["main
 | pull_request, merge conflict | `conflict` | none | merge conflict |
 | pull_request into a `fullBranches` branch | `full` | all | pull request into main |
 | pull_request, config not from a trusted source | `full` | all | the base has no config |
+| pull_request with a `fullLabels` label | `full` | all | label ci:full requests full verification |
 | pull_request, no comparison base | `full` | all | no comparison base |
-| pull_request, re-merge of a head that passed, no hand edits | `remerge` | none | re-merge of 012345678, which passed CI, with feature; no hand edits |
+| pull_request, re-merge of a head that passed (`remerge` is ignored since 1.3.2) | `impact` | some | no workspace affected |
 | pull_request, Markdown only | `markdown` | none | Markdown only: docs/a.md |
 | pull_request, a file no job maps | `full` | all | outside any mapped path: tools/x.sh |
 | pull_request, mapped files only | `impact` | some | no workspace affected |
