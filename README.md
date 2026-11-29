@@ -113,7 +113,7 @@ On a `pull_request` run, the checkout is the pull request's own merge commit. Wi
 
 - A pull request that changes the config is planned and judged by the base's copy. The plan logs a notice, and the change applies once it's merged.
 - The base commit is read with git when the clone has it, and otherwise through the contents API, which needs `contents: read` (the default `token` input has it).
-- If the base has no config yet (the pull request that adopts ci-kit), the plan runs every job and CI result requires every job in `needs` to succeed.
+- If the base has no config yet (the pull request that adopts ci-kit), the plan runs every job and CI result requires every job in `needs` to succeed, release jobs included, since nothing trusted says which branches are full. Adopt ci-kit with a pull request into the default branch, where the release jobs run anyway, and let other branches pick the config up from there.
 - Anything else that goes wrong (no base SHA in the event, an unreadable or invalid base config, an API error) fails the plan, so every job runs, and fails CI result.
 - Every other event (`push`, `merge_group`, `workflow_dispatch`) reads the checkout, which is already the branch it runs for.
 

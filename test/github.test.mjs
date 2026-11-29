@@ -79,9 +79,32 @@ describe("github", () => {
       "/repos/a/b/pulls/1#x",
       "/repos/a b/c/pulls/1",
       "/repos/a/b/pulls/1?x=<y>",
+      "/repos/a/b/contents/..",
+      "/repos/a/b/contents/./x",
+      "/repos/a/b/contents/x?ref=..",
     ]) {
       await assert.rejects(api(bad, "t"), /unexpected API path/, bad);
     }
+  });
+
+  it("allows `..` inside a file name, as the path validators do", async () => {
+    await withFetch(
+      () => Response.json({ type: "file", encoding: "base64", content: Buffer.from("{}").toString("base64") }),
+      async (requests) => {
+        const root = mkdtempSync(join(tmpdir(), "ci-kit-no-git-"));
+        const args = { root, sha: "b".repeat(40), path: "config/ci..json", repository: "o/r", token: "t" };
+        assert.deepEqual(await readFileAtCommit(args), { text: "{}", via: "api" });
+        assert.match(requests[0].url, /\/contents\/config\/ci\.\.json\?ref=b{40}$/);
+      }
+    );
+  });
+
+  it("throws, rather than reporting no file, when the commit's tree can't be read", async () => {
+    const { root, sha } = repository({ ".github/ci-kit.json": "{}\n" });
+    const tree = execFileSync("git", ["rev-parse", `${sha}^{tree}`], { cwd: root, encoding: "utf8" }).trim();
+    rmSync(join(root, ".git/objects", tree.slice(0, 2), tree.slice(2)));
+    await assert.rejects(readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), /couldn't read the tree/);
+    await assert.rejects(readFileAtCommit({ root, sha, path: ".github/other.json" }), /couldn't read the tree/);
   });
 
   it("reads a file at a commit from git when the commit is in the clone", async () => {
@@ -116,9 +139,17 @@ describe("github", () => {
         assert.equal(requests[0].headers.authorization, "Bearer t");
       }
     );
+    // A 404 means no file only once the API confirms it sees the commit.
+    await withFetch(
+      (url) => (url.includes("/commits/") ? Response.json({ sha }) : new Response("{}", { status: 404 })),
+      async (requests) => {
+        assert.equal(await readFileAtCommit(args), null);
+        assert.equal(requests[1].url, `https://api.github.com/repos/owner/repo/commits/${sha}`);
+      }
+    );
     await withFetch(
       () => new Response("{}", { status: 404 }),
-      async () => assert.equal(await readFileAtCommit(args), null)
+      async () => assert.rejects(readFileAtCommit(args), /HTTP 404 for \/repos\/owner\/repo\/commits\//)
     );
     for (const [status, pattern] of [
       [500, /HTTP 500 for \/repos\/owner\/repo\/contents\/\.github\/ci-kit\.json$/],

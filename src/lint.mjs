@@ -212,14 +212,18 @@ function configSourceOf(wf, job, name) {
   if (!job) {
     return null;
   }
-  const action = new RegExp(`(^|/)${name}(@[0-9a-f]{40})?$`);
+  // ci-kit's own action (`<owner>/ci-kit/<name>@<ref>`, or `$/<name>`, `./<name>` in ci-kit
+  // itself), not a local `./tools/plan`.
+  const action = new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+|[$.]/${name})$`);
   const step = usesLines(wf.lines).find(({ line, ref }) => line > job.start && line < job.end && action.test(ref));
   if (!step) {
     return null;
   }
   const text = stepAround(wf.lines, step.line).join("\n");
-  const match = text.match(/^\s*config-source:\s*["']?([A-Za-z-]+)["']?\s*(#.*)?$/m);
-  return { line: step.line, source: match ? match[1] : "workspace" };
+  const match = text.match(/^\s*config-source:\s*(?:"([^"]*)"|'([^']*)'|([^\s"'#]+))\s*(#.*)?$/m);
+  // Trimmed as the runner's input() trims it; empty is the default.
+  const source = match ? (match[1] ?? match[2] ?? match[3]).trim() : "";
+  return { line: step.line, source: source || "workspace" };
 }
 
 /** Lints every workflow in the repository, with the plan-wiring rules for the configured one. */
