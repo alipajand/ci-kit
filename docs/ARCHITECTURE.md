@@ -4,6 +4,7 @@ ci-kit is a set of JavaScript (Node 22+) modules with no runtime dependencies. F
 
 ## Components
 
+<!-- doctest: skip diagram: the source layout -->
 ```
 plan/ result/ merge-conflict/ lint/ verify/
                                        action.yml + index.mjs: runAction("<command>")
