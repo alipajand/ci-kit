@@ -26,7 +26,7 @@ import { DOCTOR_CHECKS, diagnose, runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { INIT_FILES, runInit, starterConfig, templateText } from "../src/init.mjs";
 import { MODES } from "../src/plan.mjs";
-import { runValidate, validateConfigText } from "../src/validate.mjs";
+import { runValidate, validateConfigText, validatorPointer } from "../src/validate.mjs";
 import { pr, pullRequestCheckout } from "./cli.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
@@ -353,12 +353,14 @@ describe("ci-kit init", () => {
 });
 
 describe("ci-kit validate", () => {
-  it("golden: a valid, a legacy and an invalid config", async () => {
+  it("golden: valid, legacy, invalid, warned and unparsable configs", async () => {
     const cases = {
       valid: STARTER[".github/ci-kit.json"],
       legacy: JSON.stringify({ jobs: { test: { paths: ["src/**"] } } }),
       invalid: JSON.stringify({ version: 1, jobs: { test: { paths: ["src/**"] } }, extra: true }),
       "cross-field": JSON.stringify({ jobs: { test: { paths: ["a/**"] } }, alwaysRun: ["test"] }),
+      "legacy-warning": JSON.stringify({ $schema: 5, jobs: { test: { paths: ["a/**"], workspaces: null } } }),
+      "versioned-nested": JSON.stringify({ version: 1, jobs: { test: { paths: ["a/**"], bogus: 1 } } }),
       "not-json": "{",
     };
     const documents = {};
@@ -370,7 +372,9 @@ describe("ci-kit validate", () => {
       assertContract("validate", json);
       assert.equal(code, json.ok ? EXIT.ok : EXIT.config, name);
       documents[name] =
-        name === "not-json" ? { ...json, errors: json.errors.map(() => ({ message: "<parser message>" })) } : json;
+        name === "not-json"
+          ? { ...json, errors: json.errors.map((problem) => ({ ...problem, message: "<parser message>" })) }
+          : json;
     }
     assertGolden("validate", documents);
   });
@@ -386,6 +390,19 @@ describe("ci-kit validate", () => {
     const missing = cli(["validate", "--root", root, "--config", "nope.json"]);
     assert.equal(missing.status, EXIT.config);
     assert.match(missing.stdout, /^::error file=nope\.json,title=ci-kit validate::there is no config here/m);
+    writeFileSync(join(root, "warned.json"), JSON.stringify({ $schema: 5, jobs: { test: { paths: ["a/**"] } } }));
+    const warned = cli(["validate", "--root", root, "--config", "warned.json"]);
+    assert.equal(warned.status, EXIT.ok);
+    assert.match(warned.stdout, /^::warning file=warned\.json,title=ci-kit validate::\/\$schema: must be string$/m);
+    assert.match(
+      warned.stdout,
+      /is valid \(legacy version 1, no version key; 1 schema warning\(s\), which "version": 1/
+    );
+    writeFileSync(join(root, "nested.json"), JSON.stringify({ version: 1, jobs: { test: { paths: ["a/**"], x: 1 } } }));
+    assert.match(
+      cli(["validate", "--root", root, "--config", "nested.json"]).stdout,
+      /^::error file=nested\.json,title=ci-kit validate::\/jobs\/test\/x: unknown key "x"$/m
+    );
     writeFileSync(join(root, "bad.json"), '{"jobs":{}}');
     const bad = cli(["validate", "--root", root, "--config", "bad.json"]);
     assert.equal(bad.status, EXIT.config);
@@ -394,6 +411,89 @@ describe("ci-kit validate", () => {
     const unreadable = cli(["validate", "--root", root, "--config", "dir.json", "--json"]);
     assert.equal(unreadable.status, EXIT.environment);
     assertContract("validate", JSON.parse(unreadable.stdout));
+  });
+});
+
+/** The value `pointer` names in `value`, or undefined: a pointer must resolve. */
+function at(value, pointer) {
+  if (pointer === "") return { value };
+  let current = value;
+  for (const token of pointer
+    .slice(1)
+    .split("/")
+    .map((t) => t.replaceAll("~1", "/").replaceAll("~0", "~"))) {
+    if (current === null || typeof current !== "object" || !Object.hasOwn(current, token)) return undefined;
+    current = current[token];
+  }
+  return { value: current };
+}
+
+describe("ci-kit validate: JSON pointers (#16)", () => {
+  const job = { paths: ["a/**"] };
+  const cases = [
+    [{ version: 1, jobs: { test: job }, extra: true }, ["/extra"]],
+    [{ jobs: { test: job }, alwaysRun: ["test"] }, ["/alwaysRun/0"]],
+    [{ jobs: { test: job }, release: { jobs: ["test"] } }, ["/release/jobs/0"]],
+    [{ jobs: { test: job }, planJob: "test" }, ["/planJob"]],
+    [{ jobs: { test: job }, resultJob: "test" }, ["/resultJob"]],
+    [{ jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] } } }, ["/jobs"]],
+    [{ jobs: { a: job }, release: { jobs: ["r"] }, manual: { jobs: ["q"] } }, ["/manual/jobs/0"]],
+    [{ jobs: { a: job }, components: ["node", "node"] }, ["/components/1"]],
+    [{ jobs: { a: { ...job, bogus: 1 } } }, ["/jobs/a/bogus", "/jobs/a/bogus"]],
+    [{ version: 2, jobs: { a: job } }, ["/version", "/version"]],
+    [{ jobs: { a: job }, fullBranches: null }, ["/fullBranches", "/fullBranches"]],
+    [{ jobs: { "a/b~c": job } }, ["/jobs/a~1b~0c", ""]],
+    [[], ["", ""]],
+  ];
+  for (const [config, pointers] of cases) {
+    it(`${JSON.stringify(config).slice(0, 70)} → ${pointers.join(", ")}`, () => {
+      const verdict = validateConfigText(JSON.stringify(config));
+      assert.equal(verdict.ok, false);
+      assert.deepEqual(
+        verdict.errors.map((problem) => problem.pointer),
+        pointers
+      );
+      for (const problem of verdict.errors) assert.ok(at(config, problem.pointer), `${problem.pointer} resolves`);
+    });
+  }
+
+  it("names only places that exist, and the whole document for a message that names none", () => {
+    assert.equal(validatorPointer('job id "x y" must be a workflow job id', { jobs: {} }), "");
+    assert.equal(validatorPointer("jobs.gone must be an object", { jobs: {} }), "/jobs");
+    assert.equal(validatorPointer('job "x" is in both jobs and alwaysRun', { jobs: {} }), "");
+    assert.equal(validatorPointer('manual.jobs names "x", which isn\'t in release.jobs', {}), "");
+    assert.equal(validatorPointer("!", {}), "");
+  });
+
+  it("a legacy config's schema errors are warnings; a versioned config's are errors", () => {
+    const legacy = validateConfigText(JSON.stringify({ $schema: 5, jobs: { a: job } }));
+    assert.deepEqual(legacy, {
+      ok: true,
+      declaredVersion: null,
+      errors: [],
+      warnings: [{ pointer: "/$schema", message: "must be string", source: "schema" }],
+    });
+    // A schema stricter than the validator: the versioned config fails on it alone.
+    const schema = { type: "object", properties: { planJob: { const: "plan" } } };
+    const versioned = validateConfigText(JSON.stringify({ version: 1, jobs: { a: job } }), { schema });
+    assert.equal(versioned.ok, true);
+    const stricter = validateConfigText(JSON.stringify({ version: 1, jobs: { a: job }, planJob: "x" }), { schema });
+    assert.deepEqual(stricter, {
+      ok: false,
+      declaredVersion: null,
+      errors: [{ pointer: "/planJob", message: 'must be "plan"', source: "schema" }],
+      warnings: [],
+    });
+  });
+
+  it("every fixture config validates with no error and no warning", () => {
+    for (const file of readdirSync(join(import.meta.dirname, "fixtures/compat")).filter((f) => f.endsWith(".json"))) {
+      const text = readFileSync(join(import.meta.dirname, "fixtures/compat", file), "utf8");
+      const raw = JSON.parse(text);
+      if (!raw.config) continue;
+      const verdict = validateConfigText(JSON.stringify(raw.config));
+      assert.deepEqual([verdict.errors, verdict.warnings], [[], []], file);
+    }
   });
 });
 

@@ -1,0 +1,66 @@
+# Compatibility and migration policy
+
+This is what ci-kit promises about the things other code and other people depend on, what may change in a release, and how a change that breaks one of them reaches you ([#16](https://github.com/alipajand/ci-kit/issues/16)). [COMPATIBILITY.md](COMPATIBILITY.md) is generated from the source and lists what exists today: the runtimes, the mode for each event, the action interfaces and the CLI contracts.
+
+## The contracts
+
+Each contract has a version of its own, separate from the package version.
+
+| Contract                                          | Version today                                     | Described by                                                                                    |
+| ------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `.github/ci-kit.json`                             | 1 (`"version": 1`, or no `version` key: legacy 1) | [`schema/ci-kit.config.v1.json`](../schema/ci-kit.config.v1.json)                               |
+| The actions' inputs and outputs                   | `ci-kit.actions/v1`                               | [`schema/ci-kit.actions.v1.json`](../schema/ci-kit.actions.v1.json)                             |
+| The plan's `jobs` output                          | 1                                                 | [`schema/ci-kit.plan-jobs.v1.json`](../schema/ci-kit.plan-jobs.v1.json)                         |
+| `ci-kit discover --json`                          | `ci-kit.discovery/v1`                             | the README's [Repository discovery](../README.md#repository-discovery)                          |
+| The `--json` documents of the onboarding commands | `ci-kit.<command>/v1`                             | `schema/ci-kit.<command>.v1.json`, listed in [COMPATIBILITY.md](COMPATIBILITY.md#cli-contracts) |
+| The onboarding commands' exit codes               | 0 to 4                                            | [COMPATIBILITY.md](COMPATIBILITY.md#cli-contracts)                                              |
+| Ecosystem adapters                                | `adapter/v1`                                      | [ECOSYSTEMS.md](ECOSYSTEMS.md)                                                                  |
+
+The tests hold each schema to the code that reads or writes it (`test/schema.test.mjs`, `test/cli-conventions.test.mjs`), so a contract can't drift from what ci-kit does without failing CI.
+
+## What a version allows
+
+- **Additive changes stay in the same version.** A new optional config key, a new action input with a default, a new output, a new property in a `--json` document, a new enum value where the schema's description allows one, a new adapter id, a new CLI command or option. Read a document ignoring properties you don't know. The schemas describe documents as open for this reason; ci-kit's own tests close them, so nothing appears undocumented.
+- **A breaking change needs a new version.** Removing something, renaming it, making it required, narrowing what it accepts, or changing what it means. The new version gets its own schema file (`ci-kit.config.v2.json`, `ci-kit.<command>.v2.json`) and its own contract id. The old file stays published.
+- **The package follows semantic versioning over all of them.** A release that drops a contract version, or changes a default that changes what a plan selects, is a major release. A release that adds a contract version is a minor release, and the version before it is still read.
+- **Fail closed across versions.** A ci-kit that meets a config version it doesn't read rejects the config: the plan fails and CI result requires every job. An older ci-kit never reads a newer config as if it were an older one.
+
+## The config's version
+
+The config's `version` key is the switch between config contracts. `$schema` is for editors: ci-kit doesn't read it (a versioned config only has to give a string), so pointing it at another schema changes nothing about how the config is read.
+
+- **No `version`: legacy version 1.** It is read exactly as 1.x always read it, leniently in a few places (the README's [Schemas](../README.md#schemas-and-contracts) lists them), and it stays readable for as long as version 1 is.
+- **`"version": 1`.** The same contract, held to the published schema where the legacy reading is lenient. A ci-kit older than 1.5.0 rejects `version` as an unknown key, and fails closed: add it after upgrading.
+- **Any other version** is an error in a ci-kit that doesn't read it.
+
+`ci-kit validate` shows the difference before you add `version`: on a legacy config it reports each place the schema rejects as a warning with its JSON pointer, and still exits 0, because the plan accepts it. With `"version": 1` the same places are errors.
+
+<!-- doctest: config -->
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
+  "version": 1,
+  "jobs": {
+    "test": { "paths": ["src/**", "test/**"] }
+  }
+}
+```
+
+## Migrations
+
+When a config version 2 exists, it comes with:
+
+1. its schema, `schema/ci-kit.config.v2.json`, published next to version 1's;
+2. a release that reads both versions, so you can upgrade ci-kit first and the config second;
+3. a migration step in `ci-kit migrate` ([#21](https://github.com/alipajand/ci-kit/issues/21)), which rewrites a version 1 config as version 2, shows the diff with `--dry-run`, and writes nothing when the result wouldn't validate;
+4. a CHANGELOG entry that says what changed in meaning, not only in shape.
+
+A version is dropped only in a major release, and only after at least one minor release that read both it and its successor. The legacy reading (no `version` key) is version 1: it goes when version 1 goes, not before.
+
+## Deprecations
+
+A key or input that is going away keeps working and warns first. It warns for at least one minor release before a major release removes it, and the CHANGELOG names the release that deprecated it. When a feature has to stop working sooner, for safety, ci-kit keeps accepting the key so the config still loads, ignores it with a warning, and documents why: `remerge` is accepted and ignored since 1.3.2 ([remerge is disabled](../README.md#remerge-is-disabled)).
+
+## The CLI
+
+The commands that came before the onboarding conventions (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their arguments, output and exit codes; the `release` commands use 3 for `not verified`. The onboarding commands (`init`, `validate`, `doctor`, `explain`) follow the conventions in the README's [Onboarding commands](../README.md#onboarding-commands): a new option or a new document property is additive, and changing an exit code's meaning or a property's meaning needs a new contract version.
