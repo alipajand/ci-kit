@@ -898,7 +898,8 @@ function relativeTo(from, to) {
   return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/") || ".";
 }
 
-// How many poms the profile search may visit, summed over the sets it tries.
+// How much the profile search may do, summed over the sets it tries: each pom it visits and each
+// id it compares for a clash counts one, rejected sets included.
 const MAX_PROFILE_WORK = 200_000;
 
 /** Whether `dir` is in `reactor`'s tree when the profiles in the set `chosen` are active. */
@@ -930,15 +931,18 @@ function smallestProfiles(modulesOf, needs, declares, reactor, dir) {
     }
   }
   const ids = [...new Set(declared)];
-  const clashes = (chosen) => declares.some((own) => chosen.filter((id) => own.has(id)).length > 1);
-  let tries = Math.floor(MAX_PROFILE_WORK / tree.size);
+  let work = MAX_PROFILE_WORK;
+  const clashes = (chosen) => {
+    work -= declares.length * chosen.length;
+    return declares.some((own) => chosen.filter((id) => own.has(id)).length > 1);
+  };
   // Sets of ids by size, then in declaration order: the first that reaches `dir` wins.
   const pick = (size, from, chosen) => {
     if (chosen.length === size) {
-      tries--;
+      work -= tree.size;
       return reachesWith(modulesOf, needs, reactor, dir, new Set(chosen)) ? chosen : null;
     }
-    for (let at = from; at <= ids.length - (size - chosen.length) && tries > 0; at++) {
+    for (let at = from; at <= ids.length - (size - chosen.length) && work > 0; at++) {
       const next = [...chosen, ids[at]];
       const got = clashes(next) ? null : pick(size, at + 1, next);
       if (got) {
@@ -947,7 +951,7 @@ function smallestProfiles(modulesOf, needs, declares, reactor, dir) {
     }
     return null;
   };
-  for (let size = 0; size <= ids.length && tries > 0; size++) {
+  for (let size = 0; size <= ids.length && work > 0; size++) {
     const got = pick(size, 0, []);
     if (got) {
       return got;
