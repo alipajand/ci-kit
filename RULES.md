@@ -36,7 +36,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 ## Drafts
 
 13. **Trigger on `ready_for_review` and `converted_to_draft`.** A workflow that skips drafts but doesn't trigger on `ready_for_review` never runs when the draft is marked ready. Moving a pull request back to draft cancels the in-flight run. _Lint (`draft-ready`)._
-14. **A draft fails CI result**, so it can't be merged by accident. Its jobs don't run.
+14. **A draft fails CI result**, so it can't be merged by accident. Its jobs don't run, except a draft profile's (`"draft": { "jobs": [...] }`), which run for early feedback while CI result still fails the draft. With a profile, the plan job runs on drafts, and each profile job skips a draft only when the plan didn't succeed: `(github.event.pull_request.draft != true || needs.changes.result == 'success')`. _Lint (`draft-profile`)._
 
 ## Required checks
 

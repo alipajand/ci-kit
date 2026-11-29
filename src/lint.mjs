@@ -42,6 +42,8 @@ export const RULES = {
   "plan-job": "The planned workflow has the plan job, and it exposes `mode` and every planned job.",
   "plan-guard": "A planned job needs the plan and runs unless the plan succeeded and said skip.",
   "always-run": "An always-run job runs whenever the plan job didn't succeed.",
+  "draft-profile":
+    "With a draft profile, the plan job runs on drafts, and each profile job skips a draft only when the plan didn't succeed.",
   "result-job": "The result job runs always() and needs every other job of the workflow.",
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
@@ -478,6 +480,38 @@ function lintPlanWiring(file, wf, config) {
   for (const id of config.release.jobs) {
     if (!jobs.has(id)) {
       add("config-job", 0, `The config's release.jobs names \`${id}\`, which isn't a job here.`);
+    }
+  }
+
+  // A draft profile runs only if the plan job and each profile job run on a draft. A profile job
+  // may skip a draft only when the plan didn't succeed (the draft fails anyway); with a plan, it
+  // follows the plan, which on a draft selects exactly the profile.
+  const profile = config.draft ? config.draft.jobs : [];
+  if (profile.length > 0) {
+    const draftGuard = `(github.event.pull_request.draft != true || needs.${plan}.result == 'success')`;
+    unsure("draft-profile", planJob);
+    if (planJob && /pull_request\.draft/.test(ifOf(planJob))) {
+      add(
+        "draft-profile",
+        planJob.line,
+        `Plan job \`${plan}\` skips drafts, so the draft profile (${profile.join(", ")}) never runs: ` +
+          "drop the draft condition from its `if:`."
+      );
+    }
+    for (const id of profile) {
+      const job = jobs.get(id);
+      if (!job) {
+        continue;
+      }
+      unsure("draft-profile", job);
+      if (/pull_request\.draft/.test(ifOf(job).replaceAll(draftGuard, ""))) {
+        add(
+          "draft-profile",
+          job.line,
+          `Job \`${id}\` is in the draft profile, but its \`if:\` skips drafts: guard them with ` +
+            `\`${draftGuard}\`, so it follows the plan on a draft.`
+        );
+      }
     }
   }
 

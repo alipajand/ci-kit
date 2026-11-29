@@ -4,8 +4,10 @@ name: CI
 # the only required check of each protected branch: it fails unless every job ran as the plan
 # required, so a job skipped by mistake can't pass as "not needed".
 #
-# - A draft runs nothing but CI result, which fails it. Marking it ready runs CI; moving a pull
-#   request back to draft cancels the in-flight run.
+# - A draft runs only the plan and CI result, which fails it. With a draft profile
+#   (`"draft": { "jobs": ["test-api"] }` in the config) it also runs those jobs, for early
+#   feedback, and CI result still fails it. Marking it ready runs CI; moving a pull request back
+#   to draft cancels the in-flight run.
 # - A pull request into a branch outside fullBranches runs the jobs its changes need, or nothing
 #   but CI result when it changes only Markdown.
 # - A pull request into main runs everything, including the release jobs (e2e). A push to main
@@ -33,7 +35,7 @@ concurrency:
 jobs:
   changes:
     name: Change impact
-    if: github.event.pull_request.draft != true
+    # Runs on a draft too: its plan selects the draft profile's jobs, or none without one.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -154,11 +156,12 @@ jobs:
           fi
           exit 0
 
-  # A planned job: needs the plan, runs unless the plan succeeded and said skip.
+  # A planned job: needs the plan, runs unless the plan succeeded and said skip. On a draft it
+  # follows the plan (which selects only the draft profile), and skips when there is no plan.
   test-api:
     name: Test (api)
     needs: changes
-    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-api != 'false') }}
+    if: ${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.test-api != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -179,7 +182,7 @@ jobs:
   test-web:
     name: Test (web, packages)
     needs: changes
-    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-web != 'false') }}
+    if: ${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.test-web != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -200,7 +203,7 @@ jobs:
   migrations:
     name: Migrations
     needs: changes
-    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.migrations != 'false') }}
+    if: ${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.migrations != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
