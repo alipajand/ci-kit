@@ -84,7 +84,12 @@ export function linksOf(text) {
       // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
       for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
         links.push({ line: index + 1, target: match[1] });
-      const bare = (definition ? "" : line).replace(/\]\([^)]*\)/g, "]").replace(/<[^>]*>/g, " ");
+      // A link's label and destination are one link, already read above: GitHub doesn't autolink a URL
+      // inside a label, so drop both before the bare scan.
+      const bare = (definition ? "" : line)
+        .replace(/!?\[[^\]]*\]\([^)]*\)/g, " ")
+        .replace(/!?\[[^\]]*\]\[[^\]]*\]/g, " ")
+        .replace(/<[^>]*>/g, " ");
       for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()]+/gi)) {
         const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
         links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
@@ -197,11 +202,20 @@ describe("link checker", () => {
       { line: 2, target: "https://example.com/a" },
       { line: 2, target: "http://www.example.net" },
       { line: 3, target: "https://example.com/c" },
-      { line: 3, target: "https://example.com/c" },
     ]);
     assert.deepEqual(
       links.map(({ target }) => checkLink("README.md", target) !== null),
-      [true, true, false, false, true, false, false]
+      [true, true, false, false, true, false]
     );
+  });
+
+  it("doesn't read a link's label as a bare URL", () => {
+    const text =
+      "See [http://example.com](https://example.com), ![http://img.example](https://example.com/i.png) and [http://ref.example][ref].";
+    assert.deepEqual(linksOf(text), [
+      { line: 1, target: "https://example.com" },
+      { line: 1, target: "https://example.com/i.png" },
+    ]);
+    assert.ok(linksOf(text).every(({ target }) => checkLink("README.md", target) === null));
   });
 });

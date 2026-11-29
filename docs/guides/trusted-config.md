@@ -33,7 +33,7 @@ A job that selects nothing is an error, and so is a job listed twice:
 }
 ```
 
-A config error fails the plan step, so every planned job runs. CI result loads the same config, so it fails too, even when every job succeeded: an invalid config never passes. With `config-source: base`, a base config that can't be read (an API error, say) fails CI result the same way. That differs from a plan job that fails while CI result can still load a valid config (the plan's runner was lost, say): CI result then passes once every job has run and succeeded. Either way, nothing ci-kit can't decide is ever skipped.
+A config error fails the plan step, so every planned job runs. CI result loads the same config, so it fails too, even when every job succeeded: an invalid config never passes. With `config-source: base`, a base config that can't be read (an API error, say) fails CI result the same way. That differs from a plan job that fails while CI result can still load a valid config (the plan's runner was lost, say): with `exactPlan` off (the default), CI result then passes once every job has run and succeeded. With `exactPlan` on, a failed plan fails CI result even then. Either way, nothing ci-kit can't decide is ever skipped.
 
 ## Read the config from the base
 
