@@ -56,8 +56,8 @@ outputs:
     value: ${{ steps.plan.outputs.mode }}
   reason:
     description: >-
-      (plan) Why, in plain words. It quotes changed paths as git reports them, so it can hold any
-      character, a line break included: read it through env, never inside a run script.
+      (plan) Why, in one line of plain text. It quotes changed paths, which can hold quotes and
+      dollar signs: read it through env, never inside a run script.
     value: ${{ steps.plan.outputs.reason }}
   jobs:
     description: (plan) JSON object of planned job id to true or false.

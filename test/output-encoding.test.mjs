@@ -19,11 +19,11 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { changesOf, parseEvidence } from "../src/evidence.mjs";
 import { run } from "./cli.mjs";
-import { outputFileText } from "../src/encode.mjs";
+import { outputFileText, plainText } from "../src/encode.mjs";
 import { runMigrate } from "../src/migrate.mjs";
 import { capture } from "./cli-helpers.mjs";
 import { FIXTURE } from "./helpers.mjs";
-import { outputsOf, runnerCommands, runnerLines } from "./runner.mjs";
+import { outputsOf, parseOutputFile, runnerCommands, runnerLines } from "./runner.mjs";
 
 /**
  * File names a contributor can commit, one per thing an output boundary must not act on. Git for
@@ -195,9 +195,15 @@ describe("output encoding: hostile changed paths (v1.5.0)", () => {
     assert.equal(result.status, 0, result.stdout);
     assert.equal(result.outputs.mode, "full");
     assert.ok(Object.values(JSON.parse(result.outputs.jobs)).every(Boolean), "full runs every job");
-    // The reason output is the plan's reason, line breaks and all: the heredoc carries it whole.
+    // The reason output is one line of plain text, as documented: no line break, control or
+    // command marker from a name reaches it.
     const unplaced = gitOrder(hostile.slice(0, -1));
-    assert.equal(result.outputs.reason, `outside any mapped path: ${unplaced.slice(0, 5).join(", ")}, …`);
+    const reason = `outside any mapped path: ${unplaced.slice(0, 5).join(", ")}, …`;
+    assert.equal(result.outputs.reason, plainText(reason));
+    assert.doesNotMatch(result.outputs.reason, ACTIVE);
+    assert.doesNotMatch(result.outputs.reason, /[\r\n]|##\[/);
+    // A workflow that echoes it into its own $GITHUB_OUTPUT, as one line, gets one key (#77 review).
+    assert.deepEqual(parseOutputFile(`reason=${result.outputs.reason}\n`), [["reason", result.outputs.reason]]);
     // The runner reads no key from inside it: just the five ci-kit writes.
     assert.deepEqual(Object.keys(result.outputs).sort(), ["evidence", "evidence-digest", "jobs", "mode", "reason"]);
     assertInertLog(result.stdout);
@@ -219,8 +225,9 @@ describe("output encoding: hostile changed paths (v1.5.0)", () => {
     const result = plan(s);
     assert.equal(result.status, 0, result.stdout);
     assert.equal(result.outputs.mode, "markdown");
-    assert.equal(result.outputs.reason, `Markdown only: ${gitOrder(hostile).slice(0, 5).join(", ")}, …`);
-    assert.match(result.outputs.reason, /\r\n::stop-commands/);
+    assert.equal(result.outputs.reason, plainText(`Markdown only: ${gitOrder(hostile).slice(0, 5).join(", ")}, …`));
+    assert.match(result.outputs.reason, /\?\?::stop-commands/);
+    assert.doesNotMatch(result.outputs.reason, /[\r\n]/);
     assertInertLog(result.stdout);
     assert.doesNotMatch(result.summary, ACTIVE);
   });

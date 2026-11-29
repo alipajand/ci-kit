@@ -291,9 +291,12 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
   const evidence = evidenceOutputs(
     buildEvidence({ plan, source, context, payload, env, checkout, compared, changedFiles })
   );
-  setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs), ...evidence });
+  // The reason output is one line of plain text, as it has always been documented: a workflow that
+  // echoes it into its own $GITHUB_OUTPUT or a log gets no line break, control or command marker
+  // from a changed path. It is for reading; the jobs and the evidence carry the exact names.
+  setOutputs({ mode: plan.mode, reason: plainText(plan.reason), jobs: JSON.stringify(plan.jobs), ...evidence });
   // The summary is Markdown: the reason holds changed paths and manifest names, so it is escaped
-  // there, as it is plain text in the log. The outputs and the evidence keep it as it is.
+  // there, as it is plain text in the log. The evidence keeps it as it is.
   const rows = Object.entries(plan.jobs).map(([job, run]) => `| ${markdownText(job)} | ${run ? "runs" : "skipped"} |`);
   summary(
     [
