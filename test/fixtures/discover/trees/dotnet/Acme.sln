@@ -1,0 +1,13 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Acme.Core", "src\Acme.Core\Acme.Core.csproj", "{6F1B5A10-0001-4C4E-9A61-000000000001}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Acme.Api", "src\Acme.Api\Acme.Api.csproj", "{6F1B5A10-0001-4C4E-9A61-000000000002}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{6F1B5A10-0001-4C4E-9A61-000000000003}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Acme.Api.Tests", "tests\Acme.Api.Tests\Acme.Api.Tests.csproj", "{6F1B5A10-0001-4C4E-9A61-000000000004}"
+EndProject
+Global
+EndGlobal

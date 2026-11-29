@@ -44,6 +44,11 @@ The template triggers on `merge_group`; README adds "Merge queues", and docs/gui
 
 A config that names a job with anything but a workflow job id now fails the plan: every job runs and CI result fails. GitHub job ids follow the same rule, so such a name never matched a job.
 
+### Functionality
+
+- `ci-kit discover` reads .NET and Ruby ([#17](https://github.com/alipajand/ci-kit/issues/17), golden discovery output for the `dotnet` and `ruby` adapters). Before, a .NET or Ruby repository came back with no ecosystem, no component and nothing unknown, as if it were empty. `dotnet`: each MSBuild project file (any `*.<x>proj`) is a component named after its file, and a `.sln` or `.slnx` is a workspace whose members are the projects it lists; `packages.lock.json` is a NuGet lockfile. `ruby`: each `*.gemspec` is a gem named by its `name` (tokenized, never run), a `Gemfile` or `gems.rb` with no gemspec beside it is an application, and `Gemfile.lock` and `gems.locked` are Bundler lockfiles. Unknown: a solution line it can't read or a listed project that isn't there, two project files or two gemspecs in one directory, a gem name that isn't a string literal or that a gemspec calling `eval` (or anything else the adapter doesn't follow) could change, and both a `Gemfile` and a `gems.rb`. New discovery goldens `test/fixtures/discover/{trees,expected}/{dotnet,ruby}`.
+- Fixed in the `ruby` adapter: strings interpolated inside strings (`"#{"#{...}"}"`) nested a call per level, so a large enough gemspec or Gemfile of them overflowed the stack: the adapter threw, failing the plan, and `ci-kit discover` would have crashed, instead of reporting the file as unknown. More than 64 levels is now unknown ("strings interpolated more than 64 deep").
+
 ## 1.4.0 (2026-11-29)
 
 A security and correctness release, and the first with ecosystem adapters, repository discovery, versioned contracts and release verification. It adds no required input and changes no default: a 1.3.2 workflow and configuration keep planning and judging the same way (the compatibility suite checks every config shape from 1.0.0 to 1.3.2). The new protections are opt-in, and the template turns them on.

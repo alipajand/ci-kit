@@ -21,6 +21,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { describe, it } from "node:test";
 import fc from "fast-check";
+import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
+import { readSolution } from "../src/adapters/dotnet.mjs";
+import { readGemspecName } from "../src/adapters/ruby.mjs";
 import { runDiscover } from "../src/commands.mjs";
 import {
   DISCOVERY_VERSION,
@@ -55,11 +58,25 @@ function tree(files) {
   return root;
 }
 
+const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1);
 const reasons = (document) => document.unknown.map((item) => `${item.path}: ${item.reason}`);
 
 describe("discovery golden output", () => {
   it("has a fixture for every ecosystem discovery reads", () => {
-    assert.deepEqual(FIXTURES, ["ambiguous", "bun", "go", "gradle", "maven", "npm", "pnpm", "python", "rust", "yarn"]);
+    assert.deepEqual(FIXTURES, [
+      "ambiguous",
+      "bun",
+      "dotnet",
+      "go",
+      "gradle",
+      "maven",
+      "npm",
+      "pnpm",
+      "python",
+      "ruby",
+      "rust",
+      "yarn",
+    ]);
   });
 
   for (const name of FIXTURES) {
@@ -99,6 +116,36 @@ describe("discovery golden output", () => {
     assert.deepEqual(members("python"), [["uv", ["packages/a", "packages/b"]]]);
     assert.deepEqual(members("gradle"), [["gradle", ["app", "lib/core"]]]);
     assert.deepEqual(members("maven"), [["maven", ["a", "b"]]]);
+    assert.deepEqual(members("dotnet"), [
+      ["dotnet", ["src/Acme.Api", "src/Acme.Core", "tests/Acme.Api.Tests"]],
+      ["dotnet", ["tools/Acme.Gen"]],
+    ]);
+    assert.deepEqual(members("ruby"), [], "Bundler has no workspaces: each gem and bundle is a component");
+  });
+
+  it("finds every component the dotnet and ruby adapters find in their acceptance fixtures, by the same name", () => {
+    // Regression: discovery read neither ecosystem, so a .NET or Ruby repository came back with no
+    // ecosystem, no component and nothing unknown, as if it were empty.
+    for (const id of ["dotnet", "ruby"]) {
+      const fixture = join(import.meta.dirname, "fixtures/ecosystems", id);
+      const document = discoverRepository(fixture);
+      assert.deepEqual(
+        document.ecosystems.map((item) => [item.id, item.confidence]),
+        [[id, "declared"]]
+      );
+      assert.deepEqual(document.unknown, [], id);
+      const found = new Map(document.components.map((item) => [item.dir, item]));
+      const adapter = scanAdapter(id, checkoutReader(fixture), { include: ["apps/*", "tools/*"] });
+      assert.ok(adapter.components.length > 0, id);
+      for (const expected of adapter.components) {
+        const item = found.get(expected.dir === "" ? "." : expected.dir);
+        assert.ok(item, `${id}: discovery has no component in ${expected.dir}`);
+        assert.equal(item.ecosystem, id);
+        assert.equal(item.manifest, expected.manifest);
+        // A Ruby application has no gem name: the adapter names it after its directory.
+        assert.equal(item.name ?? baseOf(expected.dir), expected.name, expected.dir);
+      }
+    }
   });
 
   it("reports what it can't read as unknown, never as a guess", () => {
@@ -547,6 +594,13 @@ describe("discovery manifest readers", () => {
       () => readPnpmWorkspace(`packages: ${fill(" ")}x`),
       () => readToml(fill("a = [")),
       () => readToml(`members = [\n${fill('"a",\n')}]`),
+      () => readSolution(`Microsoft Visual Studio Solution File, Format Version 12.00\n${fill('Project("{')}`, "a.sln"),
+      () => readSolution(`<Solution>${fill('<Project Path="a/a.csproj" />')}</Solution>`, "a.slnx"),
+      () => readGemspecName(fill("s.name = ")),
+      () => readGemspecName(fill('"#{')),
+      () => readGemspecName(fill("Gem::Specification.new(")),
+      () => readGemspecName(`${fill("Gem::Specification.new { ").slice(0, size / 2)}${"} ".repeat(10_000)}`),
+      () => readGemspecName(`${fill("Gem::Specification.new do ").slice(0, size / 2)}${"end\n".repeat(10_000)}`),
     ];
     for (const parse of cases) {
       const started = process.hrtime.bigint();
@@ -554,6 +608,116 @@ describe("discovery manifest readers", () => {
       const ms = Number(process.hrtime.bigint() - started) / 1e6;
       assert.ok(ms < 2000, `${parse} took ${Math.round(ms)} ms`);
     }
+  });
+
+  it(".NET: each project file is a component, and a solution's projects are its members", () => {
+    const sln = (...paths) =>
+      [
+        "Microsoft Visual Studio Solution File, Format Version 12.00",
+        ...paths.map(
+          (path, i) =>
+            `Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "p${i}", "${path}", "{0000000${i}-0000-0000-0000-000000000000}"`
+        ),
+        "",
+      ].join("\n");
+    const files = {
+      "All.sln": sln("src\\A\\A.csproj", "src\\Missing\\Missing.csproj"),
+      "bad/Props.sln": sln("$(Root)\\x.csproj"),
+      "bad/Outside.sln": sln("..\\..\\x.csproj"),
+      "bad/NotOne.sln": "just text\n",
+      "bad/Broken.slnx": "<Solution><Project /></Solution>",
+      "src/A/A.csproj": "<Project />",
+      "src/B/B.fsproj": "<Project />",
+      "src/B/B.Tests.csproj": "<Project />",
+      "src/C/.csproj": "<Project />",
+      "src/D/packages.lock.json": "{}",
+    };
+    const document = discover({ files: Object.keys(files), read: (path) => ({ text: files[path] }) });
+    assert.deepEqual(
+      document.components.map((item) => [item.ecosystem, item.dir, item.name]),
+      [
+        ["dotnet", "src/A", "A"],
+        ["dotnet", "src/B", "B.Tests"],
+        ["dotnet", "src/B", "B"],
+        ["dotnet", "src/C", null],
+      ]
+    );
+    assert.deepEqual(document.ecosystems, [
+      { id: "dotnet", confidence: "declared", tools: ["dotnet", "nuget"], components: 4 },
+    ]);
+    assert.deepEqual(
+      document.workspaces.map((item) => [item.manifest, item.patterns, item.members]),
+      [["All.sln", ["src/A/A.csproj", "src/Missing/Missing.csproj"], ["src/A"]]]
+    );
+    assert.deepEqual(reasons(document), [
+      'All.sln: project "src/Missing/Missing.csproj" has no project file',
+      "bad/Broken.slnx: a <Project> without a Path: the solution's projects aren't certain",
+      "bad/NotOne.sln: not a Visual Studio solution file: the solution's projects aren't certain",
+      `bad/Outside.sln: the project "..\\\\..\\\\x.csproj" isn't an MSBuild project file ci-kit can read: the solution's projects aren't certain`,
+      `bad/Props.sln: the project "$(Root)\\\\x.csproj" isn't an MSBuild project file ci-kit can read: the solution's projects aren't certain`,
+      "src/B: project files B.Tests.csproj and B.fsproj: which one owns the directory's files is ambiguous",
+      "src/C/.csproj: a project file with no name before its extension",
+    ]);
+  });
+
+  it("Ruby: each gemspec is a gem, a bundle without one an application, and a name ci-kit can't read is unknown", () => {
+    const spec = (name) => `Gem::Specification.new do |s|\n  s.name = ${name}\nend\n`;
+    const files = {
+      Gemfile: 'gem "a", path: "gems/a"\n',
+      "Gemfile.lock": "",
+      "gems/a/a.gemspec": spec('"a"'),
+      "gems/b/b.gemspec": 'Gem::Specification.new("b", "1.0") { |s| s.summary = "b" }\n',
+      "gems/dynamic/dynamic.gemspec": spec("File.basename(__dir__)"),
+      "gems/none/none.gemspec": "Gem::Specification.new do |s|\nend\n",
+      "gems/odd/odd.gemspec": spec('"not a gem name!"'),
+      "gems/evaled/evaled.gemspec": `Gem::Specification.new { |s| s.name = "a"; eval('s.name = "b"') }\n`,
+      "gems/deep/deep.gemspec": `x = ${'"#{'.repeat(100)}\n`,
+      "gems/two/one.gemspec": spec('"one"'),
+      "gems/two/two.gemspec": spec('"two"'),
+      "apps/web/Gemfile": "",
+      "apps/web/gems.rb": "",
+      "apps/api/gems.rb": "",
+      "apps/api/gems.locked": "",
+      "gems/big/big.gemspec": spec('"big"'),
+    };
+    const read = (path) => (path === "gems/big/big.gemspec" ? { skipped: "over the size cap" } : { text: files[path] });
+    const document = discover({ files: Object.keys(files), read });
+    assert.deepEqual(
+      document.components.map((item) => [item.dir, item.manifest, item.name]),
+      [
+        [".", "Gemfile", null],
+        ["apps/api", "apps/api/gems.rb", null],
+        ["apps/web", "apps/web/Gemfile", null],
+        ["gems/a", "gems/a/a.gemspec", "a"],
+        ["gems/b", "gems/b/b.gemspec", "b"],
+        ["gems/deep", "gems/deep/deep.gemspec", null],
+        ["gems/dynamic", "gems/dynamic/dynamic.gemspec", null],
+        ["gems/evaled", "gems/evaled/evaled.gemspec", null],
+        ["gems/none", "gems/none/none.gemspec", null],
+        ["gems/odd", "gems/odd/odd.gemspec", null],
+        ["gems/two", "gems/two/one.gemspec", "one"],
+        ["gems/two", "gems/two/two.gemspec", "two"],
+      ],
+      "an unread gemspec is no component, and its directory is no application either"
+    );
+    assert.deepEqual(document.ecosystems, [{ id: "ruby", confidence: "declared", tools: ["bundler"], components: 12 }]);
+    assert.deepEqual(
+      document.lockfiles.map((item) => [item.path, item.manager]),
+      [
+        ["Gemfile.lock", "bundler"],
+        ["apps/api/gems.locked", "bundler"],
+      ]
+    );
+    assert.deepEqual(reasons(document), [
+      "apps/web: both a Gemfile and a gems.rb: which one Bundler reads is ambiguous",
+      "gems/big/big.gemspec: not read: over the size cap",
+      `gems/deep/deep.gemspec: not Ruby ci-kit can read: strings interpolated more than 64 deep`,
+      "gems/dynamic/dynamic.gemspec: the gem's name isn't a string ci-kit can read",
+      "gems/evaled/evaled.gemspec: it calls eval, which ci-kit doesn't follow",
+      "gems/none/none.gemspec: no gem name ci-kit can read",
+      "gems/odd/odd.gemspec: the gem's name isn't one RubyGems takes",
+      "gems/two: gemspecs one.gemspec and two.gemspec: which gem owns the directory's files is ambiguous",
+    ]);
   });
 
   it("rejects workspace patterns ci-kit's matcher would read differently", () => {
@@ -818,6 +982,11 @@ const NAMES = [
   "settings.gradle",
   "build.gradle.kts",
   "yarn.lock",
+  "App.csproj",
+  "App.sln",
+  "App.slnx",
+  "app.gemspec",
+  "Gemfile",
   "notes.txt",
 ];
 const CONTENT = fc.oneof(
@@ -829,7 +998,11 @@ const CONTENT = fc.oneof(
     '[workspace]\nmembers = ["*", "a/*"]\n[package]\nname = "x"\n',
     "use (\n  .\n  ../..\n  ./a\n)\n",
     "include ':a', ':b:c'\nincludeBuild '..'\n",
-    "<project><artifactId>x</artifactId><modules><module>../..</module><module>a</module></modules></project>"
+    "<project><artifactId>x</artifactId><modules><module>../..</module><module>a</module></modules></project>",
+    'Microsoft Visual Studio Solution File, Format Version 12.00\nProject("{A}") = "a", "a\\App.csproj", "{B}"\nProject("{A}") = "b", "..\\..\\b.csproj", "{C}"\n',
+    '<Solution><Project Path="a/App.csproj" /><Project Path="$(X)/b.csproj" /></Solution>',
+    'Gem::Specification.new do |s|\n  s.name = "app#{1}"\n  s.add_dependency "x"\nend\n',
+    '"#{"#{"#{'
   )
 );
 const ENTRY = fc.record({

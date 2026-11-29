@@ -36,6 +36,8 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join, posix } from "node:path";
+import { readSolution } from "./adapters/dotnet.mjs";
+import { readGemspecName } from "./adapters/ruby.mjs";
 import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
 import { globToRegExp } from "./glob.mjs";
 import { readWorkflow } from "./workflow.mjs";
@@ -923,6 +925,9 @@ const LOCKFILES = new Map([
   ["pdm.lock", ["python", "pdm"]],
   ["Pipfile.lock", ["python", "pipenv"]],
   ["gradle.lockfile", ["jvm", "gradle"]],
+  ["packages.lock.json", ["dotnet", "nuget"]],
+  ["Gemfile.lock", ["ruby", "bundler"]],
+  ["gems.locked", ["ruby", "bundler"]],
 ]);
 
 /** Files read for their contents. Everything else is only noted by name. */
@@ -937,7 +942,14 @@ const MANIFESTS = new Set([
   "settings.gradle",
   "settings.gradle.kts",
 ]);
+/** Manifests known by their extension: .NET solutions and gemspecs, read like MANIFESTS. */
+const READ_BY_EXTENSION = /\.(?:slnx?|gemspec)$/;
 const GRADLE_BUILD = new Set(["build.gradle", "build.gradle.kts"]);
+/** An MSBuild project file (`.csproj`, `.fsproj`, `.vbproj`, any `*.<x>proj`), as the adapter reads them. */
+const DOTNET_PROJECT = /\.[A-Za-z]+proj$/;
+const DOTNET_SOLUTION = /\.slnx?$/;
+const GEMSPEC = /\.gemspec$/;
+const GEMFILES = ["Gemfile", "gems.rb"];
 const PYTHON_LEGACY = new Set(["setup.py", "setup.cfg"]);
 const PYTHON_HINTS = new Set(["requirements.txt", "Pipfile"]);
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
@@ -1067,7 +1079,13 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
   // Read every manifest once, shallowest first, so a spent budget skips the deepest ones.
   const depthOf = (path) => path.split("/").length;
   const toRead = listed
-    .filter((path) => MANIFESTS.has(baseOf(path)) || WORKFLOW.test(path) || path === DEFAULT_CONFIG_PATH)
+    .filter(
+      (path) =>
+        MANIFESTS.has(baseOf(path)) ||
+        READ_BY_EXTENSION.test(baseOf(path)) ||
+        WORKFLOW.test(path) ||
+        path === DEFAULT_CONFIG_PATH
+    )
     .sort((a, b) => depthOf(a) - depthOf(b) || compare(a, b));
   const texts = new Map();
   for (const path of toRead) {
@@ -1499,6 +1517,92 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
           members: found.members,
         })
       );
+    }
+  }
+
+  // .NET: MSBuild project files, and the solutions (`.sln`, `.slnx`) that list them.
+  const projectFiles = listed.filter((path) => DOTNET_PROJECT.test(baseOf(path)));
+  const projectSet = new Set(projectFiles);
+  const projectsIn = new Map();
+  for (const path of projectFiles) {
+    const dir = dirOf(path);
+    addTool("dotnet", "dotnet");
+    projectsIn.set(dir, [...(projectsIn.get(dir) ?? []), path]);
+    // The adapter's name for it: the file name without its extension.
+    const name = baseOf(path).replace(DOTNET_PROJECT, "") || null;
+    if (name === null) {
+      note(path, "a project file with no name before its extension");
+    }
+    components.push(component({ ecosystem: "dotnet", dir, manifest: path, name }));
+  }
+  for (const [dir, paths] of projectsIn) {
+    if (paths.length > 1) {
+      note(dir, `project files ${paths.map(baseOf).join(" and ")}: which one owns the directory's files is ambiguous`);
+    }
+  }
+  for (const path of listed.filter((file) => DOTNET_SOLUTION.test(baseOf(file)))) {
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    const dir = dirOf(path);
+    addTool("dotnet", "dotnet");
+    const parsed = readSolution(text, path);
+    if (parsed.unknown) {
+      note(path, `${parsed.unknown}: the solution's projects aren't certain`);
+      continue;
+    }
+    const members = [];
+    for (const project of parsed.projects) {
+      if (projectSet.has(project)) {
+        members.push(dirOf(project));
+      } else {
+        note(path, `project ${JSON.stringify(project)} has no project file`);
+      }
+    }
+    workspaces.push(
+      workspace({
+        ecosystem: "dotnet",
+        dir,
+        manifest: path,
+        tool: "dotnet",
+        toolConfidence: "declared",
+        patterns: parsed.projects.map((project) => posix.relative(dir || ".", project)),
+        members: unique(members),
+      })
+    );
+  }
+
+  // Ruby: gemspecs, and the Gemfile (or gems.rb) of each bundle.
+  const gemspecsIn = new Map();
+  for (const path of listed.filter((file) => GEMSPEC.test(baseOf(file)))) {
+    const dir = dirOf(path);
+    gemspecsIn.set(dir, [...(gemspecsIn.get(dir) ?? []), path]);
+    const text = textOf(path);
+    if (text === undefined) {
+      continue;
+    }
+    addTool("ruby", null);
+    const parsed = readGemspecName(text);
+    if (parsed.unknown) {
+      note(path, parsed.unknown);
+    }
+    components.push(component({ ecosystem: "ruby", dir, manifest: path, name: parsed.name ?? null }));
+  }
+  for (const [dir, paths] of gemspecsIn) {
+    if (paths.length > 1) {
+      note(dir, `gemspecs ${paths.map(baseOf).join(" and ")}: which gem owns the directory's files is ambiguous`);
+    }
+  }
+  for (const dir of sorted(dirsWith(...GEMFILES))) {
+    const present = GEMFILES.map((file) => inDir(dir, file)).filter((path) => listedSet.has(path));
+    addTool("ruby", "bundler");
+    if (present.length > 1) {
+      note(dir, "both a Gemfile and a gems.rb: which one Bundler reads is ambiguous");
+    }
+    // A bundle with no gemspec is an application: a component with no gem name.
+    if (!gemspecsIn.has(dir)) {
+      components.push(component({ ecosystem: "ruby", dir, manifest: present[0], name: null }));
     }
   }
 
