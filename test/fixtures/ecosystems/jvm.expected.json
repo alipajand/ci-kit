@@ -143,20 +143,20 @@
       "build": "gradle -p build-logic build"
     },
     "legacy": {
-      "build": "mvn -pl legacy -am verify",
-      "test": "mvn -pl legacy -am test"
+      "build": "mvn -f legacy/pom.xml verify",
+      "test": "mvn -f legacy/pom.xml test"
     },
     "legacy/extras": {
-      "build": "mvn -pl legacy/extras -am verify",
-      "test": "mvn -pl legacy/extras -am test"
+      "build": "mvn -f legacy/pom.xml -pl extras -am verify",
+      "test": "mvn -f legacy/pom.xml -pl extras -am test"
     },
     "legacy/model": {
-      "build": "mvn -pl legacy/model -am verify",
-      "test": "mvn -pl legacy/model -am test"
+      "build": "mvn -f legacy/pom.xml -pl model -am verify",
+      "test": "mvn -f legacy/pom.xml -pl model -am test"
     },
     "legacy/service": {
-      "build": "mvn -pl legacy/service -am verify",
-      "test": "mvn -pl legacy/service -am test"
+      "build": "mvn -f legacy/pom.xml -pl service -am verify",
+      "test": "mvn -f legacy/pom.xml -pl service -am test"
     },
     "libs": {
       "build": "gradle :libs:build",

@@ -11,6 +11,15 @@ const XML_ATTRIBUTE = /\s+([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 const XML_TAG_END = /\s*(\/?)>/y;
 const MAX_XML_DEPTH = 200;
 
+/** Whether a character reference names a character XML allows (the Char production). */
+const isXmlChar = (code) =>
+  code === 0x9 ||
+  code === 0xa ||
+  code === 0xd ||
+  (code >= 0x20 && code <= 0xd7ff) ||
+  (code >= 0xe000 && code <= 0xfffd) ||
+  (code >= 0x10000 && code <= 0x10ffff);
+
 /** Text with its entity and character references decoded, or null for one XML doesn't define. */
 function decodeXml(text) {
   let bad = false;
@@ -23,7 +32,7 @@ function decodeXml(text) {
       : /^#x[0-9A-Fa-f]{1,6}$/.test(body)
         ? parseInt(body.slice(2), 16)
         : NaN;
-    if (semi === ";" && code > 0 && code <= 0x10ffff) {
+    if (semi === ";" && isXmlChar(code)) {
       return String.fromCodePoint(code);
     }
     bad = true;
@@ -138,8 +147,16 @@ export function readXml(text) {
   return top.children.length === 1 ? { root: top.children[0] } : fail("no root element");
 }
 
+/** `element`'s first child named `name`, or undefined when it has none (or `element` is undefined). */
 export const child = (element, name) => element?.children.find((item) => item.name === name);
+
+/** `element`'s children named `name`, in order: [] when it has none (or `element` is undefined). */
 export const childrenOf = (element, name) => element?.children.filter((item) => item.name === name) ?? [];
+
+/**
+ * Every element below `element` whose name is in the set `names`, in document order, appended to
+ * `out` (which it returns): [] when there is none.
+ */
 export function descendants(element, names, out = []) {
   for (const item of element.children) {
     if (names.has(item.name)) {
@@ -149,4 +166,5 @@ export function descendants(element, names, out = []) {
   }
   return out;
 }
+/** `element`'s own character data, trimmed, or null when `element` is undefined (a missing child). */
 export const textOf = (element) => (element === undefined ? null : element.text.trim());
