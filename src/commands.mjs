@@ -1,12 +1,13 @@
 /**
- * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and the
- * `ci-kit` CLI (which also has `settings` and `discover`). Each returns an exit code; any thrown error fails the step, which is always
- * the safe direction (a failed plan makes the judge require every job).
+ * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
+ * and the `ci-kit` CLI (which also has `settings` and `discover`). Each returns an exit code; any
+ * thrown error fails the step, which is always the safe direction (a failed plan makes the judge
+ * require every job).
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { discoverRepository } from "./discover.mjs";
 import {
@@ -21,6 +22,7 @@ import {
 import {
   api,
   changedFilesBetween,
+  errorText,
   escapeData,
   escapeProperty,
   isPlainBranch,
@@ -30,12 +32,14 @@ import {
   runContext,
   setOutputs,
   summary,
+  verifierApi,
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { isAgentInstruction, planJobs } from "./plan.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
+import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
@@ -419,7 +423,7 @@ export function runLint({ root, configPath }) {
   return findings.length === 0 ? 0 : 1;
 }
 
-const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+export const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
 const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
 
 /**
@@ -463,10 +467,20 @@ export async function runSettings({
     return 2;
   }
   let config;
+  let configFile;
+  let workflowFile;
   try {
     config = loadConfig(root, configPath);
+    configFile = repositoryPath(configPath);
   } catch (error) {
-    out(`::error::${escapeData(error.message)}`);
+    out(`::error::${escapeData(errorText(error.message))}`);
+    return 2;
+  }
+  try {
+    // The report names it, CODEOWNERS is matched against it and the API path is built from it.
+    workflowFile = repositoryPath(config.workflow);
+  } catch {
+    out("::error::ci-kit settings: the config's workflow isn't a plain path inside the repository.");
     return 2;
   }
   const expected = check || resultCheckName(root, config);
@@ -489,17 +503,21 @@ export async function runSettings({
     }
   };
   const present = [...entries(""), ...entries(".github")].filter((path) => isAgentInstruction(path));
-  const policyPaths = [...new Set([config.workflow, configPath, ...ROOT_AGENT_FILES, ...present])];
+  const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
   const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
-  const files = Object.fromEntries([configPath, config.workflow].map((path) => [path, local(path)]));
+  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
-  const lines = report.findings.map(
-    (finding) =>
-      `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`
+  // One line each: a detail can hold a path or text from the repository, and a line break in it
+  // would start a line the runner reads as a workflow command.
+  const lines = report.findings.map((finding) =>
+    `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`.replace(
+      /[\r\n]+/g,
+      " "
+    )
   );
   const verdict = report.compliant
     ? `Compliant: every required setting of ${repository}@${branch} was read and holds.`
@@ -521,13 +539,23 @@ export async function runSettings({
   return report.compliant ? 0 : 1;
 }
 
-/** Control characters (and Unicode line separators) shown as `?` in a human-readable line. */
-const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+/**
+ * Control characters (and Unicode line separators) shown as `?` in a human-readable line, and
+ * the runner's legacy `##[` command marker, which it matches anywhere in a line, broken up.
+ */
+const printableLine = (value) =>
+  String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
+    .replace(/##\[/g, "#?[");
+
+/** JSON with each `##[` written `\u0023#[`: the same value to a parser, no command marker in a line. */
+const jsonWithoutMarkers = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
 
 /**
  * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
  * otherwise one line per finding, each starting with a fixed word so no manifest value can start
- * a line (and so a workflow command). Exits 0 when the scan ran, 2 when the root can't be read.
+ * a line (and so a `::` workflow command). Neither form prints a `##[` marker from a manifest.
+ * Exits 0 when the scan ran, 2 when the root can't be read.
  */
 export function runDiscover({ root, json = false, limits, out = log }) {
   let document;
@@ -535,12 +563,12 @@ export function runDiscover({ root, json = false, limits, out = log }) {
     document = discoverRepository(root, limits ? { limits } : {});
   } catch (error) {
     out(
-      `::error::ci-kit discover: can't read the root directory (${escapeData(printable(error.code ?? "not a directory"))}).`
+      `::error::ci-kit discover: can't read the root directory (${escapeData(printableLine(error.code ?? "not a directory"))}).`
     );
     return 2;
   }
   if (json) {
-    out(JSON.stringify(document, null, 2));
+    out(jsonWithoutMarkers(document));
     return 0;
   }
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -553,20 +581,287 @@ export function runDiscover({ root, json = false, limits, out = log }) {
     ),
     ...document.components.map(
       (item) =>
-        `component ${item.ecosystem} ${printable(item.dir)}${item.name === null ? "" : ` ${printable(item.name)}`}`
+        `component ${item.ecosystem} ${printableLine(item.dir)}${item.name === null ? "" : ` ${printableLine(item.name)}`}`
     ),
     ...document.workspaces.map(
-      (item) => `workspace ${item.ecosystem} ${printable(item.manifest)}: ${count(item.members.length, "member")}`
+      (item) => `workspace ${item.ecosystem} ${printableLine(item.manifest)}: ${count(item.members.length, "member")}`
     ),
-    ...document.workflows.map((item) => `workflow ${printable(item.path)}: ${count(item.jobs.length, "job")}`),
+    ...document.workflows.map((item) => `workflow ${printableLine(item.path)}: ${count(item.jobs.length, "job")}`),
     `config ${document.config.path}: ${document.config.status}`,
     document.suggestion.workspaces === null
-      ? `suggest workspaces: unknown (${printable(document.suggestion.basis)})`
-      : `suggest workspaces: ${printable(JSON.stringify(document.suggestion.workspaces))}`,
-    ...document.unknown.map((item) => `unknown ${printable(item.path)}: ${printable(item.reason)}`),
+      ? `suggest workspaces: unknown (${printableLine(document.suggestion.basis)})`
+      : `suggest workspaces: ${printableLine(JSON.stringify(document.suggestion.workspaces))}`,
+    ...document.unknown.map((item) => `unknown ${printableLine(item.path)}: ${printableLine(item.reason)}`),
   ];
   for (const line of lines) {
     out(line);
   }
   return 0;
+}
+
+/** The URL of this run, for the commit status, or "" when the environment doesn't name it. */
+export function runUrl(env = process.env, repository = "") {
+  let server;
+  try {
+    server = new URL(env.GITHUB_SERVER_URL || "https://github.com");
+  } catch {
+    return "";
+  }
+  const id = env.GITHUB_RUN_ID ?? "";
+  if (server.protocol !== "https:" || !/^[1-9][0-9]{0,19}$/.test(id) || !repository) {
+    return "";
+  }
+  return `${server.origin}${server.pathname.replace(/\/$/, "")}/${repository}/actions/runs/${id}`;
+}
+
+/** The github-actions App: every `GITHUB_TOKEN` posts as it, so its check runs prove nothing. */
+export const GITHUB_ACTIONS_APP_ID = 15368;
+
+// A login: letters, digits and hyphens, an underscore for a managed user's shortcode (`mona_octo`),
+// and `[bot]` for an App.
+const ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})(?:\[bot\])?$/;
+export const ID = /^[1-9][0-9]{0,15}$/;
+
+/** The verdict as a check run's title, summary and text. */
+function checkOutput(result, { unpinned, approval, problems = [] }) {
+  const ok = result.ok && problems.length === 0;
+  const why = problems[0] ?? result.summary;
+  const title = `${unpinned ? "UNPINNED: " : ""}${ok ? "pass" : "fail"}: ${printable(why, 150)}`;
+  const notes = [
+    unpinned
+      ? "**Not independently trusted.** This check wasn't posted by a pinned verifier App, so any workflow with " +
+        "the same token could post one of this name. See docs/VERIFIER_SETUP.md."
+      : "Posted by the verifier App. It is trusted only as far as the ruleset pins the required check to this App " +
+        "(docs/VERIFIER_SETUP.md); the verifier doesn't read the ruleset, so this check doesn't show the pin exists.",
+    ...(approval ? [`Policy-change approval dispatched by ${approval.actor}, through the protected environment.`] : []),
+    ...problems.map((problem) => `FAIL ${problem}`),
+  ];
+  return {
+    conclusion: ok ? "success" : "failure",
+    title,
+    summary: notes.join("\n\n"),
+    text: ["```", ...result.lines, ...problems.map((problem) => `FAIL ${problem}`), "```"].join("\n"),
+  };
+}
+
+/**
+ * The protected verifier (verify.mjs): judges the completed pull request run this `workflow_run`
+ * event names (or `runId`), from the base's policy, and posts the verdict as the `checkName` check
+ * run on the run's head. Any error is a failure, posted as one when the head is known.
+ *
+ * The check is created in progress. The verifier then reads back the App that posted it and every
+ * check run of the same name on the head: an App other than `appId`, or a check of that name from
+ * any other App, fails the verdict, since the required check can't be told from a forgery. Only
+ * then is the check completed with the verdict; if that write fails it stays in progress.
+ * Without `appId`, or when the App is github-actions, the check says it is UNPINNED and not
+ * independently trusted.
+ *
+ * `approve` (a pull request number) with `headSha` is the policy-change approval: run from a
+ * `workflow_dispatch` on the default branch, in a protected environment whose reviewers approve
+ * it. `check: false` only prints (a local dry run). `get`, `post` and `patch` are the API calls.
+ */
+export async function runVerify({
+  configPath = DEFAULT_CONFIG_PATH,
+  token,
+  payload,
+  runId,
+  checkName = DEFAULT_CHECK_NAME,
+  appId = "",
+  approve = "",
+  headSha = "",
+  check = true,
+  env = process.env,
+  get,
+  post,
+  patch,
+  conflictAttempts,
+  conflictIntervalMs,
+  out = log,
+}) {
+  const repository = runContext(env, payload).repository;
+  if (!repository) {
+    out("::error::ci-kit verify needs GITHUB_REPOSITORY (owner/name).");
+    return 2;
+  }
+  if (!CHECK_NAME.test(checkName ?? "")) {
+    out("::error::ci-kit verify: the check name has unexpected characters.");
+    return 2;
+  }
+  const pinned = String(appId ?? "");
+  if (pinned !== "" && !ID.test(pinned)) {
+    out("::error::ci-kit verify: app-id isn't a positive integer.");
+    return 2;
+  }
+  const expectedApp = pinned === "" ? 0 : Number(pinned);
+  if (expectedApp === GITHUB_ACTIONS_APP_ID) {
+    out(
+      "::error::ci-kit verify: app-id is github-actions, which every GITHUB_TOKEN posts as; use the verifier's own App."
+    );
+    return 2;
+  }
+  let approval = null;
+  let id = 0;
+  if (String(approve ?? "") !== "") {
+    const actor = env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR || "";
+    if (!ID.test(String(approve)) || !/^[0-9a-f]{40,64}$/.test(headSha ?? "")) {
+      out("::error::ci-kit verify: an approval needs a pull request number and the full head SHA it approves.");
+      return 2;
+    }
+    if (!ACTOR.test(actor)) {
+      out("::error::ci-kit verify: an approval needs the dispatching actor (GITHUB_TRIGGERING_ACTOR).");
+      return 2;
+    }
+    if (check) {
+      const defaultBranch = payload?.repository?.default_branch ?? "";
+      if (
+        env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+        !defaultBranch ||
+        env.GITHUB_REF !== `refs/heads/${defaultBranch}`
+      ) {
+        out(
+          "::error::ci-kit verify: a policy-change approval runs only from a workflow_dispatch on the default branch."
+        );
+        return 2;
+      }
+    }
+    approval = { number: Number(approve), headSha, actor };
+  } else {
+    const given = String(runId ?? "");
+    id = given === "" ? payload?.workflow_run?.id : ID.test(given) ? Number(given) : NaN;
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      out("::error::ci-kit verify needs a workflow_run event, or --run-id <id>.");
+      return 2;
+    }
+  }
+  const eventRun = !approval && payload?.workflow_run?.id === id ? payload.workflow_run : null;
+  const api = verifierApi({ repository, token, get, post, patch });
+  // The head the verdict belongs to, once verifyRun knows it: a later error is posted there, and
+  // never on the event's head when `runId` names another run.
+  const progress = {};
+  let result;
+  try {
+    result = await verifyRun({
+      api,
+      repository,
+      runId: id,
+      eventRun,
+      approval,
+      configPath,
+      conflictAttempts,
+      conflictIntervalMs,
+      progress,
+    });
+  } catch (error) {
+    const why = `couldn't verify the run (${printable(error instanceof Error ? error.message : String(error), 160)})`;
+    const head = progress.sha || (approval ? approval.headSha : eventRun?.head_sha);
+    result = { ok: false, lines: [`FAIL ${why}`], sha: /^[0-9a-f]{40,64}$/.test(head ?? "") ? head : "", summary: why };
+  }
+  result = { ...result, lines: result.lines.map((line) => printable(line, 400)) };
+  for (const line of result.lines) {
+    out(line);
+  }
+  let ok = result.ok;
+  let posted = "";
+  if (check && result.sha) {
+    const detailsUrl = runUrl(env, repository);
+    // The check is created in progress, to learn its id and the App it was posted as, and it is
+    // completed with the verdict only after both are checked. A write that fails leaves it in
+    // progress, which never satisfies a required check.
+    let created;
+    try {
+      created = await api.createCheck(result.sha, {
+        name: checkName,
+        detailsUrl,
+        title: "Verifying",
+        summary:
+          "ci-kit verify is checking who posted this check run before it completes it with the verdict. " +
+          "A check left in progress didn't pass.",
+      });
+    } catch (error) {
+      out(`::error::ci-kit verify: couldn't post the check run (${printable(error.message, 160)}).`);
+      return 1;
+    }
+    const checkId = created?.id;
+    if (!Number.isSafeInteger(checkId) || checkId <= 0) {
+      out("::error::ci-kit verify: the API didn't return the check run's id, so it can't be completed.");
+      return 1;
+    }
+    const ownApp = Number.isSafeInteger(created?.app?.id) ? created.app.id : 0;
+    const problems = [];
+    if (expectedApp !== 0 && ownApp !== expectedApp) {
+      problems.push(
+        `the check was posted as App ${ownApp || "unknown"}, not the verifier App ${expectedApp}: the token isn't the verifier's`
+      );
+    }
+    try {
+      const listed = await api.checks(result.sha, checkName);
+      const foreign = listed.items.filter((entry) => !ownApp || entry?.app?.id !== ownApp);
+      if (!listed.complete || listed.total === null || listed.items.length !== listed.total) {
+        problems.push(`the API didn't list every check run named ${checkName} on the head`);
+      }
+      if (foreign.length > 0) {
+        const apps = [
+          ...new Set(foreign.map((entry) => (Number.isSafeInteger(entry?.app?.id) ? entry.app.id : "unknown"))),
+        ];
+        problems.push(
+          `${foreign.length} other check run(s) named ${checkName} on the head come from App ${apps.slice(0, 5).join(", ")}: ` +
+            "a check of this name must come from the verifier only, so this is ambiguous"
+        );
+      }
+    } catch (error) {
+      problems.push(`couldn't list the check runs named ${checkName} (${printable(error.message, 120)})`);
+    }
+    if (ok && problems.length === 0 && result.run) {
+      // A passing verdict is the attempt it judged: read the run once more right before recording
+      // it, so a re-run started meanwhile isn't passed. The write itself can't be conditional, so a
+      // re-run after this read is left to that attempt's own verification.
+      try {
+        const now = await api.run(result.run.id);
+        if (
+          now?.id !== result.run.id ||
+          now.run_attempt !== result.run.attempt ||
+          now.status !== "completed" ||
+          now.conclusion !== result.run.conclusion ||
+          now.head_sha !== result.run.sha
+        ) {
+          problems.push(
+            "the run was re-run before its verdict was recorded: the verdict would be an earlier attempt's"
+          );
+        }
+      } catch (error) {
+        problems.push(`couldn't read the run again before recording the verdict (${printable(error.message, 120)})`);
+      }
+    }
+    const unpinned = expectedApp === 0 || ownApp === GITHUB_ACTIONS_APP_ID;
+    if (problems.length > 0) {
+      ok = false;
+      for (const problem of problems) {
+        out(`FAIL ${printable(problem, 400)}`);
+      }
+    }
+    try {
+      await api.updateCheck(checkId, {
+        detailsUrl,
+        ...checkOutput({ ...result, ok }, { unpinned, approval, problems }),
+      });
+    } catch (error) {
+      out(
+        `::error::ci-kit verify: couldn't complete the check run (${printable(error.message, 160)}); ` +
+          "it stays in progress, which doesn't pass."
+      );
+      return 1;
+    }
+    posted =
+      `Check: ${checkName} = ${ok ? "success" : "failure"} on ${result.sha}` +
+      (unpinned ? " (UNPINNED: not independently trusted)." : ` (App ${ownApp}).`);
+    out(posted);
+  } else if (check) {
+    out("::error::ci-kit verify: no head commit to post the check on.");
+  }
+  summary(
+    [`### ci-kit verify: ${ok ? "pass" : "fail"}`, "", "```", ...result.lines, ...(posted ? [posted] : []), "```"].join(
+      "\n"
+    )
+  );
+  return ok ? 0 : 1;
 }

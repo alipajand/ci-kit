@@ -241,10 +241,16 @@ describe("node adapter", () => {
       ": packages isn't a plain list",
     ]);
     assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": new Error("io") }), [": unreadable: io"]);
-    // A quoted or flow-mapping packages key is valid YAML ci-kit doesn't read, not an empty workspace.
-    for (const yaml of ['"packages": ["a"]\n', "'packages':\n  - a\n", "{ packages: [a] }\n", "? packages\n: [a]\n"]) {
+    // A flow-mapping or explicit packages key is valid YAML ci-kit doesn't read, not an empty
+    // workspace; a quoted key is the same key.
+    for (const yaml of ["{ packages: [a] }\n", "? packages\n: [a]\n"]) {
       assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": yaml }), [
-        ": packages is written in a form ci-kit doesn't read",
+        ": packages isn't a key discovery can read",
+      ]);
+    }
+    for (const yaml of ['"packages": ["a"]\n', "'packages':\n  - a\n"]) {
+      assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": yaml }), [
+        "a: no package.json where a workspace or the config's include names",
       ]);
     }
     assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": "catalog:\n  react: ^18\n" }), []);
@@ -1625,7 +1631,7 @@ describe("readToml", () => {
     assert.equal(value("\\U0001F600"), "\u{1F600}");
     assert.equal(value("a\\\\u0041"), "a\\u0041", "an escaped backslash isn't the start of an escape");
     assert.equal(value('\\t\\n\\"'), '\t\n"');
-    assert.equal(value("\\uD800"), "\ufffd");
+    assert.ok(readToml('a = "\\uD800"').unsupported.has("a"), "a lone surrogate is unread, not replaced");
   });
 });
 
