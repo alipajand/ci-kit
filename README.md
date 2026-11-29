@@ -381,7 +381,7 @@ npm run release:check               # the same, with --no-runtime-deps: ci-kit h
 | `changelog` | CHANGELOG.md has a `## X.Y.Z ` heading |
 | `changelog-date` | that heading reads `## X.Y.Z (YYYY-MM-DD)` with a real date |
 | `unreleased` | nothing is left under `## Unreleased` |
-| `doc-refs` | every `<owner>/<name>/<action>@<ref>` in the tracked Markdown and `templates/` has a `# vX.Y.Z` comment naming the version, and pins `<sha>` or the commit that tag points to locally (templates may keep the all-zero SHA with `# vX.Y.Z`) |
+| `doc-refs` | every `<owner>/<name>/<action>@<ref>` in the tracked Markdown and `templates/` has a `# vX.Y.Z` comment naming the version, and pins `<sha>` or the commit that tag points to locally. Placeholders pass: `<sha>` with no comment (a path in prose, not a pin), the Marketplace template's `CI_KIT_SHA`, and the all-zero SHA, with `# vX.Y.Z` under `templates/` and with the version elsewhere (guide samples that `ci-kit lint` runs). A real SHA always needs the version and the tag's commit |
 | `clean-tree` | `git status` shows no changed or untracked file |
 | `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main`, `refs/heads/…` and `refs/remotes/…` work too, a tag never does), judged with local git only |
 | `tag-absent` | the tag doesn't exist locally yet |
