@@ -1,0 +1,196 @@
+/**
+ * `ci-kit doctor`: a local, read-only health check of a repository's ci-kit setup (#21). Each
+ * check passes, warns or fails; any failure exits 1. It reads files and runs `git rev-parse`, and
+ * makes no network request: the repository settings GitHub holds are `ci-kit settings`' job.
+ *
+ * - environment: the Node.js version, and the root is a git repository with a commit.
+ * - wiring: the config loads, its workflow exists, and `ci-kit lint` finds nothing.
+ * - pins: every ci-kit action is pinned to one full commit SHA, and none to the all-zero
+ *   placeholder the templates carry.
+ * - governance hints (warnings only): the config comes from the base (`config-source: base`),
+ *   CODEOWNERS gives the config and the workflows an owner, and a protected verifier is wired.
+ */
+
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
+import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
+import { revParse } from "./github.mjs";
+import { lintRepository, planConfigSource } from "./lint.mjs";
+import { ZERO_SHA, findPins, isCiKitRepository, workflowFiles } from "./pins.mjs";
+import { CODEOWNERS_PATHS, ownersFor } from "./settings.mjs";
+
+export const DOCTOR_USAGE = usageText("ci-kit doctor [--root <dir>] [--config <path>] [--json]");
+export const DOCTOR_CHECKS = [
+  "node",
+  "git",
+  "config",
+  "workflow",
+  "lint",
+  "pins",
+  "config-source",
+  "codeowners",
+  "verifier",
+];
+export const MIN_NODE = 22;
+
+const pass = (detail) => ({ status: "pass", detail });
+const warn = (detail) => ({ status: "warn", detail });
+const fail = (detail) => ({ status: "fail", detail });
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The checks for `root`, in DOCTOR_CHECKS order: [{ id, status, detail }]. */
+export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion = process.versions.node }) {
+  const results = {};
+  const major = Number(String(nodeVersion).split(".")[0]);
+  results.node =
+    major >= MIN_NODE
+      ? pass(`Node.js ${nodeVersion}`)
+      : fail(`Node.js ${printable(nodeVersion)}: the CLI needs ${MIN_NODE} or newer`);
+
+  const head = revParse(root, "HEAD");
+  results.git = head
+    ? pass(`a git repository at ${head.slice(0, 12)}`)
+    : fail("not a git repository with a commit: the plan compares commits with git");
+
+  let config = null;
+  if (!existsSync(join(root, configPath))) {
+    results.config = fail(`no ${configPath}: ci-kit init writes one`);
+  } else {
+    try {
+      config = loadConfig(root, configPath);
+      results.config = pass(`${configPath} loads`);
+    } catch (error) {
+      results.config = fail(printable(error.message));
+    }
+  }
+
+  const workflows = workflowFiles(root);
+  if (!config) {
+    results.workflow = fail("no valid config to name the workflow");
+  } else if (workflows.includes(config.workflow)) {
+    results.workflow = pass(`${config.workflow} exists`);
+  } else {
+    results.workflow = fail(`${printable(config.workflow)}, the config's workflow, doesn't exist`);
+  }
+
+  const findings = lintRepository(root, configPath);
+  results.lint =
+    findings.length === 0
+      ? pass(`no findings in ${plural(workflows.length, "workflow")}`)
+      : fail(
+          `${plural(findings.length, "finding")}: run ci-kit lint (${[...new Set(findings.map((f) => f.rule))].join(", ")})`
+        );
+
+  const texts = new Map(workflows.map((path) => [path, readFileSync(join(root, path), "utf8")]));
+  const pins = [...texts].flatMap(([path, text]) => findPins(text, isCiKitRepository).map((pin) => ({ ...pin, path })));
+  const unpinned = pins.filter((pin) => pin.sha === null);
+  const zero = pins.filter((pin) => pin.sha === ZERO_SHA);
+  const commits = new Set(pins.filter((pin) => pin.sha && pin.sha !== ZERO_SHA).map((pin) => pin.sha));
+  if (pins.length === 0) {
+    results.pins = warn("no workflow uses a ci-kit action");
+  } else if (unpinned.length > 0) {
+    const first = unpinned[0];
+    results.pins = fail(
+      `${plural(unpinned.length, "ci-kit action")} not pinned to a full commit SHA (${first.path}:${first.line})`
+    );
+  } else if (zero.length > 0) {
+    results.pins = fail(
+      `${plural(zero.length, "ci-kit action")} pinned to the all-zero placeholder: ci-kit upgrade --to vX.Y.Z --signers <file>`
+    );
+  } else if (commits.size > 1) {
+    results.pins = warn(`ci-kit actions pinned at ${commits.size} different commits: pin them all to one release`);
+  } else {
+    results.pins = pass(`${plural(pins.length, "ci-kit action")} pinned to ${[...commits][0].slice(0, 12)}`);
+  }
+
+  // The plan step's own input, read as lint reads it: text in a run block or a comment isn't it.
+  const planned = config && texts.get(config.workflow);
+  const source = planned ? planConfigSource(planned, config.planJob) : null;
+  results["config-source"] = !planned
+    ? warn("no planned workflow to read")
+    : source === null
+      ? warn(`job ${printable(config.planJob)} has no ci-kit plan step to read config-source from`)
+      : source === "base"
+        ? pass("the plan step reads the config from the base")
+        : warn("the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)");
+
+  const owners = CODEOWNERS_PATHS.find((path) => existsSync(join(root, path)));
+  if (!owners) {
+    results.codeowners = warn(`no CODEOWNERS (${CODEOWNERS_PATHS.join(", ")}) to require review of the config`);
+  } else {
+    const text = readFileSync(join(root, owners), "utf8");
+    const policy = [configPath, ...(config ? [config.workflow] : [])];
+    const uncovered = policy.filter((path) => ownersFor(text, path).length === 0);
+    results.codeowners =
+      uncovered.length === 0
+        ? pass(`${owners} gives ${policy.join(" and ")} an owner`)
+        : warn(`${owners} gives no owner to ${uncovered.map(printable).join(", ")}`);
+  }
+
+  const verifier = [...texts.values()].some((text) =>
+    findPins(text, isCiKitRepository).some((pin) => pin.path === "/verify")
+  );
+  results.verifier = verifier
+    ? pass("a workflow runs the protected verifier (ci-kit/verify)")
+    : warn("no protected verifier: see docs/VERIFIER_SETUP.md");
+
+  return DOCTOR_CHECKS.map((id) => ({ id, ...results[id] }));
+}
+
+const MARK = { pass: "ok  ", warn: "warn", fail: "FAIL" };
+
+export function runDoctor({
+  argv = [],
+  root: cwd = process.cwd(),
+  out = STDIO.out,
+  err = STDIO.err,
+  nodeVersion,
+} = {}) {
+  const { options, error } = parseArgs(argv, { values: ["root", "config"], flags: ["json"] });
+  let configPath;
+  if (!error) {
+    try {
+      configPath = repositoryPath(options.config ?? DEFAULT_CONFIG_PATH);
+    } catch {
+      configPath = undefined;
+    }
+  }
+  if (error || configPath === undefined) {
+    err(`ci-kit doctor: ${error ?? "--config must be a plain path inside the repository"}`);
+    err(DOCTOR_USAGE);
+    return EXIT.usage;
+  }
+  const root = options.root === undefined ? cwd : resolve(cwd, options.root);
+  let isDirectory = false;
+  try {
+    isDirectory = statSync(root).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) {
+    if (options.json) {
+      out(
+        jsonText({ version: contractOf("doctor"), ok: false, checks: [], error: "the root isn't a readable directory" })
+      );
+    } else {
+      err("ci-kit doctor: the root isn't a readable directory");
+    }
+    return EXIT.environment;
+  }
+  const checks = diagnose({ root, configPath, ...(nodeVersion ? { nodeVersion } : {}) });
+  const ok = checks.every((check) => check.status !== "fail");
+  if (options.json) {
+    out(jsonText({ version: contractOf("doctor"), ok, checks }));
+  } else {
+    for (const check of checks) out(`${MARK[check.status]} ${check.id}: ${check.detail}`);
+    const failed = checks.filter((check) => check.status === "fail").length;
+    const warned = checks.filter((check) => check.status === "warn").length;
+    out(
+      failed > 0
+        ? `doctor: ${plural(failed, "check")} failed, ${warned} warning(s).`
+        : `doctor: no check failed, ${warned} warning(s).`
+    );
+  }
+  return ok ? EXIT.ok : EXIT.findings;
+}

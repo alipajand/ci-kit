@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.init.v1.json",
+  "title": "ci-kit init --json, version 1",
+  "description": "What ci-kit init did or, with --dry-run, would do: one entry per file it writes (the config, then the workflow). Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "dryRun", "files", "notes"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.init/v1"
+    },
+    "ok": {
+      "description": "False when the files couldn't be read or written (exit 4); error says why.",
+      "type": "boolean"
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "notes": {
+      "description": "Next steps, as text.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "required": ["path", "action", "diff", "written"],
+      "properties": {
+        "path": {
+          "description": "Relative to the root, /-separated.",
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "description": "create: absent, written. unchanged: already the template. overwrite: different, replaced (--force). kept: different, left alone.",
+          "enum": ["create", "unchanged", "overwrite", "kept"]
+        },
+        "diff": {
+          "description": "A unified diff from the file's current text to the template's; empty when unchanged.",
+          "type": "string"
+        },
+        "written": {
+          "description": "Whether this run wrote the file (never with --dry-run).",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
