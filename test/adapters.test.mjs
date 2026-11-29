@@ -1056,7 +1056,7 @@ describe("jvm adapter", () => {
   it("reads Gradle projects, builds, relocations, accessors, scripts and subprojects", () => {
     const found = scan("jvm", {
       "settings.gradle":
-        "include ':a', 'b:c'\ninclude(':d')\nincludeBuild('logic')\nproject(':d').projectDir = file('lib/d')\nrootProject.include\n",
+        "include ':a', 'a:x', 'b:c'\ninclude(':d')\nincludeBuild('logic')\nproject(':d').projectDir = file('lib/d')\nrootProject.include\n",
       gradlew: "",
       "a/build.gradle":
         "dependencies { implementation project(':b:c'); implementation project('x') }\napply from: \"$rootDir/lib/d/common.gradle\"\n",
@@ -1074,14 +1074,18 @@ describe("jvm adapter", () => {
     assert.deepEqual(found.unknown, []);
     assert.deepEqual(
       found.components.map((item) => `${item.dir}=${item.name}`),
-      ["a=:a", "b=:b", "b/c=:b:c", "buildSrc=buildSrc", "lib/d=:d", "logic=logic"]
+      ["a=:a", "a/x=:a:x", "b=:b", "b/c=:b:c", "buildSrc=buildSrc", "lib/d=:d", "logic=logic"]
     );
+    // project('x') in :a is :a:x.
     assert.deepEqual(edgesOf(found), [
+      "a>a/x",
       "a>b",
       "a>b/c",
       "a>buildSrc",
       "a>lib/d",
       "a>logic",
+      "a/x>buildSrc",
+      "a/x>logic",
       "b>buildSrc",
       "b>logic",
       "b/c>b",
@@ -1133,6 +1137,49 @@ describe("jvm adapter", () => {
     assert.ok(performance.now() - started < 2000, "one scan per script, not one per call");
     assert.deepEqual(found.unknown, []);
     assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
+  });
+
+  it("reads a project path's decoded spelling on another project", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":lib")\n',
+      "app/build.gradle.kts": 'evaluationDependsOn(other.project(":li\\u0062").path)\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib"]);
+  });
+
+  it("reports a project(...) or accessor naming a project the settings don't include", () => {
+    // A settings plugin may add :parent:feature: its files belong to :parent, and the consumer's
+    // dependency on it can't be placed, so the build is unknown.
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'plugins { id("acme.projects") }\ninclude(":parent", ":consumer")\n',
+      "consumer/build.gradle.kts":
+        'dependencies {\n    implementation(project(":parent:feature"))\n    implementation(projects.parent.extra)\n}\n',
+      "build.gradle.kts": 'dependencies { implementation(project(":parent:feature")) }\n',
+    });
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.manifest}: ${item.reason}`),
+      [
+        ": build.gradle.kts: a project(...) naming :parent:feature, a project the settings don't include",
+        "consumer: consumer/build.gradle.kts: a project(...) naming :parent:feature, a project the settings don't include",
+      ]
+    );
+    // An accessor's longest known prefix is the project it names; one with none is unknown.
+    assert.deepEqual(
+      scan("jvm", {
+        "settings.gradle.kts": 'include(":a")\n',
+        "a/build.gradle.kts": "dependencies { implementation(projects.gone) }\n",
+      }).unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["a: an accessor projects.gone that names no project the settings include"]
+    );
+    // Quoted paths that aren't project(...) calls, such as task paths, still only add impact.
+    assert.deepEqual(
+      scan("jvm", {
+        "settings.gradle.kts": 'include(":a", ":b")\n',
+        "a/build.gradle.kts": 'tasks.named("check") { dependsOn(":b:test") }\n',
+      }).unknown,
+      []
+    );
   });
 
   it("places a project(...) block on rootProject and keeps its reverse edge", () => {
