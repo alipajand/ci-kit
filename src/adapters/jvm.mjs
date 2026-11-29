@@ -484,7 +484,10 @@ function readSettings(reader) {
       builds.push(dir);
     } else if (isId(token, "includeFlat") || isId(token, "buildFileName")) {
       return unknown(`${token.id}, which ci-kit doesn't read`);
-    } else if (isId(token, "from") && applies(tokens, i)) {
+    } else if (
+      (isId(token, "from") && applies(tokens, i)) ||
+      (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{"))
+    ) {
       // An applied settings script may include projects ci-kit wouldn't see.
       return unknown("a settings script applied from another file, which ci-kit doesn't read");
     } else if (isId(token, "projectDir")) {
@@ -522,6 +525,34 @@ const ends = (token) => token === undefined || token.id !== undefined || isP(tok
 const applies = (tokens, i) =>
   (isP(tokens[i + 1], ":") || isP(tokens[i + 1], "=")) &&
   (isId(tokens[i - 1], "apply") || (isP(tokens[i - 1], "(") && isId(tokens[i - 2], "apply")));
+
+/** How far back `inApply` looks for the `apply` an argument belongs to. */
+const MAX_APPLY_LOOKBACK = 256;
+
+/**
+ * Whether the named argument at `tokens[i]`, after a `,`, is one of an `apply` call's: `apply
+ * from: 'x', to: p` or `apply(from = "x", to = p)`. A walk back past more tokens than ci-kit looks
+ * at counts as one, so a long argument list fails closed.
+ */
+function inApply(tokens, i) {
+  let depth = 0;
+  for (let k = i - 1; k >= 0 && k >= i - MAX_APPLY_LOOKBACK; k--) {
+    const token = tokens[k];
+    if (isP(token, ")") || isP(token, "]")) {
+      depth++;
+    } else if (isP(token, "(") || isP(token, "[")) {
+      if (depth === 0) {
+        return isId(tokens[k - 1], "apply");
+      }
+      depth--;
+    } else if (depth === 0 && (isP(token, ";") || isP(token, "{") || isP(token, "}"))) {
+      return false;
+    } else if (depth === 0 && isId(token, "apply") && bare(tokens, k)) {
+      return true;
+    }
+  }
+  return i > MAX_APPLY_LOOKBACK;
+}
 
 /**
  * The repository path of the script an `apply from` names at `tokens[i]`: a literal (relative to
@@ -585,6 +616,13 @@ function scanScript(tokens, text, dir, projectPath) {
       if (close === -1 || isP(tokens[close + 1], "{")) {
         return { unknown: "a project(...) block on another project, whose target ci-kit can't place" };
       }
+      // other.project(":x") is :x wherever it's called, and the quoted path is read as a reference;
+      // a relative path is the receiver's child, which ci-kit can't place.
+      const named = isId(tokens[i + 2], "path") && (isP(tokens[i + 3], ":") || isP(tokens[i + 3], "="));
+      const arg = tokens[named ? i + 4 : i + 2];
+      if (!isLiteral(arg) || !arg.s.startsWith(":") || !PROJECT_PATH.test(arg.s) || close !== (named ? i + 5 : i + 3)) {
+        return { unknown: "a project(...) on another project, whose path ci-kit can't place" };
+      }
     } else if (isId(token, "project") && isP(tokens[i + 1], "(")) {
       // project(":x"), project("x"), project(path: ":x") or project(path = ":x"); project() is this one.
       const named = isId(tokens[i + 2], "path") && (isP(tokens[i + 3], ":") || isP(tokens[i + 3], "="));
@@ -605,6 +643,15 @@ function scanScript(tokens, text, dir, projectPath) {
       if (isP(tokens[close + 1], "{")) {
         configures.add(target);
       }
+    } else if (
+      isId(token, "to") &&
+      (isP(tokens[i + 1], ":") || isP(tokens[i + 1], "=")) &&
+      (applies(tokens, i) || (isP(tokens[i - 1], ",") && inApply(tokens, i)))
+    ) {
+      // apply from: 'x', to: project(':app') applies the script to :app, not to this project.
+      return { unknown: "an apply with a to target, which ci-kit doesn't place" };
+    } else if (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{")) {
+      return { unknown: "an apply { } block, which ci-kit doesn't read" };
     } else if (isId(token, "from") && applies(tokens, i)) {
       const script = scriptPath(tokens, i + 2, dir);
       if (script === null) {
