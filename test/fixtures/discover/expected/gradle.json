@@ -15,6 +15,7 @@
       ".pnpm-store",
       ".pytest_cache",
       ".svn",
+      ".terraform",
       ".tox",
       ".turbo",
       ".venv",

@@ -66,6 +66,7 @@ describe("discovery golden output", () => {
     assert.deepEqual(FIXTURES, [
       "ambiguous",
       "bun",
+      "docker",
       "dotnet",
       "go",
       "gradle",
@@ -75,6 +76,7 @@ describe("discovery golden output", () => {
       "python",
       "ruby",
       "rust",
+      "terraform",
       "yarn",
     ]);
   });
