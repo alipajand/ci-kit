@@ -416,7 +416,8 @@ describe("ci-kit upgrade", () => {
     });
   });
 
-  it("an unreadable workflow is an environment error (4)", async () => {
+  // Windows has no mode bits that stop the owner reading a file, and root reads one anyway.
+  it("an unreadable workflow is an environment error (4)", { skip: process.platform === "win32" }, async () => {
     const root = temp();
     mkdirSync(join(root, ".github/workflows"), { recursive: true });
     writeFileSync(join(root, ".github/workflows/ci.yml"), WORKFLOW);
