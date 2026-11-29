@@ -11,7 +11,7 @@ bin/ci-kit.mjs                         the CLI: the same commands from argv and 
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
 src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings,
-                                       runVerify:
+                                       runVerify, runDiscover:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
         │
@@ -28,6 +28,7 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/verify.mjs             the protected verifier: a completed run judged against
         │                              the base's policy, through the API only
         ├── src/settings.mjs           the repository settings CI result relies on, assessed (pure)
+        ├── src/discover.mjs           static repository discovery: a bounded scan and pure readers
         ├── src/workspaces.mjs         package workspaces and their dependents
         └── src/glob.mjs               path globs
 ```

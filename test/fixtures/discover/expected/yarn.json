@@ -1,0 +1,110 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 4,
+    "bytesRead": 183,
+    "entries": 7,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "node",
+      "confidence": "declared",
+      "tools": [
+        "yarn"
+      ],
+      "components": 2
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "node",
+      "dir": "packages/a",
+      "manifest": "packages/a/package.json",
+      "name": "yarn-a",
+      "confidence": "declared",
+      "commands": {
+        "typecheck": "tsc --noEmit"
+      }
+    },
+    {
+      "ecosystem": "node",
+      "dir": "packages/b",
+      "manifest": "packages/b/package.json",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "tool": "yarn",
+      "toolConfidence": "inferred",
+      "patterns": [
+        "packages/*"
+      ],
+      "members": [
+        "packages/a",
+        "packages/b"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "yarn.lock",
+      "ecosystem": "node",
+      "manager": "yarn"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [
+      "packages/*"
+    ],
+    "confidence": "declared",
+    "basis": "package.json"
+  },
+  "unknown": [
+    {
+      "path": "packages/b/package.json",
+      "reason": "a workspace without a name: ci-kit skips it"
+    }
+  ]
+}

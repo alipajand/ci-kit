@@ -295,6 +295,28 @@ Rulesets and classic branch protection both count. A setting fails only when bot
 
 The report doesn't change what CI result checks, and a compliant report isn't a guarantee: it says the settings that docs/TRUST_MODEL.md relies on are in place today. A solo maintainer who requires code-owner review blocks their own pull requests; docs/TRUST_MODEL.md, "Solo maintainers", has the options.
 
+## Repository discovery
+
+`ci-kit discover` reports what a repository is made of, from its files alone: its ecosystems, components, workspaces, lockfiles, the test and build commands its manifests declare, its workflows and its `.github/ci-kit.json`. The text output is a summary (ecosystems, components, workspaces, workflows, the config, the suggestion and what's unknown); lockfiles and the declared test and build commands are only in the `--json` output. It's read-only and static. It runs no package manager or repository code, makes no network request and writes nothing, and it doesn't change what the plan or CI result do.
+
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> discover [--root .] [--json]
+```
+
+| Ecosystem | Files | Workspaces from |
+| --- | --- | --- |
+| `node` (npm, pnpm, Yarn, Bun) | `package.json`, `pnpm-workspace.yaml`, the lockfiles by name | `workspaces` (a list or `{ "packages": [...] }`), `pnpm-workspace.yaml` `packages` |
+| `go` | `go.mod`, `go.work`, `go.sum` | `go.work` `use` |
+| `rust` | `Cargo.toml`, `Cargo.lock` | `[workspace] members` and `exclude` |
+| `python` | `pyproject.toml` (`[project]`, `[tool.poetry]`), `setup.py`/`setup.cfg`, the lockfiles by name | `[tool.uv.workspace] members` and `exclude` |
+| `jvm` (Java, Kotlin) | `settings.gradle(.kts)`, `build.gradle(.kts)`, `pom.xml` | Gradle `include` with string literals, Maven `<modules>` |
+
+`--json` prints a `ci-kit.discovery/v1` document. Its lists are sorted, except the ones that repeat a declaration: a workspace's `patterns` and the config's `workspaces` keep the order they're written in, since that order can matter (a later negation undoes an earlier pattern). The same tree gives the same output. Lockfiles, `setup.py` and `setup.cfg` are noted by name and never parsed. Each finding says how it's known: `declared` (a manifest says so) or `inferred` (a file's presence suggests it, such as a lockfile); a workspace's `toolConfidence` is `unknown` when neither `packageManager` nor a lockfile names the tool. What discovery can't be sure of goes in `unknown` with the file and the reason, and is never guessed: an invalid or oversized manifest, a workspace pattern it can't read the way the tool does, two lockfiles for different managers, a Gradle `include` that isn't a string literal, a Gradle project a `projectDir` override may move (its default directory isn't reported as a member), a TOML string escape TOML 1.0 doesn't have, a `go.work` `use` line it can't read, Maven modules inside a profile.
+
+`suggestion.workspaces` is a value for the config's `workspaces` key, from the root's JavaScript workspaces: their `<dir>` and `<dir>/*` patterns as they are, or the member directories they match today when a pattern is one ci-kit doesn't read (`**`, a negation). It's `null` when discovery can't tell: workspace roots below the repository root, two declarations that disagree or either of which has a pattern it can't read, an unreadable manifest, `package.json` files below the root with no workspaces declared, or a scan that left something out (a limit, a directory it couldn't list, a symbolic link it didn't follow) where a declaration could be. With a valid config, `config.workspacesMatchSuggestion` says whether the two agree.
+
+The scan is bounded: directories more than 12 levels down aren't entered, it stops after 50,000 entries, a file over 512 KiB isn't parsed and it reads at most 16 MiB in all. A directory is read an entry at a time, only as far as the entries left allow; one with more isn't listed at all and the scan stops there, so the result doesn't depend on the order the file system returns entries in. A root it can't list is an error (exit 2), not an empty report. It never follows a symbolic link, so it can't read outside the root: just before it lists a directory it checks again that no part of the path has become a link, and it opens a file first (never following a link, never blocking on a FIFO) and then checks that the opened file is a regular file, that no directory above it has become a link and that the path still names the file it opened. A process writing to the tree at the same moment still has the short window between the directory check and the read (Node can't walk directories by descriptor), so run it on a checkout nobody else is changing. Neither output prints a `##[` marker from a manifest: text shows it as `#?[`, JSON writes `\u0023#[`, which parses to the same value. It skips `node_modules`, `.git`, `vendor`, `target`, virtual environments and build caches (`scan.skip` lists them). A limit that cuts the scan short is reported in `unknown`.
+
 ## Agent checks
 
 The template's `agents` job, an always-run job, uses three tools that work the same way (deterministic, no LLM):
@@ -313,7 +335,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
-`settings` is described in [Settings check](#settings-check). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 

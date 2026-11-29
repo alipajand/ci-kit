@@ -1,14 +1,15 @@
 /**
  * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
- * and the `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error
- * fails the step, which is always the safe direction (a failed plan makes the judge require every
- * job).
+ * and the `ci-kit` CLI (which also has `settings` and `discover`). Each returns an exit code; any
+ * thrown error fails the step, which is always the safe direction (a failed plan makes the judge
+ * require every job).
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
+import { discoverRepository } from "./discover.mjs";
 import {
   PLAN_EVIDENCE,
   buildEvidence,
@@ -527,6 +528,66 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/**
+ * Control characters (and Unicode line separators) shown as `?` in a human-readable line, and
+ * the runner's legacy `##[` command marker, which it matches anywhere in a line, broken up.
+ */
+const printableLine = (value) =>
+  String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
+    .replace(/##\[/g, "#?[");
+
+/** JSON with each `##[` written `\u0023#[`: the same value to a parser, no command marker in a line. */
+const jsonWithoutMarkers = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
+
+/**
+ * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
+ * otherwise one line per finding, each starting with a fixed word so no manifest value can start
+ * a line (and so a `::` workflow command). Neither form prints a `##[` marker from a manifest.
+ * Exits 0 when the scan ran, 2 when the root can't be read.
+ */
+export function runDiscover({ root, json = false, limits, out = log }) {
+  let document;
+  try {
+    document = discoverRepository(root, limits ? { limits } : {});
+  } catch (error) {
+    out(
+      `::error::ci-kit discover: can't read the root directory (${escapeData(printableLine(error.code ?? "not a directory"))}).`
+    );
+    return 2;
+  }
+  if (json) {
+    out(jsonWithoutMarkers(document));
+    return 0;
+  }
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const lines = [
+    `discover: ${count(document.ecosystems.length, "ecosystem")}, ${count(document.components.length, "component")}, ` +
+      `${count(document.workspaces.length, "workspace")}, ${count(document.workflows.length, "workflow")}, ` +
+      `${count(document.unknown.length, "unknown")} (${count(document.scan.files, "file")} scanned)`,
+    ...document.ecosystems.map(
+      (item) => `ecosystem ${item.id} (${item.confidence}): ${item.tools.join(", ") || "no tool known"}`
+    ),
+    ...document.components.map(
+      (item) =>
+        `component ${item.ecosystem} ${printableLine(item.dir)}${item.name === null ? "" : ` ${printableLine(item.name)}`}`
+    ),
+    ...document.workspaces.map(
+      (item) => `workspace ${item.ecosystem} ${printableLine(item.manifest)}: ${count(item.members.length, "member")}`
+    ),
+    ...document.workflows.map((item) => `workflow ${printableLine(item.path)}: ${count(item.jobs.length, "job")}`),
+    `config ${document.config.path}: ${document.config.status}`,
+    document.suggestion.workspaces === null
+      ? `suggest workspaces: unknown (${printableLine(document.suggestion.basis)})`
+      : `suggest workspaces: ${printableLine(JSON.stringify(document.suggestion.workspaces))}`,
+    ...document.unknown.map((item) => `unknown ${printableLine(item.path)}: ${printableLine(item.reason)}`),
+  ];
+  for (const line of lines) {
+    out(line);
+  }
+  return 0;
 }
 
 /** The URL of this run, for the commit status, or "" when the environment doesn't name it. */

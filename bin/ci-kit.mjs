@@ -12,22 +12,31 @@
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
  *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
+ *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult, runSettings, runVerify } from "../src/commands.mjs";
+import {
+  runDiscover,
+  runLint,
+  runMergeConflict,
+  runPlan,
+  runResult,
+  runSettings,
+  runVerify,
+} from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
-  "[--approve-policy <pr> --head-sha <sha>] [--no-check]";
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--json]";
 
 /** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
@@ -76,6 +85,8 @@ async function main(argv) {
         check: arg(args, "check", ""),
         token,
       });
+    case "discover":
+      return runDiscover({ root, json: args.includes("--json") });
     case "verify":
       return runVerify({
         configPath,

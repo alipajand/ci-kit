@@ -1,0 +1,4 @@
+{
+  "workspaces": ["apps/*", "packages/*"],
+  "jobs": { "web": { "workspaces": ["@npm/web"] }, "ui": { "workspaces": ["@npm/ui"] } }
+}
