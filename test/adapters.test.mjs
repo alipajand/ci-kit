@@ -1297,6 +1297,51 @@ describe("jvm adapter", () => {
     assert.deepEqual(build("other.project(':b'\n"), [
       "a: a project(...) block on another project, whose target ci-kit can't place",
     ]);
+    // On another project, project("x") is the receiver's child: ci-kit can't place it.
+    const elsewhere = "a: a project(...) on another project, whose path ci-kit can't place";
+    assert.deepEqual(build("evaluationDependsOn(parent.project('core').path)\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(path: 'core')\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(':b', y)\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(name)\n"), [elsewhere]);
+    // An absolute path is the same project from anywhere, and reads as a reference.
+    const absolute = scan("jvm", {
+      "settings.gradle": "include 'a', 'b'\n",
+      "a/build.gradle": "evaluationDependsOn(other.project(':b').path)\nx.project(path: ':b')\n",
+    });
+    assert.deepEqual(absolute.unknown, []);
+    assert.deepEqual(edgesOf(absolute), ["a>b"]);
+    // A script applied to another project, or through an apply { } block, isn't this project's.
+    const target = "a: an apply with a to target, which ci-kit doesn't place";
+    assert.deepEqual(build("apply from: 'x.gradle', to: project(':b')\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(build("apply to: project(':b'), from: 'x.gradle'\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(build("apply plugin: 'java', to: [project(':b')]\n"), [target]);
+    assert.deepEqual(build("apply from: file('x.gradle'), to: project(':b')\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include("a")\n',
+        "a/build.gradle.kts": 'apply(from = "x.gradle", to = project(":b"))\n',
+        "a/x.gradle": "",
+      }),
+      [target]
+    );
+    // Past the arguments ci-kit walks back over, a to: counts as an apply's.
+    const many = Array.from({ length: 300 }, (_, n) => n).join(", ");
+    assert.deepEqual(build(`foo(${many}, to: 1)\n`), [target]);
+    assert.deepEqual(build("apply {\n    from('x.gradle')\n}\n", { "a/x.gradle": "" }), [
+      "a: an apply { } block, which ci-kit doesn't read",
+    ]);
+    assert.deepEqual(
+      unknownOf("jvm", { "settings.gradle": "include 'a'\napply { from 'x.gradle' }\n", "a/build.gradle": "" }),
+      [": a settings script applied from another file, which ci-kit doesn't read"]
+    );
+    // Other named to: arguments, and apply on a receiver, are read as before.
+    assert.deepEqual(
+      build(
+        "apply plugin: 'java'\napply from: 'x.gradle'\nmap(a: 1, to: 2)\ntasks { a 1, to: 2 }\nlist[0, to: 1]\njava.apply { }\n",
+        { "a/x.gradle": "" }
+      ),
+      []
+    );
     assert.deepEqual(build('dependencies { implementation(project(":lib-" + variant)) }\n'), [
       "a: a project(...) whose path isn't a string literal",
     ]);
