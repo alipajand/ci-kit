@@ -70,6 +70,12 @@ function toolOf(reader, root) {
   return LOCKFILES.find(([file]) => exists(reader, file))?.[1] ?? "npm";
 }
 
+/**
+ * The package manager the adapter's commands use, for a caller that installs what they run (ci-kit
+ * generate): the same choice `commands` makes, workspaces declared or not.
+ */
+export const commandTool = (reader) => toolOf(reader, readPackage(reader, "").manifest);
+
 function detect(reader) {
   const evidence = [];
   const root = readPackage(reader, "");

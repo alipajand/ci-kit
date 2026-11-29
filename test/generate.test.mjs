@@ -37,7 +37,7 @@ import {
 } from "../src/generate.mjs";
 import { evaluateTemplate, literal, OPAQUE } from "../src/expression.mjs";
 import { lintWorkflow } from "../src/lint.mjs";
-import { verifyResults } from "../src/result.mjs";
+import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -389,6 +389,16 @@ describe("ci-kit generate: files", () => {
         },
         /ci\/ci-kit\.json changed while generate read it/
       );
+      // A named pipe put in its place: the open doesn't wait for a writer, and it isn't a file.
+      const fifo = make();
+      refused(
+        fifo.repo,
+        () => {
+          rmSync(join(fifo.repo, "ci/ci-kit.json"));
+          assert.equal(spawnSync("mkfifo", [join(fifo.repo, "ci/ci-kit.json")]).status, 0);
+        },
+        /ci\/ci-kit\.json isn't a regular file/
+      );
       // Removed after the check: an I/O error, not a missing config (no discovery over it).
       const removed = make();
       refused(
@@ -400,6 +410,34 @@ describe("ci-kit generate: files", () => {
       assert.equal(readConfigFile(make().repo, "ci/ci-kit.json"), '{"jobs":{}}');
     }
   );
+
+  it("writes nothing when the config changed after generate read it", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-edited-"));
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "r", private: true }));
+    const config = JSON.stringify({ jobs: { t: { paths: ["**"] } } });
+    writeFileSync(join(repo, ".github/ci-kit.json"), config);
+    const runWith = (beforeWrite, argv = ["--write"]) => {
+      const err = [];
+      const code = runGenerate({ argv, root: repo, out: () => {}, err: (line) => err.push(line), beforeWrite });
+      return { code, err: err.join("\n") };
+    };
+    const edited = runWith(() => writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify({ jobs: {} })));
+    assert.equal(edited.code, EXIT.environment);
+    assert.match(edited.err, /\.github\/ci-kit\.json changed after generate read it; nothing written/);
+    assert.ok(!existsSync(join(repo, ".github/workflows/ci.yml")));
+    // Removed is changed too.
+    writeFileSync(join(repo, ".github/ci-kit.json"), config);
+    assert.equal(runWith(() => rmSync(join(repo, ".github/ci-kit.json"))).code, EXIT.environment);
+    assert.ok(!existsSync(join(repo, ".github/workflows/ci.yml")));
+    // A dry run doesn't check again (it writes nothing), and an untouched config is written from.
+    writeFileSync(join(repo, ".github/ci-kit.json"), config);
+    let checked = false;
+    assert.equal(runWith(() => (checked = true), ["--write", "--dry-run"]).code, EXIT.ok);
+    assert.equal(checked, false);
+    assert.equal(runWith(() => {}).code, EXIT.ok);
+    assert.ok(existsSync(join(repo, ".github/workflows/ci.yml")));
+  });
 
   it("refuses to write through a symbolic link", { skip: process.platform === "win32" }, () => {
     const repo = copy(join(FIXTURES, "discover/trees/go"));
@@ -588,13 +626,55 @@ describe("ci-kit generate: the command", () => {
     const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-branches-"));
     mkdirSync(join(repo, ".github"));
     writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "r", private: true }));
-    const config = { fullBranches: [], jobs: { t: { paths: ["**"] } }, release: { jobs: ["e2e"] } };
-    writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify(config));
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ fullBranches: [], jobs: { t: { paths: ["**"] } } })
+    );
     const generated = generateFiles(repo);
     const text = workflowOf(generated).content;
     assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
     assert.doesNotMatch(text, /&& \(\)|branches: \[\]|^ {2}push:/m);
-    assert.match(text.split("\n  e2e:\n")[1], /^ {4}if: \$\{\{ .* && false \}\}$/m);
+    // Rendered directly (past generate's checks), a release job's guard is still an expression.
+    const config = parseConfig(
+      JSON.stringify({ fullBranches: [], jobs: { t: { paths: ["**"] } }, release: { jobs: ["e2e"] } })
+    );
+    const { text: direct } = renderWorkflow({
+      config,
+      configPath: ".github/ci-kit.json",
+      inventory: { components: [], unknown: [], nodeManager: "npm" },
+      pins: loadPins(),
+      root: repo,
+    });
+    assert.match(direct.split("\n  e2e:\n")[1], /^ {4}if: \$\{\{ .* && false \}\}$/m);
+  });
+
+  it("refuses release jobs without a full branch: the pull request that adopts ci-kit could never pass", () => {
+    // On that pull request the base has no config, and CI result requires every job in needs to
+    // succeed. A release job whose guard is `false` is skipped, so the verdict fails.
+    const skipped = verifyAllSucceeded(
+      { changes: { result: "success" }, t: { result: "success" }, e2e: { result: "skipped" } },
+      {},
+      "no trusted config"
+    );
+    assert.equal(skipped.ok, false);
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-release-"));
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "r", private: true }));
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ fullBranches: [], jobs: { t: { paths: ["**"] } }, release: { jobs: ["e2e"] } })
+    );
+    const result = run(["--root", repo, "--write"]);
+    assert.equal(result.code, EXIT.config);
+    assert.match(result.err, /release\.jobs is set but fullBranches is empty/);
+    assert.match(result.err, /Name the branches release jobs run for in fullBranches, or adopt without release\.jobs/);
+    assert.ok(!existsSync(join(repo, ".github/workflows/ci.yml")));
+    // With a full branch the release job runs on a pull request into it, the adoption one included.
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ fullBranches: ["main"], jobs: { t: { paths: ["**"] } }, release: { jobs: ["e2e"] } })
+    );
+    assert.equal(run(["--root", repo]).code, EXIT.ok);
   });
 
   it("refuses a planned job named like a plan job output", () => {
@@ -725,26 +805,108 @@ describe("ci-kit generate: the command", () => {
       assert.match(text, /^ {10}npm --prefix tools\/cli run test$/m);
       assert.doesNotMatch(text, /- name: .*\(not generated\)/);
       // Its lockfile is in its own directory, so that is where it's installed; nothing at the root.
-      assert.match(text, /- name: Install dependencies\n {8}run: npm ci --prefix tools\/cli\n/);
+      assert.match(text, /- name: Install dependencies\n {8}run: \|\n {10}npm ci --prefix tools\/cli\n/);
       assert.ok(!generated.notes.some((note) => note.includes("package-lock.json")), generated.notes.join("\n"));
     }
-    // A directory whose name starts with a dot is still a literal one: `tools/*` finds tools/.cli,
-    // and its test command is read, not a failing placeholder.
+    // A directory the adapters read as a literal one is included as one, whatever its plain
+    // characters: `tools/*` finds tools/.cli and tools/cli~, and each test command is read, not a
+    // failing placeholder.
     rmSync(join(repo, "tools/cli"), { recursive: true });
-    mkdirSync(join(repo, "tools/.cli"));
-    writeFileSync(
-      join(repo, "tools/.cli/package.json"),
-      JSON.stringify({ name: "cli", scripts: { test: "node --test" } })
-    );
+    for (const [dir, name] of [
+      ["tools/.cli", "dotted"],
+      ["tools/cli~", "tilde"],
+    ]) {
+      mkdirSync(join(repo, dir));
+      writeFileSync(join(repo, dir, "package.json"), JSON.stringify({ name, scripts: { test: "node --test" } }));
+    }
     writeFileSync(
       join(repo, ".github/ci-kit.json"),
-      JSON.stringify({ workspaces: ["tools/*"], jobs: { cli: { workspaces: ["cli"] } } })
+      JSON.stringify({ workspaces: ["tools/*"], jobs: { cli: { workspaces: ["dotted", "tilde"] } } })
     );
-    const dotted = generateFiles(repo);
-    const text = workflowOf(dotted).content;
-    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(dotted, repo)), []);
+    const literal = generateFiles(repo);
+    const text = workflowOf(literal).content;
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(literal, repo)), []);
     assert.match(text, /^ {10}npm --prefix tools\/\.cli run test$/m);
+    assert.match(text, /^ {10}npm --prefix 'tools\/cli~' run test$/m);
     assert.doesNotMatch(text, /- name: .*\(not generated\)/);
+  });
+
+  it("installs with the package manager the node adapter's commands use, workspaces declared or not", () => {
+    // A standalone package (no workspaces) that declares pnpm: the adapter runs `pnpm run test`, so
+    // the install is pnpm's, not npm ci without a package-lock.json.
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-manager-"));
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(
+      join(repo, "package.json"),
+      JSON.stringify({ name: "app", packageManager: "pnpm@10.0.0", scripts: { test: "node --test" } })
+    );
+    writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ components: ["node"], jobs: { app: { workspaces: ["app"] } } })
+    );
+    const generated = generateFiles(repo);
+    const text = workflowOf(generated).content;
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+    assert.match(
+      text,
+      /- name: Install dependencies\n {8}run: \|\n {10}corepack enable\n {10}pnpm install --frozen-lockfile\n/
+    );
+    assert.match(text, /^ {10}pnpm run test$/m);
+    assert.doesNotMatch(text, /npm ci/);
+    assert.ok(!generated.notes.some((note) => note.includes("lock")), generated.notes.join("\n"));
+    // Without a declaration or a lockfile of another manager, npm stays the choice for both.
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "app", scripts: { test: "node --test" } }));
+    rmSync(join(repo, "pnpm-lock.yaml"));
+    writeFileSync(join(repo, "package-lock.json"), "{}");
+    const npm = workflowOf(generateFiles(repo)).content;
+    assert.match(npm, /- name: Install dependencies\n {8}run: \|\n {10}npm ci\n/);
+    assert.match(npm, /^ {10}npm run test$/m);
+  });
+
+  it("writes every run as a block scalar, so a quoted directory with `: ` stays one YAML string", () => {
+    // `run: npm ci --prefix 'tools/cli: beta'` is a plain scalar YAML can't read (`: ` starts a
+    // mapping); a block scalar keeps the line as written.
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-colon-"));
+    mkdirSync(join(repo, ".github"));
+    mkdirSync(join(repo, "tools/cli: beta"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", private: true }));
+    writeFileSync(
+      join(repo, "tools/cli: beta/package.json"),
+      JSON.stringify({ name: "cli", scripts: { test: "node --test" } })
+    );
+    writeFileSync(join(repo, "tools/cli: beta/package-lock.json"), "{}");
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({
+        components: [{ adapter: "node", include: ["tools/*"] }],
+        jobs: { cli: { workspaces: ["cli"] } },
+      })
+    );
+    const generated = generateFiles(repo);
+    const text = workflowOf(generated).content;
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+    // Each step's `run` value, decoded as YAML does: a `|` block is its indented lines; anything
+    // else is a plain scalar, which must not hold `: ` or ` #`.
+    const lines = text.split("\n");
+    const runs = [];
+    lines.forEach((line, index) => {
+      const run = /^( *)run:(.*)$/.exec(line);
+      if (!run) return;
+      const value = run[2].trim();
+      if (value !== "|") {
+        assert.doesNotMatch(value, /: | #/, `line ${index + 1} is a plain scalar YAML misreads: ${line}`);
+        runs.push(value);
+        return;
+      }
+      const body = [];
+      for (let at = index + 1; at < lines.length && (lines[at].startsWith(`${run[1]}  `) || lines[at] === ""); at++) {
+        body.push(lines[at].slice(run[1].length + 2));
+      }
+      runs.push(body.join("\n").trimEnd());
+    });
+    assert.ok(runs.includes("npm ci --prefix 'tools/cli: beta'"), runs.join("\n---\n"));
+    assert.ok(runs.includes("npm --prefix 'tools/cli: beta' run test"), runs.join("\n---\n"));
   });
 
   it("keeps a module discovery finds outside the adapter's own scan in the derived config", () => {

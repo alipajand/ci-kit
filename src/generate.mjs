@@ -36,7 +36,9 @@
 
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { ADAPTERS, ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
+import { ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
+import { commandTool } from "./adapters/node.mjs";
+import { isPlainDir } from "./adapters/patterns.mjs";
 import {
   EXIT,
   STDIO,
@@ -125,10 +127,10 @@ const safeCommand = (command) => typeof command === "string" && SAFE_COMMAND.tes
 // quote.
 const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
-// A directory generate passes to an adapter as a literal include: plain segments, no glob
-// character, no leading `!`, no `.` or `..` segment. A segment may start with a dot (`tools/.cli`).
-const LITERAL_SEGMENT = "(?!\\.\\.?(?:/|$))[A-Za-z0-9_.@+-]+";
-const LITERAL_DIR = new RegExp(`^${LITERAL_SEGMENT}(?:/${LITERAL_SEGMENT})*$`);
+// A directory generate passes to an adapter as a literal include: one the adapters read as a
+// literal directory (src/adapters/patterns.mjs isPlainDir), so their own segment rule decides,
+// not a narrower copy of it. No glob character, no `!`, no `.` or `..` segment.
+const literalDir = (dir) => dir !== "" && isPlainDir(dir);
 // A config path generate writes as an action input: a plain relative path.
 const SAFE_PATH = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 
@@ -168,7 +170,7 @@ export function readInventory(root, config) {
     }
     // A workspace only the config names (the root manifest doesn't declare it) is one the node
     // adapter finds only when it's included, so the scan includes every workspace directory.
-    const include = workspaces.map(({ dir }) => dir).filter((dir) => dir !== "" && LITERAL_DIR.test(dir));
+    const include = workspaces.map(({ dir }) => dir).filter(literalDir);
     const { commands } = scanAdapter("node", reader, { include });
     for (const { name, dir } of workspaces) {
       components.push({ ecosystem: "node", name, dir, test: commands[dir]?.test ?? null });
@@ -194,7 +196,7 @@ export function readInventory(root, config) {
   }
   const unique = [...byKey.values()];
   unique.sort((a, b) => compare(a.dir, b.dir) || compare(a.ecosystem, b.ecosystem) || compare(a.name, b.name));
-  return { components: unique, unknown, nodeManager: ADAPTERS.node.detect(reader).tools[0] ?? "npm" };
+  return { components: unique, unknown, nodeManager: commandTool(reader) };
 }
 
 /**
@@ -241,9 +243,7 @@ export function deriveConfig(root, discovery) {
     const candidates = [
       ...new Set(
         (discovery.components ?? [])
-          .filter(
-            ({ ecosystem, dir }) => ecosystem === adapter && dir !== "" && LITERAL_DIR.test(dir) && !found.has(dir)
-          )
+          .filter(({ ecosystem, dir }) => ecosystem === adapter && literalDir(dir) && !found.has(dir))
           .map(({ dir }) => dir)
       ),
     ].sort(compare);
@@ -388,7 +388,10 @@ function nodeSetup(pins, manager, root, components) {
   const run = [...(manager === "pnpm" ? ["corepack enable"] : []), ...lines];
   steps.push([
     "      - name: Install dependencies",
-    ...(run.length === 1 ? [`        run: ${run[0]}`] : ["        run: |", ...run.map((line) => `          ${line}`)]),
+    // A block scalar even for one command: a quoted directory such as 'tools/cli: beta' is not a
+    // plain YAML scalar.
+    "        run: |",
+    ...run.map((line) => `          ${line}`),
   ]);
   return { steps, notes };
 }
@@ -666,7 +669,8 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     );
   }
 
-  // No full branch: a release job never runs (an empty `()` isn't an expression).
+  // No full branch: a release job never runs (an empty `()` isn't an expression). checkSupported
+  // refuses that with release jobs; renderWorkflow still writes a valid expression for it.
   const base =
     branches.length === 0
       ? "false"
@@ -740,6 +744,14 @@ function checkSupported(config) {
   if (!WORKFLOW_PATH.test(config.workflow)) {
     throw configError(`the config's workflow must be .github/workflows/<name>.yml for generate to write it`);
   }
+  // Without a full branch a release job's guard is `false`, while on the pull request that adopts
+  // ci-kit (no config on the base yet) CI result requires every job in `needs` to succeed: that
+  // pull request could never pass. Refused, rather than loosen either side.
+  if (config.release.jobs.length > 0 && config.fullBranches.length === 0) {
+    throw configError(
+      "release.jobs is set but fullBranches is empty: a release job would never run, and CI result requires every job on the pull request that adopts ci-kit, so it would fail. Name the branches release jobs run for in fullBranches, or adopt without release.jobs"
+    );
+  }
   for (const branch of config.fullBranches) {
     if (!SAFE_BRANCH.test(branch)) {
       throw configError("fullBranches has a name generate won't write into a trigger or an expression");
@@ -786,8 +798,8 @@ function checkSupported(config) {
  * link, the path is checked again after the open, and the opened file must be the one both checks
  * saw (same device and inode). A path swapped in between is refused, not read. What's left: an
  * ancestor replaced and put back between the open and the second check isn't seen; Node has no
- * `openat` to walk the path one directory at a time. `between` runs after the first check (tests
- * replace it).
+ * `openat` to walk the path one directory at a time. The open doesn't block, so a named pipe
+ * swapped in is refused too. `between` runs after the first check (tests replace it).
  */
 export function readConfigFile(root, path, { between = () => {} } = {}) {
   const unsafe = (error) => {
@@ -815,7 +827,9 @@ export function readConfigFile(root, path, { between = () => {} } = {}) {
   between();
   let handle;
   try {
-    handle = openSync(join(root, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    // O_NONBLOCK: a path swapped for a named pipe opens at once instead of waiting for a writer,
+    // and the descriptor check below refuses it.
+    handle = openSync(join(root, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     throw unsafe(error);
   }
@@ -899,7 +913,9 @@ export function generateFiles(root, { configPath = DEFAULT_CONFIG_PATH, pins, di
       "the alipajand/ci-kit actions are pinned to the all-zero placeholder: pin them to a release commit SHA (README, Versions)"
     );
   }
-  return { config: { path, source }, files, notes };
+  // `read` is the config text the workflow was generated from (null when derived): a caller that
+  // writes checks the file still holds it.
+  return { config: { path, source }, files, notes, read: source === "file" ? text : null };
 }
 
 // --- The command ----------------------------------------------------------------------------
@@ -907,9 +923,18 @@ export function generateFiles(root, { configPath = DEFAULT_CONFIG_PATH, pins, di
 /**
  * `ci-kit generate`. Previews the files by default; with `--write` creates the absent ones, unless
  * one exists with other content, and then writes nothing and exits 1. `--write --dry-run` says
- * what `--write` would do and exits as it would. Returns the exit code.
+ * what `--write` would do and runs its checks, but can't foresee a failure while writing.
+ * `beforeWrite` runs just before the config is read again (tests replace it). Returns the exit
+ * code.
  */
-export function runGenerate({ argv = [], root: cwd = process.cwd(), out = STDIO.out, err = STDIO.err, discover } = {}) {
+export function runGenerate({
+  argv = [],
+  root: cwd = process.cwd(),
+  out = STDIO.out,
+  err = STDIO.err,
+  discover,
+  beforeWrite = () => {},
+} = {}) {
   const { options, error } = parseArgs(argv, { values: ["root", "config"], flags: ["write", "dry-run", "json"] });
   if (error) {
     err(`ci-kit generate: ${error}`);
@@ -950,6 +975,25 @@ export function runGenerate({ argv = [], root: cwd = process.cwd(), out = STDIO.
   // which), and a second run then writes the rest.
   const kept = plans.filter((plan) => plan.action === "kept");
   const refused = write && kept.length > 0;
+  // The workflow comes from the config as generate read it: one edited since then is reported,
+  // not built on. What's left: an edit after this check and before the writes isn't seen.
+  if (!dryRun && !refused && generated.read !== null) {
+    beforeWrite();
+    let now;
+    try {
+      now = readConfigFile(root, generated.config.path);
+    } catch (problem) {
+      return fail(problem.message, problem.exit ?? EXIT.environment, [], generated.config);
+    }
+    if (now !== generated.read) {
+      return fail(
+        `${generated.config.path} changed after generate read it; nothing written. Run it again`,
+        EXIT.environment,
+        [],
+        generated.config
+      );
+    }
+  }
   let files;
   try {
     files = applyWrites(root, plans, { dryRun: dryRun || refused });
