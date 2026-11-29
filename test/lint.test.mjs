@@ -212,6 +212,23 @@ describe("plan wiring", () => {
       hidden.join(),
       /config-source: The plan step reads the config from `base` and the result step from `workspace`/
     );
+    // The runner trims an input, so a padded value reads as the same source.
+    const padded = broken(
+      "          config-source: base\n          needs:",
+      '          config-source: " base "\n          needs:'
+    );
+    assert.deepEqual(padded, []);
+  });
+
+  it("reads config-source from ci-kit's plan step, not a local action whose path ends in plan", () => {
+    const local = broken(
+      "      - name: Plan the jobs\n",
+      "      - name: Our own planning\n        uses: ./tools/plan\n\n      - name: Plan the jobs\n"
+    );
+    assert.deepEqual(
+      local.filter((f) => f.startsWith("config-source:")),
+      []
+    );
   });
 
   it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
