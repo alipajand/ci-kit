@@ -96,6 +96,7 @@ gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --p
 
 To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it:
 
+<!-- doctest: skip network: reads a published release and its attestations from GitHub -->
 ```bash
 node bin/ci-kit.mjs release verify --tag v<version> --repository alipajand/ci-kit
 node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> --repository alipajand/ci-kit
@@ -367,6 +368,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 Each prints a table of `pass`, `FAIL`, `not verified` and `note` rows and exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be verified, and 2 on a usage error. A check that can't run (no network, no `gh`, a rate limit, a field GitHub doesn't return) is `not verified`, never `pass`. In Actions each `FAIL` is an `::error` and each `not verified` a `::warning`.
 
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash
 node bin/ci-kit.mjs release check [--tag vX.Y.Z] [--branch main] [--only <check,...>] [--signers <file>]
                                   [--sbom <file>] [--tarball <file>] [--no-runtime-deps]
@@ -390,6 +392,7 @@ npm run release:check               # the same, with --no-runtime-deps: ci-kit h
 
 git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
 
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash
 node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--branch main] [--signers <file>]
 ```
@@ -407,6 +410,7 @@ node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--b
 
 The repository defaults to `GITHUB_REPOSITORY`, then package.json `repository`; `GITHUB_TOKEN` is optional for a public repository. `gh` must be installed and signed in (or have `GH_TOKEN`) for the attestation checks.
 
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
 node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> [--repository owner/name] [--signers <file>]
 ```
