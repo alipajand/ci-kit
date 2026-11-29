@@ -25,6 +25,10 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
+ *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
+ *   ci-kit upgrade --to vX.Y.Z [--repository <owner/name>] [--branch <name>] [--signers <file>]
+ *                  [--root <dir>] [--dry-run] [--json]   (GITHUB_TOKEN optional, gh; writes only
+ *                                                         after the release verifies)
  *          (the convention commands, src/cli.mjs: strict arguments, a contract id on --json,
  *           exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
@@ -50,10 +54,13 @@ import { runExplain } from "../src/explain.mjs";
 import { runGenerate } from "../src/generate.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 import { runInit } from "../src/init.mjs";
+import { runMigrate } from "../src/migrate.mjs";
+import { isReleaseTag } from "../src/release.mjs";
+import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|migrate|upgrade|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -79,9 +86,11 @@ const CONVENTION_COMMANDS = {
   validate: runValidate,
   doctor: runDoctor,
   explain: runExplain,
+  migrate: runMigrate,
+  upgrade: runUpgrade,
 };
 
-/** The config path a validate run names, for its failure document: the default when it's not plain. */
+/** The config path a validate or migrate run names, for its failure document: the default when it's not plain. */
 function configArgument(args) {
   const index = args.indexOf("--config");
   if (index === -1) return DEFAULT_CONFIG_PATH;
@@ -114,6 +123,19 @@ const FAILURE_DOCUMENT = {
   }),
   doctor: (_args, message) => ({ checks: [], error: message }),
   explain: (_args, message) => ({ error: message }),
+  migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
+  upgrade: (args, message) => ({
+    dryRun: args.includes("--dry-run"),
+    // upgrade checks --to before anything that can throw; the fallback only keeps the shape.
+    tag: isReleaseTag(args[args.indexOf("--to") + 1]) ? args[args.indexOf("--to") + 1] : "v0.0.0",
+    repository: null,
+    commit: null,
+    checks: [],
+    files: [],
+    other: [],
+    notes: [],
+    error: message,
+  }),
 };
 
 /**

@@ -30,7 +30,7 @@
     {
       "id": "pins",
       "status": "fail",
-      "detail": "4 ci-kit actions pinned to the all-zero placeholder: pin them to a release's commit SHA (docs/guides/adopting.md)"
+      "detail": "4 ci-kit actions pinned to the all-zero placeholder: ci-kit upgrade --to vX.Y.Z --signers <file>"
     },
     {
       "id": "config-source",
