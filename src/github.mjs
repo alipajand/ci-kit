@@ -92,14 +92,18 @@ export function summary(markdown) {
   }
 }
 
-const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\?[A-Za-z0-9_=&.-]*)?$/;
+// The query may hold percent-encoded bytes (`%2F`), so a branch name can be a filter value; the
+// path itself stays plain.
+const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\?(?:[A-Za-z0-9_=&.-]|%[0-9A-F]{2})*)?$/;
 
 /**
- * A GET against the REST API with the run's token. Only `/repos/<owner>/<name>/…` paths made of
+ * One request to the REST API with the run's token. Only `/repos/<owner>/<name>/…` paths made of
  * plain characters are allowed, so nothing read from the event file can redirect or extend the
  * request.
  */
-export async function api(path, token = process.env.GITHUB_TOKEN) {
+async function request(method, path, token, body) {
+  // A `.` or `..` segment is refused, in the path or as a query value. `..` inside a segment is
+  // plain text: a file name (`ci..json`), a check name, or a compare of two commits (`a...b`).
   if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
     throw new Error("refusing an unexpected API path");
   }
@@ -109,11 +113,14 @@ export async function api(path, token = process.env.GITHUB_TOKEN) {
   }
   const url = new URL(`${base.pathname.replace(/\/$/, "")}${path}`, base.origin);
   const response = await fetch(url, {
+    method,
     headers: {
       accept: "application/vnd.github+json",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
       "x-github-api-version": "2022-11-28",
     },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   if (!response.ok) {
     const error = new Error(`HTTP ${response.status} for ${path.split("?")[0]}`);
@@ -122,12 +129,21 @@ export async function api(path, token = process.env.GITHUB_TOKEN) {
     // compared, never printed.
     error.githubMessage = await response
       .json()
-      .then((body) => (typeof body?.message === "string" ? body.message.slice(0, 200) : ""))
+      .then((answer) => (typeof answer?.message === "string" ? answer.message.slice(0, 200) : ""))
       .catch(() => "");
     throw error;
   }
   return response.json();
 }
+
+/** A GET against the REST API with the run's token (see `request`). */
+export const api = (path, token = process.env.GITHUB_TOKEN) => request("GET", path, token);
+
+/** A POST against the REST API with the run's token (see `request`). */
+export const apiPost = (path, body, token = process.env.GITHUB_TOKEN) => request("POST", path, token, body);
+
+/** A PATCH against the REST API with the run's token (see `request`). */
+export const apiPatch = (path, body, token = process.env.GITHUB_TOKEN) => request("PATCH", path, token, body);
 
 /**
  * Leads every git command: ignore `refs/replace/*`, which would let anything that wrote to the
@@ -269,17 +285,41 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
   if (!repository) {
     throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone, and there is no repository to ask the API`);
   }
+  return readFileViaApi({ sha, path, repository, token });
+}
+
+const PLAIN_PATH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
+
+/** Whether `path` is a plain repository path: plain segments, none of them `.` or `..`. */
+export const isPlainPath = (path) =>
+  PLAIN_PATH.test(path ?? "") && !path.split("/").some((segment) => /^\.\.?$/.test(segment));
+
+/**
+ * The text of `path` at commit `sha`, read through the contents API only, or null when the commit
+ * has no such file. Anything else (not a file, too large to be returned inline, an API error)
+ * throws. `get` is the API call, for tests.
+ */
+export async function readFileViaApi({ sha, path, repository, token, get = api }) {
+  if (!COMMIT_SHA.test(sha ?? "")) {
+    throw new Error("refusing a commit that isn't a full SHA");
+  }
+  if (!isPlainPath(path)) {
+    throw new Error("refusing an unexpected repository path");
+  }
+  if (!REPOSITORY.test(repository ?? "")) {
+    throw new Error("the repository must look like owner/name");
+  }
   const encoded = path.split("/").map(encodeURIComponent).join("/");
   let body;
   try {
-    body = await api(`/repos/${repository}/contents/${encoded}?ref=${sha}`, token);
+    body = await get(`/repos/${repository}/contents/${encoded}?ref=${sha}`, token);
   } catch (error) {
     if (error.status !== 404) {
       throw error;
     }
     // The contents API answers 404 for a missing file and for a commit it can't see alike: only
     // a commit it does see makes the 404 mean "no file". Any error here throws.
-    await api(`/repos/${repository}/commits/${sha}`, token);
+    await get(`/repos/${repository}/commits/${sha}`, token);
     return null;
   }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
@@ -418,4 +458,188 @@ export async function readSettings({ repository, branch, token, get = api, files
       : { unknown: "more than one page of collaborators" };
 
   return { rules, classic, rulesets, codeowners, codeownersErrors, branchFiles, writers };
+}
+
+/** Percent-encodes every byte outside `[A-Za-z0-9_.-]`, for a query value `API_PATH` accepts. */
+export const encodeQueryValue = (value) =>
+  [...Buffer.from(String(value), "utf8")]
+    .map((byte) =>
+      /[A-Za-z0-9_.-]/.test(String.fromCharCode(byte))
+        ? String.fromCharCode(byte)
+        : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`
+    )
+    .join("");
+
+/**
+ * Every item of a list endpoint, 100 per page, for at most `maxPages` pages. `key` names the
+ * array in an object answer (`{ total_count, jobs }`). `complete` is false when the last page
+ * read was full, so more may exist; `total` is the answer's `total_count`, when it has one.
+ */
+export async function listPages(path, { token, get = api, key = "", maxPages = 30 } = {}) {
+  const items = [];
+  let total = null;
+  for (let page = 1; page <= maxPages; page++) {
+    const body = await get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, token);
+    const list = key ? body?.[key] : body;
+    if (!Array.isArray(list)) {
+      throw new Error(`an unexpected answer from ${path.split("?")[0]}`);
+    }
+    if (key && Number.isSafeInteger(body.total_count)) {
+      total = body.total_count;
+    }
+    items.push(...list);
+    if (list.length < 100) {
+      return { items, complete: true, total };
+    }
+  }
+  return { items, complete: false, total };
+}
+
+const CHECK_CONCLUSIONS = ["success", "failure"];
+const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+const BRANCH_NAME = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
+const POSITIVE = (value) => Number.isSafeInteger(value) && value > 0;
+
+/** A check run's body: a completed run with a title, a summary and the details. */
+function checkBody({ conclusion, title, summary, text, detailsUrl }) {
+  if (!CHECK_CONCLUSIONS.includes(conclusion)) {
+    throw new Error("refusing an unexpected check conclusion");
+  }
+  return {
+    status: "completed",
+    conclusion,
+    output: {
+      title: String(title ?? "").slice(0, 200),
+      summary: String(summary ?? "").slice(0, 2000),
+      text: String(text ?? "").slice(0, 60000),
+    },
+    ...(detailsUrl ? { details_url: detailsUrl } : {}),
+  };
+}
+
+/**
+ * The API calls the protected verifier (verify.mjs) makes, bound to one repository and token.
+ * Every identifier is checked before it reaches a path: run and pull request numbers are positive
+ * integers, commits full SHAs, repository paths and branches plain, and a branch name is
+ * percent-encoded into a query. `get`, `post` and `patch` are the API calls, for tests. The only
+ * writes are the verifier's own check run (POST it in progress, then PATCH it complete).
+ */
+export function verifierApi({ repository, token, get = api, post = apiPost, patch = apiPatch }) {
+  if (!REPOSITORY.test(repository ?? "")) {
+    throw new Error("the repository must look like owner/name");
+  }
+  const repo = `/repos/${repository}`;
+  const number = (value, what) => {
+    if (!POSITIVE(value)) {
+      throw new Error(`refusing a ${what} that isn't a positive integer`);
+    }
+    return value;
+  };
+  const commit = (sha) => {
+    if (!COMMIT_SHA.test(sha ?? "")) {
+      throw new Error("refusing a commit that isn't a full SHA");
+    }
+    return sha;
+  };
+  const checkName = (name) => {
+    if (!CHECK_NAME.test(name ?? "")) {
+      throw new Error("refusing an unexpected check name");
+    }
+    return name;
+  };
+  return {
+    /** GET /actions/runs/{id}: the workflow run. */
+    run: (id) => get(`${repo}/actions/runs/${number(id, "run id")}`, token),
+    /** Every job of the run's latest attempt. */
+    jobs: (id) =>
+      listPages(`${repo}/actions/runs/${number(id, "run id")}/jobs?filter=latest`, {
+        token,
+        get,
+        key: "jobs",
+        maxPages: 10,
+      }),
+    /** The completed pull_request runs of any workflow on head commit `sha`, newest first. */
+    runsForHead: (sha) =>
+      listPages(`${repo}/actions/runs?event=pull_request&status=completed&head_sha=${commit(sha)}`, {
+        token,
+        get,
+        key: "workflow_runs",
+        maxPages: 3,
+      }),
+    /** The open pull requests whose head is `owner:branch` (a fork's owner for a fork). */
+    pullsForHead: (owner, branch) => {
+      if (!/^[A-Za-z0-9_-]{1,39}$/.test(owner ?? "") || typeof branch !== "string" || branch === "") {
+        throw new Error("refusing an unexpected head owner or branch");
+      }
+      return listPages(`${repo}/pulls?state=open&head=${encodeQueryValue(`${owner}:${branch}`)}`, {
+        token,
+        get,
+        maxPages: 3,
+      });
+    },
+    /** GET /pulls/{number}: the pull request, with `mergeable` and `changed_files`. */
+    pull: (n) => get(`${repo}/pulls/${number(n, "pull request number")}`, token),
+    /** GET /git/trees/{sha}?recursive=1: every path of the commit's tree, with `truncated`. */
+    tree: (sha) => get(`${repo}/git/trees/${commit(sha)}?recursive=1`, token),
+    /** GET /branches/{branch}: the branch, and the commit at its tip. */
+    branch: (name) => {
+      if (!BRANCH_NAME.test(name ?? "") || name.split("/").some((part) => /^\.\.?$/.test(part))) {
+        throw new Error("refusing an unexpected branch name");
+      }
+      return get(`${repo}/branches/${name}`, token);
+    },
+    /** GET /compare/{base}...{head}: how `head` relates to `base` (`ahead`, `identical`, …). */
+    compare: (base, head) => get(`${repo}/compare/${commit(base)}...${commit(head)}?per_page=1`, token),
+    /** The text of `path` at `sha`, or null when there is no such file. */
+    file: (sha, path) => readFileViaApi({ sha, path, repository, token, get }),
+    /** The entries of directory `path` ("" for the root) at `sha`, or null when it doesn't exist. */
+    directory: async (sha, path) => {
+      if (path !== "" && !isPlainPath(path)) {
+        throw new Error("refusing an unexpected repository path");
+      }
+      const encoded = path === "" ? "" : `/${path.split("/").map(encodeURIComponent).join("/")}`;
+      try {
+        const body = await get(`${repo}/contents${encoded}?ref=${commit(sha)}`, token);
+        if (!Array.isArray(body)) {
+          throw new Error(`the contents API didn't list ${path || "the root"} as a directory`);
+        }
+        return body;
+      } catch (error) {
+        if (error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    /** Every check run named `name` on `sha`, from any App and of every attempt. */
+    checks: (sha, name) =>
+      listPages(
+        `${repo}/commits/${commit(sha)}/check-runs?check_name=${encodeQueryValue(checkName(name))}&filter=all`,
+        {
+          token,
+          get,
+          key: "check_runs",
+          maxPages: 3,
+        }
+      ),
+    /**
+     * POST /check-runs: the verifier's check run on `sha`, in progress. It is completed with
+     * `updateCheck` only once the verdict and the check's own identity are known, so a write that
+     * fails leaves it unfinished, never passing.
+     */
+    createCheck: (sha, { name, title, summary, detailsUrl }) =>
+      post(
+        `${repo}/check-runs`,
+        {
+          name: checkName(name),
+          head_sha: commit(sha),
+          status: "in_progress",
+          output: { title: String(title ?? "").slice(0, 200), summary: String(summary ?? "").slice(0, 2000) },
+          ...(detailsUrl ? { details_url: detailsUrl } : {}),
+        },
+        token
+      ),
+    /** PATCH /check-runs/{id}: completes the verifier's own check run with its verdict. */
+    updateCheck: (id, fields) => patch(`${repo}/check-runs/${number(id, "check run id")}`, checkBody(fields), token),
+  };
 }

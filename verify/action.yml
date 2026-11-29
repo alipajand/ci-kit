@@ -1,0 +1,47 @@
+name: ci-kit verify
+description: >-
+  The protected verifier. From a workflow on the default branch, judge a completed pull request
+  run against the base branch's policy, through the API only, and post the verdict as a check run.
+  Not independently trusted until the required check is pinned to the verifier's own GitHub App
+  (docs/VERIFIER_SETUP.md).
+author: alipajand
+inputs:
+  config:
+    description: >-
+      Path of the ci-kit config. Read from the base branch's tip through the API, never from the
+      pull request.
+    required: false
+    default: .github/ci-kit.json
+  check-name:
+    description: The name of the check run to post on the pull request's head. Make it a required check.
+    required: false
+    default: ci-kit verify
+  app-id:
+    description: >-
+      The verifier App's id. The check fails when the token isn't that App's, or when another App
+      posts a check of the same name on the head. Empty leaves the check UNPINNED: it says so, and
+      it isn't independently trusted.
+    required: false
+    default: ""
+  approve-policy:
+    description: >-
+      A pull request number, for the policy-change approval: run from a workflow_dispatch on the
+      default branch, in an environment whose required reviewers approve it. Empty verifies the
+      workflow_run event's run.
+    required: false
+    default: ""
+  head-sha:
+    description: With approve-policy, the full head commit SHA the approval covers.
+    required: false
+    default: ""
+  token:
+    description: >-
+      Token for the API: checks write (the verdict), actions read (the run and its jobs), contents
+      read (the base's config and workflow, and the base's and head's workspace manifests) and
+      pull-requests read (the pull request and its files). Use an installation token of an App
+      only this workflow holds the key to; see docs/VERIFIER_SETUP.md.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: index.mjs

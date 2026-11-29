@@ -102,6 +102,38 @@
         }
       },
       "outputs": {}
+    },
+    "verify": {
+      "inputs": {
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "check-name": { "required": false, "default": "ci-kit verify", "schema": { "type": "string", "minLength": 1 } },
+        "app-id": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[1-9][0-9]{0,15})$" }
+        },
+        "approve-policy": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[1-9][0-9]{0,15})$" }
+        },
+        "head-sha": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[0-9a-f]{40,64})$" }
+        },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        }
+      },
+      "outputs": {}
     }
   }
 }

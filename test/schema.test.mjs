@@ -3,7 +3,7 @@
 // match every action.yml and what the plan writes.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import fc from "fast-check";
@@ -399,6 +399,13 @@ function actionSection(text, section) {
 }
 
 describe("actions contract", () => {
+  it("covers every action in the repository", () => {
+    const actions = readdirSync(ROOT, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && existsSync(join(ROOT, entry.name, "action.yml")))
+      .map((entry) => entry.name);
+    assert.deepEqual(Object.keys(ACTIONS.actions).sort(), actions.sort());
+  });
+
   it("matches every action.yml: inputs, defaults, required, outputs", () => {
     assert.equal(ACTIONS.contract, "ci-kit.actions/v1");
     for (const [action, contract] of Object.entries(ACTIONS.actions)) {
