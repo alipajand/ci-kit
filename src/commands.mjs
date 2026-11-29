@@ -31,7 +31,7 @@ import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { needsList, readWorkflow } from "./workflow.mjs";
-import { readWorkspaces } from "./workspaces.mjs";
+import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
 
@@ -154,10 +154,16 @@ export async function computePlan({
   let changedFiles = null;
   let remerge = null;
   let compared = null;
+  let workspaces = readWorkspaces(root, config.workspaces);
   if (context.event === "pull_request") {
     const range = pullRequestRange(root, payload);
     compared = { base: range.base, head: range.head };
     changedFiles = changedFilesBetween(root, range.base, range.head, { threeDot: range.threeDot });
+    if (changedFiles !== null && config.workspaces.length > 0) {
+      // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
+      // pull request's manifests can only add to the change's impact.
+      workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
+    }
     if (config.remerge && range.prHead && range.base) {
       const found = await findRemerge({
         root,
@@ -188,7 +194,7 @@ export async function computePlan({
     draft: context.draft,
     conflict,
     changedFiles,
-    workspaces: readWorkspaces(root, config.workspaces),
+    workspaces,
     remerge,
     untrusted,
   });
