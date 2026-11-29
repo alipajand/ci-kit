@@ -109,13 +109,13 @@ gh release verify v1.3.2 --repo alipajand/ci-kit
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 ```
 
-**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz`:
+**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. The commands are chained with `&&`, so a failed check stops the run before the tarball is executed. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz`:
 
 ```bash
-gh release download v1.3.2 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS
-sha256sum --check SHA256SUMS   # on macOS: shasum -a 256 --check SHA256SUMS
-gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml
-npm exec --yes --package="$PWD/ci-kit-1.3.2.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
+gh release download v1.3.2 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS &&
+  sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
+  gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
+  npm exec --yes --package="$PWD/ci-kit-1.3.2.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
 ```
 
 **npm, from 1.4.0.** The release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
