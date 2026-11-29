@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
 import { RULES, lintRepository, lintWorkflow } from "../src/lint.mjs";
-import { needsList, readWorkflow } from "../src/workflow.mjs";
+import {
+  blockScalar,
+  flowList,
+  inlineScalar,
+  listOf,
+  needsList,
+  plainScalar,
+  quotedScalar,
+  readWorkflow,
+  splitLines,
+  strayLine,
+  unmodelledLines,
+  unreadableKeyLine,
+  usesLines,
+} from "../src/workflow.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const SHA = "a".repeat(40);
@@ -36,6 +50,115 @@ jobs:
       - uses: docker://alpine@sha256:${"b".repeat(64)}
 `;
 
+describe("YAML flow scalars", () => {
+  it("decodes every YAML 1.2 double-quoted escape, and nothing else", () => {
+    const escapes = {
+      "\\0": "\0",
+      "\\a": "\x07",
+      "\\b": "\b",
+      "\\t": "\t",
+      "\\\t": "\t",
+      "\\n": "\n",
+      "\\v": "\v",
+      "\\f": "\f",
+      "\\r": "\r",
+      "\\e": "\x1b",
+      "\\ ": " ",
+      '\\"': '"',
+      "\\/": "/",
+      "\\\\": "\\",
+      "\\N": "\x85",
+      "\\_": "\xa0",
+      "\\L": "\u2028",
+      "\\P": "\u2029",
+      "\\x41": "A",
+      "\\u00e9": "\u00e9",
+      "\\U0001F600": "\u{1F600}",
+    };
+    for (const [escape, decoded] of Object.entries(escapes)) {
+      assert.equal(quotedScalar(` "a${escape}b"`), `a${decoded}b`, escape);
+    }
+    for (const bad of ["\\q", "\\x4", "\\u12", "\\U00110000", "\\'", "\\"]) {
+      assert.equal(quotedScalar(` "a${bad}"`), null, bad);
+    }
+  });
+
+  it("folds line breaks: a space, a newline per empty line, none after a backslash", () => {
+    assert.equal(quotedScalar(' "a\\\n   b"'), "ab");
+    assert.equal(quotedScalar(' "a \\\n   b"'), "a b", "white space before the backslash is kept");
+    assert.equal(quotedScalar(' "a  \n   b"'), "a b", "white space around a break is dropped");
+    assert.equal(quotedScalar(' "a\\t\n b"'), "a\t b", "an escaped tab is content, not white space");
+    assert.equal(quotedScalar(' "a\n\n  b"'), "a\nb");
+    assert.equal(quotedScalar(' "a\n\n\n  b"'), "a\n\nb");
+    assert.equal(quotedScalar(" 'it''s\n  here'"), "it's here");
+    assert.equal(quotedScalar(" '\\n'"), "\\n", "no escapes in single quotes");
+    assert.equal(quotedScalar(' "a" # c'), "a");
+    assert.equal(quotedScalar(' "a"# c'), null);
+    assert.equal(quotedScalar(' "a" b'), null);
+    assert.equal(quotedScalar(" 'a"), null);
+    assert.equal(quotedScalar(" a"), null);
+    assert.equal(plainScalar("a", "  b\n\n  c"), "a b\nc");
+    assert.equal(plainScalar("a", ""), "a");
+    assert.equal(plainScalar("a", "  # c"), null);
+    assert.equal(plainScalar("a", "  b #c"), null);
+    assert.equal(plainScalar("&x a", ""), null);
+  });
+
+  it("matches the YAML 1.2 spec's folding examples, and trims only spaces and tabs", () => {
+    // Spec example 7.5 (double-quoted line breaks) and 7.12 (plain lines).
+    assert.equal(
+      quotedScalar(' "folded \nto a space,\t\n \nto a line feed, or \t\\\n \\ \tnon-content"'),
+      "folded to a space,\nto a line feed, or \t \tnon-content"
+    );
+    assert.equal(
+      plainScalar("1st non-empty", "\n 2nd non-empty \n\t3rd non-empty"),
+      "1st non-empty\n2nd non-empty 3rd non-empty"
+    );
+    assert.equal(plainScalar("a ", ""), "a ", "NBSP is content in YAML, not white space");
+    assert.equal(plainScalar("-a", ""), "-a");
+    for (const first of ["- a", "? a", ": a", "a: b", "a:", "[a]", "{a}", "]a", ",a", "*a", "!a", "%a", "@a", "`a"]) {
+      assert.equal(plainScalar(first, ""), null, first);
+    }
+    assert.equal(plainScalar("a", "  b: c"), null);
+  });
+
+  it("decodes a block scalar only where its value is certain", () => {
+    const block = (text) => {
+      const lines = splitLines(text);
+      const end = lines.findIndex((line, i) => i > 0 && /^\S/.test(line) && !line.startsWith("#"));
+      const entry = { line: 0, end: end < 0 ? lines.length : end };
+      return blockScalar(lines, entry, lines[0].slice(lines[0].indexOf(":") + 1), 0);
+    };
+    assert.equal(block("k: >-\n  a\n  b\n"), "a b");
+    assert.equal(block("k: >\n  a\n  b\n"), "a b\n");
+    assert.equal(block("k: |-\n  a\n  b\n"), "a\nb");
+    assert.equal(block("k: |\n  a\n  b\n"), "a\nb\n");
+    assert.equal(
+      block("k: |- # a comment\n  a  \n  # text, not a comment\n# a comment\nnext: x\n"),
+      "a  \n# text, not a comment"
+    );
+    assert.equal(block("k: >-\n  a\n\n  \nnext: x\n"), "a", "trailing empty lines are chomped");
+    assert.equal(block("k: >-\nnext: x\n"), "");
+    for (const text of [
+      "k: >-\n  a\n\n  b\n", // an empty line: a newline in YAML, not a space
+      "k: |\n  a\n\n  b\n",
+      "k: >-\n\n  a\n", // a leading empty line
+      "k: >-\n  a\n    b\n", // more indented: kept on its own line by `>`
+      "k: |-\n  a\n   b\n",
+      "k: >-\n  a\n\tb\n", // a tab in the indentation
+      "k: >-\n  a\n  \tb\n",
+      "k: >-\n  a\n# between\n  b\n", // a less-indented comment ends the scalar
+      "k: >-\n  a\n     \n", // a trailing line of spaces deeper than the text is text
+      "k: >2\n  a\n", // an indentation indicator
+      "k: |+\n  a\n", // keep chomping
+      "k: >-2\n  a\n",
+      "k: >x\n  a\n",
+    ]) {
+      assert.equal(block(text), null, JSON.stringify(text));
+    }
+  });
+});
+
 describe("workflow reader", () => {
   it("reads triggers, types, jobs and needs in every form", () => {
     const wf = readWorkflow(`on: [push, pull_request]
@@ -64,6 +187,369 @@ jobs:
     assert.deepEqual([...block.triggers], ["pull_request", "workflow_dispatch"]);
     assert.deepEqual(block.triggerTypes.get("pull_request"), ["opened"]);
   });
+
+  it("reads a value that is only a comment as no value, so the block below it is the value", () => {
+    const triggers = (text) => [...readWorkflow(text).triggers];
+    assert.deepEqual(triggers("on: # events\n- merge_group\njobs: {}\n"), ["merge_group"]);
+    assert.deepEqual(triggers("on: # events\n  - merge_group\n"), ["merge_group"]);
+    assert.deepEqual(triggers("on: # events\n  push:\n    branches: [main]\n  merge_group:\n"), [
+      "push",
+      "merge_group",
+    ]);
+    assert.deepEqual(triggers("on:# not a comment\n  push:\n"), []);
+    assert.deepEqual(triggers("on: push # c\n"), ["push"]);
+    assert.deepEqual(triggers("on: push #c\n"), ["push"]);
+    const wf = readWorkflow("jobs:\n  a:\n    steps: # the steps\n    - run: x\n    - run: y\n    runs-on: z\n");
+    const steps = wf.jobs[0].keys.get("steps");
+    assert.equal(steps.inline, "");
+    assert.equal(steps.block, "    - run: x\n    - run: y");
+    assert.equal(wf.jobs[0].keys.get("runs-on").inline, "z");
+    assert.equal(unreadableKeyLine(wf.lines, 2, wf.lines.length, 4), -1, "a list at its key's indentation is read");
+    assert.equal(
+      unreadableKeyLine(
+        wf.lines.map((line) => line.replace(" # the steps", " x")),
+        2,
+        6,
+        4
+      ),
+      3
+    );
+  });
+
+  it("decodes one-line scalars and flow lists only in the forms it models", () => {
+    for (const [raw, value] of [
+      [" merge_group", "merge_group"],
+      [" merge_group # c", "merge_group"],
+      [" 'it''s'", "it's"],
+      [' "merge\\x5fgroup"', "merge_group"],
+      [' "merge\\u005Fgroup" # c', "merge_group"],
+      [' "\\U0000006d"', "m"],
+      ["", ""],
+      [" # c", ""],
+    ]) {
+      assert.equal(inlineScalar(raw), value, raw);
+    }
+    for (const raw of [' "a\\qb"', " &a x", " *a", " !!str x", " [x]", " {a: b}", " |", " a: b", ' "a" b', " 'a"]) {
+      assert.equal(inlineScalar(raw), null, raw);
+    }
+    assert.deepEqual(flowList(" [push, \"merge\\x5fgroup\", 'a,b'] # c"), ["push", "merge_group", "a,b"]);
+    assert.deepEqual(flowList(" [ ]"), []);
+    for (const raw of [
+      " [a,",
+      " [a, [b]]",
+      " [a, {b: c}]",
+      " [a,, b]",
+      " [a, b,]",
+      ' [a, "b\\q"]',
+      " [a] b",
+      " [a #c]",
+      " [*a]",
+      " x",
+    ]) {
+      assert.equal(flowList(raw), null, raw);
+    }
+    const entry = (raw, block = "") => ({ raw, inline: raw.trim(), block });
+    assert.deepEqual(listOf(entry(" opened")), ["opened"]);
+    assert.deepEqual(listOf(entry("", "  - opened\n  # c\n  - 'closed'")), ["opened", "closed"]);
+    for (const [raw, block] of [
+      ["", "  - opened\n    - closed"],
+      ["", "  - opened\n  closed: x"],
+      ["", "  - *a"],
+      ["", ""],
+      [" [a,", "  b]"],
+      [" a", "  b"],
+    ]) {
+      assert.equal(listOf(entry(raw, block)), null, `${raw}|${block}`);
+    }
+  });
+
+  it("finds the YAML it doesn't model outside strings, comments and block scalars", () => {
+    const found = (text) => Object.fromEntries(unmodelledLines(splitLines(text)));
+    assert.deepEqual(
+      found(
+        [
+          "%YAML 1.2",
+          "---",
+          "a: &x 1",
+          "b: *x",
+          "c: !!str 2",
+          "<<: *x",
+          "? d",
+          ": 3",
+          "e: [1, *x]",
+          "f: {g: !t 4}",
+          'h: "a\\qb"',
+          "- &y i",
+          "...",
+          'j: "a',
+          '  \\q b"',
+        ].join("\n")
+      ),
+      {
+        0: "a directive",
+        2: "an anchor",
+        3: "an alias",
+        4: "a tag",
+        5: "a merge key",
+        6: "a complex key",
+        8: "an alias",
+        9: "a tag",
+        10: "a double-quoted string with an escape YAML 1.2 doesn't define",
+        11: "an anchor",
+        12: "a second document",
+        13: "a double-quoted string with an escape YAML 1.2 doesn't define",
+      }
+    );
+    // Text, not YAML structure: comments, strings, block scalars and plain scalars that run on.
+    const text = [
+      "--- # the document",
+      "a: x # &b *c !d",
+      'b: "&a *b !c" # x',
+      "c: 'it''s *x'",
+      "d: |",
+      "  *x &y !z",
+      "  ? a",
+      "e: a && b *c !d",
+      "f: >-",
+      "    - &x",
+      "  g: x",
+      "h: one",
+      "  *two &three",
+      "i: ${{ !cancelled() }}",
+      "j: [\"*a\", 'b']",
+      'k: "multi',
+      '  *line &string"',
+      "l:",
+      "  - run: |",
+      "      echo *",
+      "    with:",
+      "      m: 'x'",
+    ].join("\n");
+    assert.deepEqual(found(text), {});
+    assert.deepEqual(
+      found("a:\n  - |\n    *x\n  - *y\n"),
+      { 3: "an alias" },
+      "a block scalar ends at its parent's indent"
+    );
+    assert.deepEqual(found("- a: |\n    *x\n  b: *y\n"), { 2: "an alias" }, "a key after a block scalar is read");
+  });
+
+  it("reads a `uses:` value as YAML decodes it, and says when it can't be certain", () => {
+    const read = (text) => usesLines(splitLines(text)).map(({ ref, certain }) => [ref, certain]);
+    assert.deepEqual(
+      read(
+        [
+          `- uses: actions/checkout@${SHA} # v6`,
+          `- uses: "actions/check\\x6fut@v6"`,
+          "- uses: './local'",
+          '- "uses": x@v1',
+          "- uses : x@v1",
+          '- uses: "x\\q@v1"',
+          "- uses: *ref",
+          "- uses:",
+          "- usesx: y",
+          "- name: uses: x",
+          "- &s uses: x@v1",
+          "- !t uses: x@v1",
+          "- ? uses",
+          "steps: [{uses: x@v1}]",
+        ].join("\n")
+      ),
+      [
+        [`actions/checkout@${SHA}`, true],
+        ["actions/checkout@v6", true],
+        ["./local", true],
+        ["x@v1", false],
+        ["x@v1", false],
+        ["x\\q@v1", false],
+        ["*ref", false],
+        ["", false],
+        ["x@v1", false],
+        ["x@v1", false],
+        ["", false],
+        ["", false],
+      ]
+    );
+  });
+});
+
+describe("YAML ci-kit can't read with certainty", () => {
+  // Each construct, through the two rules that read `on:` and a concurrency group: the concurrency
+  // rule (pull_request or push) and the merge-queue rule (merge_group, and its groups). `on` is
+  // the decoded triggers, or null when ci-kit can't be certain of them.
+  const workflow = ({ head = "", on, concurrency = "" }) =>
+    `${head}name: x\n${on}permissions:\n  contents: read\n${concurrency}jobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo\n`;
+  const ON = [
+    ["a plain name", "on: merge_group\n", ["merge_group"]],
+    ["a single-quoted name", "on: 'merge_group'\n", ["merge_group"]],
+    ["a single-quoted name with ''", "on: 'it''s'\n", ["it's"]],
+    ["a modelled \\x escape", 'on: "merge\\x5fgroup"\n', ["merge_group"]],
+    ["a modelled \\u escape", 'on: "pull\\u005frequest"\n', ["pull_request"]],
+    [
+      "an escaped mapping key",
+      'on:\n  "merge\\x5fgroup":\n  workflow_dispatch:\n',
+      ["merge_group", "workflow_dispatch"],
+    ],
+    ["an escaped flow-list item", 'on: [workflow_dispatch, "merge\\x5fgroup"]\n', ["workflow_dispatch", "merge_group"]],
+    ["an escaped block-list item", 'on:\n  - "push"\n  - "merge\\x5fgroup"\n', ["push", "merge_group"]],
+    ["a comment-only value and an indentless list", "on: # events\n- merge_group\n", ["merge_group"]],
+    ["a comment-only value and a mapping", "on: # events\n  push:\n", ["push"]],
+    ["an escape YAML 1.2 doesn't define", 'on: "merge\\qgroup"\n', null],
+    ["an escape in a mapping key", 'on:\n  "merge\\qgroup":\n', null],
+    ["an anchor", "on: &t merge_group\n", null],
+    ["an anchor on a trigger", "on:\n  &t merge_group:\n", null],
+    ["an alias", "on: *triggers\n", null],
+    ["an alias in a list", "on:\n  - workflow_dispatch\n  - *queue\n", null],
+    ["a tag", "on: !!str merge_group\n", null],
+    ["a tag on a key", "on:\n  !!str merge_group:\n", null],
+    ["a merge key", "on:\n  <<: *triggers\n  workflow_dispatch:\n", null],
+    ["a complex key", "on:\n  ? merge_group\n  : {}\n", null],
+    ["a directive", "on: workflow_dispatch\n", null, "%YAML 1.2\n---\n"],
+    ["a flow list over two lines", "on: [workflow_dispatch,\n  merge_group]\n", null],
+    ["a nested flow list", "on: [workflow_dispatch, [merge_group]]\n", null],
+    ["a flow mapping", "on: {merge_group: {}}\n", null],
+    ["a block scalar", "on: >-\n  merge_group\n", null],
+    ["a list item with more lines", "on:\n  - workflow_dispatch\n    merge_group\n", null],
+    ["a quoted on key", '"o\\x6e": merge_group\n', ["merge_group"]],
+    ["an on key ci-kit can't read", "? on\n: merge_group\n", null],
+  ];
+  const GROUP = [
+    ["a plain group", "concurrency: ci-${{ github.sha }}\n", true],
+    ["a single-quoted group", "concurrency: 'ci-${{ github.sha }}'\n", true],
+    ["a modelled escape", 'concurrency: "ci-\\x24{{ github.sha }}"\n', true],
+    ["an escape YAML 1.2 doesn't define", 'concurrency: "ci-${{ github.sha }}\\q"\n', false],
+    ["an anchor", "concurrency: &c ci-${{ github.sha }}\n", false],
+    ["an alias", "concurrency: *c\n", false],
+    ["a tag", "concurrency: !!str ci-${{ github.sha }}\n", false],
+    ["a tag on the group", "concurrency:\n  group: !!str ci-${{ github.sha }}\n", false],
+    ["a merge key", "concurrency:\n  group: ci-${{ github.sha }}\n  <<: *c\n", false],
+    ["a complex key", "concurrency:\n  ? group\n  : ci-${{ github.sha }}\n", false],
+    ["a flow mapping", "concurrency: {group: ci-${{ github.sha }}}\n", false],
+    ["a directive", "concurrency: ci-${{ github.sha }}\n", false, "%YAML 1.2\n---\n"],
+  ];
+  const rule = (text, name) => lintWorkflow(".github/workflows/x.yml", text, null).filter((f) => f.rule === name);
+  const certainty = (name) => new RegExp(`with certainty[^]*\`# ci-kit-ignore: ${name} <reason>\``);
+
+  for (const [label, on, expected, head] of ON) {
+    it(`\`on:\` with ${label}`, () => {
+      const wf = readWorkflow(workflow({ head, on }));
+      if (expected) {
+        assert.deepEqual([...wf.triggers], expected);
+        assert.equal(wf.onUncertain, -1);
+      } else {
+        assert.ok(wf.onUncertain >= 0, "uncertain");
+      }
+      const concurrency = rule(workflow({ head, on }), "concurrency");
+      const queue = rule(workflow({ head, on, concurrency: "concurrency: x\n" }), "merge-queue");
+      if (!expected) {
+        // One finding on every line ci-kit can't be certain of, so an ignore on one leaves the rest.
+        assert.deepEqual(
+          concurrency.map((f) => f.line),
+          wf.onDoubts.map((line) => line + 1)
+        );
+        assert.equal(wf.onDoubts[0], wf.onUncertain);
+        for (const f of concurrency) {
+          assert.match(f.message, certainty("concurrency"));
+        }
+        assert.match(queue[0]?.message ?? "", certainty("merge-queue"));
+        // Cleared by the inline ignore its message names, on every line it reports.
+        const lines = workflow({ head, on }).split("\n");
+        for (const line of [...wf.onDoubts].reverse()) {
+          lines.splice(line, 0, "# ci-kit-ignore: concurrency checked");
+        }
+        assert.deepEqual(rule(lines.join("\n"), "concurrency"), [], "ignored");
+        if (wf.onDoubts.length > 1) {
+          // An ignore on the first line alone leaves the others reported.
+          const first = workflow({ head, on }).split("\n");
+          first.splice(wf.onUncertain, 0, "# ci-kit-ignore: concurrency checked");
+          assert.equal(rule(first.join("\n"), "concurrency").length, wf.onDoubts.length - 1, "the rest");
+        }
+        return;
+      }
+      const triggered = expected.includes("pull_request") || expected.includes("push");
+      assert.deepEqual(
+        concurrency.map((f) => f.message),
+        triggered ? ["No `concurrency:`; superseded pull request runs keep running."] : []
+      );
+      assert.deepEqual(
+        queue.map((f) => f.message.replace(/\..*/, "")),
+        expected.includes("merge_group")
+          ? [
+              "The workflow's concurrency group is the same for every merge group, so one queued run cancels or replaces another",
+            ]
+          : []
+      );
+    });
+  }
+
+  for (const [label, concurrency, unique, head = ""] of GROUP) {
+    it(`a concurrency group with ${label}`, () => {
+      const text = workflow({ head, on: "on:\n  pull_request:\n  merge_group:\n", concurrency });
+      assert.deepEqual(rule(text, "concurrency"), [], "the concurrency rule needs only the key");
+      const queue = rule(text, "merge-queue");
+      if (unique) {
+        assert.deepEqual(queue, []);
+      } else {
+        assert.equal(queue.length >= 1, true);
+        assert.match(queue[0].message, certainty("merge-queue"));
+      }
+    });
+  }
+});
+
+describe("line breaks and stray characters", () => {
+  const MERGE_GROUP = TEMPLATE.replace(/group: .*\n/, "group: ci-${{ github.workflow }}\n");
+  const LF = [
+    [GOOD, null],
+    [GOOD.replace(/on:\n(?: {2,}.*\n)+/, "on: push\n"), null],
+    [GOOD.replace("concurrency:\n  group: x\n", 'concurrency: "ci-${{ github.sha }}"\n'), null],
+    [GOOD.replace("concurrency:\n  group: x\n", "concurrency: >-\n  ci-${{ github.sha }}\n"), null],
+    [GOOD.replace("concurrency:\n  group: x\n", ""), null],
+    [GOOD.replace("    timeout-minutes: 5\n", ""), null],
+    [TEMPLATE, TEMPLATE_CONFIG],
+    [MERGE_GROUP, TEMPLATE_CONFIG],
+    [TEMPLATE.replace("config-source: base", "config-source: workspace"), TEMPLATE_CONFIG],
+    ...readdirSync(join(ROOT, ".github/workflows")).map((name) => [
+      readFileSync(join(ROOT, ".github/workflows", name), "utf8"),
+      null,
+    ]),
+  ];
+
+  it("reads a CRLF or lone-CR file exactly as its LF copy", () => {
+    for (const [text, config] of LF) {
+      const lf = lintWorkflow(".github/workflows/x.yml", text, config);
+      for (const [name, copy] of [
+        ["CRLF", text.replaceAll("\n", "\r\n")],
+        ["CR", text.replaceAll("\n", "\r")],
+        ["BOM", `﻿${text.replaceAll("\n", "\r\n")}`],
+      ]) {
+        assert.deepEqual(lintWorkflow(".github/workflows/x.yml", copy, config), lf, `${name}: ${text.slice(0, 60)}`);
+      }
+    }
+    // The inline keys a CRLF file used to lose: a trigger and a concurrency group.
+    const crlf = (text) => readWorkflow(text.replaceAll("\n", "\r\n"));
+    assert.deepEqual([...crlf("on: push\njobs: {}\n").triggers], ["push"]);
+    assert.equal(crlf('concurrency: "ci-${{ github.sha }}"\n').top.get("concurrency").inline, '"ci-${{ github.sha }}"');
+    assert.equal(
+      crlf("concurrency: >-\n  ci-${{ github.sha }}\n").top.get("concurrency").block,
+      "  ci-${{ github.sha }}"
+    );
+    assert.deepEqual(
+      rules(GOOD.replace("concurrency:\n  group: x\n", "concurrency: ci\n").replaceAll("\n", "\r\n")),
+      []
+    );
+    assert.deepEqual(splitLines("a\r\nb\rc\nd"), ["a", "b", "c", "d"]);
+  });
+
+  it("reports a character YAML parsers read differently, which could hide a key", () => {
+    for (const char of [" ", " ", "\x85", "\x00", "\x1b", "\x7f", "\x9b", "﻿"]) {
+      const text = GOOD.replace("permissions:\n  contents: read\n", `permissions:\n  contents: read${char}\n`);
+      assert.deepEqual(rules(text), ["workflow-text"], JSON.stringify(char));
+      assert.equal(lintWorkflow(".github/workflows/x.yml", text)[0].line, 6);
+    }
+    assert.equal(strayLine(splitLines(`﻿${GOOD}`)), -1, "a leading byte order mark is allowed");
+    assert.equal(strayLine(["a\tb"]), -1, "a tab is text");
+  });
 });
 
 describe("lint rules", () => {
@@ -75,6 +561,110 @@ describe("lint rules", () => {
 
   it("passes a workflow that follows the rules", () => {
     assert.deepEqual(rules(GOOD), []);
+  });
+
+  it("reports a `uses:` it can't read with certainty, for pinning and checkout", () => {
+    const step = `      - uses: actions/checkout@${SHA} # v6\n`;
+    for (const uses of [
+      '      - uses: "actions/check\\qout@v6"\n',
+      "      - uses: *checkout\n",
+      "      - uses : actions/checkout@v6\n",
+    ]) {
+      const found = lintWorkflow("x.yml", GOOD.replace(step, uses)).filter((f) => f.line === 15);
+      assert.deepEqual(
+        found.map((f) => f.rule),
+        ["pinned-uses", "checkout-credentials"],
+        uses
+      );
+      for (const f of found) {
+        assert.match(f.message, new RegExp(`with certainty[^]*ci-kit-ignore: ${f.rule}`));
+      }
+    }
+    // A step written as a flow mapping is a `uses:` ci-kit doesn't read.
+    const flow = lintWorkflow("x.yml", GOOD.replace(step, "      - {uses: actions/checkout@v6}\n"));
+    assert.deepEqual(
+      flow.filter((f) => f.line === 15).map((f) => f.rule),
+      ["pinned-uses", "checkout-credentials"]
+    );
+    // Shell text in a block scalar holds no key: neither `{uses: demo}` nor a heredoc's `uses:`.
+    const script =
+      "      - run: |\n          echo '{uses: demo}'\n          cat <<'YAML'\n          uses: actions/checkout@v6\n" +
+      '          YAML\n      - run: >-\n          echo "{uses: demo}"\n';
+    assert.deepEqual(rules(GOOD.replace("      - uses: ./local\n", script)), []);
+    // A line less indented than the block scalar's first line is where parsers can disagree: read.
+    const shallow = "      - run: |\n            echo\n          uses: actions/checkout@v6\n";
+    assert.deepEqual(rules(GOOD.replace("      - uses: ./local\n", shallow)), ["pinned-uses"]);
+    // An escape YAML 1.2 defines is read as the action it names.
+    const escaped = GOOD.replace(step, `      - uses: "actions/check\\x6fut@${SHA}" # v6\n`);
+    assert.deepEqual(rules(escaped), []);
+    assert.deepEqual(rules(escaped.replace("persist-credentials: false", 'persist-credentials: "f\\x61lse"')), []);
+    assert.deepEqual(rules(escaped.replace("persist-credentials: false", "persist-credentials: !!str false")), [
+      "checkout-credentials",
+    ]);
+  });
+
+  it("reports concurrency and timeouts it can't read with certainty for every job", () => {
+    const noGroup = GOOD.replace("concurrency:\n  group: x\n", "");
+    const perJob = noGroup.replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    concurrency: x\n");
+    assert.deepEqual(rules(perJob), []);
+    const hidden = lintWorkflow("x.yml", perJob.replace("jobs:\n", "jobs:\n  ? other\n  : {runs-on: x}\n"));
+    assert.match(
+      hidden.find((f) => f.rule === "concurrency")?.message ?? "",
+      /can't read this line as a job with certainty/
+    );
+    assert.equal(hidden.find((f) => f.rule === "concurrency").line, 8);
+    // So does an `on:` ci-kit can't read with certainty, which could name pull_request.
+    const uncertain = lintWorkflow(
+      "x.yml",
+      perJob.replace(/on:\n(?: {2,}.*\n)+/, "on: *triggers\n").replace("jobs:\n", "jobs:\n  other : {runs-on: x}\n")
+    );
+    assert.deepEqual(
+      uncertain
+        .filter((f) => f.rule === "concurrency")
+        .map((f) => [f.line, /can't read this line as a job/.test(f.message)]),
+      [[6, true]]
+    );
+    // And a job ci-kit can't read could run on a runner with no timeout.
+    assert.deepEqual(
+      hidden.filter((f) => f.rule === "timeout").map((f) => f.line),
+      [8, 9]
+    );
+    // No job read at all is no job with a group.
+    // A flow-form `jobs:` reads as no job: no job with a group, and none ci-kit can see a timeout on.
+    const flow = lintWorkflow(
+      "x.yml",
+      noGroup.replace(/jobs:\n[^]*$/, "jobs: {build: {runs-on: x, concurrency: x}}\n")
+    );
+    assert.deepEqual(
+      flow.map((f) => f.rule),
+      ["concurrency", "timeout"]
+    );
+    const jobsLine = noGroup.split("\n").indexOf("jobs:") + 1;
+    assert.equal(flow[1].line, jobsLine);
+    assert.match(
+      flow[1].message,
+      /can't read this line as a job with certainty[^]*`# ci-kit-ignore: timeout <reason>`/
+    );
+    const merged = lintWorkflow(
+      "x.yml",
+      GOOD.replace("    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n", "    <<: *runner\n")
+    );
+    assert.match(
+      merged.find((f) => f.rule === "timeout")?.message ?? "",
+      /can't read job `build` with certainty \(job `build` uses a merge key\)/
+    );
+  });
+
+  it("reports draft skipping when the pull_request types can't be read with certainty", () => {
+    const types = "    types: [opened, synchronize, reopened, ready_for_review]\n";
+    for (const [from, to] of [
+      [types, "    types: *types\n"],
+      ["  pull_request:\n" + types, "  pull_request: {types: [opened, ready_for_review]}\n"],
+      ["  pull_request:\n" + types, "  ? pull_request\n  : {}\n"],
+    ]) {
+      const found = lintWorkflow("x.yml", GOOD.replace(from, to)).filter((f) => f.rule === "draft-ready");
+      assert.match(found[0]?.message ?? "", /can't read the `pull_request` trigger's `types:` with certainty/, to);
+    }
   });
 
   it("requires permissions, concurrency and timeouts", () => {
@@ -152,6 +742,57 @@ describe("plan wiring", () => {
         "${{ github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.migrations"
       ).join(),
       /plan-guard: Job `migrations` its `if:` lacks `!cancelled\(\)`/
+    );
+  });
+
+  it("reports a job the wiring reads that holds YAML ci-kit can't read with certainty", () => {
+    for (const [from, to, rule] of [
+      [
+        "          persist-credentials: false\n          fetch-depth: 0",
+        "          persist-credentials: &p false\n          fetch-depth: 0",
+        "plan-job",
+      ],
+      ["  test-api:\n", "  test-api:\n    <<: *defaults\n", "plan-guard"],
+      ["  build:\n", "  build:\n    env: !!map {}\n", "always-run"],
+      ["  result:\n", "  result:\n    ? needs\n    : [changes]\n", "result-job"],
+    ]) {
+      const found = broken(from, to).filter((f) => f.startsWith(`${rule}: `));
+      assert.match(found.join(), new RegExp(`can't read job \`[\\w-]+\` with certainty[^]*ci-kit-ignore: ${rule}`), to);
+    }
+    // A closed double-quoted `uses:` whose only fault is an escape YAML 1.2 doesn't define (`\q`):
+    // the finding is on that line and names the escape.
+    const plan =
+      "        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA";
+    const escaped = '        uses: "alipajand/ci-kit/pl\\qan@0000000000000000000000000000000000000000" # vX.Y.Z';
+    assert.ok(TEMPLATE.includes(plan));
+    const lines = TEMPLATE.replace(plan, escaped).split("\n");
+    const at = lines.indexOf(escaped) + 1;
+    const job = lintWorkflow("t.yml", lines.join("\n"), TEMPLATE_CONFIG).filter((f) => f.rule === "plan-job");
+    assert.deepEqual(
+      job.map((f) => [
+        f.line,
+        /can't read job `changes` with certainty \(this line has a double-quoted string with an escape YAML 1\.2 doesn't define\)/.test(
+          f.message
+        ),
+      ]),
+      [[at, true]]
+    );
+    // A line of `jobs:` that isn't a job ci-kit reads could be one the result job must need.
+    assert.match(
+      broken("  result:\n", "  ? hidden\n  : {runs-on: x}\n  result:\n").join("\n"),
+      /result-job: ci-kit can't read this line as a job with certainty/
+    );
+    // An `if:` is read as YAML decodes it.
+    const guard =
+      "${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-api != 'false') }}";
+    assert.deepEqual(broken(guard, `"${guard.replace("!cancelled", "\\x21cancelled")}"`), []);
+    // A modelled escape is read as what it decodes to: the template's plan step, unchanged.
+    assert.deepEqual(
+      broken(
+        "        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000",
+        '        uses: "alipajand/ci-kit/pl\\x61n@0000000000000000000000000000000000000000"'
+      ),
+      []
     );
   });
 
@@ -365,5 +1006,350 @@ describe("repositories", () => {
       ["config-job"]
     );
     assert.match(found[0].message, /ci\.yml doesn't exist/);
+  });
+});
+
+describe("merge-queue rule", () => {
+  const QUEUED = GOOD.replace(
+    "    types: [opened, synchronize, reopened, ready_for_review]\n",
+    "    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n    types: [checks_requested]\n"
+  );
+  const withGroup = (group, text = QUEUED) => text.replace("concurrency:\n  group: x\n", group);
+  const findings = (text, config = null) =>
+    lintWorkflow(".github/workflows/x.yml", text, config).filter((f) => f.rule === "merge-queue");
+
+  it("passes a concurrency group that differs for each merge group", () => {
+    for (const group of [
+      "concurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+      "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\n",
+      "concurrency: ci-${{ github.ref_name }}\n",
+      "concurrency:\n  group: ${{ github.head_ref || github.run_id }}\n",
+      "concurrency:\n  group: q-${{ github.event.merge_group.head_sha }}\n",
+      'concurrency: "ci-${{ github.sha }}"\n',
+      "concurrency: >-\n  ci-${{ github.sha }}\n",
+      "concurrency: |\n  ci-${{ github.ref }}\n",
+      "concurrency:\n  group: >-\n    ci-${{ github.sha }}\n  cancel-in-progress: false\n",
+      "concurrency: ${{ join(format('ci-{0}', github.sha)) }}\n",
+      "",
+    ]) {
+      assert.deepEqual(findings(withGroup(group)), [], group);
+    }
+    assert.deepEqual(findings(TEMPLATE, TEMPLATE_CONFIG), []);
+  });
+
+  it("flags a group every queued run shares, at the workflow or a job", () => {
+    for (const group of [
+      "concurrency:\n  group: x\n",
+      "concurrency:\n  group: ${{ github.workflow }}\n  cancel-in-progress: false\n",
+      "concurrency: ${{ github.workflow }}-${{ github.head_ref }}\n",
+      "concurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}\n",
+      "concurrency:\n  group: ${{ github.refs }}-${{ github.sha_x }}\n",
+      "concurrency: ci-github.sha\n",
+      "concurrency:\n  group: ci-github.sha-github.run_id\n",
+      "concurrency: >-\n  ci-${{ github.workflow }}\n",
+      "concurrency: >-\n  ci-github.sha\n",
+    ]) {
+      const found = findings(withGroup(group));
+      assert.equal(found.length, 1, group);
+      assert.equal(found[0].line, 9, group);
+      assert.match(found[0].message, /The workflow's concurrency group is the same for every merge group/);
+    }
+    const job = withGroup("").replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    concurrency: build\n");
+    assert.match(findings(job)[0].message, /Job `build`'s concurrency group/);
+    assert.deepEqual(findings(GOOD), [], "no merge_group trigger, no finding");
+  });
+
+  it("requires the trigger and config-source: base when the config sets mergeQueue impact", () => {
+    const queue = normalizeConfig({
+      ...JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8")),
+      mergeQueue: { plan: "impact" },
+    });
+    assert.deepEqual(findings(TEMPLATE, queue), []);
+    const untriggered = TEMPLATE.replace("  merge_group:\n    types: [checks_requested]\n", "");
+    assert.match(
+      findings(untriggered, queue)
+        .map((f) => f.message)
+        .join(),
+      /doesn't trigger on `merge_group`/
+    );
+    assert.deepEqual(findings(untriggered, TEMPLATE_CONFIG), [], "without the key, no trigger is needed");
+    const fromCheckout = TEMPLATE.replace(
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+      ""
+    );
+    const found = findings(fromCheckout, queue);
+    assert.equal(found.length, 1);
+    assert.match(found[0].message, /set `config-source: base` on the plan and result steps/);
+    assert.deepEqual(findings(fromCheckout, normalizeConfig({ ...queue, mergeQueue: { plan: "full" } })), []);
+    // The input as the action reads it: a block scalar's `base` is `base`.
+    const sourceRules = (text) =>
+      lintWorkflow(".github/workflows/x.yml", text, queue).filter((f) =>
+        /^(?:merge-queue|config-source)$/.test(f.rule)
+      );
+    for (const block of ["|-", "|", ">-", ">"]) {
+      const text = TEMPLATE.replaceAll(
+        "          config-source: base\n",
+        `          config-source: ${block}\n            base\n`
+      );
+      assert.deepEqual(sourceRules(text), [], block);
+    }
+    // One ci-kit can't decode with certainty is reported as that, on both steps, never compared.
+    const unsure = sourceRules(
+      TEMPLATE.replaceAll("          config-source: base\n", "          config-source: |+\n            base\n")
+    );
+    assert.deepEqual(
+      unsure.map((f) => f.rule),
+      ["merge-queue", "config-source", "config-source"]
+    );
+    for (const f of unsure) {
+      assert.match(f.message, /can't read the (?:plan|result) step's `config-source` with certainty[^]*ci-kit-ignore/);
+    }
+  });
+
+  it("evaluates each group for a merge group: the template's and the docs' groups pass", () => {
+    const sources = [
+      "README.md",
+      "RULES.md",
+      ...readdirSync(join(ROOT, "docs/guides")).map((name) => `docs/guides/${name}`),
+      ...readdirSync(join(ROOT, "templates/.github/workflows")).map((name) => `templates/.github/workflows/${name}`),
+      ...readdirSync(join(ROOT, ".github/workflows")).map((name) => `.github/workflows/${name}`),
+    ];
+    const groups = new Set();
+    for (const source of sources) {
+      // The verifier runs on workflow_run, never on merge_group: its group names the run it checks.
+      if (source.endsWith("ci-kit-verify.yml")) continue;
+      for (const match of readFileSync(join(ROOT, source), "utf8").matchAll(
+        /^\s*(?:group|concurrency): (.*\$\{\{.*)$/gm
+      )) {
+        groups.add(match[1].trim());
+      }
+    }
+    assert.ok(groups.has(TEMPLATE.match(/^  group: (.*)$/m)[1]), "the template's group is among them");
+    assert.ok(groups.size >= 3, [...groups].join("\n"));
+    for (const group of groups) {
+      assert.deepEqual(findings(withGroup(`concurrency:\n  group: ${group}\n`)), [], group);
+      assert.deepEqual(findings(withGroup(`concurrency: ${group}\n`)), [], group);
+    }
+  });
+
+  it("flags a group that mentions the commit but is constant, or can't be evaluated, in every form", () => {
+    const constant = [
+      "${{ github.event_name == 'merge_group' && 'ci' || github.sha }}",
+      "${{ github.head_ref || 'ci' }}",
+      "ci-github.sha",
+      "github.sha",
+      "ci",
+      "${{ format('pr-{0}', github.event.pull_request.number) }}",
+      "${{ '0o10' == 8 && 'ci' || github.sha }}",
+    ];
+    const unreadable = [
+      "${{ fromJSON('\"x\"') || github.sha }}",
+      "${{ inputs.id || github.sha }}",
+      "${{ github.sha == 'x' && 'a' || 'b' }}",
+      "ci-${{ github.sha",
+      "${{ '0xffffffff' == 8 && 'ci' || github.sha }}",
+      "${{ join(fromJSON('[\"x\"]')) || github.sha }}",
+    ];
+    const forms = (group) => [
+      [`concurrency: ${group}\n`, "one line"],
+      [`concurrency: '${group.replaceAll("'", "''")}'\n`, "single-quoted"],
+      [`concurrency: >-\n  ${group}\n`, "folded block"],
+      [`concurrency: |\n  ${group}\n`, "literal block"],
+      [`concurrency:\n  group: ${group}\n  cancel-in-progress: false\n`, "group: mapping"],
+      [`concurrency:\n  group: >-\n    ${group}\n`, "group: folded block"],
+    ];
+    for (const [cases, message] of [
+      [constant, /The workflow's concurrency group is the same for every merge group/],
+      [unreadable, /The workflow's concurrency group can't be checked for a merge group \(it has /],
+    ]) {
+      for (const group of cases) {
+        for (const [text, form] of forms(group)) {
+          const found = findings(withGroup(text));
+          assert.equal(found.length, 1, `${form}: ${group}`);
+          assert.match(found[0].message, message, `${form}: ${group}`);
+          assert.equal(found[0].line, 9, `${form}: ${group}`);
+        }
+        const job = withGroup("").replace(
+          "    timeout-minutes: 5\n",
+          `    timeout-minutes: 5\n    concurrency:\n      group: ${group}\n`
+        );
+        assert.match(findings(job)[0]?.message ?? "", /Job `build`'s concurrency group/, `job: ${group}`);
+      }
+    }
+    for (const [text, form] of forms("ci-${{ github.sha }}")) {
+      assert.deepEqual(findings(withGroup(text)), [], form);
+    }
+    assert.deepEqual(findings(withGroup('concurrency: "ci-${{ github.sha }}"\n')), [], "double-quoted");
+    for (const text of [
+      'concurrency: "ci-\\q"\n',
+      'concurrency: "ci-\\x4"\n',
+      'concurrency: "ci-${{ github.sha }}" x\n',
+      'concurrency: "ci-${{ github.sha }}\n',
+      "concurrency: { group: ci }\n",
+      "concurrency: &a ci\n",
+      "concurrency: ci-\n  # a comment\n  ${{ github.sha }}\n",
+    ]) {
+      assert.match(findings(withGroup(text))[0]?.message ?? "", /can't be read as a string/, text);
+    }
+  });
+
+  it("reads quoted and multi-line scalars by YAML's rules", () => {
+    for (const text of [
+      // A backslash before the line break joins the lines with no space.
+      'concurrency: "ci-\\\n  ${{ github.sha }}"\n',
+      'concurrency:\n  group: "ci-\\\n    ${{ github.sha }}"\n',
+      // Other line breaks fold to a space; YAML's escapes, not JSON's.
+      'concurrency: "ci-\n  ${{ github.sha }}"\n',
+      'concurrency: "ci\\x2D\\u002d\\U0000002D\\_\\ \\/${{ github.sha }}"\n',
+      'concurrency: "ci #1 ${{ github.sha }}" # a comment\n',
+      "concurrency: 'ci-''q''-${{ github.sha }}'\n",
+      "concurrency: 'ci-\n  ${{ github.sha }}'\n",
+      "concurrency: ci-\n  ${{ github.sha }}\n",
+    ]) {
+      assert.deepEqual(findings(withGroup(text)), [], text);
+    }
+    // A quote that YAML decodes changes the expression: '' is one quote inside a quoted scalar.
+    const constant = "concurrency: '${{ github.head_ref || ''ci'' }}'\n";
+    assert.match(findings(withGroup(constant))[0]?.message ?? "", /the same for every merge group/);
+    const escaped = "concurrency: \"\\x24{{ github.head_ref || 'ci' }}\"\n";
+    assert.match(findings(withGroup(escaped))[0]?.message ?? "", /the same for every merge group/, escaped);
+  });
+
+  it("reads a block scalar only where its value is certain (empty lines, indentation, headers)", () => {
+    // CodeRabbit's example: YAML keeps the empty line as a newline, so 'a\nb' != 'a  b' and the
+    // group is the constant 'ci'. Folding it to a space would select github.sha and pass.
+    const review = "concurrency: >-\n  ${{ 'a\n\n  b' == 'a  b' && github.sha || 'ci' }}\n";
+    assert.match(findings(withGroup(review))[0]?.message ?? "", /can't be read as a string/);
+    for (const text of [
+      "concurrency: >-\n  ci-${{ github.sha }}\n",
+      "concurrency: >\n  ci-\n  ${{ github.sha }}\n",
+      "concurrency: |-\n  ci-\n  ${{ github.sha }}\n",
+      "concurrency: >- # a comment\n  ci-${{ github.sha }}\n# a comment between keys\n",
+      "concurrency:\n  group: |\n    ci-${{ github.ref }}\n  cancel-in-progress: false\n",
+    ]) {
+      assert.deepEqual(findings(withGroup(text)), [], text);
+    }
+    assert.match(findings(withGroup("concurrency: >-\n  ci\n"))[0]?.message ?? "", /the same for every merge group/);
+    for (const text of [
+      "concurrency: >-\n  ci-\n\n  ${{ github.sha }}\n",
+      "concurrency: |\n  ci-\n\n  ${{ github.sha }}\n",
+      "concurrency: >-\n  ci-\n    ${{ github.sha }}\n",
+      "concurrency: >2-\n  ci-${{ github.sha }}\n",
+      "concurrency: |+\n  ci-${{ github.sha }}\n",
+      "concurrency: >-\n\tci-${{ github.sha }}\n",
+      // The same for multi-line plain and quoted scalars: tabs and shallow lines are where
+      // parsers disagree.
+      "concurrency: ci-\n\t${{ github.sha }}\n",
+      'concurrency: "ci-\n\t${{ github.sha }}"\n',
+      'concurrency:\n  group: "ci-\n  ${{ github.sha }}"\n',
+    ]) {
+      assert.match(
+        findings(withGroup(text))[0]?.message ?? "",
+        /can't be read as a (?:string|mapping)/,
+        JSON.stringify(text)
+      );
+    }
+    // Text at its key's own indentation isn't the block's: lint can't read the mapping.
+    const shallow = "concurrency:\n  group: >-\n  ci-${{ github.sha }}\n";
+    assert.match(findings(withGroup(shallow))[0]?.message ?? "", /can't be read as a mapping/);
+    // An empty line in a quoted or plain scalar is a newline, as YAML reads it: here the
+    // comparison is true, so the group is the commit.
+    const folded = "concurrency: \"${{ 'a\n\n  b' == 'a\\nb' && github.sha || 'ci' }}\"\n";
+    assert.deepEqual(findings(withGroup(folded)), []);
+    const plain = "concurrency: ${{ 'a\n\n  b' == 'a  b' && github.sha || 'ci' }}\n";
+    assert.match(findings(withGroup(plain))[0]?.message ?? "", /the same for every merge group/);
+  });
+
+  it("flags a key or job it can't take at its word, where a group could hide", () => {
+    const flagged = (text) =>
+      findings(text).filter((f) => !/concurrency group (?:is|can't be checked)/.test(f.message));
+    for (const [text, line] of [
+      [QUEUED.replace("concurrency:\n  group: x\n", "concurrency : x\n"), 9],
+      [QUEUED.replace("concurrency:\n  group: x\n", "? concurrency\n: x\n"), 9],
+      [QUEUED.replace("concurrency:\n  group: x\n", "concurrency: ci-${{ github.sha }}\nConcurrency: x\n"), 10],
+      [QUEUED.replace("concurrency:\n  group: x\n", "concurrency: ci-${{ github.sha }}\n<<: *base\n"), 10],
+      [QUEUED.replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    concurrency : x\n"), 15],
+      [QUEUED.replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    <<: *defaults\n"), 15],
+      [QUEUED.replace("jobs:\n", "jobs:\n  other: {runs-on: x, concurrency: ci}\n"), 11],
+      [QUEUED.replace("jobs:\n", "jobs:\n  other: *build\n"), 11],
+      [QUEUED.replace("jobs:\n", "jobs:\n  other : {}\n"), 11],
+    ]) {
+      const found = flagged(withGroup("concurrency: ci-${{ github.sha }}\n", text));
+      assert.equal(found.length >= 1, true, text);
+      assert.equal(found[0].line, line, `${found[0].line}: ${text}`);
+    }
+    // Every such line is reported, so an ignore on one that was checked leaves the next.
+    const two = withGroup(
+      "concurrency: ci-${{ github.sha }}\n",
+      QUEUED.replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    concurrency : x\n").replace(
+        "jobs:\n",
+        "jobs:\n  other:\n    runs-on: x\n    timeout-minutes: 5\n    concurrency : y\n    steps:\n      - run: echo\n"
+      )
+    );
+    assert.deepEqual(
+      flagged(two).map((f) => f.line),
+      [14, 21]
+    );
+    const first = two.replace(
+      "    concurrency : y\n",
+      "    # ci-kit-ignore: merge-queue checked\n    concurrency : y\n"
+    );
+    assert.deepEqual(
+      flagged(first).map((f) => f.line),
+      [22]
+    );
+    // A quoted key with an escape YAML 1.2 defines is read as the key it decodes to.
+    const escaped = findings(QUEUED.replace("concurrency:\n  group: x\n", '"con\\x63urrency": x\n'));
+    assert.match(escaped[0]?.message ?? "", /The workflow's concurrency group is the same for every merge group/);
+    assert.equal(escaped[0].line, 9);
+    const twice = withGroup("concurrency:\n  group: ci-${{ github.sha }}\n  group: x\n");
+    assert.match(findings(twice)[0]?.message ?? "", /can't be read as a mapping/);
+    // Valid forms the reader does read: a document marker, and a list at its key's indentation.
+    const valid = withGroup(
+      "concurrency: ci-${{ github.sha }}\n",
+      `---\n${QUEUED.replace("    steps:\n      - uses:", "    steps:\n    - uses:")}`
+    );
+    assert.deepEqual(findings(valid), []);
+  });
+
+  it("flags an on: that could add merge_group without ci-kit reading it", () => {
+    const on = (triggers) => GOOD.replace(/on:\n(?: {2,}.*\n)+/, triggers);
+    for (const text of [
+      on("on: {merge_group: {}, pull_request: {}}\n"),
+      on("on:\n  pull_request: *pr\n"),
+      on("on:\n  <<: *triggers\n"),
+      on("on:\n  - *queue\n"),
+      on("on:\n  merge_group :\n"),
+      GOOD.replace(/on:\n(?: {2,}.*\n)+/, "on : merge_group\n"),
+    ]) {
+      assert.match(findings(text)[0]?.message ?? "", /reads no `merge_group` trigger/, text);
+    }
+    for (const text of [
+      on("on:\n  pull_request:\n    branches: ['feat-*', main] # not merge_group\n"),
+      on("on: [pull_request, push]\n"),
+      // A trigger's own settings name branches and paths, never an event.
+      on("on:\n  pull_request:\n    branches: [feature/merge_group]\n    paths:\n      - 'merge_group/**'\n"),
+      on("on:\n  push:\n    tags: [merge_group-*]\n  workflow_dispatch:\n"),
+    ]) {
+      assert.deepEqual(findings(text), [], text);
+    }
+    // A list, a quoted name and a compact list are read as the trigger they are.
+    for (const triggers of [
+      "on:\n  - pull_request\n  - merge_group\n",
+      'on: [pull_request, "merge_group"]\n',
+      "on:\n- merge_group\n",
+      // A comment before the first item doesn't make the list a mapping.
+      "on:\n  # the queue\n  - pull_request\n  - merge_group\n",
+      "on:\n\n  # the queue\n\n  - merge_group\n",
+    ]) {
+      assert.match(findings(on(triggers))[0]?.message ?? "", /the same for every merge group/, triggers);
+    }
+  });
+
+  it("is silenced inline like any rule", () => {
+    const ignored = withGroup(
+      "concurrency: # ci-kit-ignore: merge-queue one queue run at a time on purpose\n  group: x\n"
+    );
+    assert.deepEqual(findings(ignored), []);
   });
 });

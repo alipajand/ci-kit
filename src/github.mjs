@@ -48,6 +48,30 @@ export function runContext(env = process.env, payload = eventPayload()) {
     after: payload.after ?? "",
     repository: REPOSITORY.test(env.GITHUB_REPOSITORY ?? "") ? env.GITHUB_REPOSITORY : "",
     runSha: env.GITHUB_SHA ?? "",
+    mergeGroup: mergeGroupOf(event, payload),
+  };
+}
+
+const GROUP_SHA = /^[0-9a-f]{40,64}$/;
+
+/**
+ * A `merge_group` run's base commit, head commit and target branch, from the event payload
+ * (`merge_group.base_sha`, `head_sha`, `base_ref`), or null on any other event. A value that
+ * isn't a full commit SHA (an all-zero one included) or a plain `refs/heads/` branch becomes "",
+ * so nothing else reaches git, a log or a plan reason, and the merge group plans every job.
+ */
+export function mergeGroupOf(event, payload) {
+  if (event !== "merge_group") {
+    return null;
+  }
+  const group = payload?.merge_group;
+  const sha = (value) => (typeof value === "string" && GROUP_SHA.test(value) && !/^0+$/.test(value) ? value : "");
+  const ref = typeof group?.base_ref === "string" ? group.base_ref : "";
+  const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
+  return {
+    baseSha: sha(group?.base_sha),
+    headSha: sha(group?.head_sha),
+    baseRef: isPlainBranch(branch) ? branch : "",
   };
 }
 

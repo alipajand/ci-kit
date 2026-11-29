@@ -112,6 +112,19 @@
         }
       ]
     },
+    "mergeQueue": {
+      "description": "false, or how a merge_group run plans: { \"plan\": \"full\" } runs every job, as without the key; { \"plan\": \"impact\" } runs the jobs the merge group's changes select, from its base commit to its head, with the config read from that base commit (config-source: base). A merge group into one of fullBranches, or one ci-kit can't read, still runs every job.",
+      "default": false,
+      "anyOf": [
+        { "const": false },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["plan"],
+          "properties": { "plan": { "enum": ["full", "impact"] } }
+        }
+      ]
+    },
     "release": {
       "description": "Jobs that run only on a ready pull request into a full branch.",
       "type": "object",
