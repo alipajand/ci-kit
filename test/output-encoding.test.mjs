@@ -13,13 +13,15 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { changesOf, parseEvidence } from "../src/evidence.mjs";
 import { run } from "./cli.mjs";
 import { outputFileText } from "../src/encode.mjs";
+import { runMigrate } from "../src/migrate.mjs";
+import { capture } from "./cli-helpers.mjs";
 import { FIXTURE } from "./helpers.mjs";
 import { outputsOf, runnerCommands, runnerLines } from "./runner.mjs";
 
@@ -240,5 +242,51 @@ describe("output encoding: hostile changed paths (v1.5.0)", () => {
     const document = JSON.parse(json.stdout);
     const found = JSON.stringify(document);
     for (const path of hostile) assert.ok(found.includes(JSON.stringify(path).slice(1, -1)), path);
+  });
+});
+
+describe("output encoding: a config's text in migrate's diff (v1.5.0)", () => {
+  // No released version has a migration yet, so a fake version 2 makes the diff. The config's
+  // job names and paths are the hostile strings; JSON.stringify leaves U+2028, C1 controls, bidi
+  // controls and `##[` as they are, so only the text encoder stands between them and the log.
+  const versions = [1, 2];
+  // The step rewrites every path, so each hostile line is in the diff, removed and added.
+  const moved = (jobs) =>
+    Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, { paths: job.paths.map((p) => `next/${p}`) }]));
+  const migrations = { 1: ({ jobs }) => ({ version: 2, jobs: moved(jobs) }) };
+  const check = () => {};
+
+  it("prints the diff inert, and keeps every value exact in --json and in the file", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-encode-migrate-"));
+    const jobs = Object.fromEntries(HOSTILE.map((name, at) => [`${name}-${at}`, { paths: [`${name}/**`] }]));
+    const config = { jobs };
+    mkdirSync(join(root, ".github"));
+    writeFileSync(join(root, ".github/ci-kit.json"), `${JSON.stringify(config, null, 2)}\n`);
+    try {
+      const options = { root, versions, migrations, check };
+      const text = await capture(runMigrate, { argv: ["--dry-run"], ...options });
+      assert.equal(text.code, 0, text.err);
+      assertInertLog(text.out);
+      assertInertLog(text.err);
+      assert.match(text.out, /^\+ {2}"version": 2,$/m);
+      assert.equal(text.out.split("\n").filter((line) => /^\+ +"next\//.test(line)).length, HOSTILE.length);
+
+      const json = await capture(runMigrate, { argv: ["--dry-run", "--json"], ...options });
+      assert.equal(json.code, 0, json.err);
+      assertInertLog(json.out);
+      const diff = json.json.files[0].diff;
+      assert.match(diff, ACTIVE, "the JSON document keeps the raw values");
+      for (const key of Object.keys(jobs)) assert.ok(diff.includes(JSON.stringify(key)), key);
+
+      const wrote = await capture(runMigrate, { argv: [], ...options });
+      assert.equal(wrote.code, 0, wrote.err);
+      assertInertLog(wrote.out);
+      assert.deepEqual(JSON.parse(readFileSync(join(root, ".github/ci-kit.json"), "utf8")), {
+        version: 2,
+        jobs: moved(jobs),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
