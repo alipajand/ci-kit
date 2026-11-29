@@ -65,7 +65,7 @@ gh attestation verify ci-kit-1.3.1.tgz --repo alipajand/ci-kit
 gh release verify v1.3.1 --repo alipajand/ci-kit
 ```
 
-Releases after 1.3.0 also carry a CycloneDX SBOM (`ci-kit-<version>.cdx.json`, from `npm sbom`, without the dev dependencies: it lists no components, because ci-kit has no runtime dependencies) and a signed SBOM attestation for the tarball. The release workflow publishes nothing unless the tarball is reproducible: it packs it twice, and a separate job packs the tag again on a fresh runner, and all three SHA-256 digests must match. To check the SBOM attestation:
+From the first release that includes this workflow (planned for 1.4.0; 1.3.2 and earlier have none), each release also carries a CycloneDX SBOM (`ci-kit-<version>.cdx.json`, from `npm sbom`, without the dev dependencies: it lists no components, because ci-kit has no runtime dependencies) and a signed SBOM attestation for the tarball. The release workflow publishes nothing unless the tarball is reproducible: it packs it twice, and a separate job packs the tag again on a fresh runner, and all three SHA-256 digests must match. To check the SBOM attestation:
 
 ```bash
 gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom

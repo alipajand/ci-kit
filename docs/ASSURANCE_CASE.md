@@ -10,7 +10,7 @@ What users can expect from ci-kit:
 2. **The actions don't change anything.** They send only GET requests to the GitHub API, read git history, and write step outputs and the job summary.
 3. **Nothing from the event reaches a command line, an API path or an output unchecked.** Commit SHAs, the repository name, the pull request number and the API paths are validated before use.
 4. **No token reaches a log, an output or a summary.**
-5. **Releases can be verified.** Every release is built in CI from a commit on `main`, with a signed tag, a SHA256SUMS file, a signed build provenance attestation and a signed SBOM attestation. The tarball is reproducible: the release is published only if two packs and an independent rebuild agree, and anyone can rebuild it with `scripts/pack-check.mjs`.
+5. **Releases can be verified.** Every release is built in CI from a commit on `main`, with a signed tag, a SHA256SUMS file and a signed build provenance attestation. From the first release that includes the reproducibility check (planned for 1.4.0; 1.3.2 and earlier have none), it also carries a signed SBOM attestation, is published only if two packs and an independent rebuild agree, and can be rebuilt by anyone with `scripts/pack-check.mjs`.
 
 What users can't expect:
 
@@ -78,4 +78,4 @@ Ways a hostile pull request could try to make CI result pass without the work it
 - **Static analysis.** CodeQL on every pull request and on `main`; actionlint, zizmor and `ci-kit lint` on the workflows.
 - **Branch protection.** The `main` ruleset requires a pull request, the CI result and CodeQL checks, signed commits and no open high-severity code-scanning alert, with no bypass.
 - **External review.** [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/alipajand/ci-kit) and the [OpenSSF Best Practices badge](https://www.bestpractices.dev/projects/16962).
-- **Release verification.** `gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit` and `gh release verify v<version> --repo alipajand/ci-kit`; from releases after 1.3.0, the SBOM attestation (`--predicate-type https://cyclonedx.org/bom`) and a local rebuild (`node scripts/pack-check.mjs --sums SHA256SUMS` in a clean checkout of the tag).
+- **Release verification.** `gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit` and `gh release verify v<version> --repo alipajand/ci-kit`; from the first release that includes the reproducibility check (planned for 1.4.0), the SBOM attestation (`--predicate-type https://cyclonedx.org/bom`) and a local rebuild: in a clean checkout of the tag, `gh release download v<version> --repo alipajand/ci-kit --pattern SHA256SUMS`, then `node scripts/pack-check.mjs --sums SHA256SUMS`.
