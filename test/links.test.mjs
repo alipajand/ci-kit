@@ -72,33 +72,26 @@ export function anchorsOf(text) {
 /** The links of a Markdown file: [{ line, target }]: inline, reference definitions, HTML and autolinks. */
 export function linksOf(text) {
   const links = [];
-  const prose = proseOf(text);
-  // Reference labels match case-insensitively, with runs of whitespace as one space.
-  const label = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
-  const defined = new Set([...prose.matchAll(/^ {0,3}\[([^\]]+)\]:/gm)].map((m) => label(m[1])));
-  // [text][ref], [text][] and [text] are links only when the reference is defined.
-  const reference = (match, text, ref) => (defined.has(label(ref || text)) ? " " : match);
-  prose.split("\n").forEach((line, index) => {
-    for (const match of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-      links.push({ line: index + 1, target: match[1] });
-    }
-    const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
-    if (definition) links.push({ line: index + 1, target: definition[1] });
-    for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
-    // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
-    for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
-      links.push({ line: index + 1, target: match[1] });
-    // A link's label and destination are one link, already read above: GitHub doesn't autolink a URL
-    // inside a label, so drop both before the bare scan. An undefined reference is plain text.
-    const bare = (definition ? "" : line)
-      .replace(/!?\[[^\]]*\]\([^)]*\)/g, " ")
-      .replace(/!?\[([^\]]+)\](?:\[([^\]]*)\])?/g, reference)
-      .replace(/<[^>]*>/g, " ");
-    for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()[\]]+/gi)) {
-      const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
-      links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
-    }
-  });
+  proseOf(text)
+    .split("\n")
+    .forEach((line, index) => {
+      for (const match of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+        links.push({ line: index + 1, target: match[1] });
+      }
+      const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
+      if (definition) links.push({ line: index + 1, target: definition[1] });
+      for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
+      // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
+      for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
+        links.push({ line: index + 1, target: match[1] });
+      // GitHub doesn't autolink a URL inside square brackets, a link's label or not (checked against
+      // its Markdown API), and an inline link's destination was read above: drop both before the scan.
+      const bare = (definition ? "" : line).replace(/!?\[[^\]]*\](?:\([^)]*\))?/g, " ").replace(/<[^>]*>/g, " ");
+      for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()[\]]+/gi)) {
+        const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
+        links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
+      }
+    });
   return links;
 }
 
@@ -224,17 +217,18 @@ describe("link checker", () => {
     assert.ok(linksOf(text).every(({ target }) => checkLink("README.md", target) === null));
   });
 
-  it("skips shortcut and collapsed reference labels only when the reference is defined", () => {
+  it("doesn't autolink inside square brackets, as GitHub doesn't", () => {
     const text = [
       "[http://example.com] and [HTTP://Example.com][].",
-      "Not links: [http://plain.example] and [http://other.example][missing].",
+      "Plain text on GitHub: [http://plain.example], [see http://inner.example] and [http://other.example][missing].",
+      "Linked on GitHub: (http://paren.example) and ]http://after.example.",
       "",
       "[http://example.com]: https://example.org",
     ].join("\n");
     assert.deepEqual(linksOf(text), [
-      { line: 2, target: "http://plain.example" },
-      { line: 2, target: "http://other.example" },
-      { line: 4, target: "https://example.org" },
+      { line: 3, target: "http://paren.example" },
+      { line: 3, target: "http://after.example" },
+      { line: 5, target: "https://example.org" },
     ]);
   });
 });
