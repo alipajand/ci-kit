@@ -35,7 +35,7 @@
     {
       "id": "config-source",
       "status": "pass",
-      "detail": "the planned workflow reads the config from the base"
+      "detail": "the plan step reads the config from the base"
     },
     {
       "id": "codeowners",

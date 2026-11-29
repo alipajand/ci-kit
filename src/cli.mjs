@@ -17,7 +17,7 @@
  *   with other content is only replaced with an explicit flag, after its diff is shown.
  */
 
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -92,13 +92,21 @@ export const printable = (value) =>
 /** JSON with each `##[` written `##[`: the same value to a parser, no command marker in a line. */
 export const jsonText = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
 
-/** The lines of `text`, without their terminators; a final newline ends the last line. */
+/**
+ * The lines of `text`, each with its `\n`: a last line without one stays without, so a diff sees
+ * a final newline added or removed.
+ */
 function splitLines(text) {
   if (text === "") return [];
   const lines = text.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  return lines;
+  const terminated = lines.at(-1) === "";
+  if (terminated) lines.pop();
+  return lines.map((line, index) => (index < lines.length - 1 || terminated ? `${line}\n` : line));
 }
+
+/** A diff line for an entry: its text without the `\n`, then git's marker when it has none. */
+const diffLines = ({ op, line }) =>
+  line.endsWith("\n") ? [`${op}${line.slice(0, -1)}`] : [`${op}${line}`, "\\ No newline at end of file"];
 
 // Above this many cells the diff doesn't look for common lines in the middle: it shows the middle
 // as removed and added. The files these commands write are a few hundred lines.
@@ -179,7 +187,7 @@ export function unifiedDiff(path, before, after, context = 3) {
     const countA = body.filter((entry) => entry.op !== "+").length;
     const countB = body.filter((entry) => entry.op !== "-").length;
     out.push(`@@ -${countA === 0 ? lineA : lineA + 1},${countA} +${countB === 0 ? lineB : lineB + 1},${countB} @@`);
-    out.push(...body.map((entry) => `${entry.op}${entry.line}`));
+    out.push(...body.flatMap(diffLines));
   }
   return `${out.join("\n")}\n`;
 }
@@ -241,27 +249,46 @@ export function planWrite(root, path, content, { replace = false } = {}) {
 }
 
 /**
- * Carries out planned writes: each `create` or `overwrite` is written whole (a temporary file
- * renamed over it), unless `dryRun`. Returns the plans with `written` set, without their content.
+ * Carries out planned writes: each `create` or `overwrite` is written whole, unless `dryRun`. The
+ * content goes to a temporary file first. An `overwrite` renames it over the file; a `create`
+ * links it into place, which fails rather than replace a file that appeared since the plan. Returns
+ * the plans with `written` set, without their content. On a failure the error's `files` holds the
+ * plans carried out before it, so a caller can say what was already written.
  */
 export function applyWrites(root, plans, { dryRun = false } = {}) {
-  return plans.map(({ content, ...plan }) => {
+  const done = [];
+  for (const { content, ...plan } of plans) {
     const write = !dryRun && (plan.action === "create" || plan.action === "overwrite");
     if (write) {
-      const target = writeTarget(root, plan.path);
-      mkdirSync(dirname(target), { recursive: true });
-      writeTarget(root, plan.path);
-      const temporary = `${target}.ci-kit-${process.pid}.tmp`;
       try {
-        writeFileSync(temporary, content, { flag: "wx" });
-        renameSync(temporary, target);
+        commit(root, plan, content);
       } catch (error) {
-        rmSync(temporary, { force: true });
-        throw error;
+        throw Object.assign(error, { files: done });
       }
     }
-    return { ...plan, written: write };
-  });
+    done.push({ ...plan, written: write });
+  }
+  return done;
+}
+
+/** Writes one planned file, as applyWrites describes. */
+function commit(root, plan, content) {
+  const target = writeTarget(root, plan.path);
+  mkdirSync(dirname(target), { recursive: true });
+  writeTarget(root, plan.path);
+  const temporary = `${target}.ci-kit-${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, content, { flag: "wx" });
+    if (plan.action === "create") {
+      linkSync(temporary, target);
+      rmSync(temporary, { force: true });
+    } else {
+      renameSync(temporary, target);
+    }
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 /**

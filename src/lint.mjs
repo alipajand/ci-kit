@@ -323,6 +323,22 @@ function ciKitStep(wf, job, name) {
   return null;
 }
 
+/**
+ * The `config-source` the ci-kit plan step in job `planJob` of workflow `text` reads (`workspace`
+ * when it omits the input), or null when that job has no plan step. Read from the step's own
+ * `with:`, so the same words in a run block or a comment don't count.
+ */
+export function planConfigSource(text, planJob) {
+  const wf = readWorkflow(text);
+  return (
+    configSourceOf(
+      wf,
+      wf.jobs.find((job) => job.id === planJob),
+      "plan"
+    )?.source ?? null
+  );
+}
+
 /** Lints every workflow in the repository, with the plan-wiring rules for the configured one. */
 export function lintRepository(root, configPath = DEFAULT_CONFIG_PATH) {
   const findings = [];

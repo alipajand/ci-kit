@@ -5,7 +5,8 @@
 // `UPDATE_GOLDEN=1 node --test test/cli-conventions.test.mjs` rewrites the golden files.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
@@ -24,6 +25,7 @@ import { DOCTOR_CHECKS, diagnose, runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { INIT_FILES, runInit, starterConfig, templateText } from "../src/init.mjs";
 import { MODES } from "../src/plan.mjs";
+import { findPins, isCiKitRepository } from "../src/pins.mjs";
 import { runValidate, validateConfigText, validatorPointer } from "../src/validate.mjs";
 import { pr, pullRequestCheckout } from "./cli.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
@@ -97,6 +99,27 @@ describe("cli conventions", () => {
     assert.equal(unifiedDiff("f", "a\n", ""), "--- a/f\n+++ b/f\n@@ -1,1 +0,0 @@\n-a\n");
   });
 
+  it("shows a final newline added or removed", () => {
+    const marker = "\\ No newline at end of file";
+    assert.equal(
+      unifiedDiff("f", "a", "a\n"),
+      ["--- a/f", "+++ b/f", "@@ -1,1 +1,1 @@", "-a", marker, "+a", ""].join("\n")
+    );
+    assert.equal(
+      unifiedDiff("f", "a\n", "a"),
+      ["--- a/f", "+++ b/f", "@@ -1,1 +1,1 @@", "-a", "+a", marker, ""].join("\n")
+    );
+    // An unchanged last line without a newline keeps its marker as context.
+    assert.equal(
+      unifiedDiff("f", "x\nend", "y\nend"),
+      ["--- a/f", "+++ b/f", "@@ -1,2 +1,2 @@", "-x", "+y", " end", marker, ""].join("\n")
+    );
+    assert.equal(
+      unifiedDiff("f", null, "a"),
+      ["--- /dev/null", "+++ b/f", "@@ -0,0 +1,1 @@", "+a", marker, ""].join("\n")
+    );
+  });
+
   it("writes only plain paths inside the root, never through a symbolic link", () => {
     const root = temp();
     assert.throws(() => writeTarget(root, "../x"), { code: "EUNSAFE" });
@@ -128,6 +151,30 @@ describe("cli conventions", () => {
     assert.deepEqual(readdirSync(join(root, "a")), ["b.txt"], "no temporary file is left");
   });
 
+  it("never replaces a file that appeared after a create was planned, and says what it wrote first", () => {
+    const root = temp();
+    const plans = [planWrite(root, "a.txt", "mine\n"), planWrite(root, "b.txt", "mine\n")];
+    assert.deepEqual(
+      plans.map((plan) => plan.action),
+      ["create", "create"]
+    );
+    writeFileSync(join(root, "b.txt"), "theirs\n");
+    assert.throws(
+      () => applyWrites(root, plans),
+      (error) => {
+        assert.equal(error.code, "EEXIST");
+        assert.deepEqual(
+          error.files.map((file) => [file.path, file.action, file.written]),
+          [["a.txt", "create", true]]
+        );
+        return true;
+      }
+    );
+    assert.equal(readFileSync(join(root, "b.txt"), "utf8"), "theirs\n");
+    assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
+    assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b.txt"], "no temporary file is left");
+  });
+
   it("gives every convention command a usage error, exit 2, on stderr", () => {
     for (const { name } of CONVENTION_COMMANDS) {
       const result = cli([name, "--no-such-option"]);
@@ -148,6 +195,13 @@ describe("cli conventions", () => {
     assert.equal(result.status, EXIT.environment);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /^ci-kit doctor: EISDIR/);
+    // With --json the document still comes, so a reader has one to parse.
+    const json = cli(["doctor", "--root", root, "--json"]);
+    assert.equal(json.status, EXIT.environment);
+    const document = JSON.parse(json.stdout);
+    assertContract("doctor", document);
+    assert.equal(document.ok, false);
+    assert.match(document.error, /^EISDIR/);
   });
 });
 
@@ -231,6 +285,53 @@ describe("ci-kit init", () => {
     assert.match(forced.out, /^init: overwrite \.github\/ci-kit\.json$/m);
     assert.equal(readFileSync(join(root, ".github/ci-kit.json"), "utf8"), STARTER[".github/ci-kit.json"]);
   });
+
+  it("shows a new file's content in a text dry run", async () => {
+    const root = temp();
+    const { code, out } = await capture(runInit, { argv: ["--dry-run"], root });
+    assert.equal(code, EXIT.ok);
+    assert.match(
+      out,
+      /^init: would create \.github\/ci-kit\.json\n--- \/dev\/null\n\+\+\+ b\/\.github\/ci-kit\.json$/m
+    );
+    assert.match(out, /^\+\+\+ b\/\.github\/workflows\/ci\.yml$/m);
+    assert.match(out, /^\+  "fullBranches": \["main"\],$/m);
+    assert.deepEqual(readdirSync(root), []);
+    // A real run lists the files it creates without printing them whole.
+    const real = await capture(runInit, { argv: [], root });
+    assert.doesNotMatch(real.out, /^\+\+\+ /m);
+  });
+
+  it("writes a discovered workspace whose name holds a replacement pattern as it is", () => {
+    const names = ["a$&b", "c$'d", "e$`f"];
+    const config = starterConfig(temp(), { discover: () => ({ suggestion: { workspaces: names } }) });
+    assert.deepEqual(JSON.parse(config.text).workspaces, names);
+  });
+
+  it(
+    "reports the file it wrote before a later write failed",
+    { skip: process.platform === "win32" || process.getuid?.() === 0 },
+    async () => {
+      const root = temp();
+      mkdirSync(join(root, ".github/workflows"), { recursive: true });
+      chmodSync(join(root, ".github/workflows"), 0o555);
+      try {
+        const { code, json } = await capture(runInit, { argv: ["--json"], root });
+        assert.equal(code, EXIT.environment);
+        assertContract("init", json);
+        assert.deepEqual(
+          json.files.map((file) => [file.path, file.written]),
+          [[".github/ci-kit.json", true]]
+        );
+        rmSync(join(root, ".github/ci-kit.json"));
+        const text = await capture(runInit, { argv: [], root });
+        assert.match(text.out, /^init: create \.github\/ci-kit\.json$/m);
+        assert.match(text.err, /^ci-kit init: can't read or write the files \(EACCES\)$/);
+      } finally {
+        chmodSync(join(root, ".github/workflows"), 0o755);
+      }
+    }
+  );
 
   it("starts with discovery's workspaces when the root declares them", () => {
     const root = temp();
@@ -408,6 +509,41 @@ describe("ci-kit validate: JSON pointers (#16)", () => {
   });
 });
 
+describe("ci-kit action pins", () => {
+  const zero = "0".repeat(40);
+  const sha = "a".repeat(40);
+  it("reads uses: lines, not the text of a block scalar", () => {
+    const text = [
+      "jobs:",
+      "  plan:",
+      "    steps:",
+      "      - run: |",
+      `          echo "uses: alipajand/ci-kit/plan@${zero}"`,
+      `          uses: alipajand/ci-kit/plan@${zero}`,
+      "",
+      `          uses: alipajand/ci-kit/plan@${zero}`,
+      `      - uses: alipajand/ci-kit/plan@${sha} # v1.4.0`,
+      "      - name: >-",
+      `          uses: alipajand/ci-kit/lint@${zero}`,
+      `        uses: alipajand/ci-kit/lint@${sha}`,
+      "        with:",
+      "          script: |2",
+      `            uses: alipajand/ci-kit/result@${zero}`,
+      "      - |",
+      `        uses: alipajand/ci-kit/result@${zero}`,
+      `      - uses: "alipajand/ci-kit/result@${sha}"`,
+    ].join("\n");
+    assert.deepEqual(
+      findPins(text, isCiKitRepository).map((pin) => [pin.line, pin.path, pin.sha]),
+      [
+        [9, "/plan", sha],
+        [12, "/lint", sha],
+        [18, "/result", sha],
+      ]
+    );
+  });
+});
+
 describe("ci-kit doctor", () => {
   it("golden: a starter repository with placeholder pins and no CODEOWNERS", async () => {
     const root = gitRepository(STARTER);
@@ -471,6 +607,37 @@ describe("ci-kit doctor", () => {
     assert.equal(broken["config-source"].status, "warn");
     const none = at(diagnose({ root: temp() }));
     assert.match(none.config.detail, /ci-kit init writes one/);
+    // No commit for the plan to compare: a failure, as the README says.
+    assert.equal(none.git.status, "fail");
+    const uncommitted = temp();
+    execFileSync("git", ["init", "-q"], { cwd: uncommitted });
+    assert.equal(at(diagnose({ root: uncommitted })).git.status, "fail");
+    // config-source is the plan step's own input: the same words in a run block don't count.
+    const decoy = at(
+      diagnose({
+        root: gitRepository({
+          ...STARTER,
+          ".github/workflows/ci.yml": workflow
+            .replaceAll("config-source: base", "config-source: workspace")
+            .replace(
+              "    steps:\n",
+              "    steps:\n      - run: |\n          cat <<'EOF'\n          config-source: base\n          EOF\n"
+            ),
+        }),
+      })
+    );
+    assert.equal(decoy["config-source"].status, "warn");
+    assert.match(decoy["config-source"].detail, /reads the pull request's own config/);
+    const noPlanStep = at(
+      diagnose({
+        root: gitRepository({
+          ...STARTER,
+          ".github/workflows/ci.yml": workflow.replace(/ci-kit\/plan@/g, "ci-kit/other@"),
+        }),
+      })
+    );
+    assert.equal(noPlanStep["config-source"].status, "warn");
+    assert.match(noPlanStep["config-source"].detail, /has no ci-kit plan step/);
     const workspaceSource = at(
       diagnose({
         root: gitRepository({
@@ -551,6 +718,13 @@ describe("ci-kit explain", () => {
     const config = cli(["explain", "--root", root, "--base", base, "--config", "none.json", "--json"]);
     assert.equal(config.status, EXIT.config);
     assertContract("explain", JSON.parse(config.stdout));
+    // A config that is there but can't be read is an I/O error; one that doesn't parse is a config error.
+    mkdirSync(join(root, "dir.json"));
+    const unreadable = cli(["explain", "--root", root, "--base", base, "--config", "dir.json", "--json"]);
+    assert.equal(unreadable.status, EXIT.environment);
+    assert.match(JSON.parse(unreadable.stdout).error, /^can't read dir\.json \(EISDIR\)$/);
+    writeFileSync(join(root, "bad.json"), "{");
+    assert.equal(cli(["explain", "--root", root, "--base", base, "--config", "bad.json"]).status, EXIT.config);
     const unknown = cli(["explain", "--root", root, "--base", "no-such-ref", "--json"]);
     assert.equal(unknown.status, EXIT.environment);
     assert.match(JSON.parse(unknown.stdout).error, /can't resolve --base/);

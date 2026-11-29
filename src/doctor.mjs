@@ -3,7 +3,7 @@
  * check passes, warns or fails; any failure exits 1. It reads files and runs `git rev-parse`, and
  * makes no network request: the repository settings GitHub holds are `ci-kit settings`' job.
  *
- * - environment: the Node.js version, and whether the root is a git repository with a commit.
+ * - environment: the Node.js version, and the root is a git repository with a commit.
  * - wiring: the config loads, its workflow exists, and `ci-kit lint` finds nothing.
  * - pins: every ci-kit action is pinned to one full commit SHA, and none to the all-zero
  *   placeholder the templates carry.
@@ -16,7 +16,7 @@ import { join, resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
 import { revParse } from "./github.mjs";
-import { lintRepository } from "./lint.mjs";
+import { lintRepository, planConfigSource } from "./lint.mjs";
 import { ZERO_SHA, findPins, isCiKitRepository, workflowFiles } from "./pins.mjs";
 import { CODEOWNERS_PATHS, ownersFor } from "./settings.mjs";
 
@@ -51,7 +51,7 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
   const head = revParse(root, "HEAD");
   results.git = head
     ? pass(`a git repository at ${head.slice(0, 12)}`)
-    : warn("not a git repository with a commit: the plan compares commits with git");
+    : fail("not a git repository with a commit: the plan compares commits with git");
 
   let config = null;
   if (!existsSync(join(root, configPath))) {
@@ -104,12 +104,16 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
     results.pins = pass(`${plural(pins.length, "ci-kit action")} pinned to ${[...commits][0].slice(0, 12)}`);
   }
 
+  // The plan step's own input, read as lint reads it: text in a run block or a comment isn't it.
   const planned = config && texts.get(config.workflow);
+  const source = planned ? planConfigSource(planned, config.planJob) : null;
   results["config-source"] = !planned
     ? warn("no planned workflow to read")
-    : /^\s*config-source:\s*["']?base["']?\s*(?:#.*)?$/m.test(planned)
-      ? pass("the planned workflow reads the config from the base")
-      : warn("the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)");
+    : source === null
+      ? warn(`job ${printable(config.planJob)} has no ci-kit plan step to read config-source from`)
+      : source === "base"
+        ? pass("the plan step reads the config from the base")
+        : warn("the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)");
 
   const owners = CODEOWNERS_PATHS.find((path) => existsSync(join(root, path)));
   if (!owners) {
