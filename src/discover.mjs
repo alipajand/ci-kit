@@ -156,10 +156,12 @@ export function listRepository(root, limits = LIMITS) {
 
 /**
  * A read function over the listed files: `{ text }`, or `{ skipped }` with why. A file over
- * `maxFileBytes`, or one that would pass the `maxTotalBytes` budget, isn't read. The file must
- * not be a link just before the open, which uses `O_NOFOLLOW` where the platform has it, and the
- * opened file must be the one checked, so a file swapped for a link after the listing isn't
- * followed even where `O_NOFOLLOW` doesn't exist (Windows).
+ * `maxFileBytes`, or one that would pass the `maxTotalBytes` budget, isn't read. The file is
+ * opened first, with `O_NOFOLLOW` and `O_NONBLOCK` where the platform has them, and every check
+ * is made after the open: the descriptor must be a regular file, its parent directory must not
+ * be a link, and the path must still name the file that was opened. So a file or a directory
+ * swapped for a link after the listing isn't read, even where `O_NOFOLLOW` doesn't exist
+ * (Windows), and a FIFO never blocks the open.
  */
 export function createReader(root, files, limits = LIMITS) {
   const base = realpathSync(root);
@@ -171,30 +173,28 @@ export function createReader(root, files, limits = LIMITS) {
     }
     const full = join(base, path);
     let fd;
-    let before;
     try {
-      const parent = dirname(full);
-      if (realpathSync(parent) !== parent) {
-        return { skipped: "a parent directory is a symbolic link now" };
-      }
-      before = lstatSync(full);
-      if (before.isSymbolicLink()) {
-        return { skipped: "a symbolic link now" };
-      }
-      if (!before.isFile()) {
-        // Never open a FIFO or a device: the open itself could block.
-        return { skipped: "not a regular file" };
-      }
-      fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    } catch {
-      return { skipped: "unreadable" };
+      fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    } catch (error) {
+      // With O_NOFOLLOW, a link opens as ELOOP (EMLINK on FreeBSD).
+      return { skipped: error.code === "ELOOP" || error.code === "EMLINK" ? "a symbolic link now" : "unreadable" };
     }
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile()) {
         return { skipped: "not a regular file" };
       }
-      if (stat.dev !== before.dev || stat.ino !== before.ino) {
+      const parent = dirname(full);
+      let now;
+      try {
+        if (realpathSync(parent) !== parent) {
+          return { skipped: "a parent directory is a symbolic link now" };
+        }
+        now = lstatSync(full);
+      } catch {
+        return { skipped: "replaced while it was opened" };
+      }
+      if (now.isSymbolicLink() || now.dev !== stat.dev || now.ino !== stat.ino) {
         return { skipped: "replaced while it was opened" };
       }
       if (stat.size > limits.maxFileBytes) {
@@ -554,10 +554,18 @@ function goArgs(line) {
       // As in Go's own lexer, a parenthesis is always a token of its own.
       args.push(char);
       i++;
+    } else if (/\s/.test(char)) {
+      // Whitespace other than a space or a tab (a vertical tab, a form feed, a Unicode space):
+      // read it as Go would or not at all, so the line is one discovery can't read.
+      return null;
     } else {
       let end = i;
       while (end < line.length && !/[\s"`()]/.test(line[end]) && !line.startsWith("//", end)) {
         end++;
+      }
+      if (end === i) {
+        // A token that consumes nothing would loop forever: fail closed instead.
+        return null;
       }
       args.push(line.slice(i, end));
       i = end;

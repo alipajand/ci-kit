@@ -6,7 +6,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -195,21 +194,35 @@ describe("discovery scan bounds", () => {
   });
 
   it("fails on a root it can't list, and notes a directory below it that it can't", () => {
+    // EACCES is injected rather than made with chmod, so the test holds when it runs as root.
     const root = tree({ "package.json": '{"name":"top"}', "locked/package.json": '{"name":"locked"}' });
-    chmodSync(join(root, "locked"), 0o000);
+    const fs = createRequire(import.meta.url)("node:fs");
+    const original = fs.opendirSync;
+    const denied = new Set([join(root, "locked")]);
+    fs.opendirSync = function (path, ...rest) {
+      if (denied.has(path)) {
+        throw Object.assign(new Error(`EACCES: permission denied, opendir '${path}'`), { code: "EACCES" });
+      }
+      return original.call(this, path, ...rest);
+    };
+    syncBuiltinESMExports();
     try {
       const document = discoverRepository(root);
       assert.equal(document.scan.dirsUnreadable, 1);
+      assert.deepEqual(
+        document.components.map((item) => item.name),
+        ["top"]
+      );
       assert.equal(document.suggestion.workspaces, null);
       assert.match(document.suggestion.basis, /directories it couldn't list/);
-      chmodSync(root, 0o000);
+      denied.add(root);
       assert.throws(() => listRepository(root), { code: "EACCES" });
       const lines = [];
       assert.equal(runDiscover({ root, out: (line) => lines.push(line) }), 2);
       assert.deepEqual(lines, ["::error::ci-kit discover: can't read the root directory (EACCES)."]);
     } finally {
-      chmodSync(root, 0o755);
-      chmodSync(join(root, "locked"), 0o755);
+      fs.opendirSync = original;
+      syncBuiltinESMExports();
     }
   });
 
@@ -243,6 +256,42 @@ describe("discovery scan bounds", () => {
     rmSync(join(root, "package.json"));
     mkdirSync(join(root, "package.json"));
     assert.deepEqual(read("package.json"), { skipped: "not a regular file" });
+  });
+
+  it("opens a FIFO swapped in after the listing without blocking, and doesn't read it", (t) => {
+    const root = tree({ "package.json": "{}" });
+    rmSync(join(root, "package.json"));
+    if (spawnSync("mkfifo", [join(root, "package.json")]).status !== 0) {
+      t.skip("no mkfifo here");
+      return;
+    }
+    const { read } = createReader(root, ["package.json"]);
+    assert.deepEqual(read("package.json"), { skipped: "not a regular file" });
+  });
+
+  it("doesn't read a file removed or replaced just after the open", () => {
+    const root = tree({ "package.json": '{"name":"inside"}', "other.json": "{}" });
+    const { read } = createReader(root, ["package.json", "other.json"]);
+    const fs = createRequire(import.meta.url)("node:fs");
+    const original = fs.openSync;
+    fs.openSync = function (path, ...rest) {
+      const fd = original.call(this, path, ...rest);
+      if (path === join(root, "package.json")) {
+        rmSync(path);
+      } else if (path === join(root, "other.json")) {
+        rmSync(path);
+        writeFileSync(path, '{"name":"new"}');
+      }
+      return fd;
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(read("package.json"), { skipped: "replaced while it was opened" });
+      assert.deepEqual(read("other.json"), { skipped: "replaced while it was opened" });
+    } finally {
+      fs.openSync = original;
+      syncBuiltinESMExports();
+    }
   });
 
   it("doesn't read a file swapped for a link between the check and the open, without O_NOFOLLOW", () => {
@@ -422,6 +471,22 @@ describe("discovery manifest readers", () => {
       "a use line discovery can't read",
       "a use line discovery can't read",
     ]);
+  });
+
+  it("go.work: whitespace other than a space or a tab makes the line unsupported, and never hangs", () => {
+    // A vertical tab, a form feed or a no-break space between two arguments used to stop the
+    // bare-word tokenizer without moving it forward.
+    const started = Date.now();
+    for (const space of ["\u000b", "\f", " ", " "]) {
+      assert.deepEqual(readGoWork(`use ./a${space}./b\n`), {
+        uses: [],
+        unsupported: ["a use line discovery can't read"],
+      });
+      assert.deepEqual(readGoWork(`use (\n  ./a${space}./b\n)\n`).unsupported, ["a use line discovery can't read"]);
+    }
+    assert.ok(Date.now() - started < 1000);
+    // Spaces, tabs and quoted paths read as before.
+    assert.deepEqual(readGoWork('use\t./a\nuse "./b c"\n'), { uses: ["./a", "./b c"], unsupported: [] });
   });
 
   it("Gradle settings: literal includes in Groovy and Kotlin; anything else is unsupported", () => {
