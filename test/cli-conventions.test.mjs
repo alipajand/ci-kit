@@ -151,7 +151,7 @@ describe("cli conventions", () => {
     assert.deepEqual(readdirSync(join(root, "a")), ["b.txt"], "no temporary file is left");
   });
 
-  it("never replaces a file that appeared after a create was planned, and says what it wrote first", () => {
+  it("never replaces a file that appeared after a create was planned, and writes nothing then", () => {
     const root = temp();
     const plans = [planWrite(root, "a.txt", "mine\n"), planWrite(root, "b.txt", "mine\n")];
     assert.deepEqual(
@@ -162,17 +162,81 @@ describe("cli conventions", () => {
     assert.throws(
       () => applyWrites(root, plans),
       (error) => {
-        assert.equal(error.code, "EEXIST");
+        assert.equal(error.code, "ECHANGED");
+        assert.equal(error.path, "b.txt");
+        assert.deepEqual(error.files, [], "every target is checked before the first write");
+        return true;
+      }
+    );
+    assert.equal(readFileSync(join(root, "b.txt"), "utf8"), "theirs\n");
+    assert.deepEqual(readdirSync(root), ["b.txt"], "nothing written, no temporary file left");
+  });
+
+  it("checks each file again right before it is replaced, and says what it wrote first", () => {
+    for (const [action, seed] of [
+      ["create", null],
+      ["overwrite", "old\n"],
+    ]) {
+      const root = temp();
+      if (seed !== null) {
+        writeFileSync(join(root, "a.txt"), seed);
+        writeFileSync(join(root, "b.txt"), seed);
+      }
+      const plans = ["a.txt", "b.txt"].map((path) => planWrite(root, path, "mine\n", { replace: true }));
+      assert.deepEqual(
+        plans.map((plan) => plan.action),
+        [action, action]
+      );
+      // b.txt changes after a.txt is in place: the upfront check passed, the last one doesn't.
+      const written = (path) => path === "a.txt" && writeFileSync(join(root, "b.txt"), "theirs\n");
+      assert.throws(
+        () => applyWrites(root, plans, { written }),
+        (error) => {
+          assert.equal(error.code, "ECHANGED");
+          assert.deepEqual(
+            error.files.map((file) => [file.path, file.action, file.written]),
+            [["a.txt", action, true]]
+          );
+          assert.ok(!("before" in error.files[0]) && !("content" in error.files[0]));
+          return true;
+        }
+      );
+      assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
+      assert.equal(readFileSync(join(root, "b.txt"), "utf8"), "theirs\n", "the concurrent write is kept");
+      assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b.txt"], "no temporary file is left");
+    }
+  });
+
+  it("planWrite with expect refuses a file that no longer holds the text read earlier", () => {
+    const root = temp();
+    writeFileSync(join(root, "a.txt"), "seen\n");
+    assert.equal(planWrite(root, "a.txt", "new\n", { replace: true, expect: "seen\n" }).action, "overwrite");
+    assert.throws(() => planWrite(root, "a.txt", "new\n", { expect: "older\n" }), { code: "ECHANGED", path: "a.txt" });
+    assert.throws(() => planWrite(root, "b.txt", "new\n", { expect: "was there\n" }), { code: "ECHANGED" });
+    assert.equal(planWrite(root, "b.txt", "new\n", { expect: null }).action, "create");
+  });
+
+  it("a failure keeps its own error when the temporary file can't be removed either", () => {
+    const root = temp();
+    writeFileSync(join(root, "a.txt"), "old\n");
+    writeFileSync(join(root, "b.txt"), "old\n");
+    const plans = ["a.txt", "b.txt"].map((path) => planWrite(root, path, "mine\n", { replace: true }));
+    const written = (path) => path === "a.txt" && writeFileSync(join(root, "b.txt"), "theirs\n");
+    const remove = () => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    };
+    assert.throws(
+      () => applyWrites(root, plans, { written, remove }),
+      (error) => {
+        assert.equal(error.code, "ECHANGED", "not the cleanup's EBUSY");
         assert.deepEqual(
-          error.files.map((file) => [file.path, file.action, file.written]),
-          [["a.txt", "create", true]]
+          error.files.map((file) => file.path),
+          ["a.txt"]
         );
         return true;
       }
     );
     assert.equal(readFileSync(join(root, "b.txt"), "utf8"), "theirs\n");
-    assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
-    assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b.txt"], "no temporary file is left");
   });
 
   it("leaves a temporary file it didn't create, and reports a file in place when only cleanup failed", () => {

@@ -427,3 +427,108 @@ describe("ci-kit upgrade", () => {
     assert.equal(code, process.getuid?.() === 0 ? EXIT.usage : EXIT.environment);
   });
 });
+
+describe("ci-kit upgrade writes safely (#69 review)", () => {
+  it("a text-mode dry run prints a valid unified diff, each line made printable on its own", async () => {
+    // A comment beside the pin with an ESC, a command marker and a CR: context lines of the diff.
+    const text = WORKFLOW.replace("  changes:\n", "  changes:\n    # see \u001b[31mred\u001b[0m ##[warning]x\r\n");
+    const root = upgradeRoot(text);
+    const dry = await upgrade(root, ["--to", TAG, "--dry-run"]);
+    assert.equal(dry.code, EXIT.ok, dry.err);
+    const lines = dry.out.split("\n");
+    const at = lines.indexOf(`--- a/${PATH}`);
+    assert.ok(at >= 0, dry.out);
+    assert.equal(lines[at + 1], `+++ b/${PATH}`);
+    assert.match(lines[at + 2], /^@@ -\d+,\d+ \+\d+,\d+ @@$/);
+    assert.ok(lines.includes(`-      - uses: o/ci-kit/plan@${OLD} # v1.3.0`), dry.out);
+    assert.ok(lines.includes(`+      - uses: o/ci-kit/plan@${COMMIT} # ${TAG}`), dry.out);
+    assert.ok(lines.includes("     # see ?[31mred?[0m #?[warning]x"), dry.out);
+    for (const line of lines) {
+      assert.doesNotMatch(line, /[\u0000-\u001f\u007f-\u009f]|##\[/, JSON.stringify(line));
+      assert.doesNotMatch(line.trimStart(), /^::/);
+    }
+    assert.equal(workflowText(root), text, "a dry run writes nothing");
+  });
+
+  it("stops before any write when a workflow changed while the release was verified", async () => {
+    const root = upgradeRoot();
+    const { deps } = world({ repo: REPO });
+    const edited = `${WORKFLOW}# saved during the verification\n`;
+    let saved = false;
+    const get = async (path) => {
+      if (!saved) {
+        saved = true;
+        writeFileSync(join(root, PATH), edited);
+      }
+      return deps.get(path);
+    };
+    const { code, json } = await capture(runUpgrade, {
+      argv: ["--repository", REPO, "--to", TAG, "--json"],
+      root,
+      deps: { ...deps, get },
+      env: {},
+    });
+    assert.equal(code, EXIT.environment);
+    assertContract("upgrade", json);
+    assert.equal(json.ok, false);
+    assert.deepEqual(json.files, []);
+    assert.match(json.error, /\.github\/workflows\/ci\.yml changed after ci-kit read it; run the command again/);
+    assert.deepEqual(json.notes, ["nothing was written"]);
+    assert.equal(workflowText(root), edited, "the edit made during the verification is kept");
+  });
+
+  it("checks every file again right before replacing it, and reports a partial upgrade", async () => {
+    const second = ".github/workflows/release.yml";
+    const root = upgradeRoot(WORKFLOW, { [second]: WORKFLOW });
+    const theirs = `${WORKFLOW}# saved between the two writes\n`;
+    // The first file is written; the second changes before its turn.
+    const written = (path) => {
+      if (path === PATH) writeFileSync(join(root, second), theirs);
+    };
+    const { deps } = world({ repo: REPO });
+    const run = (argv) =>
+      capture(runUpgrade, {
+        argv: ["--repository", REPO, "--to", TAG, ...argv],
+        root,
+        deps,
+        env: {},
+        writeHooks: { written },
+      });
+    const { code, json } = await run(["--json"]);
+    assert.equal(code, EXIT.environment);
+    assertContract("upgrade", json);
+    assert.equal(json.ok, false);
+    assert.deepEqual(
+      json.files.map((file) => [file.path, file.action, file.written]),
+      [[PATH, "overwrite", true]]
+    );
+    assert.match(json.error, /release\.yml changed after ci-kit read it/);
+    assert.deepEqual(json.notes, [`partially applied: 1 workflow(s) written before the failure: ${PATH}`]);
+    assert.equal(workflowText(root), repin(WORKFLOW, [4, 7], { sha: COMMIT, tag: TAG }));
+    assert.equal(readFileSync(join(root, second), "utf8"), theirs, "the second file's edit is kept");
+  });
+
+  it("reports the files written before a write fails, in text mode too", async () => {
+    const second = ".github/workflows/release.yml";
+    const root = upgradeRoot(WORKFLOW, { [second]: WORKFLOW });
+    const remove = () => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    };
+    // The second file vanishes after the first is written: its plan no longer holds.
+    const written = (path) => {
+      if (path === PATH) writeFileSync(join(root, second), "");
+    };
+    const { deps } = world({ repo: REPO });
+    const { code, out, err } = await capture(runUpgrade, {
+      argv: ["--repository", REPO, "--to", TAG],
+      root,
+      deps,
+      env: {},
+      writeHooks: { remove, written },
+    });
+    assert.equal(code, EXIT.environment);
+    assert.match(out, /^wrote \.github\/workflows\/ci\.yml$/m);
+    assert.match(out, /^note: partially applied: 1 workflow\(s\) written before the failure/m);
+    assert.match(err, /release\.yml changed after ci-kit read it/);
+  });
+});

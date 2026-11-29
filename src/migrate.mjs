@@ -160,7 +160,7 @@ export function runMigrate({
         }
       );
     } catch (problem) {
-      return stop(EXIT.environment, problem.message, { from, to });
+      return stop(EXIT.environment, problem.message, { from, to, files: problem.files ?? [] });
     }
   }
   const notes = [

@@ -76,7 +76,7 @@ async function tagCommit(get, repository, tag) {
 
 /**
  * `deps` (the remote reads, src/release-verify.mjs's `remoteDeps` shape) and `env` stand in for
- * the real ones in tests.
+ * the real ones in tests, and `writeHooks` is passed to applyWrites (a test makes a write fail).
  */
 export async function runUpgrade({
   argv = [],
@@ -85,6 +85,7 @@ export async function runUpgrade({
   err = STDIO.err,
   env = process.env,
   deps,
+  writeHooks = {},
 } = {}) {
   const { options, error } = parseArgs(argv, {
     values: ["root", "to", "repository", "branch", "signers"],
@@ -113,14 +114,16 @@ export async function runUpgrade({
     if (options.json) {
       out(jsonText({ ...document, ok: code === EXIT.ok, ...fields }));
     } else {
-      for (const line of lines) out(printable(line));
+      // A diff is one string of many lines: each line is made printable on its own, so the unified
+      // diff keeps its line breaks and no line can carry a control character or a command marker.
+      for (const line of lines) for (const part of String(line).split(/\r?\n/)) out(printable(part));
       if (fields.error) err(`ci-kit upgrade: ${printable(fields.error)}`);
       for (const note of fields.notes ?? []) out(`note: ${printable(note)}`);
     }
     return code;
   };
-  const stop = (code, message, fields = {}) =>
-    finish(code, { checks: [], files: [], other: [], notes: [], ...fields, error: printable(message) });
+  const stop = (code, message, fields = {}, lines = []) =>
+    finish(code, { checks: [], files: [], other: [], notes: [], ...fields, error: printable(message) }, lines);
 
   // 1. The pins.
   let texts;
@@ -265,12 +268,26 @@ export async function runUpgrade({
         const lines = pending.filter((pin) => pin.path === path).map((pin) => pin.line);
         return lines.length === 0
           ? null
-          : planWrite(root, path, repin(text, lines, { sha: commit, tag }), { replace: true });
+          : // `expect`: the text read before the verification, which takes seconds. A workflow saved
+            // since then stops the upgrade before any file is written (applyWrites checks again).
+            planWrite(root, path, repin(text, lines, { sha: commit, tag }), { replace: true, expect: text });
       })
       .filter(Boolean);
-    files = applyWrites(root, plans, { dryRun });
+    files = applyWrites(root, plans, { dryRun, ...writeHooks });
   } catch (problem) {
-    return stop(EXIT.environment, problem.message, { checks, other });
+    // The files written before the failure stay in the report, so a caller can tell a partial
+    // upgrade from none.
+    const done = problem.files ?? [];
+    const wrote = done.filter((file) => file.written);
+    const notes =
+      wrote.length > 0
+        ? [
+            `partially applied: ${wrote.length} workflow(s) written before the failure: ${wrote.map((file) => file.path).join(", ")}`,
+          ]
+        : ["nothing was written"];
+    return stop(EXIT.environment, problem.message, { checks, other, files: done, notes }, [
+      ...wrote.map((file) => `wrote ${file.path}`),
+    ]);
   }
   const moved = `${pending.length} pin(s) in ${files.length} workflow(s)`;
   const notes = [
