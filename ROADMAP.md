@@ -1,20 +1,105 @@
 # Roadmap
 
-What ci-kit intends to do, and not do, through the end of 2027. Plans can change; when they do, this file changes in the same pull request.
+What ci-kit intends to do, and not do, through the 1.x line. Plans can change; when they do, this file changes in the same pull request. The baseline and the gaps behind it are in [docs/ASSESSMENT.md](docs/ASSESSMENT.md), and [#34](https://github.com/alipajand/ci-kit/issues/34) tracks the issues below.
 
-## Planned
+## Principles
 
-- **Stable 1.x.** Keep the action inputs and outputs, the configuration format and the CLI backwards compatible. Anything that has to break waits for 2.0, with upgrade notes in [CHANGELOG.md](CHANGELOG.md).
-- **Merge queues.** Plan `merge_group` runs from the queued changes instead of always running everything.
-- **More lint rules.** Check more of [RULES.md](RULES.md) automatically, for example a job-level `permissions:` block on every job that needs write access.
-- **Configuration schema.** Publish a JSON Schema for `.github/ci-kit.json` so editors can validate it.
-- **Supply chain.** Keep every release signed with build provenance, keep the OpenSSF Scorecard and Best Practices results current, and adopt the newer GitHub Actions security features as they ship.
-- **Documentation.** Add worked examples for monorepos (workspaces and dependents) and for release jobs.
+These hold for every item, in every phase:
+
+- **The planner stays deterministic and the judge stays fail-closed.** A broken config, a failed plan or an unknown answer runs more, never less. No option lets a job the plan or the fallback requires be missing or fail and still pass CI result. A failed or missing plan job doesn't fail CI result by itself: it makes every planned job required, and only `exactPlan` makes it fail CI result.
+- **1.x stays compatible.** Action paths, inputs, outputs, the configuration format and the CLI keep working. A new behavior that changes an outcome is opt-in until 2.0, with upgrade notes in [CHANGELOG.md](CHANGELOG.md).
+- **No runtime dependencies in the core,** and no LLM in normal CI operation. AI features are optional extensions on top of deterministic contracts.
+- **The policy comes from outside the change.** A pull request can't edit the config, workflow or rules that judge it without a code owner's review.
+- **Agents propose, people decide.** An AI agent never merges, approves its own change, publishes a release, deploys, changes repository protection, grants permissions, suppresses a required check or creates a security exception.
+- **Small draft pull requests,** each linked to its issue, with signed and signed-off commits and the exact verification commands.
+
+## Phase 1: security and correctness (v1.4.0)
+
+| Issue                                                | Item                                                                                                                        | Priority | Depends on | Status                                                                                                                                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#13](https://github.com/alipajand/ci-kit/issues/13) | Fix the flaky fail-closed property test                                                                                     | P0       | —          | Done: [#35](https://github.com/alipajand/ci-kit/pull/35)                                                                                                  |
+| [#14](https://github.com/alipajand/ci-kit/issues/14) | R1: Trusted policy and configuration resolution (`config-source: base`)                                                     | P0       | —          | Done: [#36](https://github.com/alipajand/ci-kit/pull/36)                                                                                                  |
+| [#15](https://github.com/alipajand/ci-kit/issues/15) | R2: Adversarial CI bypass test suite, and the bypasses it finds                                                             | P0       | #14        | Done: [#38](https://github.com/alipajand/ci-kit/pull/38)                                                                                                  |
+| [#39](https://github.com/alipajand/ci-kit/issues/39) | R13a: Plan evidence: bind the plan to its run, commit and config; the bootstrap inventory                                   | P0       | #14, #15   | Done: [#41](https://github.com/alipajand/ci-kit/pull/41), [#42](https://github.com/alipajand/ci-kit/pull/42)                                              |
+| [#40](https://github.com/alipajand/ci-kit/issues/40) | R11a: Workflow trust: a protected verifier and a read-only settings check                                                   | P0       | #39        | Settings check done: [#43](https://github.com/alipajand/ci-kit/pull/43). Protected verifier in review: [#50](https://github.com/alipajand/ci-kit/pull/50) |
+| [#32](https://github.com/alipajand/ci-kit/issues/32) | R19: Release readiness: reproducible package, SBOM, version and changelog checks, provenance, a read-only readiness command | P1       | —          | In review: [#45](https://github.com/alipajand/ci-kit/pull/45), [#51](https://github.com/alipajand/ci-kit/pull/51)                                         |
+
+v1.4.0 makes the verdict hard to steer from inside a pull request. It doesn't make it impossible: while the pull request's own workflow runs the judge, the guarantee still depends on repository settings or a required workflow ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md)). The release notes will say so.
+
+## Phase 2: contracts, discovery and onboarding (v1.5.0)
+
+| Issue                                                | Item                                                                    | Priority | Depends on | Status                                                        |
+| ---------------------------------------------------- | ----------------------------------------------------------------------- | -------- | ---------- | ------------------------------------------------------------- |
+| [#16](https://github.com/alipajand/ci-kit/issues/16) | R3: Versioned configuration schemas and machine-readable contracts      | P1       | —          | In review: [#47](https://github.com/alipajand/ci-kit/pull/47) |
+| [#17](https://github.com/alipajand/ci-kit/issues/17) | R4: Repository discovery                                                | P1       | #16        | In review: [#49](https://github.com/alipajand/ci-kit/pull/49) |
+| [#18](https://github.com/alipajand/ci-kit/issues/18) | R5: Ecosystem adapters: JavaScript/TypeScript, Python and Go first      | P1       | #17        | In review: [#54](https://github.com/alipajand/ci-kit/pull/54) |
+| [#21](https://github.com/alipajand/ci-kit/issues/21) | R8: CLI `detect`, `init`, `validate`, `doctor`, `plan`, `explain`       | P1       | #16, #17   | Planned                                                       |
+| [#22](https://github.com/alipajand/ci-kit/issues/22) | R9: Merge queue support (`merge_group` planned from the queued changes) | P1       | #14        | Planned                                                       |
+
+## Phase 3: planning across ecosystems (v1.6.0)
+
+| Issue                                                | Item                                                                | Priority | Depends on    | Status                                                                                                                                                                                                                                               |
+| ---------------------------------------------------- | ------------------------------------------------------------------- | -------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#18](https://github.com/alipajand/ci-kit/issues/18) | R5: Rust, Java/Kotlin, .NET, Docker and Terraform/OpenTofu adapters | P2       | #17           | In review: [#55](https://github.com/alipajand/ci-kit/pull/55) (Rust), [#58](https://github.com/alipajand/ci-kit/pull/58) (JVM), [#59](https://github.com/alipajand/ci-kit/pull/59) (.NET), [#60](https://github.com/alipajand/ci-kit/pull/60) (Ruby) |
+| [#19](https://github.com/alipajand/ci-kit/issues/19) | R6: Cross-language dependency graphs                                | P2       | #18           | Planned                                                                                                                                                                                                                                              |
+| [#20](https://github.com/alipajand/ci-kit/issues/20) | R7: Workflow generation                                             | P2       | #16, #17, #18 | Planned                                                                                                                                                                                                                                              |
+| [#21](https://github.com/alipajand/ci-kit/issues/21) | R8: CLI `generate`, `diff`, `migrate`, `upgrade`                    | P2       | #20           | Planned                                                                                                                                                                                                                                              |
+| [#23](https://github.com/alipajand/ci-kit/issues/23) | R10: Draft verification profiles                                    | P2       | #16           | Planned                                                                                                                                                                                                                                              |
+
+## Phase 4: governance, diagnostics and evidence (v1.7.0)
+
+| Issue                                                | Item                                                                                               | Priority | Depends on |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------- | ---------- |
+| [#24](https://github.com/alipajand/ci-kit/issues/24) | R11: Repository governance engine, beyond the #40 foundation                                       | P2       | #16, #40   |
+| [#25](https://github.com/alipajand/ci-kit/issues/25) | R12: CI failure diagnostics                                                                        | P2       | —          |
+| [#26](https://github.com/alipajand/ci-kit/issues/26) | R13: Verification evidence contracts, beyond the #39 foundation (attestations, other jobs, export) | P1       | #16, #39   |
+
+## Phase 5: AI contribution and MCP, as optional extensions (v1.8.0 to v1.9.0)
+
+None of these run in normal CI, and none needs a model to plan or judge.
+
+| Issue                                                | Item                                           | Priority | Depends on              |
+| ---------------------------------------------------- | ---------------------------------------------- | -------- | ----------------------- |
+| [#27](https://github.com/alipajand/ci-kit/issues/27) | R14: AI contribution planning                  | P3       | #17, #19, #24, #26      |
+| [#28](https://github.com/alipajand/ci-kit/issues/28) | R15: Agent capability and authorization engine | P3       | #24                     |
+| [#29](https://github.com/alipajand/ci-kit/issues/29) | R16: Draft contribution generation             | P3       | #27, #28                |
+| [#30](https://github.com/alipajand/ci-kit/issues/30) | R17: Provider-independent MCP server           | P3       | #17, #24, #26, #27, #28 |
+
+## Continuous
+
+| Issue                                                | Item                                    | Priority | Status                                                                                                                            |
+| ---------------------------------------------------- | --------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| [#31](https://github.com/alipajand/ci-kit/issues/31) | R18: Open-source repository maintenance | P2       | In review: [#46](https://github.com/alipajand/ci-kit/pull/46)                                                                     |
+| [#33](https://github.com/alipajand/ci-kit/issues/33) | R20: Distribution and documentation     | P2       | In review: [#48](https://github.com/alipajand/ci-kit/pull/48), [#56](https://github.com/alipajand/ci-kit/pull/56) (not published) |
+
+## Decisions
+
+Recorded here so later work doesn't reopen them:
+
+- **1.x configuration stays compatible.** Every 1.x config keeps loading and planning the same way. New keys are optional.
+- **Config versioning.** The config gets an explicit `version` (#16). A config without one is read as legacy v1, indefinitely.
+- **Published JSON Schemas,** one per config version, at a stable versioned path, tested against the validator (#16).
+- **2.0 makes trusted config the default.** `config-source: base` becomes the default, with an upgrade note. Generated and template workflows set it already in 1.x.
+- **Distribution.** Prepare an npm package for the CLI and a Marketplace listing for the actions (#33), for 1.4.0. The package is `@alipajand/ci-kit` and installs the `ci-kit` command; the action paths don't change. The release workflow publishes it with npm trusted publishing (OIDC), with no long-lived npm token. The Marketplace listing is a separate, thin listing repository (branding `check-circle`, `green`). Publishing stays with the owner ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+- **Dependencies.** The core stays dependency-free. An optional package (an MCP server, an ecosystem adapter that needs a parser) may take audited, pinned dependencies, isolated from the actions.
+- **AI contributions are draft-first.** Agent changes arrive as draft pull requests.
+- **AI agents never get autonomous merge, approval, release, deployment or administration capabilities.** This is enforced where the action executes (tokens, permissions, rulesets), not by instructions (#28).
+- **Labels:** `priority: P0` to `P3`, `phase: 1` to `5`, and one milestone per minor version.
+
+## Owner decisions
+
+These need the owner. None blocks the work above:
+
+- Creating the priority and phase labels and the milestones.
+- Turning on **Require review from Code Owners** for `main`, or adopting the protected verifier (#40) as the required check. Either affects how a solo maintainer merges their own pull requests.
+- Whether a pull request's ready-for-review state, merge and release happen in a given order. Agents don't mark pull requests ready, merge, tag or publish.
+- Publishing the npm package and the Marketplace listing, including creating the listing repository ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) has the checklists).
+- The disposition of security reports under [SECURITY.md](SECURITY.md), and what each release note says about them.
 
 ## Not planned
 
 - Running or scheduling jobs. ci-kit decides which jobs a change needs and checks the results. GitHub Actions runs the jobs.
 - Other CI systems. ci-kit is for GitHub Actions only.
-- Runtime dependencies. The actions keep running on Node built-ins, with nothing to install.
-- Publishing to npm. ci-kit ships as GitHub Actions and a CLI run from a pinned commit.
-- Weakening the fail-closed design. No option will let a missing or failed job pass CI result.
+- Runtime dependencies in the core. The actions keep running on Node built-ins, with nothing to install.
+- An LLM in the plan or the judge.
+- Weakening the fail-closed design.

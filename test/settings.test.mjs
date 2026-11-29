@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { resultCheckName, runSettings } from "../src/commands.mjs";
 import { normalizeConfig } from "../src/config.mjs";
-import { escapeData, escapeProperty, readSettings } from "../src/github.mjs";
+import { errorText, escapeData, escapeProperty, readSettings } from "../src/github.mjs";
 import { assessSettings, assignableOwners, ownersFor } from "../src/settings.mjs";
 import { FIXTURE } from "./helpers.mjs";
 
@@ -398,6 +398,89 @@ describe("settings", () => {
     assert.match(output.join("\n"), /FAIL codeowners: .*gives no owner to agents\.md$/m);
   });
 
+  it("requires an owner for each CODEOWNERS location GitHub reads before the one in use", async () => {
+    const policy = "/.github/workflows/ @ci\n/.github/ci-kit.json @ci\n";
+    const at = (path, text, errors = []) =>
+      assessSettings(
+        {
+          ...{ rules: { value: [] }, classic: { value: null }, rulesets: { value: [] }, writers: { value: 1 } },
+          codeowners: { value: { path, text } },
+          codeownersErrors: { value: { errors } },
+        },
+        EXPECT
+      );
+    const detail = (report) => report.findings.find((f) => f.id === "codeowners").detail;
+    assert.match(detail(at("CODEOWNERS", `${policy}/CODEOWNERS @a\n`)), /gives no owner to \.github\/CODEOWNERS$/);
+    assert.match(
+      detail(at("docs/CODEOWNERS", `${policy}/docs/CODEOWNERS @a\n`)),
+      /gives no owner to \.github\/CODEOWNERS, CODEOWNERS$/
+    );
+    assert.equal(statusOf(at(".github/CODEOWNERS", `${policy}/.github/CODEOWNERS @a\n`), "codeowners"), "pass");
+    assert.equal(statusOf(at("CODEOWNERS", "* @a\n"), "codeowners"), "pass");
+    // An error GitHub places on no line may be about a policy file's line.
+    assert.equal(statusOf(at(".github/CODEOWNERS", "* @a\n", [{ kind: "Unknown owner" }]), "codeowners"), "unknown");
+    assert.equal(statusOf(at(".github/CODEOWNERS", "* @a\n", [{ line: "1" }]), "codeowners"), "unknown");
+  });
+
+  it("normalizes the config and workflow paths, and refuses a workflow that isn't a plain path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
+    const write = (config) => writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify(config));
+    writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
+    write({ workflow: "./.github/workflows/ci.yml", ...JOBS });
+    const output = [];
+    const out = (line) => output.push(line);
+    const { get, asked } = fakeApi({
+      ...GOOD,
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(readFileSync(join(root, ".github/ci-kit.json"), "utf8")),
+      [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(workflow),
+    });
+    const code = await runSettings({
+      root,
+      configPath: "./.github/ci-kit.json",
+      repository: "o/r",
+      branch: "main",
+      get,
+      out,
+    });
+    assert.equal(code, 0, output.join("\n"));
+    assert.ok(!asked.some((path) => path.includes("/./")), "no dot segment reaches the API");
+    for (const bad of ["missing\n::stop-commands::marker\nx", "../ci.yml", ".github/../x.yml"]) {
+      write({ workflow: bad, ...JOBS });
+      output.length = 0;
+      const refused = fakeApi(GOOD);
+      assert.equal(
+        await runSettings({ root, repository: "o/r", branch: "main", get: refused.get, out, check: "CI result" }),
+        2
+      );
+      assert.match(output.join("\n"), /the config's workflow isn't a plain path/);
+      assert.ok(!output.join("\n").includes("stop-commands"), "the bad path isn't echoed");
+      assert.deepEqual(refused.asked, []);
+    }
+  });
+
+  it("keeps each report line on one line, whatever the API answers", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github"), { recursive: true });
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify(JOBS));
+    const output = [];
+    const { get } = fakeApi({
+      ...GOOD,
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(JSON.stringify(JOBS)),
+      [`${REPO}/rulesets/1`]: { id: 1, bypass_actors: [{ actor_type: "a\n::add-mask::b", actor_id: 5 }] },
+    });
+    await runSettings({ root, repository: "o/r", branch: "main", check: "CI result", get, out: (l) => output.push(l) });
+    assert.ok(
+      output.every((line) => !/[\r\n]/.test(line)),
+      output.join("|")
+    );
+    assert.ok(
+      output.some((line) => line.includes("a ::add-mask::b")),
+      "the text stays readable on its line"
+    );
+  });
+
   it("reads a 404 as a missing file only once the branch's contents are readable", async () => {
     const files = [".github/ci-kit.json"];
     for (const top of [httpError(404, "Not Found"), httpError(403), { type: "file" }]) {
@@ -448,19 +531,43 @@ describe("settings", () => {
       get: fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: Array(100).fill({ type: "deletion" }) }).get,
     });
     assert.equal(many.rules.unknown, "more than one page of rules");
-    const noContent = { type: "file", encoding: "base64" };
-    const settings = await readSettings({
+    for (const noContent of [
+      { type: "file", encoding: "base64" },
+      { type: "file", encoding: "base64", content: "%%%" },
+      { type: "file", encoding: "base64", content: "KiBAb3duZXIK=" },
+      { type: "file", encoding: "base64", content: "KiBAb3duZXIK====" },
+    ]) {
+      const settings = await readSettings({
+        repository: "o/r",
+        branch: "main",
+        files: ["x.json"],
+        get: fakeApi({
+          ...GOOD,
+          [`${REPO}/contents/.github/CODEOWNERS`]: noContent,
+          [`${REPO}/contents/x.json?ref=main`]: noContent,
+        }).get,
+      });
+      assert.match(settings.codeowners.unknown, /CODEOWNERS isn't a base64 file/);
+      assert.match(settings.branchFiles.unknown, /x\.json isn't a base64 file/);
+    }
+    const wrapped = Buffer.from("* @owner\n".repeat(20)).toString("base64").replace(/.{60}/g, "$&\n");
+    const lines = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      get: fakeApi({
+        ...GOOD,
+        [`${REPO}/contents/.github/CODEOWNERS`]: { type: "file", encoding: "base64", content: `${wrapped}\n` },
+      }).get,
+    });
+    assert.match(lines.codeowners.value.text, /^\* @owner\n/, "GitHub's line-wrapped base64 still reads");
+    const blank = await readSettings({
       repository: "o/r",
       branch: "main",
       files: ["x.json"],
-      get: fakeApi({
-        ...GOOD,
-        [`${REPO}/contents/.github/CODEOWNERS`]: noContent,
-        [`${REPO}/contents/x.json?ref=main`]: noContent,
-      }).get,
+      get: fakeApi({ ...GOOD, [`${REPO}/contents/x.json?ref=main`]: { type: "file", encoding: "base64", content: "" } })
+        .get,
     });
-    assert.match(settings.codeowners.unknown, /CODEOWNERS isn't a base64 file/);
-    assert.match(settings.branchFiles.unknown, /x\.json isn't a base64 file/);
+    assert.deepEqual(blank.branchFiles.value, { "x.json": "" }, "an empty file reads as empty");
   });
 
   it("asks for --check when the result job's name is an expression", async () => {
@@ -490,6 +597,13 @@ describe("settings", () => {
     assert.doesNotMatch(output[0], /\n/);
     assert.match(output[0], /^::error::.*x%0A::add-mask::y/);
     assert.equal(escapeData("50%\r\n"), "50%25%0D%0A");
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ "a\u001b[2Jb": 1, jobs: {} }));
+    output.length = 0;
+    await runSettings({ root, repository: "o/r", branch: "main", out: (line) => output.push(line) });
+    assert.ok(!output[0].includes("\u001b"), "no terminal escape reaches the log");
+    assert.match(output[0], /a\?\[2Jb/);
+    assert.equal(errorText("a\tb\nc\u0000d\u009b"), "a\tb\nc?d?");
+    assert.equal(errorText("x".repeat(600)).length, 501, "cut at 500 characters");
     assert.equal(escapeProperty("a:b,c\nd"), "a%3Ab%2Cc%0Ad");
   });
 });
