@@ -904,7 +904,7 @@ function readGemfile(reader, path, depth = 0, seen = new Set(), active = new Set
         if (reason !== null) {
           return { unknown: reason };
         }
-        gemfile.pathGems.push({ dir: gemfile.points[gemfile.points.length - 1], name: nameKey(name) });
+        gemfile.pathGems.push({ dir: gemfile.points[gemfile.points.length - 1], name });
       }
     } else if (call === "gemspec") {
       const target = options.has("path") ? optionString("path") : ".";
@@ -919,7 +919,7 @@ function readGemfile(reader, path, depth = 0, seen = new Set(), active = new Set
       // ci-kit reads, and no other below it.
       gemfile.pathGems.push({
         dir: gemfile.points[gemfile.points.length - 1],
-        name: options.has("name") ? nameKey(optionString("name")) : null,
+        name: options.has("name") ? optionString("name") : null,
       });
     } else if (call === "path") {
       if (positional.length !== 1 || positional[0] === null || options.has("glob")) {
@@ -1202,10 +1202,11 @@ function components(reader, { include = [] } = {}) {
       }
     }
   }
-  // Bundler takes a path: gem only from a gemspec of that name, in the directory or one below it.
+  // Bundler takes a path: gem only from a gemspec of that name, compared exactly, in the directory
+  // or one below it.
   for (const gem of pathGems) {
     const at = found.get(gem.dir);
-    const spec = at !== undefined && GEMSPEC.test(at.manifest) ? nameKey(at.name) : null;
+    const spec = at !== undefined && GEMSPEC.test(at.manifest) ? at.name : null;
     if (gem.name !== null && spec !== null && spec !== gem.name) {
       unknown.push({
         dir: gem.dir,
@@ -1214,13 +1215,14 @@ function components(reader, { include = [] } = {}) {
       });
       continue;
     }
+    // Below the directory, any case counts: that only finds more candidates.
     const wanted = gem.name ?? spec;
     if (wanted === null) {
       continue;
     }
     let nested;
     try {
-      nested = nestedGemspec(reader, gem.dir, wanted);
+      nested = nestedGemspec(reader, gem.dir, nameKey(wanted));
     } catch (error) {
       unknown.push({ dir: gem.dir, manifest: gem.manifest, reason: `unreadable: ${error.message}` });
       continue;

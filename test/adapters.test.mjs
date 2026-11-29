@@ -2171,7 +2171,18 @@ describe("ruby adapter", () => {
         [],
         [/the gem "other" points at libs\/a, whose gemspec names "a"/],
       ],
-      [{ Gemfile: 'gemspec path: "libs/a", name: "A"\n', "libs/a/a.gemspec": spec("a") }, [], []],
+      [{ Gemfile: 'gemspec path: "libs/a", name: "a"\n', "libs/a/a.gemspec": spec("a") }, [], []],
+      // Bundler compares the names exactly: one that differs only in case doesn't select it.
+      [
+        { Gemfile: 'gemspec path: "libs/a", name: "A"\n', "libs/a/a.gemspec": spec("a") },
+        [],
+        [/the gem "A" points at libs\/a, whose gemspec names "a"/],
+      ],
+      [
+        { Gemfile: 'gem "A", path: "a"\n', "a/a.gemspec": spec("a") },
+        [],
+        [/the gem "A" points at a, whose gemspec names "a"/],
+      ],
       // Bundler's default glob also looks one directory below a path: for a gemspec of the name.
       [
         { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/nested/a.gemspec": spec("A") },
