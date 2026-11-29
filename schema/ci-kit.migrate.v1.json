@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.migrate.v1.json",
+  "title": "ci-kit migrate --json, version 1",
+  "description": "What ci-kit migrate did or, with --dry-run, would do to the config. ok is false when the config wasn't migrated (error says why): it doesn't load or is newer than this ci-kit reads (exit 3), or it can't be read or written (exit 4). Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "config", "dryRun", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.migrate/v1"
+    },
+    "config": {
+      "description": "The config's path, relative to the root.",
+      "type": "string",
+      "minLength": 1
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "from": {
+      "description": "The config's version: its version key, or 1 for a legacy config without one.",
+      "type": "integer"
+    },
+    "to": {
+      "description": "The version it was migrated to (--to, else the newest this ci-kit reads).",
+      "type": "integer"
+    },
+    "legacy": {
+      "description": "Whether the config has no version key.",
+      "type": "boolean"
+    },
+    "steps": {
+      "description": "The versions the migration left, in order: [1] for 1 \u2192 2. Empty when the config is already at the target version.",
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "files": {
+      "description": "The config, when a step changed it; empty otherwise.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "required": ["path", "action", "diff", "written"],
+      "properties": {
+        "path": {
+          "description": "Relative to the root, /-separated.",
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "description": "overwrite: the config, rewritten. unchanged: the migration gave the same bytes.",
+          "enum": ["create", "unchanged", "overwrite", "kept"]
+        },
+        "diff": {
+          "description": "A unified diff from the config to the migrated config; empty when unchanged.",
+          "type": "string"
+        },
+        "written": {
+          "description": "Whether this run wrote the file (never with --dry-run).",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

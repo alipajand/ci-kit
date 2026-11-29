@@ -214,10 +214,11 @@ ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of eve
 | `ci-kit.config.v1.json`    | `.github/ci-kit.json`, version 1 (JSON Schema 2020-12).                                                                                                    |
 | `ci-kit.actions.v1.json`   | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
 | `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12).                                                                |
+| `ci-kit.<command>.v1.json` | The `--json` document of `init`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` (`ci-kit.<command>/v1`), see [Onboarding commands](#onboarding-commands). |
 
 The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
 
-Compatibility: an additive change (a new optional key, a new input with a default, a new output) stays in version 1. Removing something or changing what it means needs version 2, with its own schema file and a migration. A ci-kit older than 1.4.0 rejects `version` as an unknown key, so its plan fails and every job runs: add `version` after upgrading.
+Compatibility: an additive change (a new optional key, a new input with a default, a new output) stays in version 1. Removing something or changing what it means needs version 2, with its own schema file and a migration. A ci-kit older than 1.4.0 rejects `version` as an unknown key, so its plan fails and every job runs: add `version` after upgrading. [docs/VERSIONING.md](docs/VERSIONING.md) has the full compatibility and migration policy.
 
 ### Trusted config
 
@@ -383,8 +384,8 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 | `discover` | 1.4.0 | Static repository discovery ([Repository discovery](#repository-discovery)) |
 | `verify` | 1.4.0 | The [protected verifier](#protected-verifier), as the `verify` action runs it |
 | `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification, below |
-
-`init`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` aren't available yet ([#21](https://github.com/alipajand/ci-kit/issues/21)). Until `upgrade` exists, check a pin bump with `release verify-upgrade`.
+| `init`, `validate`, `doctor`, `explain` | Unreleased | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
+| `migrate`, `upgrade` | Unreleased | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
@@ -394,6 +395,32 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
 `lint` reads workflows only where it is certain of what GitHub reads ([RULES.md](RULES.md) 34). A part a rule depends on that is written with an anchor, alias, tag, merge key, complex key, directive, an escape YAML 1.2 doesn't define or a flow form it doesn't model is a finding of that rule, never a pass; rewrite it as plain block YAML, or silence the line with `# ci-kit-ignore: <rule> <reason>`.
+
+### Onboarding commands
+
+`init`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` run outside Actions and share one set of conventions ([`src/cli.mjs`](src/cli.mjs)):
+
+- Arguments are strict: an unknown or valueless option is a usage error, printed to stderr, and so is an option given twice, except one the synopsis marks `...` (`explain`'s `--label`), which repeats.
+- `--json` prints one document and nothing else. Its `version` is the command's contract id, `ci-kit.<command>/v1`, and `schema/ci-kit.<command>.v1.json` describes it ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cli-contracts) lists them). Additive changes keep `v1`; read it ignoring properties you don't know.
+- Exit codes: `0` ok, `1` findings or a failed check, `2` usage error, `3` configuration error, `4` environment or I/O error (a file that can't be read, a commit git can't resolve, a check that couldn't run). The commands that came before keep their own codes: for the `release` commands, `3` still means `not verified`.
+- A command that writes takes `--dry-run`, which writes nothing and exits as the real run would. Writes are idempotent, stay inside the root, never go through a symbolic link, and replace a file that exists with other content only with an explicit flag, after printing its diff.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ci-kit validate [--root <dir>] [--config <path>] [--json]
+ci-kit doctor [--root <dir>] [--config <path>] [--json]
+ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>] [--config <path>] [--json]
+ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
+ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--root <dir>] [--dry-run] [--json]
+```
+
+- `init` writes the starter `.github/ci-kit.json` and `.github/workflows/ci.yml` from [`templates/`](templates/) where they're absent. The config's `workspaces` is [discovery's](#repository-discovery) suggestion when the root declares JavaScript workspaces, otherwise the template's. A file that's already there is reported as `unchanged` or `kept` (with its diff), and `--force` replaces a `kept` one. Run it twice and the second run writes nothing. Its ci-kit pins are the all-zero placeholder, which `ci-kit doctor` fails until you pin a release.
+- `validate` loads the config with the validator the plan uses and checks it against [`ci-kit.config.v1.json`](schema/ci-kit.config.v1.json): exit 0 when it loads, 3 when it doesn't (or there is none), 4 when it can't be read. Each problem has a JSON pointer into the config and says which check found it (`schema` or `validator`). On a legacy config (no `version` key) a place only the schema rejects is a warning: the plan accepts it, and `"version": 1` would make it an error ([docs/VERSIONING.md](docs/VERSIONING.md#the-configs-version)).
+- `doctor` checks the setup without the network: the Node.js version, a git repository, the config, its workflow, `ci-kit lint`, and the ci-kit pins (one full commit SHA, not the placeholder) fail it (exit 1); three governance hints only warn (`config-source: base`, a CODEOWNERS owner for the config and the workflow, a [protected verifier](#protected-verifier)). [Settings check](#settings-check) reads what GitHub holds.
+- `explain` plans the change from `--base` to `--head` (default `HEAD`) as a ready pull request, with the same planner, both commits' workspace and component graphs and the working tree's config, then traces each affected workspace to a changed file or a dependency and each planned job to what selects it. `--branch` names the base branch (default: one outside `fullBranches`) and `--label` adds a pull request label. It reads git and writes nothing. CI can still differ where the run reads the config from the base, or the pull request is a draft or conflicts.
+- `migrate` rewrites the config as a newer config version, one step per version ([docs/VERSIONING.md](docs/VERSIONING.md#migrations)). Version 1 is the only one today, so it checks the config and writes nothing. A config that doesn't load, or is newer than this ci-kit reads, exits 3, and a migrated config that wouldn't load isn't written.
+- `upgrade` moves the workflows' ci-kit pins to the commit of release `--to`, and only after verifying that release. From each old pin that is a release commit it runs the [`release verify-upgrade`](#cli) checks, with the signers that release's `.github/release-signers` names: the new commit is the tag's, a newer release descending from the old pin, and every `release verify` check passes, the provenance attestation included. A pin no release vouches for (the templates' all-zero placeholder) needs `--signers <file>`, and the release is checked with `release verify`. A failed check exits 1 and one that couldn't run (no `gh`, no network) exits 4; either way nothing is written, and there is no option to skip the verification. It rewrites only the SHA and its `# vX.Y.Z` comment, leaves pins of another repository alone (pass `--repository` when the workflows pin more than one), and `--dry-run` verifies and shows the diff without writing. A workflow saved after `upgrade` read it (while the release was being verified, say) stops the upgrade before any file is written: every target is read again before the first write, and each once more right before it is replaced. A write that fails part way exits 4 and the report lists the files already written (`partially applied: …`). What's left is the moment between that last check and the rename, where a concurrent write would be lost: a plain file system has no compare-and-swap. It reads GitHub with `GITHUB_TOKEN` when set, as `release verify` does.
 
 `settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
@@ -452,6 +479,8 @@ node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> [--re
 ```
 
 Upgrade provenance, for a pin bump such as a Dependabot pull request: the new SHA must be the commit of a release tag (`to-release`), descend from the old one with a newer version (`ancestry`; a downgrade or a side branch fails), and pass every `release verify` check for that tag. The expected signers come from `--signers`, else from `.github/release-signers` at the old pin, so the release you already trust names who may sign the next one; an old pin without that file leaves `tag-signed` not verified.
+
+`ci-kit upgrade` ([Onboarding commands](#onboarding-commands)) runs these checks and moves the pins only when they all pass.
 
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 

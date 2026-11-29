@@ -1,0 +1,80 @@
+{
+  "version": "ci-kit.explain/v1",
+  "ok": true,
+  "base": "<base>",
+  "head": "<head>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "mode": "impact",
+  "reason": "affects @acme/shared, @acme/ui, api, web",
+  "changedFiles": [
+    "db/migrations/2.sql",
+    "packages/shared/src/util.ts"
+  ],
+  "affected": [
+    {
+      "name": "@acme/shared",
+      "via": "file",
+      "file": "packages/shared/src/util.ts"
+    },
+    {
+      "name": "@acme/ui",
+      "via": "dependency",
+      "on": "@acme/shared"
+    },
+    {
+      "name": "api",
+      "via": "input",
+      "file": "db/migrations/2.sql"
+    },
+    {
+      "name": "web",
+      "via": "dependency",
+      "on": "@acme/ui"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test-api",
+      "runs": true,
+      "workspaces": [
+        "api"
+      ],
+      "files": [],
+      "reason": "affected workspace(s) api"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [
+        "@acme/shared",
+        "@acme/ui",
+        "web"
+      ],
+      "files": [],
+      "reason": "affected workspace(s) @acme/shared, @acme/ui, web"
+    },
+    {
+      "id": "worker",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "migrations",
+      "runs": true,
+      "workspaces": [],
+      "files": [
+        "db/migrations/2.sql"
+      ],
+      "reason": "1 changed file(s) match its paths"
+    }
+  ],
+  "alwaysRun": [
+    "build"
+  ],
+  "unplaced": [],
+  "unknown": []
+}
