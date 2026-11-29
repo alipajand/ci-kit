@@ -1,13 +1,20 @@
 name: Release
 
 # Publishes a GitHub release for a pushed `v*` tag. The tag must name the version in package.json
-# and a commit on main. The release carries the npm-packed tarball, its SHA256SUMS and a signed
-# SLSA build provenance attestation (Sigstore bundle). The assets are uploaded to a draft that is
-# then published, because published releases are immutable.
+# and a commit on main. The release carries the npm-packed tarball, a CycloneDX SBOM, their
+# SHA256SUMS, a signed SLSA build provenance attestation and a signed SBOM attestation (Sigstore
+# bundles). The assets are uploaded to a draft that is then published, because published releases
+# are immutable.
+#
+# Nothing is signed until the tarball is shown to be reproducible: the release job packs it twice
+# (scripts/pack-check.mjs), and the rebuild job packs the tag again on its own runner with plain
+# `npm pack` and `sha256sum`. All three must have the same SHA-256.
 #
 # Verify a download:
 #   gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit
+#   gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
 #   gh release verify v<version> --repo alipajand/ci-kit
+#   node scripts/pack-check.mjs --sums SHA256SUMS   # rebuild, in a clean checkout of the tag
 on:
   push:
     tags: ["v*"]
@@ -19,14 +26,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  rebuild:
+    name: Independent rebuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false # no dependency cache: nothing restored can poison a build
+
+      # Plain npm and sha256sum, not scripts/pack-check.mjs: this check shares no code with the
+      # release job it checks.
+      - name: Pack
+        id: pack
+        run: |
+          dest="$RUNNER_TEMP/rebuild"
+          mkdir "$dest"
+          npm pack --ignore-scripts --silent --pack-destination "$dest" > /dev/null
+          (cd "$dest" && sha256sum -- *.tgz) > "$RUNNER_TEMP/rebuild.sums"
+          cat "$RUNNER_TEMP/rebuild.sums"
+          echo "Rebuilt with Node $(node --version) and npm $(npm --version)."
+          echo "sha256=$(cut -d ' ' -f 1 "$RUNNER_TEMP/rebuild.sums")" >> "$GITHUB_OUTPUT"
+
   release:
     name: Release
+    needs: rebuild
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write # create the release and upload its assets
-      id-token: write # sign the provenance attestation with the workflow's OIDC identity
-      attestations: write # store the provenance attestation
+      id-token: write # sign the attestations with the workflow's OIDC identity
+      attestations: write # store the attestations
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,12 +105,49 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Pack
+      # Packs twice and keeps the tarball only if both packs and the rebuild job's agree. The
+      # script checks the rebuild's digest is a SHA-256 before it prints it.
+      - name: Pack reproducibly
         id: pack
+        env:
+          REBUILD_SHA256: ${{ needs.rebuild.outputs.sha256 }}
         run: |
-          tarball="$(npm pack --ignore-scripts --silent)"
-          sha256sum "$tarball" > SHA256SUMS
+          node scripts/pack-check.mjs --out . --expect "$REBUILD_SHA256" > "$RUNNER_TEMP/pack.sums"
+          cat "$RUNNER_TEMP/pack.sums"
+          read -r _ tarball < "$RUNNER_TEMP/pack.sums"
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+
+      # CycloneDX, from the lockfile, without the dev dependencies: the tarball's runtime
+      # dependencies, which must be none.
+      - name: SBOM
+        id: sbom
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          sbom="${TARBALL%.tgz}.cdx.json"
+          npm sbom --sbom-format cyclonedx --sbom-type application --omit dev --package-lock-only > "$sbom"
+          node -e '
+            const sbom = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const pkg = require("./package.json");
+            const root = sbom.metadata?.component ?? {};
+            if (sbom.bomFormat !== "CycloneDX" || root.name !== pkg.name || root.version !== pkg.version) {
+              console.error("::error::The SBOM does not describe " + pkg.name + "@" + pkg.version + ".");
+              process.exit(1);
+            }
+            if ((sbom.components ?? []).length !== 0) {
+              console.error("::error::The SBOM lists runtime dependencies. ci-kit has none.");
+              process.exit(1);
+            }
+          ' "$sbom"
+          echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
+
+      - name: Checksums
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          SBOM: ${{ steps.sbom.outputs.sbom }}
+        run: |
+          sha256sum "$TARBALL" "$SBOM" > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Attest build provenance
         id: attest
@@ -77,16 +155,30 @@ jobs:
         with:
           subject-path: ${{ steps.pack.outputs.tarball }}
 
+      - name: Attest the SBOM
+        id: attest-sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.pack.outputs.tarball }}
+          sbom-path: ${{ steps.sbom.outputs.sbom }}
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           TARBALL: ${{ steps.pack.outputs.tarball }}
+          SBOM: ${{ steps.sbom.outputs.sbom }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          SBOM_BUNDLE: ${{ steps.attest-sbom.outputs.bundle-path }}
         run: |
           version="${TAG#v}"
           awk -v v="$version" '$0 ~ "^## " v " " {on=1; next} /^## / {on=0} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          {
+            echo
+            echo "Packed with Node $(node --version) and npm $(npm --version). To rebuild it, run \`node scripts/pack-check.mjs --sums SHA256SUMS\` in a clean checkout of $TAG."
+          } >> "$RUNNER_TEMP/notes.md"
           cp "$BUNDLE" "$TARBALL.sigstore.json"
+          cp "$SBOM_BUNDLE" "$TARBALL.sbom.sigstore.json"
           gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
-            "$TARBALL" "$TARBALL.sigstore.json" SHA256SUMS
+            "$TARBALL" "$TARBALL.sigstore.json" "$SBOM" "$TARBALL.sbom.sigstore.json" SHA256SUMS
           gh release edit "$TAG" --draft=false --latest
