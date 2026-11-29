@@ -18,7 +18,7 @@
 import { resolve } from "node:path";
 import { runDiscover, runLint, runMergeConflict, runPlan, runResult, runSettings } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
-import { eventPayload } from "../src/github.mjs";
+import { escapeData, eventPayload } from "../src/github.mjs";
 
 const USAGE =
   "usage: ci-kit lint|plan|result|merge-conflict|settings|discover [--root <dir>] [--config <path>] " +
@@ -86,7 +86,7 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (error) => {
-    process.stdout.write(`::error::${error instanceof Error ? error.message : String(error)}\n`);
+    process.stdout.write(`::error::${escapeData(error instanceof Error ? error.message : String(error))}\n`);
     process.exitCode = 1;
   }
 );
