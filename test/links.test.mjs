@@ -72,29 +72,33 @@ export function anchorsOf(text) {
 /** The links of a Markdown file: [{ line, target }]: inline, reference definitions, HTML and autolinks. */
 export function linksOf(text) {
   const links = [];
-  proseOf(text)
-    .split("\n")
-    .forEach((line, index) => {
-      for (const match of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
-        links.push({ line: index + 1, target: match[1] });
-      }
-      const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
-      if (definition) links.push({ line: index + 1, target: definition[1] });
-      for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
-      // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
-      for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
-        links.push({ line: index + 1, target: match[1] });
-      // A link's label and destination are one link, already read above: GitHub doesn't autolink a URL
-      // inside a label, so drop both before the bare scan.
-      const bare = (definition ? "" : line)
-        .replace(/!?\[[^\]]*\]\([^)]*\)/g, " ")
-        .replace(/!?\[[^\]]*\]\[[^\]]*\]/g, " ")
-        .replace(/<[^>]*>/g, " ");
-      for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()]+/gi)) {
-        const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
-        links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
-      }
-    });
+  const prose = proseOf(text);
+  // Reference labels match case-insensitively, with runs of whitespace as one space.
+  const label = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const defined = new Set([...prose.matchAll(/^ {0,3}\[([^\]]+)\]:/gm)].map((m) => label(m[1])));
+  // [text][ref], [text][] and [text] are links only when the reference is defined.
+  const reference = (match, text, ref) => (defined.has(label(ref || text)) ? " " : match);
+  prose.split("\n").forEach((line, index) => {
+    for (const match of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+      links.push({ line: index + 1, target: match[1] });
+    }
+    const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
+    if (definition) links.push({ line: index + 1, target: definition[1] });
+    for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
+    // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
+    for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
+      links.push({ line: index + 1, target: match[1] });
+    // A link's label and destination are one link, already read above: GitHub doesn't autolink a URL
+    // inside a label, so drop both before the bare scan. An undefined reference is plain text.
+    const bare = (definition ? "" : line)
+      .replace(/!?\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/!?\[([^\]]+)\](?:\[([^\]]*)\])?/g, reference)
+      .replace(/<[^>]*>/g, " ");
+    for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()[\]]+/gi)) {
+      const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
+      links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
+    }
+  });
   return links;
 }
 
@@ -211,11 +215,26 @@ describe("link checker", () => {
 
   it("doesn't read a link's label as a bare URL", () => {
     const text =
-      "See [http://example.com](https://example.com), ![http://img.example](https://example.com/i.png) and [http://ref.example][ref].";
+      "See [http://example.com](https://example.com), ![http://img.example](https://example.com/i.png) and [http://ref.example][ref].\n\n[ref]: https://example.org/ref";
     assert.deepEqual(linksOf(text), [
       { line: 1, target: "https://example.com" },
       { line: 1, target: "https://example.com/i.png" },
+      { line: 3, target: "https://example.org/ref" },
     ]);
     assert.ok(linksOf(text).every(({ target }) => checkLink("README.md", target) === null));
+  });
+
+  it("skips shortcut and collapsed reference labels only when the reference is defined", () => {
+    const text = [
+      "[http://example.com] and [HTTP://Example.com][].",
+      "Not links: [http://plain.example] and [http://other.example][missing].",
+      "",
+      "[http://example.com]: https://example.org",
+    ].join("\n");
+    assert.deepEqual(linksOf(text), [
+      { line: 2, target: "http://plain.example" },
+      { line: 2, target: "http://other.example" },
+      { line: 4, target: "https://example.org" },
+    ]);
   });
 });
