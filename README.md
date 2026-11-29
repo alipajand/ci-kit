@@ -120,12 +120,12 @@ gh release download v1.3.2 --repo alipajand/ci-kit --pattern '*.tgz' --pattern S
 
 **npm, from 1.4.0.** The release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
 
-Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them in a project directory: `npm audit signatures` checks the packages installed there, and `npx --no` refuses to fetch anything that isn't:
+Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them at the root of the project that will use ci-kit. The install adds the package as an exact dev dependency, changing package.json and the lockfile: `npm audit signatures` checks the project's declared dependencies, and would skip a package installed with `--no-save`. `npx --no` refuses to fetch anything that isn't installed:
 
 ```bash
 VERSION=1.4.0   # the release you adopt
 npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
-  npm install --ignore-scripts --no-save "@alipajand/ci-kit@$VERSION" &&
+  npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
   npm audit signatures &&
   npx --no ci-kit lint
 ```
