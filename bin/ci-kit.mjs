@@ -19,6 +19,13 @@
  *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>]
  *                                                           (GITHUB_TOKEN optional, gh; read-only)
  *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
+ *   ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ *   ci-kit validate [--root <dir>] [--config <path>] [--json]
+ *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
+ *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
+ *                  [--config <path>] [--json]
+ *          (the convention commands, src/cli.mjs: strict arguments, a contract id on --json,
+ *           exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
@@ -35,11 +42,16 @@ import {
   runSettings,
   runVerify,
 } from "../src/commands.mjs";
-import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
+import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
+import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
+import { runDoctor } from "../src/doctor.mjs";
+import { runExplain } from "../src/explain.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
+import { runInit } from "../src/init.mjs";
+import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|validate|doctor|explain|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -58,8 +70,54 @@ function arg(args, name, fallback = "") {
   return value;
 }
 
+/** The commands that follow src/cli.mjs's conventions. Each parses its own arguments. */
+const CONVENTION_COMMANDS = { init: runInit, validate: runValidate, doctor: runDoctor, explain: runExplain };
+
+/** The config path a validate run names, for its failure document: the default when it's not plain. */
+function configArgument(args) {
+  const index = args.indexOf("--config");
+  if (index === -1) return DEFAULT_CONFIG_PATH;
+  try {
+    return repositoryPath(args[index + 1]);
+  } catch {
+    return DEFAULT_CONFIG_PATH;
+  }
+}
+
+/**
+ * What a convention command's `--json` document holds, past `version` and `ok: false`, when it
+ * stopped on an error it didn't expect: each schema's required properties, empty.
+ */
+const FAILURE_DOCUMENT = {
+  init: (args, message) => ({ dryRun: args.includes("--dry-run"), files: [], error: message, notes: [] }),
+  validate: (args, message) => ({ config: configArgument(args), declaredVersion: null, errors: [{ message }] }),
+  doctor: (_args, message) => ({ checks: [], error: message }),
+  explain: (_args, message) => ({ error: message }),
+};
+
+/**
+ * A convention command; an error it didn't expect is an environment or I/O error (exit 4). With
+ * `--json` it still prints its document, so a reader always has one to parse.
+ */
+async function runConvention(command, args) {
+  try {
+    return await CONVENTION_COMMANDS[command]({ argv: args, root: process.cwd() });
+  } catch (error) {
+    const message = printable(error instanceof Error ? error.message : String(error));
+    if (args.includes("--json")) {
+      const document = { version: contractOf(command), ok: false, ...FAILURE_DOCUMENT[command](args, message) };
+      process.stdout.write(`${jsonText(document)}\n`);
+    }
+    process.stderr.write(`ci-kit ${command}: ${message}\n`);
+    return EXIT.environment;
+  }
+}
+
 async function main(argv) {
   const [command, ...args] = argv;
+  if (Object.hasOwn(CONVENTION_COMMANDS, command)) {
+    return runConvention(command, args);
+  }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
   const configSource = arg(args, "config-source", "workspace");

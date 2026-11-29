@@ -1,0 +1,23 @@
+{
+  "version": "ci-kit.init/v1",
+  "ok": true,
+  "dryRun": true,
+  "files": [
+    {
+      "path": ".github/ci-kit.json",
+      "action": "create",
+      "diff": "<the whole template>",
+      "written": false
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "action": "create",
+      "diff": "<the whole template>",
+      "written": false
+    }
+  ],
+  "notes": [
+    "workspaces: from the template (discovery has no suggestion)",
+    "the ci-kit actions are pinned to the all-zero placeholder: pin them to a release's commit SHA, checked with ci-kit release verify --tag vX.Y.Z --repository alipajand/ci-kit (docs/guides/adopting.md)"
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "valid": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": true,
+    "declaredVersion": 1,
+    "errors": []
+  },
+  "legacy": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": true,
+    "declaredVersion": null,
+    "errors": []
+  },
+  "invalid": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "message": "unknown key \"extra\""
+      }
+    ]
+  },
+  "cross-field": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "message": "job \"test\" is in both jobs and alwaysRun"
+      }
+    ]
+  },
+  "not-json": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "message": "<parser message>"
+      }
+    ]
+  }
+}

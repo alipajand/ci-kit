@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.explain.v1.json",
+  "title": "ci-kit explain --json, version 1",
+  "description": "Why each planned job runs or is skipped for the change from base to head, planned as a ready pull request. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.explain/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "error": {
+      "description": "Why there is no explanation (exit 3 or 4).",
+      "type": "string",
+      "minLength": 1
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "branch": {
+      "description": "The --branch the pull request is planned into, or null for one outside fullBranches.",
+      "type": ["string", "null"]
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "config": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mode": {
+      "enum": ["draft", "conflict", "remerge", "markdown", "full", "impact"]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "affected": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/affected"
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/job"
+      }
+    },
+    "alwaysRun": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unplaced": {
+      "description": "Changed files nothing in the config places; any makes the plan full.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unknown": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unknown"
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      },
+      "required": [
+        "base",
+        "head",
+        "branch",
+        "labels",
+        "config",
+        "mode",
+        "reason",
+        "changedFiles",
+        "affected",
+        "jobs",
+        "alwaysRun",
+        "unplaced",
+        "unknown"
+      ]
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"]
+    }
+  ],
+  "$defs": {
+    "affected": {
+      "type": "object",
+      "required": ["name", "via"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "via": {
+          "description": "file: it owns a changed file. input: its workspaceInputs match one. dependency: it depends on another affected workspace (on).",
+          "enum": ["file", "input", "dependency"]
+        },
+        "file": {
+          "type": "string"
+        },
+        "on": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["id", "runs", "workspaces", "files", "reason"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runs": {
+          "type": "boolean"
+        },
+        "workspaces": {
+          "description": "The affected workspaces that select it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "files": {
+          "description": "The changed files its paths match.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "required": ["ecosystem", "dir", "manifest", "reason"],
+      "properties": {
+        "ecosystem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dir": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

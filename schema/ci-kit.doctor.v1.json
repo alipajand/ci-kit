@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.doctor.v1.json",
+  "title": "ci-kit doctor --json, version 1",
+  "description": "A local health check of a repository's ci-kit setup: ok is false when a check fails (exit 1). Warnings don't fail it. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2. A new check id is additive.",
+  "type": "object",
+  "required": ["version", "ok", "checks"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.doctor/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "error": {
+      "description": "Set when the root couldn't be read (exit 4); checks is then empty.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["id", "status", "detail"],
+      "properties": {
+        "id": {
+          "enum": ["node", "git", "config", "workflow", "lint", "pins", "config-source", "codeowners", "verifier"]
+        },
+        "status": {
+          "enum": ["pass", "warn", "fail"]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

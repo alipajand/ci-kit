@@ -1,0 +1,51 @@
+{
+  "version": "ci-kit.doctor/v1",
+  "ok": false,
+  "checks": [
+    {
+      "id": "node",
+      "status": "pass",
+      "detail": "Node.js 22.0.0"
+    },
+    {
+      "id": "git",
+      "status": "pass",
+      "detail": "a git repository at <sha>"
+    },
+    {
+      "id": "config",
+      "status": "pass",
+      "detail": ".github/ci-kit.json loads"
+    },
+    {
+      "id": "workflow",
+      "status": "pass",
+      "detail": ".github/workflows/ci.yml exists"
+    },
+    {
+      "id": "lint",
+      "status": "pass",
+      "detail": "no findings in 1 workflow"
+    },
+    {
+      "id": "pins",
+      "status": "fail",
+      "detail": "4 ci-kit actions pinned to the all-zero placeholder: pin them to a release's commit SHA (docs/guides/adopting.md)"
+    },
+    {
+      "id": "config-source",
+      "status": "pass",
+      "detail": "the plan step reads the config from the base"
+    },
+    {
+      "id": "codeowners",
+      "status": "warn",
+      "detail": "no CODEOWNERS (.github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS) to require review of the config"
+    },
+    {
+      "id": "verifier",
+      "status": "warn",
+      "detail": "no protected verifier: see docs/VERIFIER_SETUP.md"
+    }
+  ]
+}

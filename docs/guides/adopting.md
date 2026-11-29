@@ -128,6 +128,18 @@ ci-kit lint
 ci-kit lint: no findings.
 ```
 
+`ci-kit validate` checks the config on its own, with the same validator the plan uses. It exits 3 on an invalid config, and `ci-kit doctor` checks the rest of the setup: Node.js, the wiring, the pins and the governance hints.
+
+<!-- doctest: run -->
+```bash
+ci-kit validate
+```
+
+<!-- doctest: output -->
+```text
+validate: .github/ci-kit.json is valid (legacy version 1, no version key).
+```
+
 ## 4. What the plan decides
 
 The plan reads the event and the changed files. A pull request into `feature` that changes source code selects `test`:
