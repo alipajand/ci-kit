@@ -42,7 +42,7 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const ENTITIES = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
 const XML_NAME = /[A-Za-z_][\w.:-]*/y;
-const XML_ATTRIBUTE = /\s+[A-Za-z_][\w.:-]*\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+const XML_ATTRIBUTE = /\s+([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 const XML_TAG_END = /\s*(\/?)>/y;
 const MAX_XML_DEPTH = 200;
 
@@ -144,13 +144,19 @@ export function readXml(text) {
         return fail("a tag ci-kit can't read");
       }
       let i = lt + 1 + name.length;
+      const attributes = new Set();
       for (XML_ATTRIBUTE.lastIndex = i; ; XML_ATTRIBUTE.lastIndex = i) {
         const attribute = XML_ATTRIBUTE.exec(text);
         if (attribute === null) {
           break;
         }
+        // XML allows an attribute once per tag.
+        if (attributes.has(attribute[1])) {
+          return fail(`a <${name}> tag with an attribute twice`);
+        }
+        attributes.add(attribute[1]);
         // The value isn't kept, but it must be well formed too.
-        if (decodeXml(attribute[1] ?? attribute[2]) === null) {
+        if (decodeXml(attribute[2] ?? attribute[3]) === null) {
           return fail("an entity reference XML doesn't define");
         }
         i = XML_ATTRIBUTE.lastIndex;
@@ -401,6 +407,10 @@ function literalArgs(tokens, at) {
       break;
     }
     i++;
+    // Kotlin allows a trailing comma: `include(":app",)`.
+    if (wrapped && isP(tokens[i], ")")) {
+      break;
+    }
   }
   if (wrapped) {
     return isP(tokens[i], ")") ? args : null;
@@ -492,7 +502,9 @@ function readSettings(reader) {
         isId(tokens[i + 2], "file") &&
         isP(tokens[i + 3], "(") &&
         isLiteral(target) &&
-        isP(tokens[i + 5], ")");
+        isP(tokens[i + 5], ")") &&
+        // ...and the statement ends there: `file("apps").resolve("app")` isn't `apps`.
+        ends(tokens[i + 6]);
       const dir = literal ? resolveRel("", target.s) : null;
       if (dir === null) {
         return unknown('a projectDir that isn\'t project(":x").projectDir = file("dir")');
@@ -502,6 +514,9 @@ function readSettings(reader) {
   }
   return { path, projects, builds };
 }
+
+/** Whether `token` ends a statement: the end of the file, `;`, `}`, or the next statement's name. */
+const ends = (token) => token === undefined || token.id !== undefined || isP(token, ";") || isP(token, "}");
 
 /** Whether `from` at `tokens[i]` is `apply from: ...` or `apply(from = ...)`. */
 const applies = (tokens, i) =>
@@ -520,10 +535,13 @@ function scriptPath(tokens, i, dir) {
     i += 2;
   }
   let token = tokens[i];
+  let after = tokens[i + 1];
   if (isId(token, "file") && isP(tokens[i + 1], "(") && isP(tokens[i + 3], ")")) {
     token = tokens[i + 2];
+    after = tokens[i + 4];
   }
-  if (token?.s === undefined) {
+  // The literal must be the whole path: `"deps-" + flavor + ".gradle"` isn't `deps-`.
+  if (token?.s === undefined || !(isP(after, ")") || isP(after, ",") || ends(after))) {
     return null;
   }
   let value = token.s;
@@ -552,7 +570,14 @@ function scanScript(tokens, text, dir, projectPath) {
   let configuresBelow = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
-    if (isId(token, "project") && isP(tokens[i + 1], "(") && bare(tokens, i)) {
+    // rootProject.project(":x") is project(":x") from the root; another qualifier ci-kit can't place.
+    const fromRoot = isId(tokens[i - 2], "rootProject") && bare(tokens, i - 2);
+    if (isId(token, "project") && isP(tokens[i + 1], "(") && !bare(tokens, i) && !fromRoot) {
+      const close = tokens.findIndex((item, n) => n > i && isP(item, ")"));
+      if (close === -1 || isP(tokens[close + 1], "{")) {
+        return { unknown: "a project(...) block on another project, whose target ci-kit can't place" };
+      }
+    } else if (isId(token, "project") && isP(tokens[i + 1], "(")) {
       // project(":x"), project("x"), project(path: ":x") or project(path = ":x"); project() is this one.
       const named = isId(tokens[i + 2], "path") && (isP(tokens[i + 3], ":") || isP(tokens[i + 3], "="));
       const at = named ? i + 4 : i + 2;
@@ -565,7 +590,7 @@ function scanScript(tokens, text, dir, projectPath) {
       if (!isLiteral(arg) || !PROJECT_PATH.test(arg.s) || !ends) {
         return { unknown: "a project(...) whose path isn't a string literal" };
       }
-      const target = arg.s.startsWith(":") ? arg.s : `${projectPath}:${arg.s}`;
+      const target = arg.s.startsWith(":") ? arg.s : `${fromRoot ? "" : projectPath}:${arg.s}`;
       paths.add(target);
       // project(":x") { ... } configures :x from here.
       const close = tokens.findIndex((item, n) => n > at && isP(item, ")"));
@@ -732,7 +757,14 @@ function components(reader, { include = [] } = {}) {
     unknown.push({ dir: "", manifest: settings.path, reason: settings.unknown });
   } else if (!settings.absent) {
     const builds = [...settings.builds];
-    if (reader.listDirs("").includes("buildSrc") && !builds.includes("buildSrc")) {
+    let rootDirs = [];
+    try {
+      rootDirs = reader.listDirs("");
+    } catch (error) {
+      // Without the listing ci-kit can't tell whether there is a buildSrc build.
+      unknown.push({ dir: "buildSrc", manifest: "buildSrc/build.gradle.kts", reason: `unreadable: ${error.message}` });
+    }
+    if (rootDirs.includes("buildSrc") && !builds.includes("buildSrc")) {
       builds.push("buildSrc");
     }
     for (const dir of builds) {
@@ -918,10 +950,12 @@ function reachesWith(modulesOf, needs, reactor, dir, chosen) {
 
 /**
  * The smallest set of profile ids that brings `dir` into `reactor`'s tree with no two ids one pom
- * declares (`declares`: each pom's ids, which may be alternatives), the earliest declared on a
- * tie; null when there is none, or finding it would take more than MAX_PROFILE_WORK.
+ * of that build declares (`declaresOf`: each pom's ids, which may be alternatives; the build is
+ * the reactor's tree and the local parents of its poms, `parentOf`), the earliest declared on a
+ * tie; null when there is none, or finding it would take more than MAX_PROFILE_WORK. A pom outside
+ * the build doesn't see `-P`, so its ids don't clash.
  */
-function smallestProfiles(modulesOf, needs, declares, reactor, dir) {
+function smallestProfiles(modulesOf, needs, declaresOf, parentOf, reactor, dir) {
   const declared = [];
   const tree = new Set([reactor]);
   for (const item of tree) {
@@ -930,6 +964,14 @@ function smallestProfiles(modulesOf, needs, declares, reactor, dir) {
       declared.push(...needs.get(module).find((need) => need.parent === item).ids);
     }
   }
+  const build = new Set(tree);
+  for (const item of build) {
+    const parent = parentOf.get(item);
+    if (parent !== undefined) {
+      build.add(parent);
+    }
+  }
+  const declares = [...build].filter((item) => declaresOf.has(item)).map((item) => declaresOf.get(item));
   const ids = [...new Set(declared)];
   let work = MAX_PROFILE_WORK;
   const clashes = (chosen) => {
@@ -975,11 +1017,15 @@ function reactorsOf(reader, found) {
   const listedBy = new Map();
   const needs = new Map();
   const modulesOf = new Map();
-  const declares = [];
+  const declaresOf = new Map();
+  const parentOf = new Map();
   for (const dir of [...maven].sort(compare)) {
-    const { modules, profiles, profileIds } = readPom(reader, dir).pom;
+    const { modules, profiles, profileIds, parent } = readPom(reader, dir).pom;
     if (profileIds.length > 1) {
-      declares.push(new Set(profileIds));
+      declaresOf.set(dir, new Set(profileIds));
+    }
+    if (parent !== null && maven.has(parent.dir)) {
+      parentOf.set(dir, parent.dir);
     }
     for (const module of new Set(modules)) {
       if (maven.has(module)) {
@@ -1009,7 +1055,7 @@ function reactorsOf(reader, found) {
     const reactor = seen.has("") && maven.has("") ? "" : (top ?? dir);
     reactors.set(dir, reactor);
     // Only the poms in the reactor's own tree count: a profile Maven can't find in it is an error.
-    activate.set(dir, smallestProfiles(modulesOf, needs, declares, reactor, dir)?.sort(compare) ?? null);
+    activate.set(dir, smallestProfiles(modulesOf, needs, declaresOf, parentOf, reactor, dir)?.sort(compare) ?? null);
   }
   return { reactors, profiles: activate };
 }
