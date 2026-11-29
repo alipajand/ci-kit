@@ -106,7 +106,13 @@ function github() {
   };
 }
 
-describe("ci-kit release can't write", () => {
+// The recording wrappers are #!/bin/sh scripts named git, npm and gh. Windows starts only .exe
+// and .com files from PATH (and ci-kit starts npm through npm-cli.js there), so the commands
+// would bypass them and nothing would be recorded. The commands' code is the same on every
+// platform; this runs on Linux and macOS.
+const POSIX_ONLY = process.platform === "win32" && "the recording wrappers are POSIX shell scripts";
+
+describe("ci-kit release can't write", { skip: POSIX_ONLY }, () => {
   let dir;
   let root;
   let log;
