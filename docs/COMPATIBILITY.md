@@ -44,7 +44,7 @@ How `plan` answers each situation, with a config whose `fullBranches` is `["main
 
 ## Interfaces
 
-The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `init`, `validate`, `doctor`, `explain`, `release`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
+The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `init`, `generate`, `validate`, `doctor`, `explain`, `release`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
 
 | Action | Inputs (required in bold) | Outputs |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ The convention commands parse their arguments strictly, print one document with 
 | Command | `--json` contract | Schema | `--dry-run` |
 | --- | --- | --- | --- |
 | `ci-kit init` | `ci-kit.init/v1` | [`schema/ci-kit.init.v1.json`](../schema/ci-kit.init.v1.json) | yes |
+| `ci-kit generate` | `ci-kit.generate/v1` | [`schema/ci-kit.generate.v1.json`](../schema/ci-kit.generate.v1.json) | yes |
 | `ci-kit validate` | `ci-kit.validate/v1` | [`schema/ci-kit.validate.v1.json`](../schema/ci-kit.validate.v1.json) | no (writes nothing) |
 | `ci-kit doctor` | `ci-kit.doctor/v1` | [`schema/ci-kit.doctor.v1.json`](../schema/ci-kit.doctor.v1.json) | no (writes nothing) |
 | `ci-kit explain` | `ci-kit.explain/v1` | [`schema/ci-kit.explain.v1.json`](../schema/ci-kit.explain.v1.json) | no (writes nothing) |

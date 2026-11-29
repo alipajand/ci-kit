@@ -1,0 +1,482 @@
+// ci-kit generate (src/generate.mjs): the golden workflow for each fixture repository, the
+// rules every generated workflow keeps (ci-kit lint, the reviewed pins, a failing step where
+// generate can't know a command), and the file handling (dry run, --write never overwrites, a
+// second run is a no-op). `UPDATE_GOLDEN=1 node --test test/generate.test.mjs` rewrites the
+// golden files under test/fixtures/generate/; review the diff before committing it. CI runs
+// actionlint and zizmor on those files too.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { EXIT } from "../src/cli.mjs";
+import { parseConfig } from "../src/config.mjs";
+import {
+  CONTRACT,
+  GENERATE_USAGE,
+  generateFiles,
+  loadPins,
+  PIN_TABLE,
+  renderWorkflow,
+  runGenerate,
+} from "../src/generate.mjs";
+import { lintWorkflow } from "../src/lint.mjs";
+import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
+
+const ROOT = join(import.meta.dirname, "..");
+const FIXTURES = join(ROOT, "test/fixtures");
+const GOLDEN = join(FIXTURES, "generate");
+const BIN = join(ROOT, "bin/ci-kit.mjs");
+const SCHEMA = loadSchema("ci-kit.generate.v1.json");
+
+// The fixture repositories, as [golden name, directory]. ambiguous is broken on purpose (an
+// unknown config key) and is checked on its own below.
+const BROKEN = new Set(["discover/trees/ambiguous"]);
+const REPOSITORIES = ["discover/trees", "ecosystems"].flatMap((group) =>
+  readdirSync(join(FIXTURES, group), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !BROKEN.has(`${group}/${entry.name}`))
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => [`${group.split("/").at(-1)}-${name}`, join(FIXTURES, group, name)])
+);
+
+/** Runs `ci-kit generate` in process: { code, out, err } with the lines joined. */
+function run(argv, root = ROOT) {
+  const out = [];
+  const err = [];
+  const code = runGenerate({ argv, root, out: (line) => out.push(line), err: (line) => err.push(line) });
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+/** A copy of `dir` in a temporary directory, without its workflows when `bare`. */
+function copy(dir, { bare = false } = {}) {
+  const to = join(mkdtempSync(join(tmpdir(), "ci-kit-generate-")), "repo");
+  cpSync(dir, to, { recursive: true, verbatimSymlinks: true });
+  if (bare) {
+    rmSync(join(to, ".github/workflows"), { recursive: true, force: true });
+  }
+  return to;
+}
+
+const workflowOf = (generated) => generated.files.find((file) => file.path.startsWith(".github/workflows/"));
+const configOf = (generated, dir) => {
+  const derived = generated.files.find((file) => file.path === generated.config.path);
+  return parseConfig(derived ? derived.content : readFileSync(join(dir, generated.config.path), "utf8"));
+};
+
+// The template's pin for each action: `uses: <action>@<sha> # <comment>`.
+const TEMPLATE_PINS = new Map(
+  [
+    ...readFileSync(join(ROOT, "templates/.github/workflows/ci.yml"), "utf8").matchAll(/uses: (\S+)@(\S+) # (.+)$/gm),
+  ].map(([, action, sha, comment]) => [action, { sha, comment }])
+);
+
+describe("ci-kit generate: the golden workflows", () => {
+  for (const [name, dir] of REPOSITORIES) {
+    it(`generates ${name}`, () => {
+      const generated = generateFiles(dir);
+      const workflow = workflowOf(generated);
+      const goldens = [[`${name}.yml`, workflow.content]];
+      if (generated.config.source === "derived") {
+        goldens.push([
+          `${name}.ci-kit.json`,
+          generated.files.find((file) => file.path === generated.config.path).content,
+        ]);
+      }
+      for (const [file, text] of goldens) {
+        const golden = join(GOLDEN, file);
+        if (process.env.UPDATE_GOLDEN) {
+          mkdirSync(GOLDEN, { recursive: true });
+          writeFileSync(golden, text);
+        }
+        assert.equal(text, readFileSync(golden, "utf8"), file);
+      }
+      if (generated.config.source === "file") {
+        assert.ok(!existsSync(join(GOLDEN, `${name}.ci-kit.json`)), `${name}: a stale derived config`);
+      }
+    });
+  }
+
+  it("has a golden for each fixture repository and nothing else", () => {
+    const expected = REPOSITORIES.flatMap(([name, dir]) =>
+      generateFiles(dir).config.source === "derived" ? [`${name}.ci-kit.json`, `${name}.yml`] : [`${name}.yml`]
+    ).sort();
+    assert.deepEqual(readdirSync(GOLDEN).sort(), expected);
+  });
+
+  it("is deterministic: the same files twice, with no timestamp", () => {
+    for (const [, dir] of REPOSITORIES) {
+      assert.deepEqual(generateFiles(dir), generateFiles(dir));
+    }
+    for (const file of readdirSync(GOLDEN)) {
+      assert.doesNotMatch(readFileSync(join(GOLDEN, file), "utf8"), /\b20\d\d-\d\d-\d\d/, file);
+    }
+  });
+});
+
+describe("ci-kit generate: every generated workflow", () => {
+  const pins = loadPins();
+
+  for (const [name, dir] of REPOSITORIES) {
+    it(`${name} passes ci-kit lint with its config`, () => {
+      const generated = generateFiles(dir);
+      const config = configOf(generated, dir);
+      const workflow = workflowOf(generated);
+      assert.equal(workflow.path, config.workflow);
+      assert.deepEqual(lintWorkflow(workflow.path, workflow.content, config), []);
+    });
+
+    it(`${name} uses only the reviewed pins`, () => {
+      const text = workflowOf(generateFiles(dir)).content;
+      const uses = [...text.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(([, value]) => value);
+      assert.ok(uses.length > 0);
+      for (const value of uses) {
+        const [, action, sha, comment] = value.match(/^(\S+)@([0-9a-f]{40}) # (.+)$/) ?? [];
+        assert.ok(action, `${name}: ${value} isn't pinned by full SHA with a comment`);
+        assert.deepEqual({ sha, comment }, pins[action], `${name}: ${action}`);
+      }
+      assert.doesNotMatch(text, /\bdocker:\/\//);
+    });
+
+    it(`${name} gives every step it couldn't write one that fails`, () => {
+      const text = workflowOf(generateFiles(dir)).content;
+      const steps = text.split(/\n(?= {6}- name: )/);
+      for (const step of steps.filter((part) => /^ {6}- name: .*\(not generated\)/m.test(part))) {
+        assert.match(step, /echo "::error::ci-kit generate [^"]+"\n {10}exit 1(\n|$)/, step);
+      }
+      // Each test step runs a command, never nothing.
+      for (const step of steps.filter((part) => /^ {6}- name: Test /m.test(part))) {
+        assert.match(step, /run: \|\n {10}\S/, step);
+      }
+    });
+  }
+
+  it("fails a step for each component without a test command (docker has none)", () => {
+    const text = workflowOf(generateFiles(join(FIXTURES, "discover/trees/docker"))).content;
+    assert.equal(text.match(/^ {6}- name: .*\(not generated\)$/gm).length, 3);
+    assert.equal(text.match(/^ {10}exit 1$/gm).length, 3);
+    assert.doesNotMatch(text, /- name: Test [^\n]*\n {8}run: \|\n {10}(?!echo)/);
+  });
+
+  it("fails the install step for a package manager without a reviewed one", () => {
+    for (const manager of ["bun", "yarn"]) {
+      const generated = generateFiles(join(FIXTURES, "discover/trees", manager));
+      assert.match(
+        workflowOf(generated).content,
+        /- name: Install dependencies \(not generated\)\n {8}run: \|\n {10}echo "::error::ci-kit generate has no reviewed install step/
+      );
+      assert.ok(generated.notes.some((note) => note.includes(`${manager}: no reviewed install step`)));
+    }
+  });
+});
+
+describe("ci-kit generate: the pin table", () => {
+  it("pins every action by full SHA, each equal to the template's pin", () => {
+    const pins = loadPins();
+    assert.deepEqual(Object.keys(pins).sort(), Object.keys(pins));
+    for (const [action, pin] of Object.entries(pins)) {
+      assert.match(pin.sha, /^[0-9a-f]{40}$/);
+      assert.deepEqual(pin, TEMPLATE_PINS.get(action), action);
+    }
+  });
+
+  it("rejects a malformed table", () => {
+    const table = (actions) => JSON.stringify({ actions });
+    const good = { sha: "a".repeat(40), comment: "v1.0.0" };
+    for (const actions of [
+      { "actions/checkout": { sha: "v4", comment: "v4" } },
+      { "actions/checkout": { sha: "A".repeat(40), comment: "v4" } },
+      { "actions/checkout": { ...good, comment: "" } },
+      { "actions/checkout": { ...good, comment: "v1\nrun: x" } },
+      { "../checkout": good },
+      { checkout: good },
+    ]) {
+      assert.throws(() => loadPins(table(actions)), undefined, JSON.stringify(actions));
+    }
+    assert.throws(() => loadPins("{"));
+    assert.throws(() => loadPins("[]"));
+    assert.deepEqual(loadPins(table({ "actions/checkout": good })), { "actions/checkout": good });
+  });
+
+  it("is read from the checkout, never resolved over the network", () => {
+    assert.equal(PIN_TABLE, join(ROOT, "src/action-pins.json"));
+    assert.doesNotMatch(readFileSync(join(ROOT, "src/generate.mjs"), "utf8"), /\bfetch\(|node:https?|github\.mjs/);
+  });
+});
+
+describe("ci-kit generate: files", () => {
+  it("dry-runs by default: prints the files and writes nothing", () => {
+    const dir = copy(join(FIXTURES, "discover/trees/go"));
+    const result = run(["--root", dir]);
+    assert.equal(result.code, EXIT.ok);
+    assert.match(result.out, /^generate: would create \.github\/ci-kit\.json$/m);
+    assert.match(result.out, /^generate: would create \.github\/workflows\/ci\.yml$/m);
+    assert.match(result.out, /^ {10}go -C /m);
+    assert.match(result.out, /dry run, nothing written/);
+    assert.ok(!existsSync(join(dir, ".github")));
+    assert.deepEqual(run(["--root", dir, "--dry-run"]), result);
+
+    // --write --dry-run: what --write would do, exiting as it would, still writing nothing.
+    const preview = run(["--root", dir, "--write", "--dry-run", "--json"]);
+    assert.equal(preview.code, EXIT.ok);
+    const json = JSON.parse(preview.out);
+    assert.equal(json.dryRun, true);
+    assert.deepEqual(
+      json.files.map(({ action, written }) => [action, written]),
+      [
+        ["create", false],
+        ["create", false],
+      ]
+    );
+    assert.ok(!existsSync(join(dir, ".github")));
+  });
+
+  for (const [name, dir] of REPOSITORIES) {
+    it(`${name}: --write, then a second run is a no-op`, () => {
+      const repo = copy(dir, { bare: true });
+      const first = run(["--root", repo, "--write"]);
+      assert.equal(first.code, EXIT.ok, first.err);
+      assert.match(first.out, /^generate: created \.github\/workflows\/ci\.yml$/m);
+      assert.match(first.out, /^generate: \d file\(s\) written\.$/m);
+      const written = readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8");
+      assert.equal(written, workflowOf(generateFiles(dir)).content);
+
+      for (const argv of [["--write"], []]) {
+        const again = run(["--root", repo, ...argv]);
+        assert.equal(again.code, EXIT.ok, again.err);
+        assert.doesNotMatch(again.out, /would create|created|exists with other content/);
+        assert.match(again.out, /^generate: \.github\/workflows\/ci\.yml is unchanged$/m);
+      }
+      assert.equal(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8"), written);
+      // The derived config it wrote is a valid config.
+      parseConfig(readFileSync(join(repo, ".github/ci-kit.json"), "utf8"));
+    });
+  }
+
+  it("never overwrites a file with other content: shows the diff, and --write writes nothing", () => {
+    const repo = copy(join(FIXTURES, "discover/trees/npm"));
+    const before = readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8");
+    const dry = run(["--root", repo]);
+    assert.equal(dry.code, EXIT.ok);
+    assert.match(dry.out, /ci\.yml exists with other content; generate never overwrites it/);
+    assert.match(dry.out, /^--- a\/\.github\/workflows\/ci\.yml$/m);
+    assert.match(dry.out, /^\+\+\+ b\/\.github\/workflows\/ci\.yml$/m);
+
+    const refused = run(["--root", repo, "--write"]);
+    assert.equal(refused.code, EXIT.findings);
+    assert.match(refused.out, /nothing written/);
+    assert.equal(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8"), before);
+    // --write --dry-run exits as --write would.
+    assert.equal(run(["--root", repo, "--write", "--dry-run"]).code, EXIT.findings);
+
+    // A derived config is not written either when the workflow is kept.
+    const derived = copy(join(FIXTURES, "discover/trees/go"));
+    mkdirSync(join(derived, ".github/workflows"), { recursive: true });
+    writeFileSync(join(derived, ".github/workflows/ci.yml"), "name: mine\n");
+    const json = JSON.parse(run(["--root", derived, "--write", "--json"]).out);
+    assert.deepEqual(validate(json, SCHEMA), []);
+    assert.equal(json.ok, false);
+    assert.match(json.error, /ci\.yml exists with other content; nothing written/);
+    assert.deepEqual(
+      json.files.map(({ path, action, written }) => [path, action, written]),
+      [
+        [".github/ci-kit.json", "create", false],
+        [".github/workflows/ci.yml", "kept", false],
+      ]
+    );
+    assert.ok(!existsSync(join(derived, ".github/ci-kit.json")));
+    assert.equal(readFileSync(join(derived, ".github/workflows/ci.yml"), "utf8"), "name: mine\n");
+  });
+
+  it("refuses to write through a symbolic link", { skip: process.platform === "win32" }, () => {
+    const repo = copy(join(FIXTURES, "discover/trees/go"));
+    const elsewhere = mkdtempSync(join(tmpdir(), "ci-kit-generate-elsewhere-"));
+    symlinkSync(elsewhere, join(repo, ".github"));
+    const result = run(["--root", repo, "--write"]);
+    assert.equal(result.code, EXIT.environment);
+    assert.match(result.err, /symbolic link/);
+    assert.deepEqual(readdirSync(elsewhere), []);
+  });
+});
+
+describe("ci-kit generate: the command", () => {
+  it("prints the ci-kit.generate/v1 contract with --json", () => {
+    for (const [, dir] of REPOSITORIES.slice(0, 3)) {
+      const result = run(["--root", dir, "--json"]);
+      const json = JSON.parse(result.out);
+      assert.deepEqual(validate(json, SCHEMA), []);
+      assert.equal(json.version, CONTRACT);
+      assert.equal(json.dryRun, true);
+    }
+    const broken = run(["--root", join(FIXTURES, "discover/trees/ambiguous"), "--json"]);
+    assert.equal(broken.code, EXIT.config);
+    const json = JSON.parse(broken.out);
+    assert.deepEqual(validate(json, SCHEMA), []);
+    assert.equal(json.ok, false);
+    assert.match(json.error, /unknown key/);
+    assert.deepEqual(unknownKeywords(SCHEMA), []);
+  });
+
+  it("exits 2 on a usage error, with the usage", () => {
+    for (const argv of [
+      ["--force"],
+      ["extra"],
+      ["--root"],
+      ["--root", "--json"],
+      ["--json", "--json"],
+      ["--write", "--write"],
+    ]) {
+      const result = run(argv);
+      assert.equal(result.code, EXIT.usage, JSON.stringify(argv));
+      assert.ok(result.err.endsWith(GENERATE_USAGE), JSON.stringify(argv));
+      assert.equal(result.out, "");
+    }
+    assert.match(GENERATE_USAGE, /^usage: ci-kit generate .*\nexit codes: 0 ok; 1 findings/);
+  });
+
+  it("exits 3 on a config it can't generate from", () => {
+    const ambiguous = run(["--root", join(FIXTURES, "discover/trees/ambiguous")]);
+    assert.equal(ambiguous.code, EXIT.config);
+    assert.match(ambiguous.err, /unknown key/);
+    // The monorepo fixture sets manual and remerge, which generate doesn't wire yet.
+    const monorepo = run(["--root", join(FIXTURES, "monorepo")]);
+    assert.equal(monorepo.code, EXIT.config);
+    assert.match(monorepo.err, /manual/);
+    // A config path outside the repository, or one that doesn't exist.
+    assert.equal(run(["--root", join(FIXTURES, "monorepo"), "--config", "../x.json"]).code, EXIT.config);
+    assert.equal(
+      run(["--root", join(FIXTURES, "discover/trees/go"), "--config", ".github/other.json"]).code,
+      EXIT.config
+    );
+  });
+
+  it("exits 3 when discovery finds nothing to plan", () => {
+    const empty = mkdtempSync(join(tmpdir(), "ci-kit-generate-empty-"));
+    const result = run(["--root", empty]);
+    assert.equal(result.code, EXIT.config);
+    assert.match(result.err, /no \.github\/ci-kit\.json/);
+  });
+
+  it("exits 4 when the root can't be read", () => {
+    const result = run(["--root", join(tmpdir(), "ci-kit-generate-absent", "nowhere")]);
+    assert.equal(result.code, EXIT.environment, result.err);
+  });
+
+  it("refuses a config it would have to write unsafely", () => {
+    const repo = copy(join(FIXTURES, "discover/trees/go"));
+    mkdirSync(join(repo, ".github"), { recursive: true });
+    const write = (config) => writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify(config));
+    const jobs = { all: { paths: ["**"] } };
+    for (const [config, message] of [
+      [{ fullBranches: ["main' || true"] }, /fullBranches/],
+      [{ fullBranches: ["release/*"] }, /fullBranches/],
+      [{ workflow: ".github/ci.yml" }, /workflow must be/],
+      [{ remerge: { workflow: "ci.yml" } }, /remerge/],
+    ]) {
+      write({ workflow: ".github/workflows/ci.yml", jobs, ...config });
+      const result = run(["--root", repo]);
+      assert.equal(result.code, EXIT.config, JSON.stringify(config));
+      assert.match(result.err, message);
+    }
+  });
+
+  it("never writes an unsafe command or name into the workflow", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-unsafe-"));
+    const pkg = (dir, manifest) => {
+      mkdirSync(join(repo, dir), { recursive: true });
+      writeFileSync(join(repo, dir, "package.json"), JSON.stringify(manifest));
+    };
+    pkg("", { name: "root", private: true, workspaces: ["packages/*"] });
+    pkg("packages/a", { name: "a", scripts: { test: "echo ${{ secrets.TOKEN }}" } });
+    pkg("packages/b", { name: "b\n  run: evil", scripts: { test: "node test.js" } });
+    writeFileSync(join(repo, "package-lock.json"), "{}");
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ workspaces: ["packages/*"], jobs: { all: { workspaces: ["*"] } } })
+    );
+    const generated = generateFiles(repo);
+    const text = workflowOf(generated).content;
+    assert.doesNotMatch(text, /secrets\.TOKEN|evil/);
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+    // The node adapter runs a script by its name, never the script's text.
+    assert.match(text, /^ {10}npm run test --workspace a$/m);
+    assert.match(text, /Test packages\/b \(not generated\)/);
+
+    // A command that isn't one line of plain text gets a failing step, not a run line.
+    const config = parseConfig(JSON.stringify({ jobs: { t: { workspaces: ["x", "y"] } } }));
+    const inventory = {
+      components: [
+        { ecosystem: "go", name: "x", dir: "x", test: "go test ${{ secrets.TOKEN }}" },
+        { ecosystem: "go", name: "y", dir: "y\nrun: evil", test: "go test\nrm -rf /" },
+      ],
+      unknown: [],
+      nodeManager: "npm",
+    };
+    const rendered = renderWorkflow({
+      config,
+      configPath: ".github/ci-kit.json",
+      inventory,
+      pins: loadPins(),
+      root: repo,
+    });
+    assert.doesNotMatch(rendered.text, /secrets\.TOKEN|evil|rm -rf/);
+    assert.match(rendered.text, /Test x \(not generated\)/);
+    assert.match(rendered.text, /Test a component \(not generated\)/);
+    assert.equal(rendered.notes.filter((note) => note.includes("isn't one line of plain text")).length, 2);
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", rendered.text, config), []);
+  });
+
+  it("generates the template's config: always-run, release, paths-only and label jobs fail until filled in", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-template-"));
+    mkdirSync(join(repo, ".github"));
+    const config = JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8"));
+    config.fullLabels = ["full-ci"];
+    writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify(config));
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "shop", private: true, workspaces: ["apps/*"] }));
+    mkdirSync(join(repo, "apps/api"), { recursive: true });
+    writeFileSync(
+      join(repo, "apps/api/package.json"),
+      JSON.stringify({ name: "api", scripts: { test: "node --test" } })
+    );
+
+    const generated = generateFiles(repo);
+    const text = workflowOf(generated).content;
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+    for (const job of ["build", "agents", "e2e", "migrations", "test-web"]) {
+      const body = text.split(`\n  ${job}:\n`)[1].split(/\n {2}\S/)[0];
+      assert.match(body, /exit 1/, job);
+    }
+    assert.match(
+      text,
+      /types: \[opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled\]/
+    );
+    assert.match(text, /npm run test --workspace api/);
+    assert.match(text, /No component is left for the catch-all selector/);
+    // e2e is a release job: it runs on a ready pull request into a full branch.
+    assert.match(text, /github\.event\.pull_request\.draft != true/);
+    assert.match(text, /^ {4}needs: \[changes, agents, build, migrations, test-api, test-web, e2e\]$/m);
+  });
+
+  it("runs from the CLI", () => {
+    const result = spawnSync(process.execPath, [BIN, "generate", "--root", join(FIXTURES, "ecosystems/go"), "--json"], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(validate(JSON.parse(result.stdout), SCHEMA), []);
+    const usage = spawnSync(process.execPath, [BIN, "generate", "--nope"], { encoding: "utf8" });
+    assert.equal(usage.status, EXIT.usage);
+  });
+});

@@ -336,7 +336,7 @@ describe("the commands that came before keep their arguments and behaviour", () 
     assert.equal(result.status, 2);
     assert.match(
       result.stderr,
-      /^usage: ci-kit lint\|plan\|result\|merge-conflict\|settings\|verify\|discover\|init\|validate\|doctor\|explain\|release check\|release verify\|release verify-upgrade /
+      /^usage: ci-kit lint\|plan\|result\|merge-conflict\|settings\|verify\|discover\|init\|generate\|validate\|doctor\|explain\|release check\|release verify\|release verify-upgrade /
     );
   });
 

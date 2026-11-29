@@ -1,0 +1,29 @@
+{
+  "$comment": "The reviewed pin table of ci-kit generate: every action a generated workflow uses, pinned to a full commit SHA with its tag as the comment. generate reads only this file and never resolves a tag over the network. Each entry must equal the pin templates/.github/workflows/ci.yml uses (test/generate.test.mjs), so a pin is reviewed once, in the template, and bumped in both. The ci-kit actions carry the template's all-zero placeholder: pin them to a release commit SHA.",
+  "actions": {
+    "actions/checkout": {
+      "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "comment": "v7.0.1"
+    },
+    "actions/setup-node": {
+      "sha": "949feb2413d6458794dcd2491c4babbbce0c15c1",
+      "comment": "v7.1.0"
+    },
+    "alipajand/ci-kit/lint": {
+      "sha": "0000000000000000000000000000000000000000",
+      "comment": "vX.Y.Z: replace with a release commit SHA"
+    },
+    "alipajand/ci-kit/merge-conflict": {
+      "sha": "0000000000000000000000000000000000000000",
+      "comment": "vX.Y.Z: replace with a release commit SHA"
+    },
+    "alipajand/ci-kit/plan": {
+      "sha": "0000000000000000000000000000000000000000",
+      "comment": "vX.Y.Z: replace with a release commit SHA"
+    },
+    "alipajand/ci-kit/result": {
+      "sha": "0000000000000000000000000000000000000000",
+      "comment": "vX.Y.Z: replace with a release commit SHA"
+    }
+  }
+}

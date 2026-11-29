@@ -1,0 +1,746 @@
+/**
+ * `ci-kit generate` (#20, R7): the planned workflow (`ci.yml`) from the config and the repository's
+ * manifests, wired the way templates/.github/workflows/ci.yml is, so the wiring `ci-kit lint`
+ * checks is right by construction:
+ *
+ * - the plan job exposes `mode`, `evidence` and one output per planned job, and runs nothing but
+ *   actions/checkout before `ci-kit/plan` with `config-source: base`;
+ * - an always-run job runs whenever the plan didn't succeed, and skips a Markdown-only plan;
+ * - a planned job fails open: it runs unless the plan succeeded and said `false`;
+ * - a release job runs on a ready pull request into a full branch;
+ * - the result job runs `always()`, needs every job and judges with `config-source: base` and
+ *   `plan-evidence: recompute`.
+ *
+ * Every action comes from the reviewed pin table (src/action-pins.json); nothing is resolved over
+ * the network. A planned job runs the `test` command the ecosystem adapters (`adapter/v1`) find
+ * for each component it selects. A component without one, a job that selects only paths, and a
+ * job ci-kit can't know the commands of (an always-run or release job other than
+ * `workflow-rules`) get a step that fails with a message saying what to put there, never a step
+ * that passes without testing anything.
+ *
+ * Without a config, generate derives one from discovery (`ci-kit discover`): the adapters of the
+ * ecosystems it finds, a planned job per component name and the `workflow-rules` always-run job.
+ * That config is written alongside the workflow, and the workflow is generated from its text, so
+ * a second run, which reads the config it wrote, generates the same bytes.
+ *
+ * Output is deterministic: jobs sorted within each group, components by directory, no timestamp.
+ * A dry run is the default: it prints a new file, or the diff against an existing one. `--write`
+ * creates the files that are absent and never overwrites one: when a file exists with other
+ * content, it writes nothing and exits 1.
+ *
+ * It follows the convention commands' rules (src/cli.mjs): strict arguments, `--json` with the
+ * contract id `ci-kit.generate/v1`, exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment
+ * or I/O, and writes that stay inside the root and never go through a symbolic link. Unlike
+ * `init`, it previews by default and has no flag that replaces a file.
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { ADAPTERS, ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
+import { EXIT, STDIO, applyWrites, contractOf, jsonText, parseArgs, planWrite, printable, usageText } from "./cli.mjs";
+import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "./config.mjs";
+import { discoverRepository } from "./discover.mjs";
+import { lintWorkflow } from "./lint.mjs";
+import { readWorkspaces } from "./workspaces.mjs";
+
+export const CONTRACT = contractOf("generate");
+export const GENERATE_USAGE = usageText(
+  "ci-kit generate [--root <dir>] [--config <path>] [--write] [--dry-run] [--json]"
+);
+
+/** The always-run job generate knows the steps of: the merge-conflict check and `ci-kit lint`. */
+export const WORKFLOW_RULES_JOB = "workflow-rules";
+
+export const PIN_TABLE = join(import.meta.dirname, "action-pins.json");
+const ZERO_SHA = "0".repeat(40);
+const CONFIG_SCHEMA = "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json";
+
+/** An error with the exit code it means. */
+class GenerateError extends Error {
+  constructor(message, exit) {
+    super(message);
+    this.exit = exit;
+  }
+}
+const configError = (message) => new GenerateError(message, EXIT.config);
+
+const ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
+const FULL_SHA = /^[0-9a-f]{40}$/;
+const COMMENT = /^[\x21-\x7e][\x20-\x7e]*$/;
+
+/**
+ * The pin table: action → { sha, comment }. Every entry must be a plain action path, a full
+ * lowercase commit SHA and a one-line printable comment; anything else throws.
+ */
+export function loadPins(text = readFileSync(PIN_TABLE, "utf8")) {
+  const table = JSON.parse(text);
+  const actions = table?.actions;
+  if (!actions || typeof actions !== "object" || Array.isArray(actions)) {
+    throw new Error("the pin table has no actions object");
+  }
+  const pins = {};
+  for (const [action, pin] of Object.entries(actions)) {
+    const plain = ACTION.test(action) && action.split("/").every((segment) => segment !== "." && segment !== "..");
+    if (!plain || !FULL_SHA.test(pin?.sha ?? "") || !COMMENT.test(pin?.comment ?? "")) {
+      throw new Error(`the pin table's entry for ${JSON.stringify(action)} isn't an action, a full SHA and a comment`);
+    }
+    pins[action] = Object.freeze({ sha: pin.sha, comment: pin.comment });
+  }
+  return Object.freeze(pins);
+}
+
+/** `<action>@<sha> # <comment>`, from the pin table; an action it lacks throws. */
+function usesOf(pins, action) {
+  const pin = pins[action];
+  if (!pin) {
+    throw new Error(`the pin table has no entry for ${action}`);
+  }
+  return `${action}@${pin.sha} # ${pin.comment}`;
+}
+
+// A name or directory generate writes into a step name or an error message: a plain word, so it
+// can't end a YAML scalar, start a comment, or reach a shell or an expression.
+const SAFE_WORD = /^[A-Za-z0-9@/._:+-]+$/;
+// A command line generate writes into a `run:` block: printable ASCII, no leading space, and no
+// `${{`, which the runner would evaluate as an expression.
+const SAFE_COMMAND = /^[\x21-\x7e][\x20-\x7e]*$/;
+const safeCommand = (command) => typeof command === "string" && SAFE_COMMAND.test(command) && !command.includes("${{");
+// A branch name generate writes into a trigger filter and an expression: no glob character, no
+// quote.
+const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+
+const dirLabel = (dir) => (dir === "" ? "." : dir);
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A component's directory for a step name: itself when it's a plain word, else a placeholder. */
+const stepDir = (component) => (SAFE_WORD.test(dirLabel(component.dir)) ? dirLabel(component.dir) : "a component");
+
+/**
+ * How a component is named in a message: `the <ecosystem> component at <dir>`, with its name when
+ * that differs from the directory. A directory or name that isn't a plain word is left out.
+ */
+function describe(component) {
+  const dir = dirLabel(component.dir);
+  const at = component.dir === "" ? " at the root" : SAFE_WORD.test(dir) ? ` at ${dir}` : "";
+  const name = SAFE_WORD.test(component.name) && component.name !== dir ? ` (${component.name})` : "";
+  return `the ${component.ecosystem} component${at}${name}`;
+}
+
+/**
+ * The components the plan selects jobs by, as generate reads them in the checkout: the config's
+ * `workspaces` (package.json workspaces, with the node adapter's commands for their directories)
+ * and each adapter in `components`. Each is { ecosystem, name, dir, test } with `test` the
+ * adapter's test command or null. Also returns the adapters' unknowns, by ecosystem.
+ */
+export function readInventory(root, config) {
+  const reader = checkoutReader(root);
+  const components = [];
+  const unknown = [];
+  const node = () => scanAdapter("node", reader);
+  if (config.workspaces.length > 0) {
+    let workspaces;
+    try {
+      workspaces = readWorkspaces(root, config.workspaces);
+    } catch (error) {
+      throw configError(`can't read the config's workspaces (${error.message})`);
+    }
+    const commands = node().commands;
+    for (const { name, dir } of workspaces) {
+      components.push({ ecosystem: "node", name, dir, test: commands[dir]?.test ?? null });
+    }
+  }
+  for (const { adapter, include } of config.components) {
+    const scan = scanAdapter(adapter, reader, { include });
+    for (const { name, dir } of scan.components) {
+      components.push({ ecosystem: adapter, name, dir, test: scan.commands[dir]?.test ?? null });
+    }
+    if (scan.unknown.length > 0) {
+      unknown.push({ ecosystem: adapter, count: scan.unknown.length });
+    }
+  }
+  const seen = new Set();
+  const unique = components.filter((component) => {
+    const key = `${component.ecosystem}\0${component.dir}\0${component.name}`;
+    return seen.has(key) ? false : (seen.add(key), true);
+  });
+  unique.sort((a, b) => compare(a.dir, b.dir) || compare(a.ecosystem, b.ecosystem) || compare(a.name, b.name));
+  return { components: unique, unknown, nodeManager: ADAPTERS.node.detect(reader).tools[0] ?? "npm" };
+}
+
+/**
+ * `test-<dir>` as a job id, unique among `taken`: the directory lowercased, runs of other
+ * characters as `-`, `root` for the root, and `-2`, `-3`... after an id already taken.
+ */
+function jobIdOf(dir, taken) {
+  const slug = dir
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const base = `test-${slug || "root"}`;
+  let id = base;
+  for (let n = 2; taken.has(id); n++) {
+    id = `${base}-${n}`;
+  }
+  taken.add(id);
+  return id;
+}
+
+/**
+ * A config for a repository that has none, from discovery: the adapters of the ecosystems it
+ * found, a planned job per component name (`test-<dir>`, from the first directory with that
+ * name), and the `workflow-rules` always-run job. Returns its text, one line per key and per job
+ * in the template's style; throws a configuration error when there is nothing to plan.
+ */
+export function deriveConfig(root, discovery) {
+  const adapters = [...new Set(discovery.ecosystems.map((item) => item.id))]
+    .filter((id) => ADAPTER_IDS.includes(id))
+    .sort(compare);
+  if (adapters.length === 0) {
+    throw configError(
+      `no ${DEFAULT_CONFIG_PATH}, and discovery found no ecosystem with an adapter: write the config's jobs first`
+    );
+  }
+  const inventory = readInventory(root, {
+    workspaces: [],
+    components: adapters.map((adapter) => ({ adapter, include: [] })),
+  });
+  // The inventory is sorted by directory, so a name's first component is its lowest directory.
+  const taken = new Set([WORKFLOW_RULES_JOB]);
+  const jobs = new Map();
+  for (const { name, dir } of inventory.components) {
+    if (name !== "*" && ![...jobs.values()].includes(name)) {
+      jobs.set(jobIdOf(dir, taken), name);
+    }
+  }
+  if (jobs.size === 0) {
+    throw configError(`no ${DEFAULT_CONFIG_PATH}, and the adapters (${adapters.join(", ")}) found no component`);
+  }
+  const list = (items) => `[${items.map((item) => JSON.stringify(item)).join(", ")}]`;
+  const ids = [...jobs.keys()].sort(compare);
+  return [
+    "{",
+    `  "$schema": ${JSON.stringify(CONFIG_SCHEMA)},`,
+    '  "version": 1,',
+    '  "workflow": ".github/workflows/ci.yml",',
+    '  "fullBranches": ["main"],',
+    `  "components": ${list(adapters)},`,
+    '  "jobs": {',
+    ...ids.map(
+      (id, index) =>
+        `    ${JSON.stringify(id)}: { "workspaces": ${list([jobs.get(id)])} }${index < ids.length - 1 ? "," : ""}`
+    ),
+    "  },",
+    `  "alwaysRun": ${list([WORKFLOW_RULES_JOB])}`,
+    "}",
+    "",
+  ].join("\n");
+}
+
+/** The components a job's `workspaces` selector names, as the plan matches them. */
+function selected(config, inventory, selector) {
+  const named = new Set(Object.values(config.jobs).flatMap((other) => other.workspaces.filter((name) => name !== "*")));
+  const picks = [];
+  const missing = [];
+  for (const name of selector.workspaces) {
+    const found =
+      name === "*"
+        ? inventory.components.filter((component) => !named.has(component.name))
+        : inventory.components.filter((component) => component.name === name);
+    if (found.length === 0) {
+      missing.push(name);
+    }
+    picks.push(...found);
+  }
+  const unique = [...new Set(picks)].sort(
+    (a, b) => compare(a.dir, b.dir) || compare(a.ecosystem, b.ecosystem) || compare(a.name, b.name)
+  );
+  return { components: unique, missing };
+}
+
+// --- YAML -----------------------------------------------------------------------------------
+
+/** A step that fails with `message`: the generated workflow never passes what it couldn't write. */
+function failingStep(name, message) {
+  return [`      - name: ${name}`, "        run: |", `          echo "::error::${message}"`, "          exit 1"];
+}
+
+const checkoutStep = (pins, fetchDepth = null) => [
+  "      - name: Checkout repository",
+  `        uses: ${usesOf(pins, "actions/checkout")}`,
+  "        with:",
+  "          persist-credentials: false",
+  ...(fetchDepth ? [`          fetch-depth: 0 # ${fetchDepth}`] : []),
+];
+
+/** The steps that set up and install a JavaScript toolchain for `manager`, with any notes. */
+function nodeSetup(pins, manager, root) {
+  const steps = [
+    [
+      "      - name: Set up Node.js",
+      `        uses: ${usesOf(pins, "actions/setup-node")}`,
+      "        with:",
+      "          node-version: 24",
+      "          package-manager-cache: false # no dependency cache: nothing restored can poison a build",
+    ],
+  ];
+  const notes = [];
+  if (manager === "npm") {
+    steps.push(["      - name: Install dependencies", "        run: npm ci"]);
+    if (!existsSync(join(root, "package-lock.json")) && !existsSync(join(root, "npm-shrinkwrap.json"))) {
+      notes.push("there is no package-lock.json at the root: npm ci fails until one is committed");
+    }
+  } else if (manager === "pnpm") {
+    steps.push([
+      "      - name: Install dependencies",
+      "        run: |",
+      "          corepack enable",
+      "          pnpm install --frozen-lockfile",
+    ]);
+  } else {
+    steps.push(
+      failingStep(
+        "Install dependencies (not generated)",
+        `ci-kit generate has no reviewed install step for ${manager}. Replace this step with one that installs the dependencies.`
+      )
+    );
+    notes.push(`${manager}: no reviewed install step; the generated one fails until you replace it`);
+  }
+  return { steps, notes };
+}
+
+/** A planned job's steps: checkout, toolchain setup, then one test step per component. */
+function plannedSteps(pins, config, inventory, root, id) {
+  const selector = config.jobs[id];
+  const notes = [];
+  const steps = [checkoutStep(pins)];
+  if (selector.workspaces.length === 0) {
+    steps.push(
+      failingStep(
+        "Job commands (not generated)",
+        `Job ${id} selects paths only, so ci-kit generate doesn't know what it runs. Replace this step with its commands.`
+      )
+    );
+    notes.push(`${id}: selects paths only; its step fails until you replace it with the job's commands`);
+    return { steps, notes };
+  }
+  const { components, missing } = selected(config, inventory, selector);
+  const ecosystems = [...new Set(components.map((component) => component.ecosystem))].sort(compare);
+  if (ecosystems.includes("node")) {
+    const setup = nodeSetup(pins, inventory.nodeManager, root);
+    steps.push(...setup.steps);
+    notes.push(...setup.notes.map((note) => `${id}: ${note}`));
+  }
+  const others = ecosystems.filter((ecosystem) => ecosystem !== "node");
+  const commandSteps = [];
+  if (others.length > 0) {
+    commandSteps.push(
+      `      # ${others.join(", ")}: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.`
+    );
+  }
+  const written = new Set();
+  for (const component of components) {
+    if (component.test !== null && safeCommand(component.test)) {
+      if (written.has(component.test)) {
+        continue;
+      }
+      written.add(component.test);
+      steps.push([
+        ...commandSteps.splice(0),
+        `      - name: Test ${stepDir(component)}`,
+        "        run: |",
+        `          ${component.test}`,
+      ]);
+      continue;
+    }
+    const why =
+      component.test === null
+        ? `found no test command for ${describe(component)}`
+        : `won't write the test command of ${describe(component)} into a workflow (it isn't one line of plain text)`;
+    steps.push([
+      ...commandSteps.splice(0),
+      ...failingStep(
+        `Test ${stepDir(component)} (not generated)`,
+        `ci-kit generate ${why}. Replace this step with the component's tests.`
+      ),
+    ]);
+    notes.push(`${id}: ci-kit generate ${why}; its step fails until you replace it`);
+  }
+  for (const name of missing) {
+    const what =
+      name === "*"
+        ? "No component is left for the catch-all selector (every other job names them all)"
+        : `No component is named ${SAFE_WORD.test(name) ? name : "like a workspace this job selects"}`;
+    steps.push(
+      failingStep(
+        "Test command (not generated)",
+        `${what}, so ci-kit generate has nothing to test for it. Fix the config or replace this step.`
+      )
+    );
+    notes.push(`${id}: n${what.slice(1)}; its step fails until you fix the config or replace it`);
+  }
+  return { steps, notes };
+}
+
+const stepLines = (steps) => steps.flatMap((step, index) => (index === 0 ? step : ["", ...step]));
+
+const needsLine = (needs) => (needs.length === 1 ? `    needs: ${needs[0]}` : `    needs: [${needs.join(", ")}]`);
+
+/** The workflow text for `config`, with the notes for what it couldn't write. */
+export function renderWorkflow({ config, configPath, inventory, pins, root }) {
+  const plan = config.planJob;
+  const always = [...config.alwaysRun].sort(compare);
+  const planned = Object.keys(config.jobs).sort(compare);
+  const release = [...config.release.jobs].sort(compare);
+  const notes = [];
+  const types = ["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"];
+  if (config.fullLabels.length > 0) {
+    types.push("labeled", "unlabeled");
+  }
+  const branches = config.fullBranches;
+  const lines = [
+    "name: CI",
+    "",
+    `# Generated by \`ci-kit generate\` from ${configPath} and the repository's manifests, wired the`,
+    '# way templates/.github/workflows/ci.yml is. Make "CI result" the only required check: it fails',
+    '# unless every job ran as the plan required. A step whose name ends in "(not generated)" fails on',
+    "# purpose: replace it with the job's commands. Pin the alipajand/ci-kit actions to a release",
+    "# commit SHA, keeping the tag as a comment.",
+    "on:",
+    "  pull_request:",
+    `    types: [${types.join(", ")}]`,
+    "  merge_group:",
+    "    types: [checks_requested]",
+    "  push:",
+    `    branches: [${branches.join(", ")}]`,
+    "",
+    "permissions:",
+    "  contents: read",
+    "",
+    "# A newer push cancels a pull request's older run; a push and each merge queue entry are grouped",
+    "# by their commit, so a later merge or queue entry never cancels an earlier one's run.",
+    "concurrency:",
+    "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}",
+    "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+    "",
+    "jobs:",
+    `  ${plan}:`,
+    "    name: Change impact",
+    "    if: github.event.pull_request.draft != true",
+    "    runs-on: ubuntu-24.04",
+    "    timeout-minutes: 5",
+    "    permissions:",
+    "      contents: read",
+    "      pull-requests: read # the merge-conflict check",
+    "    outputs:",
+    "      mode: ${{ steps.plan.outputs.mode }}",
+    "      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check",
+    ...planned.map((id) => `      ${id}: \${{ fromJSON(steps.plan.outputs.jobs)['${id}'] }}`),
+    "    steps:",
+    ...stepLines([
+      checkoutStep(pins, "the plan diffs against the base and inspects merges"),
+      [
+        "      - name: Plan the jobs",
+        "        id: plan",
+        `        uses: ${usesOf(pins, "alipajand/ci-kit/plan")}`,
+        "        with:",
+        "          # Read the config from the pull request's base commit, so a pull request can't edit the",
+        "          # policy that plans it. CI result must use the same source.",
+        "          config-source: base",
+      ],
+    ]),
+  ];
+
+  const job = (id, header, steps) => lines.push("", `  ${id}:`, ...header, "    steps:", ...stepLines(steps));
+  const draft = "github.event.pull_request.draft != true";
+
+  for (const id of always) {
+    const header = [
+      ...(id === WORKFLOW_RULES_JOB ? ["    name: Workflow rules"] : []),
+      `    needs: ${plan}`,
+      `    if: \${{ !cancelled() && ${draft} && (needs.${plan}.result != 'success' || needs.${plan}.outputs.mode != 'markdown') }}`,
+      "    runs-on: ubuntu-24.04",
+      `    timeout-minutes: ${id === WORKFLOW_RULES_JOB ? 10 : 20}`,
+      "    permissions:",
+      "      contents: read",
+      ...(id === WORKFLOW_RULES_JOB ? ["      pull-requests: read # the merge-conflict check"] : []),
+    ];
+    if (id === WORKFLOW_RULES_JOB) {
+      job(id, header, [
+        checkoutStep(pins),
+        [
+          "      - name: Merge conflict",
+          "        if: github.event_name == 'pull_request'",
+          `        uses: ${usesOf(pins, "alipajand/ci-kit/merge-conflict")}`,
+        ],
+        ["      - name: Workflow rules", `        uses: ${usesOf(pins, "alipajand/ci-kit/lint")}`],
+      ]);
+    } else {
+      job(id, header, [
+        checkoutStep(pins),
+        failingStep(
+          "Job commands (not generated)",
+          `ci-kit generate doesn't know what always-run job ${id} runs. Replace this step with its commands.`
+        ),
+      ]);
+      notes.push(`${id}: an always-run job generate doesn't know the commands of; its step fails until you replace it`);
+    }
+  }
+
+  for (const id of planned) {
+    const { steps, notes: more } = plannedSteps(pins, config, inventory, root, id);
+    notes.push(...more);
+    job(
+      id,
+      [
+        `    needs: ${plan}`,
+        `    if: \${{ !cancelled() && ${draft} && (needs.${plan}.result != 'success' || needs.${plan}.outputs.${id} != 'false') }}`,
+        "    runs-on: ubuntu-24.04",
+        "    timeout-minutes: 20",
+      ],
+      steps
+    );
+  }
+
+  const base =
+    branches.length === 1
+      ? `github.base_ref == '${branches[0]}'`
+      : `(${branches.map((branch) => `github.base_ref == '${branch}'`).join(" || ")})`;
+  for (const id of release) {
+    const needs = always.length > 0 ? always : [plan];
+    const succeeded = always.map((need) => ` && needs.${need}.result == 'success'`).join("");
+    job(
+      id,
+      [
+        "    # A release job: a ready pull request into a full branch, after the always-run jobs passed.",
+        needsLine(needs),
+        `    if: \${{ !cancelled() && github.event_name == 'pull_request' && ${draft} && ${base}${succeeded} }}`,
+        "    runs-on: ubuntu-24.04",
+        "    timeout-minutes: 30",
+      ],
+      [
+        checkoutStep(pins),
+        failingStep(
+          "Job commands (not generated)",
+          `ci-kit generate doesn't know what release job ${id} runs. Replace this step with its commands.`
+        ),
+      ]
+    );
+    notes.push(`${id}: a release job generate doesn't know the commands of; its step fails until you replace it`);
+  }
+
+  job(
+    config.resultJob,
+    [
+      "    name: CI result",
+      "    if: always()",
+      needsLine([plan, ...always, ...planned, ...release]),
+      "    runs-on: ubuntu-24.04",
+      "    timeout-minutes: 5",
+      "    permissions:",
+      "      contents: read",
+    ],
+    [
+      [
+        "      # The judge reads the config from the base commit and, with plan-evidence: recompute, replans",
+        "      # from this checkout, so it needs the full history. Nothing of the checkout runs.",
+        ...checkoutStep(pins, "the judge replans from its own checkout"),
+      ],
+      [
+        "      - name: Check every job against the plan",
+        `        uses: ${usesOf(pins, "alipajand/ci-kit/result")}`,
+        "        with:",
+        "          config-source: base",
+        "          needs: ${{ toJSON(needs) }}",
+        "          # The plan's evidence must name this run, commit and config, and select at least what",
+        "          # the judge's own plan selects. A consistency check, not proof (docs/TRUST_MODEL.md).",
+        "          plan-evidence: recompute",
+      ],
+    ]
+  );
+  return { text: `${lines.join("\n")}\n`, notes };
+}
+
+/** Refuses a config whose wiring generate doesn't write yet, or whose names it won't write. */
+function checkSupported(config) {
+  if (config.manual) {
+    throw configError("the config sets manual: generate doesn't write the workflow_dispatch entry point yet");
+  }
+  if (config.remerge) {
+    throw configError("the config sets remerge: generate doesn't write the remerge workflow yet");
+  }
+  if (!WORKFLOW_PATH.test(config.workflow)) {
+    throw configError(`the config's workflow must be .github/workflows/<name>.yml for generate to write it`);
+  }
+  for (const branch of config.fullBranches) {
+    if (!SAFE_BRANCH.test(branch)) {
+      throw configError("fullBranches has a name generate won't write into a trigger or an expression");
+    }
+  }
+}
+
+/**
+ * Generates the files for the repository at `root`: { config: { path, source }, files: [{ path,
+ * content }], notes }. `source` is `file` (the config was read) or `derived` (from discovery,
+ * and then written too). Throws a GenerateError with its exit code.
+ */
+export function generateFiles(root, { configPath = DEFAULT_CONFIG_PATH, pins, discover = discoverRepository } = {}) {
+  let path;
+  try {
+    path = repositoryPath(configPath);
+  } catch (error) {
+    throw configError(error.message);
+  }
+  let table;
+  try {
+    table = pins ?? loadPins();
+  } catch (error) {
+    throw new GenerateError(`can't read the pin table (${error.message})`, EXIT.environment);
+  }
+  let text = null;
+  try {
+    text = readFileSync(join(root, path), "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
+    }
+  }
+  const files = [];
+  const notes = [];
+  let source = "file";
+  if (text === null) {
+    if (path !== DEFAULT_CONFIG_PATH) {
+      throw configError(`there is no config at ${path}`);
+    }
+    let discovery;
+    try {
+      discovery = discover(root);
+    } catch (error) {
+      throw new GenerateError(`can't read the root directory (${error.code ?? "error"})`, EXIT.environment);
+    }
+    text = deriveConfig(root, discovery);
+    source = "derived";
+    files.push({ path, content: text });
+    notes.push(`there is no ${path}: generated one from discovery; review its jobs before you commit it`);
+  }
+  let config;
+  try {
+    config = parseConfig(text, path);
+  } catch (error) {
+    throw configError(error.message);
+  }
+  checkSupported(config);
+  const inventory = readInventory(root, config);
+  for (const { ecosystem, count } of inventory.unknown) {
+    notes.push(
+      `the ${ecosystem} adapter couldn't read ${count} part(s) of the repository; the plan runs every job for a change there`
+    );
+  }
+  const workflow = renderWorkflow({ config, configPath: path, inventory, pins: table, root });
+  const findings = lintWorkflow(config.workflow, workflow.text, config);
+  if (findings.length > 0) {
+    throw new GenerateError(
+      `the generated workflow fails ci-kit lint, a ci-kit bug: ${findings.map((f) => `${f.rule}: ${f.message}`).join("; ")}`,
+      EXIT.findings
+    );
+  }
+  files.push({ path: config.workflow, content: workflow.text });
+  notes.push(...workflow.notes);
+  if (Object.values(table).some((pin) => pin.sha === ZERO_SHA)) {
+    notes.push(
+      "the alipajand/ci-kit actions are pinned to the all-zero placeholder: pin them to a release commit SHA (README, Versions)"
+    );
+  }
+  return { config: { path, source }, files, notes };
+}
+
+// --- The command ----------------------------------------------------------------------------
+
+/**
+ * `ci-kit generate`. Previews the files by default; with `--write` creates the absent ones, unless
+ * one exists with other content, and then writes nothing and exits 1. `--write --dry-run` says
+ * what `--write` would do and exits as it would. Returns the exit code.
+ */
+export function runGenerate({ argv = [], root: cwd = process.cwd(), out = STDIO.out, err = STDIO.err, discover } = {}) {
+  const { options, error } = parseArgs(argv, { values: ["root", "config"], flags: ["write", "dry-run", "json"] });
+  if (error) {
+    err(`ci-kit generate: ${error}`);
+    err(GENERATE_USAGE);
+    return EXIT.usage;
+  }
+  const root = options.root === undefined ? cwd : resolve(cwd, options.root);
+  const write = options.write === true;
+  const dryRun = !write || options["dry-run"] === true;
+  const fail = (message, code, files = []) => {
+    if (options.json) {
+      out(
+        jsonText({ version: CONTRACT, ok: false, dryRun, config: null, files, notes: [], error: printable(message) })
+      );
+    } else {
+      for (const file of files.filter((done) => done.written)) out(`generate: created ${file.path}`);
+      err(`ci-kit generate: ${printable(message)}`);
+    }
+    return code;
+  };
+
+  let generated;
+  let plans;
+  try {
+    generated = generateFiles(root, {
+      configPath: options.config ?? DEFAULT_CONFIG_PATH,
+      ...(discover ? { discover } : {}),
+    });
+    plans = generated.files.map(({ path, content }) => planWrite(root, path, content));
+  } catch (problem) {
+    if (problem instanceof GenerateError) return fail(problem.message, problem.exit);
+    if (problem.code === "EUNSAFE") return fail(problem.message, EXIT.environment);
+    return fail(`can't read the repository (${problem.code ?? "error"})`, EXIT.environment);
+  }
+
+  // --write writes all of the files or none: a workflow is never written without its config.
+  const kept = plans.filter((plan) => plan.action === "kept");
+  const refused = write && kept.length > 0;
+  let files;
+  try {
+    files = applyWrites(root, plans, { dryRun: dryRun || refused });
+  } catch (problem) {
+    const detail = problem.code === "EUNSAFE" ? problem.message : `can't write the files (${problem.code ?? "error"})`;
+    return fail(detail, EXIT.environment, problem.files ?? []);
+  }
+  const code = refused ? EXIT.findings : EXIT.ok;
+
+  if (options.json) {
+    const document = {
+      version: CONTRACT,
+      ok: !refused,
+      dryRun,
+      config: generated.config,
+      files,
+      notes: generated.notes,
+    };
+    const refusal = `${kept.map((plan) => plan.path).join(", ")} exists with other content; nothing written`;
+    out(jsonText(refused ? { ...document, error: refusal } : document));
+    return code;
+  }
+  for (const [index, file] of files.entries()) {
+    if (file.action === "create") {
+      out(`generate: ${file.written ? "created" : refused ? "would not create" : "would create"} ${file.path}`);
+      // A preview is for looking: it prints the new file itself.
+      if (!file.written) for (const line of plans[index].content.trimEnd().split("\n")) out(printable(line));
+    } else if (file.action === "kept") {
+      out(`generate: ${file.path} exists with other content; generate never overwrites it. The difference:`);
+      for (const line of file.diff.trimEnd().split("\n")) out(printable(line));
+    } else {
+      out(`generate: ${file.path} is unchanged`);
+    }
+  }
+  if (refused) {
+    out("generate: nothing written. Move the file aside, or apply the difference by hand.");
+  } else if (dryRun) {
+    out(`generate: dry run, nothing written.${write ? "" : " --write creates the files that are absent."}`);
+  } else {
+    out(`generate: ${files.filter((file) => file.written).length} file(s) written.`);
+  }
+  for (const note of generated.notes) out(`note: ${printable(note)}`);
+  return code;
+}

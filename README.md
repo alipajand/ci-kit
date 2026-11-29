@@ -364,6 +364,22 @@ Discovery is a report. What the plan selects by comes from the config: `workspac
 
 The scan is bounded: directories more than 12 levels down aren't entered, it stops after 50,000 entries, a file over 512 KiB isn't parsed and it reads at most 16 MiB in all. A directory is read an entry at a time, only as far as the entries left allow; one with more isn't listed at all and the scan stops there, so the result doesn't depend on the order the file system returns entries in. A root it can't list is an error (exit 2), not an empty report. It never follows a symbolic link, so it can't read outside the root: just before it lists a directory it checks again that no part of the path has become a link, and it opens a file first (never following a link, never blocking on a FIFO) and then checks that the opened file is a regular file, that no directory above it has become a link and that the path still names the file it opened. A process writing to the tree at the same moment still has the short window between the directory check and the read (Node can't walk directories by descriptor), so run it on a checkout nobody else is changing. Neither output prints a `##[` marker from a manifest: text shows it as `#?[`, JSON writes `\u0023#[`, which parses to the same value. It skips `node_modules`, `.git`, `vendor`, `target`, virtual environments and build caches (`scan.skip` lists them). A limit that cuts the scan short is reported in `unknown`.
 
+## Workflow generation
+
+`ci-kit generate` writes the planned workflow (`.github/workflows/ci.yml`) from the config and the repository's manifests, wired the way the template is, so it passes `ci-kit lint` as written: the plan job's outputs, the fail-open guard on each planned job, the always-run guard, the release-job conditions and the result job that needs every job. It checks its own output with `ci-kit lint` before printing it. Each planned job runs the test command the ecosystem adapters ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)) find for each component it selects. Without a `.github/ci-kit.json`, it derives one from [discovery](#repository-discovery) (the adapters of the ecosystems it finds, a `test-<dir>` job per component and a `workflow-rules` always-run job) and writes it too; review its jobs before you commit it.
+
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> generate [--root .] [--config .github/ci-kit.json] [--write] [--dry-run] [--json]
+```
+
+- It previews by default: it prints each file it would create, or the diff against one that's there. `--write` creates the files that are absent and never overwrites one: when a file exists with other content, it writes nothing and exits 1. `--write --dry-run` says what `--write` would do and exits as it would. It follows the [onboarding commands'](#onboarding-commands) conventions otherwise: `--json` prints a `ci-kit.generate/v1` document ([schema](schema/ci-kit.generate.v1.json)), and the exit codes are theirs.
+- Every action comes from a reviewed pin table checked into ci-kit (`src/action-pins.json`), each pin equal to the template's; nothing is resolved over the network. The ci-kit actions carry the template's all-zero placeholder: pin them to a release commit SHA.
+- generate never writes a step that passes without doing its work. A component without a test command, a job that selects only paths, an always-run or release job other than `workflow-rules`, and a package manager without a reviewed install step (Yarn, Bun) each get a step named `… (not generated)` that fails with a message saying what to put there. A command, name or directory that isn't one line of plain text is never written into the workflow; its step fails instead.
+- Ecosystems other than Node.js use the runner image's toolchain; add a setup step pinned by SHA to choose its version.
+- The output is deterministic (jobs sorted, components by directory, no timestamp), so a second run is a no-op.
+- Not generated yet, and refused with exit 3: a config with `manual` or `remerge`.
+
 ## Agent checks
 
 The template's `agents` job, an always-run job, uses three tools that work the same way (deterministic, no LLM):
@@ -384,6 +400,7 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 | `discover` | 1.4.0 | Static repository discovery ([Repository discovery](#repository-discovery)) |
 | `verify` | 1.4.0 | The [protected verifier](#protected-verifier), as the `verify` action runs it |
 | `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification, below |
+| `generate` | Unreleased | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | Unreleased | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
 
 `migrate` and `upgrade` aren't available yet ([#21](https://github.com/alipajand/ci-kit/issues/21)). Until `upgrade` exists, check a pin bump with `release verify-upgrade`.
@@ -399,7 +416,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 ### Onboarding commands
 
-`init`, `validate`, `doctor` and `explain` run locally, outside Actions, and share one set of conventions ([`src/cli.mjs`](src/cli.mjs)):
+`init`, `generate`, `validate`, `doctor` and `explain` run locally, outside Actions, and share one set of conventions ([`src/cli.mjs`](src/cli.mjs)):
 
 - Arguments are strict: an unknown or valueless option is a usage error, printed to stderr, and so is an option given twice, except one the synopsis marks `...` (`explain`'s `--label`), which repeats.
 - `--json` prints one document and nothing else. Its `version` is the command's contract id, `ci-kit.<command>/v1`, and `schema/ci-kit.<command>.v1.json` describes it ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cli-contracts) lists them). Additive changes keep `v1`; read it ignoring properties you don't know.
@@ -409,6 +426,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash
 ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ci-kit generate [--root <dir>] [--config <path>] [--write] [--dry-run] [--json]
 ci-kit validate [--root <dir>] [--config <path>] [--json]
 ci-kit doctor [--root <dir>] [--config <path>] [--json]
 ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>] [--config <path>] [--json]
@@ -419,7 +437,7 @@ ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]...
 - `doctor` checks the setup without the network: the Node.js version, a git repository, the config, its workflow, `ci-kit lint`, and the ci-kit pins (one full commit SHA, not the placeholder) fail it (exit 1); three governance hints only warn (`config-source: base`, a CODEOWNERS owner for the config and the workflow, a [protected verifier](#protected-verifier)). [Settings check](#settings-check) reads what GitHub holds.
 - `explain` plans the change from `--base` to `--head` (default `HEAD`) as a ready pull request, with the same planner, both commits' workspace and component graphs and the working tree's config, then traces each affected workspace to a changed file or a dependency and each planned job to what selects it. `--branch` names the base branch (default: one outside `fullBranches`) and `--label` adds a pull request label. It reads git and writes nothing. CI can still differ where the run reads the config from the base, or the pull request is a draft or conflicts.
 
-`settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check), `discover` in [Repository discovery](#repository-discovery), and `generate` in [Workflow generation](#workflow-generation). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `release` is for maintainers and for anyone checking a release. It separates two states, and none of its commands can tag, move a ref, publish a package or upload an asset (a test runs all three with logging wrappers around git, npm and gh and a recording `fetch`, and checks that only reads happened and no ref changed):
 
