@@ -4,7 +4,7 @@
 // plan inputs and the plan that release made for them. The expectations were recorded by running
 // each release's own src/ (v1.0.0 through v1.3.0) on the fixture, and every release agreed. A
 // difference here is a breaking change to a published 1.x configuration: fix the code, not the
-// fixture, unless the change is a deliberate, documented major-version break.
+// fixture, unless the change is a deliberate, documented break listed in BREAKS below.
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -45,6 +45,19 @@ const KEYS_SINCE = {
   "v1.3.0": [...V1_0_KEYS, "exactPlan"],
 };
 
+// Deliberate breaks of a recorded 1.x plan, each in the CHANGELOG. The fixture keeps what the
+// releases did; from `since` the case plans as `expect` instead.
+const BREAKS = {
+  "v1.0.0-full.json": {
+    // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify this merge candidate, so the
+    // `remerge` key is ignored and the change is planned from its own diff.
+    "a re-merge with no hand edits runs nothing": {
+      since: "v1.3.2",
+      expect: { mode: "impact", reason: "affects api", run: ["test-api"] },
+    },
+  },
+};
+
 const FIXTURES = readdirSync(DIR)
   .filter((name) => name.endsWith(".json"))
   .sort()
@@ -55,6 +68,19 @@ describe("1.x config compatibility", () => {
     const since = new Set(FIXTURES.map((fixture) => fixture.since));
     assert.ok(since.has("v1.0.0"));
     assert.ok(since.has("v1.3.0"));
+  });
+
+  it("lists only breaks of recorded cases", () => {
+    for (const [file, cases] of Object.entries(BREAKS)) {
+      const fixture = FIXTURES.find((candidate) => candidate.name === file);
+      assert.ok(fixture, `no fixture ${file}`);
+      for (const name of Object.keys(cases)) {
+        assert.ok(
+          fixture.cases.some((recorded) => recorded.name === name),
+          `${file} has no case ${name}`
+        );
+      }
+    }
   });
 
   it("sets every v1.0.0 key in one fixture", () => {
@@ -81,8 +107,10 @@ describe("1.x config compatibility", () => {
       const workspaces = readWorkspaces(FIXTURE, config.workspaces);
       const planned = Object.keys(fixture.config.jobs).sort();
 
-      for (const { name, input, expect } of fixture.cases) {
-        it(`plans the same: ${name}`, () => {
+      for (const { name, input, expect: recorded } of fixture.cases) {
+        const broken = BREAKS[fixture.name]?.[name];
+        const expect = broken ? broken.expect : recorded;
+        it(broken ? `plans as ${broken.since} documents: ${name}` : `plans the same: ${name}`, () => {
           const plan = planJobs(config, { workspaces, ...input });
           assert.deepEqual(Object.keys(plan.jobs).sort(), planned);
           assert.deepEqual(
