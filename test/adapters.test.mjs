@@ -1711,6 +1711,11 @@ describe("dotnet adapter", () => {
         [/Import "\$\(MSBuildExtensionsPath\)\\\\Imports\\\\\*\.props"/],
       ],
       [{ "A.csproj": csproj('<Import Project="*.targets" Sdk="Microsoft.NET.Sdk" />') }, [], [/Import "\*\.targets"/]],
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme%00$(MSBuildProjectName)</PackageId></PropertyGroup>") },
+        [],
+        [/the PackageId "Acme%00\$\(MSBuildProjectName\)" escapes a control character/],
+      ],
       [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
       [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
       [
@@ -1883,6 +1888,11 @@ describe("dotnet adapter", () => {
         "lib/Lib.csproj": csproj(
           "<PropertyGroup><AssemblyName>Acme.$(MSBuildProjectName)</AssemblyName></PropertyGroup>"
         ),
+        // An alias's %XX escapes decode, as MSBuild's do: Acme%2E$(MSBuildProjectName) is Acme.Core.
+        "core/Core.csproj": csproj(
+          "<PropertyGroup><PackageId>Acme%2E$(MSBuildProjectName)</PackageId></PropertyGroup>"
+        ),
+        "web/Web.csproj": csproj(item("PackageReference", "Acme.Core")),
         "build/a.props": "<Project/>",
         // The second file of the list adds an item in shared: MSBuild imports both.
         "build/b.props": '<Project><ItemGroup><Compile Include="..\\shared\\x.cs" /></ItemGroup></Project>',
@@ -1891,10 +1901,10 @@ describe("dotnet adapter", () => {
         "tool/Tool.csproj": csproj('<Import Project="..\\one%3Bname.props" />'),
         "one;name.props": '<Project><ItemGroup><None Include="..\\shared\\y.txt" /></ItemGroup></Project>',
       },
-      ["app", "lib", "shared", "tool"]
+      ["app", "core", "lib", "shared", "tool", "web"]
     );
     assert.deepEqual(found.unknown, []);
-    assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared"]);
+    assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared", "web>core"]);
   });
 
   it("reports a solution that is gone by the time it's read", () => {
@@ -1946,6 +1956,9 @@ describe("dotnet adapter", () => {
       lint: "dotnet format ./-Tools.csproj --verify-no-changes",
       test: "dotnet test ./-Tools.csproj",
     });
+    // One that starts with @ would read as a response file.
+    const at = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "@Tools", manifest: "@Tools.csproj" }]);
+    assert.equal(at[""].build, "dotnet build ./@Tools.csproj");
   });
 });
 
