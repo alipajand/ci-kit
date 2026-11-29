@@ -6,7 +6,8 @@ name: CI
 # - A draft runs nothing but CI result, which fails it; marking it ready (or a push) runs again.
 #   Moving a pull request back to draft cancels the in-flight run.
 # - A pull request that changes only Markdown runs nothing but Change impact and CI result.
-# - The tests run when the code, the tests or the actions change; the lint job always runs.
+# - The tests and the reproducible-tarball check run when the code, the tests, the scripts or the
+#   actions change; the lint job always runs.
 # - A push to main runs everything.
 on:
   pull_request:
@@ -139,12 +140,21 @@ jobs:
           fi
           exit 0
 
+  # Every supported Node line: 22 (the `engines` floor) and 24. CI result judges the matrix as one
+  # job, so a failure on either line fails it. The property tests run with a pinned seed here, so a
+  # pull request never fails on a seed nobody chose; properties.yml runs random seeds weekly.
   test:
-    name: Test
+    name: Test (Node ${{ matrix.node }})
     needs: changes
     if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test != 'false') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    env:
+      FC_SEED: "20260601" # pinned property-test seed; replay locally with FC_SEED=20260601 npm test
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,17 +164,21 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           package-manager-cache: false # no dependency cache: nothing restored can poison a build
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
       - name: Check formatting
+        if: matrix.node == 24
         run: npm run format:check
 
       - name: Test with coverage
         run: npm run test:coverage # fails below 80% line, branch or function coverage
+
+      - name: Reproducible tarball
+        run: npm run pack:check # fails when two packs of the tree differ
 
   result:
     name: CI result
