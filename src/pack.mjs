@@ -7,13 +7,38 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 export function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/**
+ * The program that runs npm with `args`: `npm` on PATH. On Windows that is npm.cmd, a batch file
+ * that execFile can't start without a shell (Node refuses since CVE-2024-27980), and a shell would
+ * reparse the arguments; so there it is the npm-cli.js installed beside the first npm.cmd on PATH,
+ * run by this Node.
+ */
+export function npmCommand(args, { platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  if (platform !== "win32") {
+    return { file: "npm", args };
+  }
+  for (const dir of (env.PATH ?? env.Path ?? "").split(";").filter(Boolean)) {
+    const cli = win32.join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+    if (exists(win32.join(dir, "npm.cmd")) && exists(cli)) {
+      return { file: process.execPath, args: [cli, ...args] };
+    }
+  }
+  throw new Error("can't find npm: no npm.cmd on PATH with node_modules\\npm beside it");
+}
+
+/** Runs npm with `args`, as execFileSync does. */
+export function execNpm(args, options) {
+  const command = npmCommand(args);
+  return execFileSync(command.file, command.args, options);
 }
 
 /** The arguments and environment for one npm run; `offline` keeps npm off the network. */
@@ -30,7 +55,7 @@ function npm(args, { offline = false } = {}) {
 /** Packs `dir` into the empty directory `dest` and returns the tarball's name and digest. */
 export function npmPack(dir, dest, options = {}) {
   const { args, env } = npm(["pack", "--ignore-scripts", "--silent", "--pack-destination", dest], options);
-  execFileSync("npm", args, { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  execNpm(args, { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const tarballs = readdirSync(dest).filter((name) => name.endsWith(".tgz"));
   if (tarballs.length !== 1) throw new Error(`npm pack wrote ${tarballs.length} tarballs, expected 1`);
   return { filename: tarballs[0], path: join(dest, tarballs[0]), sha256: sha256(join(dest, tarballs[0])) };
@@ -77,7 +102,7 @@ export const NPM_SBOM_ARGS = [
 
 export function npmSbom(dir, options = {}) {
   const { args, env } = npm(NPM_SBOM_ARGS, options);
-  const text = execFileSync("npm", args, { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const text = execNpm(args, { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   return JSON.parse(text);
 }
 

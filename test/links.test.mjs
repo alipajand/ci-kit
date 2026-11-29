@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { join, posix } from "node:path";
 import { describe, it } from "node:test";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -146,7 +146,10 @@ export function checkLink(file, target) {
     return /^(https:\/\/|mailto:)/.test(target) ? null : `${target}: external links use https`;
   }
   const [path, anchor] = target.split("#", 2);
-  const resolved = path ? normalize(join(dirname(file), decodeURIComponent(path))).replace(/\/$/, "") : file;
+  // A link and the tracked file list are repository paths, `/`-separated on every platform.
+  const resolved = path
+    ? posix.normalize(posix.join(posix.dirname(file), decodeURIComponent(path))).replace(/\/$/, "")
+    : file;
   if (resolved === ".." || resolved.startsWith("../")) {
     return `${target}: points outside the repository`;
   }

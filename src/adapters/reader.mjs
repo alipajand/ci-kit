@@ -37,6 +37,19 @@ export function checkoutReader(root) {
       real = realpathSync(full);
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+        // realpath fails the same way on a link whose target is missing: only a path none of
+        // whose parts is a link is absent, so a dangling link is never read as "no such file".
+        let at = top;
+        for (const part of path.split("/")) {
+          at = join(at, part);
+          const stat = lstatSync(at, { throwIfNoEntry: false });
+          if (stat === undefined) {
+            return null;
+          }
+          if (stat.isSymbolicLink()) {
+            throw new Error(`${path} is or passes through a symbolic link`);
+          }
+        }
         return null;
       }
       throw new Error(`can't read ${path || "the root"} (${error.code ?? "error"})`);

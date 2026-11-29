@@ -7,7 +7,8 @@ name: CI
 #   Moving a pull request back to draft cancels the in-flight run.
 # - A pull request that changes only Markdown runs nothing but Change impact and CI result.
 # - The tests and the reproducible-tarball check run when the code, the tests, the scripts or the
-#   actions change; the lint job always runs.
+#   actions change, on Linux (Node 22 and 24) and on macOS and Windows (Node 24, "CLI tests");
+#   the lint job always runs.
 # - A push to main runs everything.
 on:
   pull_request:
@@ -37,6 +38,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       evidence: ${{ steps.plan.outputs.evidence }}
       test: ${{ fromJSON(steps.plan.outputs.jobs)['test'] }}
+      platforms: ${{ fromJSON(steps.plan.outputs.jobs)['platforms'] }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -180,10 +182,57 @@ jobs:
       - name: Reproducible tarball
         run: npm run pack:check # fails when two packs of the tree differ
 
+  # The CLI and the test suite on macOS and Windows: paths, line endings, how npm and git start.
+  # Node 24 only; the Node lines are the Linux job's. A leg per runner image, named "CLI tests
+  # (<image>)"; CI result judges the matrix as one job, so a failure on either fails it.
+  # Coverage and formatting are the Linux job's gates. On Windows two things skip, with a reason:
+  # test/release-no-write.test.mjs records programs through #!/bin/sh wrappers on PATH, which
+  # Windows never starts, and the FIFO case of the discovery reader (Windows has no FIFOs). Both
+  # run here on macOS. File names with a tab or a newline, which NTFS refuses, aren't written
+  # there. The guides' bash samples run in Git Bash.
+  platforms:
+    name: CLI tests
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.platforms != 'false') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    env:
+      FC_SEED: "20260601" # the Linux job's pinned property-test seed
+    defaults:
+      run:
+        shell: bash # Git Bash on Windows, so each step reads the same on every runner
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false # no dependency cache: nothing restored can poison a build
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Workflow rules (ci-kit lint), from the CLI
+        run: node bin/ci-kit.mjs lint
+
+      - name: Test
+        run: npm test
+
+      - name: Reproducible tarball
+        run: npm run pack:check # fails when two packs of the tree differ
+
   result:
     name: CI result
     if: always()
-    needs: [changes, lint, agents, test]
+    needs: [changes, lint, agents, test, platforms]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -1,2 +1,7 @@
+# LF in every checkout, whatever core.autocrlf says (Windows defaults it to true). The release
+# tarball, the doc tests and the discovery goldens compare bytes, so a Windows checkout must hold
+# the same text as a Linux one. ci-kit itself reads CRLF too (test/lint.test.mjs).
+* text=auto eol=lf
+
 # The discovery goldens compare bytes, and scan.bytesRead counts them: keep LF everywhere.
 test/fixtures/discover/** text eol=lf

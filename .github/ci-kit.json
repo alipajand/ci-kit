@@ -5,7 +5,8 @@
   "fullBranches": [],
   "fullLabels": ["ci:full"],
   "jobs": {
-    "test": { "paths": ["src/**", "bin/**", "scripts/**", "test/**", "plan/**", "result/**", "merge-conflict/**", "lint/**", "package.json", "package-lock.json", ".prettierrc.json"] }
+    "test": { "paths": ["src/**", "bin/**", "scripts/**", "test/**", "plan/**", "result/**", "merge-conflict/**", "lint/**", "package.json", "package-lock.json", ".prettierrc.json"] },
+    "platforms": { "paths": ["src/**", "bin/**", "scripts/**", "test/**", "plan/**", "result/**", "merge-conflict/**", "lint/**", "package.json", "package-lock.json"] }
   },
   "noImpact": ["*.md", "LICENSE", "docs/**", ".editorconfig", ".gitignore", ".github/CODEOWNERS", ".github/ISSUE_TEMPLATE/**", ".github/pull_request_template.md"],
   "alwaysRun": ["lint", "agents"],

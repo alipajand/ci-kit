@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { after, before, describe, it } from "node:test";
 import { runRelease } from "../src/commands.mjs";
@@ -27,6 +27,7 @@ import {
   verdictOf,
 } from "../src/release.mjs";
 import { sshFingerprint } from "../src/signature.mjs";
+import { BASH, SYSTEM_ENV } from "./platform.mjs";
 
 const CLI = join(import.meta.dirname, "..", "bin", "ci-kit.mjs");
 const SHA = "a".repeat(64);
@@ -154,7 +155,7 @@ function cli(root, args = [], env = {}, command = "check") {
   return spawnSync(process.execPath, [CLI, "release", command, ...args], {
     cwd: root,
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...GIT_ENV, ...NO_NETWORK, ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...SYSTEM_ENV, ...GIT_ENV, ...NO_NETWORK, ...env },
   });
 }
 
@@ -630,9 +631,10 @@ describe("release check with injected git and npm", () => {
   });
 
   it("reads a relative SSH signing key in the checkout it checks, not the working directory", () => {
-    assert.equal(signingKeyPath("/checkout", "keys/release.pub"), "/checkout/keys/release.pub");
-    assert.equal(signingKeyPath("/checkout", "/abs/key.pub"), "/abs/key.pub");
-    assert.equal(signingKeyPath("/checkout", "~/.ssh/key.pub", "/home/me"), "/home/me/.ssh/key.pub");
+    // Paths on this platform: D:\\checkout\\keys\\release.pub on Windows.
+    assert.equal(signingKeyPath("/checkout", "keys/release.pub"), resolve("/checkout", "keys", "release.pub"));
+    assert.equal(signingKeyPath("/checkout", "/abs/key.pub"), resolve("/abs/key.pub"));
+    assert.equal(signingKeyPath("/checkout", "~/.ssh/key.pub", "/home/me"), join("/home/me", ".ssh", "key.pub"));
     const other = mkdtempSync(join(tmpdir(), "ci-kit-release-key-"));
     try {
       const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from("ssh-ed25519"), Buffer.alloc(36, 7)]);
@@ -939,8 +941,11 @@ describe("the read-only git runner", () => {
     // One process call in release.mjs, behind readOnlyGit's allow-list.
     const calls = /(?<![.\w])(spawnSync|execFileSync|execSync|spawn|exec|fork|run)\(\S*/g;
     assert.deepEqual(release.match(calls), ['run("git",']);
-    // pack.mjs runs npm only, through one helper: `npm pack` and `npm sbom`.
-    assert.deepEqual(pack.match(calls), ['execFileSync("npm",', 'execFileSync("npm",']);
+    // pack.mjs runs npm only, through one helper: `npm pack` and `npm sbom`. The program is npm,
+    // or on Windows npm's own npm-cli.js run by this Node (npmCommand).
+    assert.deepEqual(pack.match(calls), ["execFileSync(command.file,"]);
+    assert.deepEqual(pack.match(/\bexecNpm\(\S*/g), ["execNpm(args,", "execNpm(args,", "execNpm(args,"]);
+    assert.deepEqual(pack.match(/\bfile: [^,]+/g), ['file: "npm"', "file: process.execPath"]);
     assert.deepEqual(pack.match(/\bnpm\((\[\S*|\w+)/g), ["npm(args", 'npm(["pack",', "npm(NPM_SBOM_ARGS"]);
   });
 });
@@ -1068,10 +1073,10 @@ describe("the release workflow's tag check", () => {
       repo.git("checkout", "-q", "--detach");
       const sha = repo.git("rev-parse", "HEAD").trim();
       const env = { TAG: tag, GITHUB_SHA: sha };
-      const old = spawnSync("bash", ["-e", "-c", OLD_TAG_CHECK], {
+      const old = spawnSync(BASH, ["-e", "-c", OLD_TAG_CHECK], {
         cwd: repo.root,
         encoding: "utf8",
-        env: { PATH: process.env.PATH, ...env },
+        env: { PATH: process.env.PATH, ...SYSTEM_ENV, ...env },
       });
       const before = snapshot(repo);
       const now = cli(repo.root, ["--tag", tag, "--branch", "origin/main", "--only", "version,changelog,branch"], {

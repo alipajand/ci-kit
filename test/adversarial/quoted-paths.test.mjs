@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { changedFilesBetween } from "../../src/github.mjs";
 import { CONFIG } from "../helpers.mjs";
+import { onDisk } from "../platform.mjs";
 import { fixtureRepository, plan } from "./attack.mjs";
 
 describe("adversarial: unusual file names", () => {
@@ -26,8 +27,10 @@ describe("adversarial: unusual file names", () => {
   it("names with a tab, a newline or a leading space reach the planner as they are", () => {
     const repo = fixtureRepository();
     const names = ["apps/web/a\tb.tsx", "apps/web/new\nline.tsx", "apps/web/ lead.tsx"];
-    const head = repo.commit(Object.fromEntries(names.map((name) => [name, "x"])));
-    assert.deepEqual(changedFilesBetween(repo.root, repo.base, head).sort(), [...names].sort());
+    // Windows can't hold a tab or a newline in a file name: there the commit has the others.
+    const written = onDisk(names);
+    const head = repo.commit(Object.fromEntries(written.map((name) => [name, "x"])));
+    assert.deepEqual(changedFilesBetween(repo.root, repo.base, head).sort(), [...written].sort());
     assert.equal(plan(CONFIG, names).jobs["test-web"], true);
   });
 });

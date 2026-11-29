@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { execNpm } from "../src/pack.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const PKG = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
@@ -11,7 +12,7 @@ const ACTIONS = ["plan", "result", "merge-conflict", "lint"];
 
 /** The file list `npm pack --dry-run` would put in the tarball, sorted. */
 function packedFiles() {
-  const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+  const out = execNpm(["pack", "--dry-run", "--json", "--ignore-scripts"], {
     cwd: ROOT,
     encoding: "utf8",
     env: { ...process.env, npm_config_loglevel: "silent", npm_config_update_notifier: "false" },
