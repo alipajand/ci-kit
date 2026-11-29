@@ -448,6 +448,13 @@ describe("rust adapter", () => {
     const unknown = (root, extra = {}) => unknownOf("rust", { "Cargo.toml": root, ...extra });
     assert.deepEqual(unknown("[package\n"), [": not TOML ci-kit can read"]);
     assert.deepEqual(unknown('[package]\nname = "a b"\n'), [": the package name isn't a valid crate name"]);
+    assert.deepEqual(unknown('[package]\nversion = "1"\n'), [": no [package] name"], "a root package needs a name");
+    assert.deepEqual(unknown('package.version = "1"\n'), [": no [package] name"]);
+    assert.deepEqual(
+      unknown('[workspace]\n\n[workspace.package]\nversion = "1"\n'),
+      [],
+      "a virtual workspace has none"
+    );
     assert.deepEqual(unknown("[dependencies]\nx = { path = 1 }\n"), [": dependencies.x.path isn't a string"]);
     assert.deepEqual(unknown('[dependencies]\nx = { package = "a b" }\n'), [
       ": dependencies.x.package isn't a crate name",
