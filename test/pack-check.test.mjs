@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { main, npmPack, parseArgs, parseSums } from "../scripts/pack-check.mjs";
+import { execNpm, npmCommand } from "../src/pack.mjs";
 
 const SCRIPT = join(import.meta.dirname, "..", "scripts", "pack-check.mjs");
 const A = "a".repeat(64);
@@ -31,6 +32,36 @@ function fakePack(...digests) {
     return { filename: "pkg-1.0.0.tgz", path, sha256: digests[call++] };
   };
 }
+
+describe("npm command", () => {
+  it("runs npm from PATH off Windows", () => {
+    assert.deepEqual(npmCommand(["pack"], { platform: "linux", exists: () => false }), {
+      file: "npm",
+      args: ["pack"],
+    });
+  });
+
+  it("runs the npm-cli.js beside the first npm.cmd on PATH with this Node on Windows", () => {
+    // Regression: execFile("npm") can't start npm.cmd, so pack:check and release check failed.
+    const files = new Set([
+      win32.join("C:\\b", "node_modules", "npm", "bin", "npm-cli.js"),
+      win32.join("C:\\c", "npm.cmd"),
+      win32.join("C:\\c", "node_modules", "npm", "bin", "npm-cli.js"),
+      win32.join("C:\\d", "npm.cmd"),
+      win32.join("C:\\d", "node_modules", "npm", "bin", "npm-cli.js"),
+    ]);
+    const env = { Path: "C:\\a;;C:\\b;C:\\c;C:\\d" };
+    assert.deepEqual(npmCommand(["pack", "--json"], { platform: "win32", env, exists: (path) => files.has(path) }), {
+      file: process.execPath,
+      args: ["C:\\c\\node_modules\\npm\\bin\\npm-cli.js", "pack", "--json"],
+    });
+    assert.throws(() => npmCommand([], { platform: "win32", env: {}, exists: () => true }), /can't find npm/);
+  });
+
+  it("starts the real npm on this platform", () => {
+    assert.match(execNpm(["--version"], { encoding: "utf8" }).trim(), /^\d+\.\d+\.\d+/);
+  });
+});
 
 describe("pack-check arguments", () => {
   it("accepts the known options", () => {

@@ -324,6 +324,26 @@ describe("repositories", () => {
     assert.deepEqual(lintRepository(join(ROOT, "templates")), []);
   });
 
+  it("lints a CRLF checkout (Windows, core.autocrlf) the same as an LF one", () => {
+    // Regression: a CR at the end of every line hid each `key: value` from the workflow reader,
+    // so ci-kit lint reported plan-guard and plan-job findings on a correct workflow.
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-lint-crlf-"));
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    for (const file of [".github/ci-kit.json", ".github/workflows/ci.yml"]) {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      assert.ok(!text.includes("\r"), `${file} is checked out with LF`);
+      writeFileSync(join(dir, file), text.replace(/\n/g, "\r\n"));
+    }
+    assert.deepEqual(lintRepository(dir), []);
+    const crlf = readWorkflow(readFileSync(join(dir, ".github/workflows/ci.yml"), "utf8"));
+    const lf = readWorkflow(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8"));
+    assert.deepEqual(crlf, lf);
+    assert.deepEqual(
+      readWorkflow("on: push\rjobs:\r  a:\r    runs-on: x\r").jobs.map((job) => job.id),
+      ["a"]
+    );
+  });
+
   it("reports a broken config, a missing workflow and honours config ignores", () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-lint-"));
     mkdirSync(join(dir, ".github/workflows"), { recursive: true });

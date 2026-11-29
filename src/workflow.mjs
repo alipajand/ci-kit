@@ -89,7 +89,9 @@ export function needsList(entry) {
  *   start: number, end: number }[] }}
  */
 export function readWorkflow(text) {
-  const lines = text.split("\n");
+  // YAML breaks lines at LF, CRLF or a lone CR. A Windows checkout (core.autocrlf) writes CRLF,
+  // and a CR left on each line would hide every key from the patterns below.
+  const lines = text.split(/\r\n?|\n/);
   const top = keysAt(lines, 0, lines.length, 0);
   // YAML 1.1 reads a bare `on` key as `true`; GitHub accepts both spellings.
   const on = top.get("on") ?? top.get("true");

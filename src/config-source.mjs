@@ -24,6 +24,10 @@ export const CONFIG_SOURCES = ["workspace", "base"];
 
 const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
 
+// A checkout with core.autocrlf (Windows) holds the config with CRLF, the commit with LF: the
+// same config, so line endings alone don't make the notice that the pull request changes it.
+const lf = (text) => text.replace(/\r\n/g, "\n");
+
 /**
  * @param {{ root: string, configPath: string, source?: string, event: string, payload: object,
  *   repository?: string, token?: string, readAt?: typeof readFileAtCommit }} input
@@ -81,7 +85,7 @@ export async function resolveConfig({
     path,
     sha,
     via: found.via,
-    changed: head === null ? revParse(root, "HEAD") !== "" : head !== found.text,
+    changed: head === null ? revParse(root, "HEAD") !== "" : lf(head) !== lf(found.text),
     digest: digestOf(found.text),
   };
 }

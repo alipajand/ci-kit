@@ -27,6 +27,7 @@ import {
   verdictOf,
 } from "../src/release.mjs";
 import { sshFingerprint } from "../src/signature.mjs";
+import { BASH, SYSTEM_ENV } from "./platform.mjs";
 
 const CLI = join(import.meta.dirname, "..", "bin", "ci-kit.mjs");
 const SHA = "a".repeat(64);
@@ -154,7 +155,7 @@ function cli(root, args = [], env = {}, command = "check") {
   return spawnSync(process.execPath, [CLI, "release", command, ...args], {
     cwd: root,
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...GIT_ENV, ...NO_NETWORK, ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...SYSTEM_ENV, ...GIT_ENV, ...NO_NETWORK, ...env },
   });
 }
 
@@ -939,8 +940,11 @@ describe("the read-only git runner", () => {
     // One process call in release.mjs, behind readOnlyGit's allow-list.
     const calls = /(?<![.\w])(spawnSync|execFileSync|execSync|spawn|exec|fork|run)\(\S*/g;
     assert.deepEqual(release.match(calls), ['run("git",']);
-    // pack.mjs runs npm only, through one helper: `npm pack` and `npm sbom`.
-    assert.deepEqual(pack.match(calls), ['execFileSync("npm",', 'execFileSync("npm",']);
+    // pack.mjs runs npm only, through one helper: `npm pack` and `npm sbom`. The program is npm,
+    // or on Windows npm's own npm-cli.js run by this Node (npmCommand).
+    assert.deepEqual(pack.match(calls), ["execFileSync(command.file,"]);
+    assert.deepEqual(pack.match(/\bexecNpm\(\S*/g), ["execNpm(args,", "execNpm(args,", "execNpm(args,"]);
+    assert.deepEqual(pack.match(/\bfile: [^,]+/g), ['file: "npm"', "file: process.execPath"]);
     assert.deepEqual(pack.match(/\bnpm\((\[\S*|\w+)/g), ["npm(args", 'npm(["pack",', "npm(NPM_SBOM_ARGS"]);
   });
 });
@@ -1068,10 +1072,10 @@ describe("the release workflow's tag check", () => {
       repo.git("checkout", "-q", "--detach");
       const sha = repo.git("rev-parse", "HEAD").trim();
       const env = { TAG: tag, GITHUB_SHA: sha };
-      const old = spawnSync("bash", ["-e", "-c", OLD_TAG_CHECK], {
+      const old = spawnSync(BASH, ["-e", "-c", OLD_TAG_CHECK], {
         cwd: repo.root,
         encoding: "utf8",
-        env: { PATH: process.env.PATH, ...env },
+        env: { PATH: process.env.PATH, ...SYSTEM_ENV, ...env },
       });
       const before = snapshot(repo);
       const now = cli(repo.root, ["--tag", tag, "--branch", "origin/main", "--only", "version,changelog,branch"], {
