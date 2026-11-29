@@ -35,6 +35,7 @@
     "result/",
     "merge-conflict/",
     "lint/",
+    "verify/",
     "templates/"
   ],
   "engines": {
