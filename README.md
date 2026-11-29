@@ -269,7 +269,7 @@ A draft runs nothing and fails CI result, so it can't merge by accident. `"draft
 - Marking the pull request ready plans it as usual.
 - Without the key, a draft plans, and CI result judges it, exactly as before: the same outputs, reason and lines.
 
-The plan job must run on drafts, and each profile job may skip a draft only when the plan didn't succeed: guard it with `(github.event.pull_request.draft != true || needs.changes.result == 'success')` instead of `github.event.pull_request.draft != true`. The [template](templates/.github/workflows/ci.yml) is wired so for every planned job, and `ci-kit lint` checks it (`draft-profile`).
+The plan job must run on drafts, and each profile job may skip a draft only when the plan didn't succeed: guard it with `(github.event.pull_request.draft != true || needs.changes.result == 'success')` instead of `github.event.pull_request.draft != true`, with your `planJob` in place of `changes` (a missing `needs` entry reads as empty, so the wrong id skips the job on every draft). The guard must be a condition of its own in the `if:`, joined to the rest with `&&`. The [template](templates/.github/workflows/ci.yml) is wired so for every planned job, and `ci-kit lint` checks it (`draft-profile`).
 
 Globs are anchored at the repository root: `*` stays within one path segment, `**` crosses segments, `?` matches one character, and a trailing `/` means everything below.
 

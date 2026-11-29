@@ -1027,6 +1027,19 @@ describe("draft-profile rule", () => {
     );
   });
 
+  it("exempts the guard only as a condition of its own", () => {
+    const guard = "(github.event.pull_request.draft != true || needs.changes.result == 'success')";
+    const SKIPS = /^Job `migrations` is in the draft profile, but its `if:` skips drafts/;
+    // Negated, or inside an `||`, the guard skips drafts: reported. The other guards are unchanged.
+    for (const changed of [`!${guard}`, `(${guard} || github.event.pull_request.draft != true)`]) {
+      const text = edit(NEW_GUARD("migrations"), NEW_GUARD("migrations").replace(guard, changed));
+      assert.match(found(text).join(), SKIPS, changed);
+    }
+    // An `&&` inside a string literal or parentheses doesn't split a term.
+    const quoted = NEW_GUARD("migrations").replace("!cancelled()", "!cancelled() && 'a && b' != ''");
+    assert.deepEqual(found(edit(NEW_GUARD("migrations"), quoted)), []);
+  });
+
   it("is silenced by a ci-kit-ignore comment, and reports a profile job ci-kit can't read", () => {
     const text = edit(
       `  migrations:\n    name: Migrations\n    needs: changes\n    if: ${NEW_GUARD("migrations")}`,

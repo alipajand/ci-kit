@@ -180,6 +180,32 @@ function finding(rule, file, line, message) {
  */
 const expressionForm = (text) => text.replace(/\[\s*(['"])([A-Za-z_][\w-]*)\1\s*\]/g, ".$2").toLowerCase();
 
+/**
+ * The top-level `&&` terms of an `if:` (its `${{ }}` removed), each trimmed: an `&&` inside
+ * parentheses or a string literal belongs to its term.
+ */
+function conjuncts(text) {
+  const body = text.trim().replace(/^\$\{\{([^]*)\}\}$/, "$1");
+  const terms = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let at = 0; at < body.length; at++) {
+    const char = body[at];
+    if (char === "'") quoted = !quoted;
+    else if (quoted) continue;
+    else if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (depth === 0 && body.startsWith("&&", at)) {
+      terms.push(body.slice(start, at));
+      start = at + 2;
+      at++;
+    }
+  }
+  terms.push(body.slice(start));
+  return terms.map((term) => term.trim());
+}
+
 /** A draft reference, in an expression read through `expressionForm`. */
 const DRAFT_REF = /pull_request\.draft\b/;
 
@@ -514,7 +540,11 @@ function lintPlanWiring(file, wf, config) {
         continue;
       }
       unsure("draft-profile", job);
-      if (DRAFT_REF.test(expressionForm(ifOf(job)).replaceAll(expressionForm(draftGuard), ""))) {
+      const guard = expressionForm(draftGuard);
+      // The guard counts only as a condition of its own: one of the `if:`'s top-level `&&` terms,
+      // not negated or inside an `||`. Any other draft reference skips drafts as far as lint knows.
+      const others = conjuncts(expressionForm(ifOf(job))).filter((term) => term !== guard);
+      if (others.some((term) => DRAFT_REF.test(term))) {
         add(
           "draft-profile",
           job.line,
