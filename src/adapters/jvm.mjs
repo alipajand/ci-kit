@@ -739,7 +739,8 @@ function relativeTo(from, to) {
   return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/") || ".";
 }
 
-const MAX_PROFILE_IDS = 12;
+// How many poms the exact profile search may visit, summed over the sets it tries.
+const MAX_PROFILE_WORK = 200_000;
 
 /** Whether `dir` is in `reactor`'s tree when the profiles in the set `chosen` are active. */
 function reachesWith(modulesOf, needs, reactor, dir, chosen) {
@@ -757,7 +758,7 @@ function reachesWith(modulesOf, needs, reactor, dir, chosen) {
 
 /**
  * The smallest set of profile ids that brings `dir` into `reactor`'s tree, the earliest declared
- * on a tie; null when the tree declares more than MAX_PROFILE_IDS ids that list a module.
+ * on a tie; null when finding it would take more than MAX_PROFILE_WORK.
  */
 function smallestProfiles(modulesOf, needs, reactor, dir) {
   const declared = [];
@@ -769,13 +770,15 @@ function smallestProfiles(modulesOf, needs, reactor, dir) {
     }
   }
   const ids = [...new Set(declared)];
-  if (ids.length > MAX_PROFILE_IDS) {
-    return null;
-  }
+  let tries = Math.floor(MAX_PROFILE_WORK / tree.size);
   // Sets of ids by size, then in declaration order: the first that reaches `dir` wins.
   const pick = (size, from, chosen) => {
     if (chosen.length === size) {
+      tries--;
       return reachesWith(modulesOf, needs, reactor, dir, new Set(chosen)) ? chosen : null;
+    }
+    if (tries <= 0) {
+      return null;
     }
     for (let at = from; at <= ids.length - (size - chosen.length); at++) {
       const got = pick(size, at + 1, [...chosen, ids[at]]);
@@ -785,13 +788,31 @@ function smallestProfiles(modulesOf, needs, reactor, dir) {
     }
     return null;
   };
-  for (let size = 0; size <= ids.length; size++) {
+  for (let size = 0; size <= ids.length && tries > 0; size++) {
     const got = pick(size, 0, []);
     if (got) {
       return got;
     }
   }
-  return [];
+  return null;
+}
+
+/**
+ * Profile ids that cover `hops` (each the ids that list one pom on a path), greedily: the id that
+ * covers the most hops still uncovered, the earliest declared on a tie, so one id shared by
+ * several hops wins over a different one at each.
+ */
+function coverHops(hops) {
+  const order = [...new Set(hops.flat())];
+  const chosen = [];
+  let open = hops;
+  while (open.length > 0) {
+    const counts = order.map((id) => open.filter((ids) => ids.includes(id)).length);
+    const best = order[counts.indexOf(Math.max(...counts))];
+    chosen.push(best);
+    open = open.filter((ids) => !ids.includes(best));
+  }
+  return chosen;
 }
 
 /**
@@ -799,9 +820,9 @@ function smallestProfiles(modulesOf, needs, reactor, dir) {
  * when it does, or the component itself when no pom lists it; and the profiles a command
  * activates to reach it (`profiles`, dir → sorted ids). `-P` applies every id to every pom, and
  * profiles can be alternatives that change properties or plugins, so it activates the smallest
- * set of ids that reaches the module down from the reactor, the earliest declared on a tie. With
- * more than MAX_PROFILE_IDS ids in the tree it takes, instead, the path with the fewest poms that
- * list the next one only in a profile, and the first profile each declares that lists it.
+ * set of ids that reaches the module down from the reactor, the earliest declared on a tie. When
+ * that search would take too long it takes the path with the fewest poms that list the next one
+ * only in a profile, and covers those poms' profiles greedily, preferring an id several share.
  */
 function reactorsOf(reader, found) {
   const maven = new Set(found.filter((item) => kindOf(item) === MAVEN).map((item) => item.dir));
@@ -855,7 +876,7 @@ function reactorsOf(reader, found) {
         const total = cost.get(item) + (ids.length > 0 ? 1 : 0);
         if (!cost.has(module) || total < cost.get(module)) {
           cost.set(module, total);
-          via.set(module, { parent: item, id: ids[0] });
+          via.set(module, { parent: item, ids });
           if (ids.length > 0) {
             deque.push(module);
           } else {
@@ -864,13 +885,13 @@ function reactorsOf(reader, found) {
         }
       }
     }
-    const ids = [];
+    const hops = [];
     for (let step = via.get(dir); step; step = via.get(step.parent)) {
-      if (step.id !== undefined) {
-        ids.push(step.id);
+      if (step.ids.length > 0) {
+        hops.unshift(step.ids);
       }
     }
-    activate.set(dir, [...new Set(ids)].sort(compare));
+    activate.set(dir, coverHops(hops).sort(compare));
   }
   return { reactors, profiles: activate };
 }
