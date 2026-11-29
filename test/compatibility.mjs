@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Generates docs/COMPATIBILITY.md from the sources it describes: package.json, the four
+ * Generates docs/COMPATIBILITY.md from the sources it describes: package.json, the packed
  * action.yml files, the workflows CI and releases run on, the CLI's usage line and the planner
  * itself. test/compatibility-matrix.test.mjs fails when the file is stale.
  *
@@ -9,7 +9,7 @@
  *
  * Dev-only: not packed, and nothing in it touches the network.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { normalizeConfig } from "../src/config.mjs";
 import { planJobs } from "../src/plan.mjs";
@@ -17,7 +17,10 @@ import { readActionMetadata } from "./action-metadata.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 export const DOCUMENT = "docs/COMPATIBILITY.md";
-export const ACTIONS = ["plan", "result", "merge-conflict", "lint"];
+// Every packed directory with an action.yml, in package.json order, so a new action can't be missed.
+export const ACTIONS = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
+  .files.map((entry) => entry.replace(/\/$/, ""))
+  .filter((dir) => existsSync(join(ROOT, dir, "action.yml")));
 const WORKFLOWS = [".github/workflows/ci.yml", ".github/workflows/release.yml"];
 
 const read = (path) => readFileSync(join(ROOT, path), "utf8");

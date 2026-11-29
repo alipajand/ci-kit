@@ -13,6 +13,7 @@ What ci-kit runs on, what it does on each event, and the interfaces it keeps sta
 | The `result` action | the runner's `node24` | `runs.using` in result/action.yml |
 | The `merge-conflict` action | the runner's `node24` | `runs.using` in merge-conflict/action.yml |
 | The `lint` action | the runner's `node24` | `runs.using` in lint/action.yml |
+| The `verify` action | the runner's `node24` | `runs.using` in verify/action.yml |
 | Tested in `.github/workflows/ci.yml` | Node.js `22`, `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Tested in `.github/workflows/release.yml` | Node.js `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Runtime dependencies | none | `dependencies` in package.json |
@@ -43,7 +44,7 @@ How `plan` answers each situation, with a config whose `fullBranches` is `["main
 
 ## Interfaces
 
-The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
+The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
 
 | Action | Inputs (required in bold) | Outputs |
 | --- | --- | --- |
@@ -51,3 +52,4 @@ The action paths and their inputs and outputs, as each action.yml declares them.
 | `alipajand/ci-kit/result@<sha>` | **`needs`**, `config`, `config-source`, `token`, `plan-evidence`, `bootstrap`, `sha` | none |
 | `alipajand/ci-kit/merge-conflict@<sha>` | `fail`, `token` | `conflict` |
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
+| `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |
