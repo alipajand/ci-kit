@@ -27,27 +27,70 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const escapeToken = (token) => String(token).replaceAll("~", "~0").replaceAll("/", "~1");
 const pointerTo = (tokens) => tokens.map((token) => `/${escapeToken(token)}`).join("");
 
-/** The longest prefix of `tokens` that names a value in `raw`, as a pointer ("" when none). */
-function existingPointer(raw, tokens) {
+/** Whether `token` names a value in `at`: an own key of an object, an index of an array (RFC 6901). */
+const holds = (at, token) =>
+  isObject(at)
+    ? Object.hasOwn(at, token)
+    : Array.isArray(at) && /^(0|[1-9]\d*)$/.test(token) && Number(token) < at.length;
+
+/** The longest prefix of `tokens` that names a value in `raw`: `{ found, at }`, the tokens and the value. */
+function walk(raw, tokens) {
   const found = [];
   let at = raw;
   for (const token of tokens) {
-    const key = Array.isArray(at) && /^\d+$/.test(token) ? Number(token) : token;
-    if (!(isObject(at) || Array.isArray(at)) || !Object.hasOwn(at, key)) break;
+    if (!holds(at, token)) break;
     found.push(token);
-    at = at[key];
+    at = at[token];
   }
-  return pointerTo(found);
+  return { found, at };
 }
 
-/** `jobs.test`, `components[0].include` → its tokens. */
-const pathTokens = (path) => path.split(/\.|\[(\d+)\]/).filter((token) => token !== undefined && token !== "");
+/** The longest prefix of `tokens` that names a value in `raw`, as a pointer ("" when none). */
+const existingPointer = (raw, tokens) => pointerTo(walk(raw, tokens).found);
+
+/**
+ * A validator path (`jobs.test`, `components[0].include`) walked through `raw`, then `extra`
+ * tokens, as a pointer to the deepest value that exists. A key may hold a `.` (`workspaceInputs`
+ * keys are paths): at each object the longest key the path goes on with is the one it names.
+ */
+function pathPointer(raw, path, extra = []) {
+  const found = [];
+  let at = raw;
+  let rest = path;
+  while (rest !== "") {
+    let token;
+    if (Array.isArray(at)) {
+      token = /^\[(0|[1-9]\d*)\](?=[.[]|$)/.exec(rest)?.[1];
+      if (token === undefined || !holds(at, token)) break;
+      rest = rest.slice(token.length + 2);
+    } else if (isObject(at)) {
+      token = Object.keys(at)
+        .filter((key) => key !== "" && rest.startsWith(key) && /^([.[]|$)/.test(rest.slice(key.length)))
+        .sort((a, b) => b.length - a.length)[0];
+      if (token === undefined) break;
+      rest = rest.slice(token.length);
+    } else {
+      break;
+    }
+    found.push(token);
+    at = at[token];
+    if (rest.startsWith(".")) rest = rest.slice(1);
+  }
+  return pointerTo(rest === "" ? [...found, ...walk(at, extra).found] : found);
+}
+
+/** The index of `name`'s second occurrence in `list` when `twice`, else its first. */
+const indexIn = (list, name, twice) => {
+  if (!Array.isArray(list)) return "";
+  const first = list.indexOf(name);
+  return String(twice ? list.indexOf(name, first + 1) : first);
+};
 
 // The group a job name was found in a second time (never `jobs`, the first one read), and where
-// that group's names are.
+// that group's names are. `twice` is a name listed twice in the same group: the second one failed.
 const GROUP_POINTERS = {
-  alwaysRun: (raw, name) => ["alwaysRun", String(raw.alwaysRun?.indexOf?.(name) ?? "")],
-  "release.jobs": (raw, name) => ["release", "jobs", String(raw.release?.jobs?.indexOf?.(name) ?? "")],
+  alwaysRun: (raw, name, twice) => ["alwaysRun", indexIn(raw.alwaysRun, name, twice)],
+  "release.jobs": (raw, name, twice) => ["release", "jobs", indexIn(raw.release?.jobs, name, twice)],
   planJob: () => ["planJob"],
   resultJob: () => ["resultJob"],
 };
@@ -60,14 +103,16 @@ const GROUP_POINTERS = {
 export function validatorPointer(message, raw) {
   let match = /^unknown key "(.*)"$/.exec(message);
   if (match) return existingPointer(raw, [match[1]]);
-  match = /^job "(.*)" is in both \S+ and (\S+)$/.exec(message);
-  if (match && GROUP_POINTERS[match[2]]) return existingPointer(raw, GROUP_POINTERS[match[2]](raw, match[1]));
+  match = /^job "(.*)" is in both (\S+) and (\S+)$/.exec(message);
+  if (match && GROUP_POINTERS[match[3]]) {
+    return existingPointer(raw, GROUP_POINTERS[match[3]](raw, match[1], match[2] === match[3]));
+  }
   match = /^manual\.jobs names "(.*)", /.exec(message);
-  if (match) return existingPointer(raw, ["manual", "jobs", String(raw.manual?.jobs?.indexOf?.(match[1]) ?? "")]);
+  if (match) return existingPointer(raw, ["manual", "jobs", indexIn(raw.manual?.jobs, match[1], false)]);
   if (message.startsWith('only one job may claim the "*" workspace')) return existingPointer(raw, ["jobs"]);
   match = /^([A-Za-z$][\w$-]*(?:\.[\w$-]+|\[\d+\])*)(?=[ :])(?: has unknown key "(.*)")?/.exec(message);
   if (!match) return "";
-  return existingPointer(raw, [...pathTokens(match[1]), ...(match[2] === undefined ? [] : [match[2]])]);
+  return pathPointer(raw, match[1], match[2] === undefined ? [] : [match[2]]);
 }
 
 /**

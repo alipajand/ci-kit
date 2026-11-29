@@ -453,25 +453,55 @@ describe("ci-kit validate", () => {
   });
 });
 
-/** The value `pointer` names in `value`, or undefined: a pointer must resolve. */
+/**
+ * The value `pointer` names in `value`, or undefined: a pointer must resolve, by RFC 6901. A
+ * non-empty pointer starts with `/`, `~` is only `~0` or `~1`, and an array takes only a canonical
+ * index in range (never `length`).
+ */
 function at(value, pointer) {
   if (pointer === "") return { value };
+  if (!pointer.startsWith("/") || /~(?![01])/.test(pointer)) return undefined;
   let current = value;
   for (const token of pointer
     .slice(1)
     .split("/")
     .map((t) => t.replaceAll("~1", "/").replaceAll("~0", "~"))) {
-    if (current === null || typeof current !== "object" || !Object.hasOwn(current, token)) return undefined;
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9]\d*)$/.test(token) || Number(token) >= current.length) return undefined;
+    } else if (current === null || typeof current !== "object" || !Object.hasOwn(current, token)) {
+      return undefined;
+    }
     current = current[token];
   }
   return { value: current };
 }
+
+describe("the pointer resolver these tests use", () => {
+  it("holds pointers to RFC 6901", () => {
+    assert.deepEqual(at({ a: ["x"] }, "/a/0"), { value: "x" });
+    assert.deepEqual(at({ "a/b~": 1 }, "/a~1b~0"), { value: 1 });
+    assert.equal(at({ a: [] }, "/a/length"), undefined);
+    assert.equal(at({ a: ["x"] }, "/a/1"), undefined);
+    assert.equal(at({ a: ["x", "y"] }, "/a/01"), undefined);
+    assert.equal(at({ a: 1 }, "xa"), undefined);
+    assert.equal(at({ "a~2": 1 }, "/a~2"), undefined);
+  });
+});
 
 describe("ci-kit validate: JSON pointers (#16)", () => {
   const job = { paths: ["a/**"] };
   const cases = [
     [{ version: 1, jobs: { test: job }, extra: true }, ["/extra"]],
     [{ jobs: { test: job }, alwaysRun: ["test"] }, ["/alwaysRun/0"]],
+    // A name listed twice in one group: the second one is the one that failed.
+    [{ jobs: { test: job }, alwaysRun: ["build", "build"] }, ["/alwaysRun/1"]],
+    [{ jobs: { test: job }, release: { jobs: ["build", "build"] } }, ["/release/jobs/1"]],
+    [{ jobs: { test: job }, alwaysRun: ["build"], release: { jobs: ["build"] } }, ["/release/jobs/0"]],
+    // A key that holds a dot is one token, and an array's length is no value in it.
+    [
+      { jobs: { test: job }, workspaceInputs: { a: ["src/**"], "a.length": false } },
+      ["/workspaceInputs/a.length", "/workspaceInputs/a.length"],
+    ],
     [{ jobs: { test: job }, release: { jobs: ["test"] } }, ["/release/jobs/0"]],
     [{ jobs: { test: job }, planJob: "test" }, ["/planJob"]],
     [{ jobs: { test: job }, resultJob: "test" }, ["/resultJob"]],
@@ -502,6 +532,29 @@ describe("ci-kit validate: JSON pointers (#16)", () => {
     assert.equal(validatorPointer('job "x" is in both jobs and alwaysRun', { jobs: {} }), "");
     assert.equal(validatorPointer('manual.jobs names "x", which isn\'t in release.jobs', {}), "");
     assert.equal(validatorPointer("!", {}), "");
+  });
+
+  it("points into the one anyOf branch a value's shape allows", () => {
+    const legacy = validateConfigText(JSON.stringify({ jobs: { a: job }, manual: { pinnedSha: "yes" } }));
+    assert.deepEqual(legacy.warnings, [{ pointer: "/manual/pinnedSha", message: "must be boolean", source: "schema" }]);
+    // A value of a type no branch takes: no branch is the one it meant.
+    const neither = validateConfigText(JSON.stringify({ version: 1, jobs: { a: job }, manual: 5 }));
+    assert.deepEqual(
+      neither.errors.filter((problem) => problem.source === "schema"),
+      [{ pointer: "/manual", message: "must match one of 2 alternatives", source: "schema" }]
+    );
+    assert.deepEqual(validateConfigText(JSON.stringify({ version: 1, jobs: { a: job }, manual: false })).errors, []);
+  });
+
+  it("checks a deep value and a long list without running out of stack", () => {
+    const depth = 100000;
+    const deep = `{"jobs":{"a":{"paths":["a/**"]}},"manual":${'{"x":'.repeat(depth)}1${"}".repeat(depth)}}`;
+    const verdict = validateConfigText(deep);
+    assert.equal(verdict.ok, true);
+    assert.deepEqual(verdict.warnings, [{ pointer: "/manual/x", message: 'unknown key "x"', source: "schema" }]);
+    const long = validateConfigText(JSON.stringify({ jobs: { a: job }, fullBranches: Array(200000).fill(1) }));
+    assert.equal(long.ok, false);
+    assert.equal(long.errors.filter((problem) => problem.source === "schema").length, 200000);
   });
 
   it("a legacy config's schema errors are warnings; a versioned config's are errors", () => {
