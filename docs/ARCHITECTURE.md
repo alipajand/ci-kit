@@ -15,6 +15,11 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
                                        runRelease, runVerify, runDiscover:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
+src/cli.mjs                            the onboarding commands' conventions: strict arguments,
+                                       contract ids, exit codes, idempotent confined writes, diffs
+src/init.mjs, validate.mjs,            ci-kit init, validate, doctor and explain (local; git and
+    doctor.mjs, explain.mjs            the checkout only, no network)
+src/pins.mjs                           ci-kit action pins in workflow files
         │
         ├── src/github.mjs             Actions I/O: event payload, run context, outputs, summary,
         │                              the REST API client (path allowlist; POST and PATCH

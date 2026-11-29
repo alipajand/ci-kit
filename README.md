@@ -209,6 +209,7 @@ ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of eve
 | `ci-kit.config.v1.json`    | `.github/ci-kit.json`, version 1 (JSON Schema 2020-12).                                                                                                    |
 | `ci-kit.actions.v1.json`   | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
 | `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12).                                                                |
+| `ci-kit.<command>.v1.json` | The `--json` document of `init`, `validate`, `doctor` and `explain` (`ci-kit.<command>/v1`), see [Onboarding commands](#onboarding-commands). |
 
 The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
 
@@ -358,6 +359,28 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 ```
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
+
+### Onboarding commands
+
+`init`, `validate`, `doctor` and `explain` run locally, outside Actions, and share one set of conventions ([`src/cli.mjs`](src/cli.mjs)):
+
+- Arguments are strict: an unknown, repeated or valueless option is a usage error, printed to stderr.
+- `--json` prints one document and nothing else. Its `version` is the command's contract id, `ci-kit.<command>/v1`, and `schema/ci-kit.<command>.v1.json` describes it ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cli-contracts) lists them). Additive changes keep `v1`; read it ignoring properties you don't know.
+- Exit codes: `0` ok, `1` findings or a failed check, `2` usage error, `3` configuration error, `4` environment or I/O error (a file that can't be read, a commit git can't resolve, a check that couldn't run).
+- A command that writes takes `--dry-run`, which writes nothing and exits as the real run would. Writes are idempotent, stay inside the root, never go through a symbolic link, and replace a file that exists with other content only with an explicit flag, after printing its diff.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ci-kit validate [--root <dir>] [--config <path>] [--json]
+ci-kit doctor [--root <dir>] [--config <path>] [--json]
+ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>] [--config <path>] [--json]
+```
+
+- `init` writes the starter `.github/ci-kit.json` and `.github/workflows/ci.yml` from [`templates/`](templates/) where they're absent. The config's `workspaces` is [discovery's](#repository-discovery) suggestion when the root declares JavaScript workspaces, otherwise the template's. A file that's already there is reported as `unchanged` or `kept` (with its diff), and `--force` replaces a `kept` one. Run it twice and the second run writes nothing. Its ci-kit pins are the all-zero placeholder, which `ci-kit doctor` fails until you pin a release.
+- `validate` loads the config with the validator the plan uses: exit 0 when it loads, 3 when it doesn't (or there is none), 4 when it can't be read.
+- `doctor` checks the setup without the network: the Node.js version, a git repository, the config, its workflow, `ci-kit lint`, and the ci-kit pins (one full commit SHA, not the placeholder) fail it (exit 1); three governance hints only warn (`config-source: base`, a CODEOWNERS owner for the config and the workflow, a [protected verifier](#protected-verifier)). [Settings check](#settings-check) reads what GitHub holds.
+- `explain` plans the change from `--base` to `--head` (default `HEAD`) as a ready pull request, with the same planner, both commits' workspace and component graphs and the working tree's config, then traces each affected workspace to a changed file or a dependency and each planned job to what selects it. `--branch` names the base branch (default: one outside `fullBranches`) and `--label` adds a pull request label. It reads git and writes nothing. CI can still differ where the run reads the config from the base, or the pull request is a draft or conflicts.
 
 `settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 

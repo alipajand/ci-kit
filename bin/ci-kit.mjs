@@ -19,6 +19,13 @@
  *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>]
  *                                                           (GITHUB_TOKEN optional, gh; read-only)
  *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
+ *   ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ *   ci-kit validate [--root <dir>] [--config <path>] [--json]
+ *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
+ *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
+ *                  [--config <path>] [--json]
+ *          (the convention commands, src/cli.mjs: strict arguments, a contract id on --json,
+ *           exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
@@ -36,10 +43,15 @@ import {
   runVerify,
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
+import { EXIT, printable } from "../src/cli.mjs";
+import { runDoctor } from "../src/doctor.mjs";
+import { runExplain } from "../src/explain.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
+import { runInit } from "../src/init.mjs";
+import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|validate|doctor|explain|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -58,8 +70,24 @@ function arg(args, name, fallback = "") {
   return value;
 }
 
+/** The commands that follow src/cli.mjs's conventions. Each parses its own arguments. */
+const CONVENTION_COMMANDS = { init: runInit, validate: runValidate, doctor: runDoctor, explain: runExplain };
+
+/** A convention command; an error it didn't expect is an environment or I/O error (exit 4). */
+async function runConvention(command, args) {
+  try {
+    return await CONVENTION_COMMANDS[command]({ argv: args, root: process.cwd() });
+  } catch (error) {
+    process.stderr.write(`ci-kit ${command}: ${printable(error instanceof Error ? error.message : String(error))}\n`);
+    return EXIT.environment;
+  }
+}
+
 async function main(argv) {
   const [command, ...args] = argv;
+  if (Object.hasOwn(CONVENTION_COMMANDS, command)) {
+    return runConvention(command, args);
+  }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
   const configSource = arg(args, "config-source", "workspace");
