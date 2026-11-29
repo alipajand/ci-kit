@@ -387,6 +387,8 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
+`lint` reads workflows only where it is certain of what GitHub reads ([RULES.md](RULES.md) 34). A part a rule depends on that is written with an anchor, alias, tag, merge key, complex key, directive, an escape YAML 1.2 doesn't define or a flow form it doesn't model is a finding of that rule, never a pass; rewrite it as plain block YAML, or silence the line with `# ci-kit-ignore: <rule> <reason>`.
+
 `settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `release` is for maintainers and for anyone checking a release. It separates two states, and none of its commands can tag, move a ref, publish a package or upload an asset (a test runs all three with logging wrappers around git, npm and gh and a recording `fetch`, and checks that only reads happened and no ref changed):

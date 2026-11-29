@@ -2,15 +2,18 @@
  * A deliberately small reader for GitHub Actions workflow files: enough structure for the lint
  * rules (top-level keys, triggers, jobs and their keys, `uses:` lines and steps), with line numbers.
  * It is not a YAML parser. It expects block-style YAML with consistent indentation, as Prettier
- * and every GitHub example write it; anchors, aliases and flow-style mappings for jobs are not
- * read. A file it can't read yields no jobs, and the plan-wiring rules then report the missing
- * jobs rather than passing silently.
+ * and every GitHub example write it. Scalars are decoded by YAML 1.2's rules where ci-kit models
+ * them exactly (plain, `''` in single quotes, the spec's double-quoted escapes, one-line flow
+ * lists); anything else it reads is uncertain, never guessed: an anchor, alias, tag, merge key,
+ * complex key, directive, another escape or flow form (unmodelledLines, onUncertain, usesLines'
+ * `certain`). A rule that reads an uncertain part reports it rather than passing silently.
  */
 
 const indentOf = (line) => line.length - line.trimStart().length;
 const isBlank = (line) => line.trim() === "" || line.trimStart().startsWith("#");
 const unquote = (key) => key.replace(/^["']|["']$/g, "");
-const stripComment = (value) => value.replace(/\s+#.*$/, "").trim();
+// A comment starts at a `#` that opens the value or follows white space.
+const stripComment = (value) => value.replace(/^#.*$|\s+#.*$/, "").trim();
 const KEY = /^("[^"]+"|'[^']+'|[A-Za-z_][\w.-]*):(?:\s+(.*))?$/;
 
 /**
@@ -41,7 +44,9 @@ function keysAt(lines, start, end, indent) {
     const rest = [];
     let j = i + 1;
     // A list may sit at its key's own indentation (`steps:` then `- run: x` below it).
-    const compact = (line) => !match[2] && indentOf(line) === indent && /^-(?:\s|$)/.test(line.trimStart());
+    // A comment alone (`on: # events`) is no value: the block below it is.
+    const empty = !stripComment(match[2] ?? "");
+    const compact = (line) => empty && indentOf(line) === indent && /^-(?:\s|$)/.test(line.trimStart());
     while (j < end && (isBlank(lines[j]) || indentOf(lines[j]) > indent || compact(lines[j]))) {
       rest.push(lines[j]);
       j++;
@@ -49,10 +54,13 @@ function keysAt(lines, start, end, indent) {
     while (rest.length > 0 && isBlank(rest[rest.length - 1])) {
       rest.pop();
     }
-    keys.set(unquote(match[1]), {
+    // A quoted key is read as YAML decodes it; one ci-kit can't decode keeps its quotes, so it
+    // matches no name (unreadableKeyLine reports it).
+    keys.set(keyName(match[1]) ?? match[1], {
       line: i,
       end: j,
       inline: stripComment(match[2] ?? ""),
+      raw: match[2] ?? "",
       block: rest.join("\n"),
     });
   }
@@ -85,18 +93,22 @@ export function needsList(entry) {
     return text
       .replace(/^\[|\]$/g, "")
       .split(/[,\n]/)
-      .map((item) => unquote(item.trim()))
+      .map(decoded)
       .filter(Boolean);
   }
   if (entry.inline) {
-    return [unquote(entry.inline)];
+    return [decoded(entry.inline)];
   }
   return text
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.startsWith("- "))
-    .map((line) => unquote(line.slice(2).trim()));
+    .map((line) => decoded(line.slice(2)));
 }
+
+// An item as YAML decodes it, or, where ci-kit can't decode it, as written without its quotes: a
+// job id that matches no job, so a rule that needs one reports it.
+const decoded = (raw) => inlineScalar(raw) || unquote(raw.trim());
 
 /**
  * @param {string} text
@@ -112,30 +124,41 @@ export function readWorkflow(text) {
   const on = top.get("on") ?? top.get("true") ?? [...top].find(([name]) => /^(?:on|true)$/i.test(name))?.[1];
   const triggers = new Set();
   const triggerTypes = new Map();
+  // The first line where ci-kit can't be certain which triggers `on:` names (onUncertain), or of
+  // a trigger's `types:` (typesUncertain), or -1.
+  let onUncertain = -1;
+  let typesUncertain = -1;
+  const doubt = (line) => (onUncertain = onUncertain < 0 ? line : Math.min(onUncertain, line));
   if (on) {
-    if (on.inline.startsWith("[")) {
-      for (const name of on.inline.replace(/^\[|\]$/g, "").split(",")) {
-        triggers.add(unquote(name.trim()));
+    const head = trimWhite(on.raw);
+    const indent = childIndent(lines, on.line + 1, on.end);
+    const list = indent >= 0 && /^-(?:\s|$)/.test(on.block.trimStart());
+    if ((head !== "" && !head.startsWith("#")) || list) {
+      // A scalar or flow sequence on the `on:` line itself, or a block list below it.
+      const names = listOf(on);
+      if (names === null) {
+        doubt(on.line);
       }
-    } else if (on.inline) {
-      triggers.add(unquote(on.inline));
-    } else {
-      const indent = childIndent(lines, on.line + 1, on.end);
-      if (indent >= 0 && !/^-(?:\s|$)/.test(on.block.trimStart())) {
-        for (const [name, entry] of keysAt(lines, on.line + 1, on.end, indent)) {
-          triggers.add(name);
-          const inner = childIndent(lines, entry.line + 1, entry.end);
-          const types = inner >= 0 ? keysAt(lines, entry.line + 1, entry.end, inner).get("types") : null;
-          if (types) {
-            triggerTypes.set(name, needsList(types));
+      for (const name of names ?? []) {
+        triggers.add(name);
+      }
+    } else if (indent >= 0) {
+      const unread = unreadableKeyLine(lines, on.line + 1, on.end, indent);
+      if (unread >= 0) {
+        doubt(unread);
+      }
+      for (const [name, entry] of keysAt(lines, on.line + 1, on.end, indent)) {
+        triggers.add(name);
+        const inner = childIndent(lines, entry.line + 1, entry.end);
+        const types = inner >= 0 ? keysAt(lines, entry.line + 1, entry.end, inner).get("types") : null;
+        if (types) {
+          triggerTypes.set(name, needsList(types));
+          if (listOf(types) === null && typesUncertain < 0) {
+            typesUncertain = types.line;
           }
-        }
-      } else {
-        for (const line of on.block.split("\n")) {
-          const item = line.trim();
-          if (item.startsWith("- ")) {
-            triggers.add(unquote(stripComment(item.slice(2))));
-          }
+        } else if (!/^(?:\{\}|null|~)?$/.test(entry.inline) && typesUncertain < 0) {
+          // A flow mapping (`pull_request: { types: [opened] }`) isn't read for its types.
+          typesUncertain = entry.line;
         }
       }
     }
@@ -160,7 +183,22 @@ export function readWorkflow(text) {
       }
     }
   }
-  return { lines, top, on, triggers, triggerTypes, jobs };
+  const unmodelled = unmodelledLines(lines);
+  // Anything YAML this reader doesn't model inside `on:`, or a directive or second document
+  // anywhere, leaves the triggers uncertain too.
+  for (const [line, why] of unmodelled) {
+    if ((on && line >= on.line && line < on.end) || why === "a directive" || why === "a second document") {
+      doubt(line);
+    }
+  }
+  if (!on) {
+    // With no `on:` read, a top-level line ci-kit can't read as a key could be it.
+    const hidden = unreadableKeyLine(lines, 0, lines.length, 0, true);
+    if (hidden >= 0) {
+      doubt(hidden);
+    }
+  }
+  return { lines, top, on, triggers, triggerTypes, jobs, unmodelled, onUncertain, typesUncertain };
 }
 
 /**
@@ -189,15 +227,16 @@ export function unreadableKeyLine(lines, start, end, indent, document = false) {
       continue;
     }
     const match = indentOf(line) === indent && /^ *$/.test(line.slice(0, indent)) ? line.trimStart().match(KEY) : null;
-    if (!match || (match[1].startsWith('"') && match[1].includes("\\"))) {
+    const decoded = match ? keyName(match[1]) : null;
+    if (decoded === null) {
       return i;
     }
-    const name = unquote(match[1]).toLowerCase();
+    const name = decoded.toLowerCase();
     if (seen.has(name)) {
       return i;
     }
     seen.add(name);
-    listed = !match[2];
+    listed = !stripComment(match[2] ?? "");
   }
   return -1;
 }
@@ -250,17 +289,52 @@ export function unreadableJob(wf, job) {
   if (/(^|[\s,[-])\*\S/.test(valueOf(job.keys.get("needs")))) {
     return `the needs of job \`${job.id}\` use an alias`;
   }
+  // Its own keys, its `needs:` and its `concurrency:`, which an anchor, alias, tag or complex key
+  // there could change.
+  const unmodelled = wf.unmodelled ?? new Map();
+  const keyIndent = childIndent(wf.lines, job.line + 1, job.end);
+  const within = (entry, i) => entry && i >= entry.line && i < entry.end;
+  for (let i = job.line; i < job.end; i++) {
+    const own = i === job.line || indentOf(wf.lines[i]) === keyIndent;
+    if (unmodelled.has(i) && (own || within(job.keys.get("needs"), i) || within(job.keys.get("concurrency"), i))) {
+      return `line ${i + 1} of job \`${job.id}\` has ${unmodelled.get(i)}`;
+    }
+  }
   return "";
 }
 
-/** Every `uses:` line: { line (0-based), ref }. */
+/** The first line (0-based) in lines[start, end) holding YAML this reader doesn't model, or -1. */
+export function unmodelledIn(wf, start, end) {
+  for (let i = start; i < end; i++) {
+    if (wf.unmodelled.has(i)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Every `uses:` line: { line (0-based), ref, certain }. `ref` is the value as YAML decodes it;
+ * `certain` is false when ci-kit can't be: the key isn't written `uses:` (`"uses":`, `uses :`,
+ * `&a uses:`, `? uses`, `{uses: …}`), or its value isn't a one-line scalar ci-kit decodes (an escape it doesn't model, an alias, a
+ * tag, a value on the next line). `ref` is then the value's text as written, without quotes.
+ */
 export function usesLines(lines) {
   const found = [];
   lines.forEach((line, i) => {
-    const match = line.match(/^\s*(?:-\s+)?uses:\s*["']?([^\s"'#]+)/);
-    if (match) {
-      found.push({ line: i, ref: match[1] });
+    // Node properties (`&a`, `!t`) or `? ` before the key, and a key in a flow mapping, are forms
+    // ci-kit doesn't read a step's keys in.
+    const match = line.match(/^\s*(?:-\s+)?((?:(?:[&!]\S*|\?)[ \t]+)*)(uses|"[^"]*"|'[^']*')([ \t]*):(?:[ \t]+(.*))?$/);
+    if (!match || (match[2] !== "uses" && keyName(match[2]) !== "uses")) {
+      if (/[{,][ \t]*["']?uses["']?[ \t]*:/.test(line) || /^\s*(?:-\s+)?\?[ \t]+["']?uses["']?(?:[ \t]|$)/.test(line)) {
+        found.push({ line: i, ref: "", certain: false });
+      }
+      return;
     }
+    const value = inlineScalar(match[4] ?? "");
+    const certain = Boolean(value) && match[1] === "" && match[2] === "uses" && match[3] === "";
+    const ref = value || (match[4] ?? "").match(/^["']?([^\s"'#]*)/)[1];
+    found.push({ line: i, ref, certain });
   });
   return found;
 }
@@ -341,9 +415,15 @@ export function fieldKeys(lines, entry) {
     : new Map();
 }
 
-/** A field's one-line value without quotes; empty for a block scalar or a missing field. */
-// Trimmed as the runner trims an input.
-export const scalarOf = (entry) => (entry && !/^[|>]/.test(entry.inline) ? unquote(entry.inline).trim() : "");
+/**
+ * A field's one-line value as YAML decodes it (inlineScalar), trimmed as the runner trims an
+ * input. Empty for a block scalar, a missing field, a value that runs past its line, or one ci-kit
+ * can't decode, so a rule that needs a value reports it.
+ */
+export const scalarOf = (entry) =>
+  entry && !entry.block.split("\n").some((line) => !isBlank(line))
+    ? (inlineScalar(entry.raw ?? entry.inline) ?? "").trim()
+    : "";
 
 // YAML 1.2 double-quoted escapes (spec 5.7). Any other escape is an error.
 const ESCAPES = {
@@ -533,4 +613,304 @@ export function scalarValue(lines, entry) {
     return quotedScalar(entry.block ? `${raw}\n${entry.block}` : raw);
   }
   return plainScalar(raw.replace(/[ \t]+#.*$/, ""), entry.block);
+}
+
+/**
+ * A key's name as YAML decodes it: a plain key as written, a quoted one by quotedScalar. Null for
+ * a quoted key ci-kit can't decode.
+ */
+function keyName(token) {
+  return /^["']/.test(token) ? quotedScalar(token) : token;
+}
+
+/**
+ * A one-line scalar's string, as YAML decodes it, from the text after its key's colon or its
+ * `- `: a plain scalar (plainScalar, its comment dropped), or a single- or double-quoted one
+ * (quotedScalar). "" when there is no value on the line. Null when ci-kit can't be certain of
+ * it: an escape YAML 1.2 doesn't define, an anchor, alias or tag, a flow collection or a block
+ * scalar, or anything after a closing quote but a comment.
+ */
+export function inlineScalar(raw) {
+  const text = trimWhite(raw);
+  if (text === "" || text.startsWith("#")) {
+    return "";
+  }
+  if (/^["']/.test(text)) {
+    return quotedScalar(text);
+  }
+  return plainScalar(text.replace(/[ \t]+#.*$/, ""), "");
+}
+
+/** The index of the quote closing the quoted scalar that opens at text[start], or -1. */
+function quoteEnd(text, start) {
+  const quote = text[start];
+  for (let i = start + 1; i < text.length; i++) {
+    if (quote === '"' && text[i] === "\\") {
+      i++;
+    } else if (text[i] === quote) {
+      if (quote === "'" && text[i + 1] === "'") {
+        i++;
+      } else {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * The strings of a flow sequence written on one line (`[push, "merge_group"]`), each item a plain
+ * or quoted scalar, or null for any other form: one that runs past its line, nests a collection,
+ * has an empty item or a trailing comma, or an item inlineScalar can't decode.
+ */
+export function flowList(raw) {
+  const text = trimWhite(raw);
+  if (!text.startsWith("[")) {
+    return null;
+  }
+  const items = [];
+  let i = 1;
+  for (;;) {
+    while (isSpace(text[i])) i++;
+    if (text[i] === "]" && items.length === 0) {
+      i++;
+      break;
+    }
+    let item;
+    if (text[i] === '"' || text[i] === "'") {
+      const end = quoteEnd(text, i);
+      if (end < 0) {
+        return null;
+      }
+      item = quotedScalar(text.slice(i, end + 1));
+      i = end + 1;
+    } else {
+      const start = i;
+      while (i < text.length && !/[,[\]{}]/.test(text[i])) i++;
+      const plain = text.slice(start, i);
+      item = /(?:^|[ \t])#/.test(plain) ? null : plainScalar(plain, "");
+    }
+    if (item === null || item === "") {
+      return null;
+    }
+    items.push(item);
+    while (isSpace(text[i])) i++;
+    if (text[i] === ",") {
+      i++;
+      continue;
+    }
+    if (text[i] === "]") {
+      i++;
+      break;
+    }
+    return null;
+  }
+  return /^(?:[ \t]+#.*)?$/.test(text.slice(i)) ? items : null;
+}
+
+/**
+ * The strings of a list value (an `on:` list, a `types:`): a one-line scalar, a one-line flow
+ * sequence (flowList) or a block sequence of one-line scalars at one indentation. Null when ci-kit
+ * can't be certain of every item.
+ */
+export function listOf(entry) {
+  const raw = entry.raw ?? entry.inline;
+  const head = trimWhite(raw);
+  const rest = entry.block.split("\n").filter((line) => !isBlank(line));
+  if (head.startsWith("[")) {
+    return rest.length === 0 ? flowList(raw) : null;
+  }
+  if (head !== "" && !head.startsWith("#")) {
+    const value = rest.length === 0 ? inlineScalar(raw) : null;
+    return value === null || value === "" ? null : [value];
+  }
+  const items = [];
+  for (const line of rest) {
+    const item = line.match(/^([ ]*)-[ \t]+(.*)$/);
+    const value = item && item[1].length === indentOf(rest[0]) ? inlineScalar(item[2]) : null;
+    if (value === null || value === "") {
+      return null;
+    }
+    items.push(value);
+  }
+  return items.length > 0 ? items : null;
+}
+
+/**
+ * Lines holding YAML this reader doesn't model, line (0-based) → why: an anchor, an alias, a tag,
+ * a merge key, a complex key, a directive, a second document, or a double-quoted string with an
+ * escape YAML 1.2 doesn't define. Comments, quoted strings, block scalars and the continuation
+ * lines of a plain scalar are text, so a `*` in a `run: |` script or in `"a & b"` is not one.
+ */
+export function unmodelledLines(lines) {
+  const found = new Map();
+  const note = (i, why) => found.has(i) || found.set(i, why);
+  let block = -2; // inside a block scalar: its lines are indented past this column
+  let plain = -2; // after a plain scalar: lines indented past this column continue it
+  let quote = null; // inside a quoted scalar that runs past its line: { char, line, text }
+  let flow = 0; // the depth of the open flow collections
+  let state = "node";
+  let content = false; // a node has been read, so `---` starts a second document
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const blank = line.trim() === "" || (!quote && line.trimStart().startsWith("#"));
+    if (block > -2) {
+      if (blank || indentOf(line) > block) {
+        continue;
+      }
+      block = -2;
+    }
+    if (plain > -2 && !quote && flow === 0) {
+      if (!blank && indentOf(line) > plain) {
+        continue;
+      }
+      if (!blank) {
+        plain = -2;
+      }
+    }
+    if (blank) {
+      continue;
+    }
+    let at = 0;
+    if (quote) {
+      const end = quoteEnd(quote.char + line, 0);
+      if (end < 0) {
+        quote.text += `\n${line}`;
+        continue;
+      }
+      quote.text += `\n${line.slice(0, end)}`;
+      if (quote.char === '"' && quotedScalar(quote.text) === null) {
+        note(quote.line, "a double-quoted string with an escape YAML 1.2 doesn't define");
+      }
+      quote = null;
+      at = end;
+      state = "after";
+    } else {
+      if (/^%/.test(line)) {
+        note(i, "a directive");
+        continue;
+      }
+      if (/^(?:---|\.\.\.)(?:[ \t]|$)/.test(line)) {
+        if (content || line.startsWith("...")) {
+          note(i, "a second document");
+          continue;
+        }
+        at = 3;
+      }
+      if (flow === 0) {
+        state = "node";
+      }
+      at = Math.max(at, indentOf(line));
+    }
+    content = true;
+    let parent = indentOf(line) - 1; // the column a block scalar here must be indented past
+    let key = at; // the column of the node being read
+    let last = "";
+    while (at < line.length) {
+      const char = line[at];
+      if (isSpace(char)) {
+        at++;
+        continue;
+      }
+      if (char === "#" && (at === 0 || isSpace(line[at - 1]))) {
+        break;
+      }
+      const next = line[at + 1];
+      const ends = next === undefined || isSpace(next);
+      if (state === "node") {
+        last = "";
+        key = at;
+        if (flow === 0 && char === "-" && ends) {
+          parent = at;
+          at++;
+          continue;
+        }
+        if (char === "?" && ends) {
+          note(i, "a complex key");
+          break;
+        }
+        if (char === "&" || char === "!" || char === "*") {
+          note(i, { "&": "an anchor", "!": "a tag", "*": "an alias" }[char]);
+          while (at < line.length && !isSpace(line[at]) && !(flow > 0 && /[,[\]{}]/.test(line[at]))) at++;
+          state = char === "*" ? "after" : "node";
+          continue;
+        }
+        if (flow === 0 && (char === "|" || char === ">")) {
+          block = parent;
+          break;
+        }
+        if (char === '"' || char === "'") {
+          const end = quoteEnd(line, at);
+          if (end < 0) {
+            quote = { char, line: i, text: line.slice(at) };
+            break;
+          }
+          if (char === '"' && quotedScalar(line.slice(at, end + 1)) === null) {
+            note(i, "a double-quoted string with an escape YAML 1.2 doesn't define");
+          }
+          at = end + 1;
+          state = "after";
+          continue;
+        }
+        if (char === "[" || char === "{") {
+          flow++;
+          at++;
+          continue;
+        }
+        if (flow > 0 && (char === "]" || char === "}")) {
+          flow--;
+          at++;
+          state = "after";
+          continue;
+        }
+        if (flow > 0 && char === ",") {
+          at++;
+          continue;
+        }
+        if (/^<<[ \t]*:/.test(line.slice(at))) {
+          note(i, "a merge key");
+        }
+        // A plain scalar: up to `: `, a comment or, in a flow collection, a flow indicator.
+        while (at < line.length) {
+          const c = line[at];
+          const after = line[at + 1];
+          if (c === ":" && (after === undefined || isSpace(after) || (flow > 0 && /[,[\]{}]/.test(after)))) {
+            break;
+          }
+          if (isSpace(c) && line[at + 1] === "#") {
+            break;
+          }
+          if (flow > 0 && /[,[\]{}]/.test(c)) {
+            break;
+          }
+          at++;
+        }
+        last = "plain";
+        state = "after";
+        continue;
+      }
+      // After a node: a `:` opens its value, a `,` or a closing bracket goes on with the flow.
+      if (char === ":" && (ends || flow > 0)) {
+        parent = key;
+        at++;
+        state = "node";
+        last = "";
+        continue;
+      }
+      if (flow > 0 && char === ",") {
+        at++;
+        state = "node";
+        continue;
+      }
+      if (flow > 0 && (char === "]" || char === "}")) {
+        flow--;
+        at++;
+        continue;
+      }
+      break;
+    }
+    // A plain value ends the line: lines indented past its parent continue it.
+    plain = last === "plain" && flow === 0 && !quote ? parent : -2;
+  }
+  return found;
 }

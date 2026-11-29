@@ -19,12 +19,18 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 The template triggers on `merge_group`; README adds "Merge queues", and docs/guides/merge-queues.md shows the opt-in.
 
+- Every rule reads the YAML it depends on only where it is certain (RULES.md 34): trigger names and keys, `on:` values and lists, `types:`, concurrency groups, job keys, `uses:` and the step inputs plan wiring reads.
+  - Plain scalars, `''` in single quotes and YAML 1.2's double-quoted escapes are decoded, so `on: "merge\x5fgroup"`, a `"merge\x5fgroup":` trigger key and `uses: "actions/check\x6fut@<sha>"` read as what GitHub reads. Flow lists are read on one line, with plain or quoted items.
+  - Anything else is uncertain: an anchor, alias, tag (`!!str`), merge key (`<<`), complex key (`? `), directive or second document, an escape YAML 1.2 doesn't define, a flow list over several lines, nested or with a trailing comma, a flow mapping, or a block scalar where a name is read.
+  - The rule that depends on an uncertain part reports it, saying ci-kit can't read the workflow with certainty and that plain block YAML or `# ci-kit-ignore: <rule> <reason>` clears it: `concurrency` (an `on:` that could hold pull_request or push, or a `jobs:` line that could hide a job without a group), `merge-queue` (an `on:` that could hold `merge_group`, or a concurrency group), `draft-ready` (the pull_request `types:`), `timeout` (a job whose `runs-on:` could come from a merge key), `pinned-uses` and `checkout-credentials` (a `uses:` written in another form, such as `"uses":`, `uses :`, `&a uses:`, `{uses: …}` or a value on the next line), and `plan-job`, `plan-guard`, `always-run` and `result-job` (a job they read, or a `jobs:` line that could hide a job the result job must need).
+
 ### Fixed
 
 - `ci-kit lint` misread a workflow with CRLF line endings. Every key with an inline value (`on: push`, `concurrency: ci-${{ github.sha }}`, `runs-on:`, `timeout-minutes:`, `permissions: read-all`) was dropped, so each rule that reads such a key either reported it missing or skipped its check. For example, a job whose `runs-on:` was dropped wasn't checked for `timeout-minutes`, and an inline trigger was missed.
   - Lines now split at LF, CRLF and a lone CR, and a leading byte order mark is ignored, so a CRLF file lints exactly as its LF copy.
   - The protected verifier's scan for local actions splits lines the same way.
   - New rule `workflow-text` (RULES.md 33) reports a control character, or NEL, LS or PS, which YAML parsers read differently and which could hide a key.
+- A value that is only a comment (`on: # events`) was read as the value `# events`, so the block below it was dropped: an `on:` mapping or list after it named no trigger, and a list at its key's own indentation (`steps: # the steps`, then `- run:`) ended the key. A comment there is now no value, as YAML reads it, in every rule.
 - `on:` written as a block list (`- push`) was read as no trigger, so every rule tied to a trigger skipped the workflow. Lists are now read, including a list at its key's own indentation (such as `steps:` followed by `- run:` with no further indentation), and quoted trigger names are unquoted.
 
 ## 1.4.0 (2026-11-29)
