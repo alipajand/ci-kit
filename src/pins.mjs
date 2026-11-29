@@ -13,6 +13,8 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 // A `uses:` line: its lead (indentation, `- `, `uses:` and spacing), an optional quote, the ref,
 // the closing quote, and any trailing spaces and comment.
 const USES = /^(\s*(?:-\s+)?uses:[ \t]*)(["']?)([^\s"'#]+)(["']?)([ \t]*)(#.*)?$/;
+// A line that opens a block scalar (`run: |`, `- name: >-`, `- |`): its lead, a dash, and the key.
+const BLOCK = /^(\s*)(-\s+)?([^\s#'"][^#]*?:\s+|"[^"]*":\s+|'[^']*':\s+)?[|>][1-9+-]{0,2}\s*(?:#.*)?$/;
 // `<owner>/<name>` or `<owner>/<name>/<path>`, then `@<ref>`.
 const ACTION_REF = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)((?:\/[A-Za-z0-9_.-]+)*)@(.+)$/;
 
@@ -27,13 +29,25 @@ export function workflowFiles(root) {
 }
 
 /**
- * The `uses:` lines of `text` that name an action of a repository `matches` accepts (given
+ * The `uses:` lines of `text`, outside block scalars, that name an action of a repository `matches` accepts (given
  * `owner`, `name`): [{ line (1-based), repository, path, ref, sha (a full SHA, or null), comment }].
  */
 export function findPins(text, matches) {
   const pins = [];
+  // While inside a block scalar (a `run: |` script, say), the column its lines are deeper than:
+  // they are text, and a `uses:` among them is no action.
+  let block = -1;
   text.split("\n").forEach((raw, index) => {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const indent = line.length - line.trimStart().length;
+    if (block >= 0 && (line.trim() === "" || indent > block)) return;
+    block = -1;
+    const opener = BLOCK.exec(line);
+    if (opener) {
+      // Under a key, the text is deeper than the key; under a bare `- |`, deeper than the dash.
+      block = opener[3] ? opener[1].length + (opener[2]?.length ?? 0) : opener[1].length;
+      return;
+    }
     const uses = USES.exec(line);
     if (!uses || uses[2] !== uses[4]) return;
     const action = ACTION_REF.exec(uses[3]);

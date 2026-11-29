@@ -363,8 +363,9 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 | `discover` | 1.4.0 | Static repository discovery ([Repository discovery](#repository-discovery)) |
 | `verify` | 1.4.0 | The [protected verifier](#protected-verifier), as the `verify` action runs it |
 | `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification, below |
+| `init`, `validate`, `doctor`, `explain` | Unreleased | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
 
-`init`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` aren't available yet ([#21](https://github.com/alipajand/ci-kit/issues/21)). Until `upgrade` exists, check a pin bump with `release verify-upgrade`.
+`migrate` and `upgrade` aren't available yet ([#21](https://github.com/alipajand/ci-kit/issues/21)). Until `upgrade` exists, check a pin bump with `release verify-upgrade`.
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash

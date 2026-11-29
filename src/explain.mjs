@@ -11,7 +11,8 @@
  * conflict or a label changes the mode (`--branch` and `--label` stand in for the last two).
  */
 
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { mergeComponentGraphs, readComponentsAtCommit } from "./adapters/index.mjs";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
@@ -130,6 +131,15 @@ export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.o
     return code;
   };
 
+  // A config that's there but can't be read is an I/O error (4); a missing or invalid one is a
+  // configuration error (3), as validate says.
+  try {
+    readFileSync(join(root, configPath));
+  } catch (problem) {
+    if (problem.code !== "ENOENT") {
+      return failWith(EXIT.environment, `can't read ${configPath} (${problem.code ?? "error"})`);
+    }
+  }
   let config;
   try {
     config = loadConfig(root, configPath);

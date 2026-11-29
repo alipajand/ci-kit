@@ -42,8 +42,8 @@ import {
   runSettings,
   runVerify,
 } from "../src/commands.mjs";
-import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
-import { EXIT, printable } from "../src/cli.mjs";
+import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
+import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
@@ -73,12 +73,42 @@ function arg(args, name, fallback = "") {
 /** The commands that follow src/cli.mjs's conventions. Each parses its own arguments. */
 const CONVENTION_COMMANDS = { init: runInit, validate: runValidate, doctor: runDoctor, explain: runExplain };
 
-/** A convention command; an error it didn't expect is an environment or I/O error (exit 4). */
+/** The config path a validate run names, for its failure document: the default when it's not plain. */
+function configArgument(args) {
+  const index = args.indexOf("--config");
+  if (index === -1) return DEFAULT_CONFIG_PATH;
+  try {
+    return repositoryPath(args[index + 1]);
+  } catch {
+    return DEFAULT_CONFIG_PATH;
+  }
+}
+
+/**
+ * What a convention command's `--json` document holds, past `version` and `ok: false`, when it
+ * stopped on an error it didn't expect: each schema's required properties, empty.
+ */
+const FAILURE_DOCUMENT = {
+  init: (args, message) => ({ dryRun: args.includes("--dry-run"), files: [], error: message, notes: [] }),
+  validate: (args, message) => ({ config: configArgument(args), declaredVersion: null, errors: [{ message }] }),
+  doctor: (_args, message) => ({ checks: [], error: message }),
+  explain: (_args, message) => ({ error: message }),
+};
+
+/**
+ * A convention command; an error it didn't expect is an environment or I/O error (exit 4). With
+ * `--json` it still prints its document, so a reader always has one to parse.
+ */
 async function runConvention(command, args) {
   try {
     return await CONVENTION_COMMANDS[command]({ argv: args, root: process.cwd() });
   } catch (error) {
-    process.stderr.write(`ci-kit ${command}: ${printable(error instanceof Error ? error.message : String(error))}\n`);
+    const message = printable(error instanceof Error ? error.message : String(error));
+    if (args.includes("--json")) {
+      const document = { version: contractOf(command), ok: false, ...FAILURE_DOCUMENT[command](args, message) };
+      process.stdout.write(`${jsonText(document)}\n`);
+    }
+    process.stderr.write(`ci-kit ${command}: ${message}\n`);
     return EXIT.environment;
   }
 }
