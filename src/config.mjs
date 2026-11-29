@@ -97,6 +97,15 @@ const optionalObject = (object, key) => (Object.hasOwn(object, key) ? object[key
 
 /** Validates a parsed configuration and fills in the defaults. */
 export function normalizeConfig(raw) {
+  return checkJobRules(normalizeConfigShape(raw));
+}
+
+/**
+ * The checks a JSON Schema can express (schema/ci-kit.config.v1.json), with the defaults filled
+ * in. normalizeConfig adds the rules across fields (checkJobRules); the schema tests compare this
+ * with the schema directly.
+ */
+export function normalizeConfigShape(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     fail("must be a JSON object");
   }
@@ -136,7 +145,6 @@ export function normalizeConfig(raw) {
     fail("jobs must be an object of job id → selector");
   }
   const jobs = {};
-  let wildcard = 0;
   for (const [job, selector] of Object.entries(config.jobs)) {
     if (!JOB_NAME.test(job)) {
       fail(`job id "${job}" must be a workflow job id`);
@@ -155,16 +163,10 @@ export function normalizeConfig(raw) {
     if (workspaces.length === 0 && paths.length === 0) {
       fail(`jobs.${job} selects nothing: give it workspaces, paths or both`);
     }
-    if (workspaces.includes("*")) {
-      wildcard += 1;
-    }
     jobs[job] = { workspaces, paths };
   }
   if (Object.keys(jobs).length === 0) {
     fail("jobs must name at least one planned job");
-  }
-  if (wildcard > 1) {
-    fail('only one job may claim the "*" workspace');
   }
   config.jobs = jobs;
 
@@ -231,11 +233,6 @@ export function normalizeConfig(raw) {
     if (typeof config.manual.event !== "string" || (strict && config.manual.event === "")) {
       fail("manual.event must be an event name");
     }
-    for (const job of config.manual.jobs) {
-      if (!config.release.jobs.includes(job)) {
-        fail(`manual.jobs names "${job}", which isn't in release.jobs`);
-      }
-    }
   }
 
   if (strict) {
@@ -253,9 +250,22 @@ export function normalizeConfig(raw) {
   }
   config.lint = { ignore };
 
+  return config;
+}
+
+/** The rules across fields that no JSON Schema can express. Returns the config, or throws. */
+function checkJobRules(config) {
+  if (Object.values(config.jobs).filter(({ workspaces }) => workspaces.includes("*")).length > 1) {
+    fail('only one job may claim the "*" workspace');
+  }
+  for (const job of config.manual ? config.manual.jobs : []) {
+    if (!config.release.jobs.includes(job)) {
+      fail(`manual.jobs names "${job}", which isn't in release.jobs`);
+    }
+  }
   const seen = new Map();
   for (const [group, names] of [
-    ["jobs", Object.keys(jobs)],
+    ["jobs", Object.keys(config.jobs)],
     ["alwaysRun", config.alwaysRun],
     ["release.jobs", config.release.jobs],
     ["planJob", [config.planJob]],
