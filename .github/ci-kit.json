@@ -3,6 +3,7 @@
   "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": [],
+  "fullLabels": ["ci:full"],
   "jobs": {
     "test": { "paths": ["src/**", "bin/**", "test/**", "plan/**", "result/**", "merge-conflict/**", "lint/**", "package.json", "package-lock.json", ".prettierrc.json"] }
   },
@@ -10,5 +11,5 @@
   "alwaysRun": ["lint", "agents"],
   "alwaysRunPaths": ["templates/**", ".github/ci-kit.json", ".github/actionlint.yaml", ".github/dependabot.yml", ".github/workflows/**", "agent-pr-reviewer-lite.config.json"],
   "markdownOnly": true,
-  "remerge": { "workflow": "ci.yml" }
+  "remerge": false
 }

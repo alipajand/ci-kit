@@ -4,16 +4,18 @@
  * Modes, checked in this order:
  * - `draft`: a draft pull request. Selects no job; the always-run job fails on a draft instead.
  * - `conflict`: a ready pull request GitHub can't merge. Selects no job; the run fails.
- * - `full`: every planned job. A pull request into or a push to one of `fullBranches`, any push,
- *   any other event (a schedule, a manual run, a merge queue), a missing comparison base, or a
- *   changed file nothing in the configuration places.
- * - `remerge`: the pull request's head only re-merges an earlier head that passed CI with the base
- *   branch, and the files edited by hand in that merge select no job. Selects no job.
+ * - `full`: every planned job. A ready pull request carrying one of `fullLabels`, a pull request
+ *   into or a push to one of `fullBranches`, any push, any other event (a schedule, a manual run, a
+ *   merge queue), a missing comparison base, or a changed file nothing in the configuration places.
+ * - `remerge`: no longer produced. Until 1.3.2 it skipped every job when the head re-merged an
+ *   earlier head that had passed; an earlier run doesn't verify the merge candidate
+ *   (GHSA-6w26-j475-gv7x), so a `remerge` plan is now always unusable and the judge requires
+ *   every job.
  * - `markdown`: every changed file is Markdown no job builds (`markdownOnly`), and none is an agent
  *   instruction file. Selects no job, and the always-run jobs are skipped too.
  * - `impact`: the jobs the changed files select.
  *
- * Only `impact`, `remerge` and `markdown` can skip work, and only on a ready pull request into a
+ * Only `impact` and `markdown` can skip work, and only on a ready pull request into a
  * branch outside `fullBranches`. Everything else fails towards running.
  */
 
@@ -25,6 +27,11 @@ export const MODES = ["draft", "conflict", "remerge", "markdown", "full", "impac
 const MARKDOWN = /\.(md|markdown)$/i;
 
 const allJobs = (config, value) => Object.fromEntries(Object.keys(config.jobs).map((job) => [job, value]));
+
+/** The first of `fullLabels` among a pull request's labels, or "". */
+export function fullLabelOf(config, labels = []) {
+  return config.fullLabels.find((name) => labels.includes(name)) ?? "";
+}
 
 const list = (paths) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
 
@@ -77,7 +84,7 @@ export function isMarkdownOnly(config, changedFiles) {
  * @param {object} config normalised configuration
  * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
  *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
- *   remerge?: { previous: string, edited: string[] } | null, untrusted?: string }} input
+ *   labels?: string[], untrusted?: string }} input
  *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
  *   reason why, and the plan is then `full` whatever the change.
  * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
@@ -90,7 +97,7 @@ export function planJobs(config, input) {
     conflict = false,
     changedFiles,
     workspaces = [],
-    remerge = null,
+    labels = [],
     untrusted = "",
   } = input;
   const pullRequest = event === "pull_request";
@@ -103,6 +110,10 @@ export function planJobs(config, input) {
   if (untrusted) {
     return { mode: "full", reason: untrusted, jobs: allJobs(config, true) };
   }
+  const label = pullRequest ? fullLabelOf(config, labels) : "";
+  if (label) {
+    return { mode: "full", reason: `label ${label} requests full verification`, jobs: allJobs(config, true) };
+  }
   if (config.fullBranches.includes(baseRef) && (pullRequest || event === "push")) {
     const what = pullRequest ? "pull request into" : "push to";
     return { mode: "full", reason: `${what} ${baseRef}`, jobs: allJobs(config, true) };
@@ -112,20 +123,6 @@ export function planJobs(config, input) {
   }
   if (!Array.isArray(changedFiles)) {
     return { mode: "full", reason: "no comparison base", jobs: allJobs(config, true) };
-  }
-
-  if (remerge) {
-    const edits = selectJobs(config, remerge.edited, workspaces);
-    if (!edits.unplaced.length && Object.values(edits.jobs).every((run) => !run)) {
-      const edited = remerge.edited;
-      return {
-        mode: "remerge",
-        reason: `re-merge of ${remerge.previous.slice(0, 9)}, which passed CI, with ${baseRef}; ${
-          edited.length > 0 ? `edited by hand: ${list(edited)}` : "no hand edits"
-        }`,
-        jobs: allJobs(config, false),
-      };
-    }
   }
 
   if (isMarkdownOnly(config, changedFiles)) {
@@ -198,10 +195,10 @@ export function selectJobs(config, changedFiles, workspaces = []) {
  *
  * @param {object} config
  * @param {Record<string, string> | undefined} outputs the plan job's outputs (strings)
- * @param {{ event: string, baseRef: string, draft: boolean }} context
+ * @param {{ event: string, baseRef: string, draft: boolean, labels?: string[] }} context
  * @returns {string[]}
  */
-export function planProblems(config, outputs, { event, baseRef, draft }) {
+export function planProblems(config, outputs, { event, baseRef, draft, labels = [] }) {
   if (!outputs || typeof outputs !== "object") {
     return ["no outputs"];
   }
@@ -222,7 +219,8 @@ export function planProblems(config, outputs, { event, baseRef, draft }) {
   const skipped = jobIds.filter((job) => outputs[job] !== "true");
   const pullRequest = event === "pull_request";
   const isDraft = pullRequest && draft;
-  const scoped = pullRequest && !draft && !config.fullBranches.includes(baseRef);
+  const forced = pullRequest && !draft ? fullLabelOf(config, labels) : "";
+  const scoped = pullRequest && !draft && !config.fullBranches.includes(baseRef) && !forced;
   const selectsNothing = (mode) => {
     if (selected.length > 0) {
       problems.push(`a ${mode} plan selects ${selected.join(", ")}`);
@@ -242,21 +240,24 @@ export function planProblems(config, outputs, { event, baseRef, draft }) {
       selectsNothing("conflict");
       break;
     case "remerge":
+      problems.push("mode remerge is disabled since 1.3.2: an earlier run doesn't verify this merge candidate");
+      break;
     case "markdown":
       if (!scoped) {
-        problems.push(`mode ${outputs.mode} for an event that must run every job`);
+        problems.push(
+          `mode ${outputs.mode} for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job`
+        );
       }
-      if (outputs.mode === "markdown" && !config.markdownOnly) {
+      if (!config.markdownOnly) {
         problems.push("mode markdown, but markdownOnly is off");
-      }
-      if (outputs.mode === "remerge" && !config.remerge) {
-        problems.push("mode remerge, but remerge is off");
       }
       selectsNothing(outputs.mode);
       break;
     case "impact":
       if (!scoped) {
-        problems.push("mode impact for an event that must run every job");
+        problems.push(
+          `mode impact for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job`
+        );
       }
       break;
     case "full":
