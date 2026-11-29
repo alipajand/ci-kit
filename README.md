@@ -151,6 +151,8 @@ npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
   npx --no ci-kit lint
 ```
 
+`--ignore-scripts` skips the install scripts of every package the command installs, not only ci-kit's (it has none). If it also installed a dependency of your project that needs its install script, a native module say, run `npm rebuild` at the project root before you build.
+
 ## Configuration
 
 `.github/ci-kit.json`. Unknown keys are errors. Any configuration error fails the plan, and CI result then requires every job.
