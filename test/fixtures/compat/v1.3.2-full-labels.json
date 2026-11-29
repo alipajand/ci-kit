@@ -1,0 +1,86 @@
+{
+  "since": "v1.3.2",
+  "about": "fullLabels, the key v1.3.2 added: a ready pull request with one of these labels runs every job.",
+  "config": {
+    "fullLabels": ["ci:full", "release-candidate"],
+    "jobs": {
+      "unit": {
+        "paths": ["src/**"]
+      },
+      "e2e": {
+        "paths": ["e2e/**"]
+      }
+    },
+    "noImpact": ["docs/**"],
+    "markdownOnly": true
+  },
+  "normalized": {
+    "fullLabels": ["ci:full", "release-candidate"],
+    "jobs": {
+      "unit": {
+        "workspaces": [],
+        "paths": ["src/**"]
+      },
+      "e2e": {
+        "workspaces": [],
+        "paths": ["e2e/**"]
+      }
+    },
+    "noImpact": ["docs/**"],
+    "markdownOnly": {
+      "exclude": []
+    }
+  },
+  "cases": [
+    {
+      "name": "no label plans from the diff",
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["src/a.mjs"], "labels": ["bug"] },
+      "expect": { "mode": "impact", "reason": "no workspace affected", "run": ["unit"] }
+    },
+    {
+      "name": "a full label runs every job",
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["src/a.mjs"],
+        "labels": ["bug", "ci:full"]
+      },
+      "expect": { "mode": "full", "reason": "label ci:full requests full verification", "run": ["e2e", "unit"] }
+    },
+    {
+      "name": "a full label overrides Markdown only",
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["README.md"],
+        "labels": ["release-candidate"]
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "label release-candidate requests full verification",
+        "run": ["e2e", "unit"]
+      }
+    },
+    {
+      "name": "a draft with a full label still runs nothing",
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "draft": true,
+        "changedFiles": ["src/a.mjs"],
+        "labels": ["ci:full"]
+      },
+      "expect": { "mode": "draft", "reason": "draft pull request", "run": [] }
+    },
+    {
+      "name": "a label not in fullLabels doesn't force full",
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["README.md"],
+        "labels": ["ci:fullish", "CI:FULL"]
+      },
+      "expect": { "mode": "markdown", "reason": "Markdown only: README.md", "run": [] }
+    }
+  ]
+}

@@ -23,7 +23,7 @@ CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium 
 - `bin/ci-kit.mjs`: the CLI.
 - `schema/`: the published contracts (config JSON Schema, action inputs and outputs, the plan's `jobs` output). `test/schema.test.mjs` holds them to the code; change both together.
 - `templates/.github/`: the starter config and workflow consumers copy.
-- `test/`: `node:test` suites; `test/fixtures/monorepo/` is a small workspace repository; `test/adversarial/` has one file per CI bypass vector (docs/ASSURANCE_CASE.md, "Bypass vectors").
+- `test/`: `node:test` suites; `test/fixtures/monorepo/` is a small workspace repository; `test/fixtures/compat/` holds one config per released 1.x shape with the plans that release made (`test/compat.test.mjs`); `test/adversarial/` has one file per CI bypass vector (docs/ASSURANCE_CASE.md, "Bypass vectors").
 
 ## Rules
 
