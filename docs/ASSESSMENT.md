@@ -49,7 +49,7 @@ Repository settings, read with the API:
 | Dependency graphs | Within one ecosystem | Edges across languages, such as generated clients or shared schemas | #19 |
 | Workflow generation | A template to copy | A generated workflow that passes lint, with a diff against the current one | #20 |
 | CLI | `lint`, `plan`, `result`, `merge-conflict` | `detect`, `init`, `validate`, `doctor`, `explain`, `generate`, `diff`, `migrate`, `upgrade` | #21 |
-| Merge queues | `merge_group` runs everything | Plan from the queued changes | #22 |
+| Merge queues | `merge_group` runs everything unless the base's config sets `mergeQueue` (1.5.0) | Plan from the queued changes | #22 |
 | Drafts | A draft runs nothing and fails CI result | An opt-in light profile for drafts | #23 |
 | Governance | Workflow lint | Checking protection, CODEOWNERS and required workflows | #24 |
 | Diagnostics | ok/FAIL lines | Why a job was required, and what to do next | #25 |

@@ -1,12 +1,12 @@
 # Merge queues
 
-With a merge queue, GitHub tests each pull request merged onto the queue's tip before it lands, in a `merge_group` run. ci-kit plans every job on `merge_group`: the queue's commit isn't the one the pull request tested, so no planned or always-run job may be skipped there. Release jobs are the exception. CI result requires them only on a ready pull request into a `fullBranches` branch, so on the queue a skipped release job still passes. To require a job on the queued commit, list it in `jobs` or `alwaysRun`, not in `release.jobs`.
+With a merge queue, GitHub tests each pull request merged onto the queue's tip before it lands, in a `merge_group` run. By default ci-kit plans every job on `merge_group`: the queue's commit isn't the one the pull request tested, so no planned or always-run job may be skipped there. From 1.5.0, `mergeQueue: { "plan": "impact" }` in the base's config plans a merge group from its own changes instead ([below](#planning-from-the-queues-changes)). Release jobs are the exception. CI result requires them only on a ready pull request into a `fullBranches` branch, so on the queue a skipped release job still passes. To require a job on the queued commit, list it in `jobs` or `alwaysRun`, not in `release.jobs`.
 
 Every sample here runs in CI (`test/docs.test.mjs`) against `src/lint.mjs`, `src/plan.mjs` and `src/result.mjs`.
 
 ## The config
 
-Nothing in the config is specific to merge queues:
+Without `mergeQueue`, nothing in the config is specific to merge queues:
 
 <!-- doctest: config -->
 ```json
@@ -22,7 +22,7 @@ Nothing in the config is specific to merge queues:
 
 ## The workflow
 
-Add the `merge_group` trigger. The draft guard (`github.event.pull_request.draft != true`) holds on `merge_group`, which has no pull request, and the concurrency group falls back to the commit, so queued runs don't cancel each other:
+Add the `merge_group` trigger. The draft guard (`github.event.pull_request.draft != true`) holds on `merge_group`, which has no pull request, and the concurrency group falls back to the commit, so queued runs don't cancel each other. GitHub keeps one pending run per concurrency group, even without `cancel-in-progress`, so a group every merge group shares (`${{ github.workflow }}`, or `github.head_ref`, which is empty there) would let one queued run replace another; `ci-kit lint` fails it (`merge-queue`):
 
 <!-- doctest: workflow -->
 ```yaml
@@ -163,6 +163,101 @@ Plan: full (merge_group event).
 ok   build: success (required)
 ok   test: success (required)
 ```
+
+## Planning from the queue's changes
+
+With `mergeQueue: { "plan": "impact" }`, a merge group is planned like a ready pull request: from its base commit (`merge_group.base_sha`, the target branch's tip) to its head (`merge_group.head_sha`). The diff holds every pull request queued ahead of this one as well as its own. The plan and the judge read the config from that base commit, so both need `config-source: base`, as in the workflow above, and the plan's checkout needs the base commit (`fetch-depth: 0`). A merge group into one of `fullBranches` still runs every job, so this config has none:
+
+<!-- doctest: config -->
+```json
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": [],
+  "jobs": { "test": { "paths": ["src/**", "test/**", "package.json", "package-lock.json"] } },
+  "alwaysRun": ["build"],
+  "noImpact": ["docs/**"],
+  "markdownOnly": true,
+  "mergeQueue": { "plan": "impact" }
+}
+```
+
+The planner decides whether the merge group may be scoped (`queue`) from the base's config, the event and its own checkout. Here it may, and a change under `docs/` selects no planned job:
+
+<!-- doctest: plan -->
+```json
+{ "event": "merge_group", "changedFiles": ["docs/setup.txt"], "queue": { "impact": true, "why": "" } }
+```
+
+<!-- doctest: plan-result -->
+```json
+{ "mode": "impact", "jobs": { "test": false }, "reason": "no workspace affected" }
+```
+
+When it may not, every job runs and the reason says why. These plan every job: a `mergeQueue` key only in the queued pull request's copy of the config, `config-source: workspace`, a base or head SHA that isn't a full commit SHA, a target that isn't a plain branch, a run or checkout on another commit than the head, a base commit or config that can't be read, or a base the clone can't diff. A merge group carries no labels, so `fullLabels` doesn't apply.
+
+<!-- doctest: plan -->
+```json
+{ "event": "merge_group", "changedFiles": ["docs/setup.txt"], "queue": { "impact": false, "why": "the run's commit isn't the merge group's head" } }
+```
+
+<!-- doctest: plan-result -->
+```json
+{ "mode": "full", "jobs": { "test": true }, "reason": "merge_group event (the run's commit isn't the merge group's head)" }
+```
+
+CI result decides the same from its own config, the event and the run's commit. With all of them in order, an `impact` plan is judged as on a pull request:
+
+<!-- doctest: result -->
+```json
+{
+  "context": {
+    "event": "merge_group",
+    "mergeGroup": { "baseSha": "1111111111111111111111111111111111111111", "headSha": "2222222222222222222222222222222222222222", "baseRef": "main" },
+    "runSha": "2222222222222222222222222222222222222222",
+    "configOrigin": "base"
+  },
+  "needs": {
+    "changes": { "result": "success", "outputs": { "mode": "impact", "reason": "no workspace affected", "test": "false" } },
+    "build": { "result": "success" },
+    "test": { "result": "skipped" }
+  }
+}
+```
+
+<!-- doctest: verdict -->
+```text
+Plan: impact (no workspace affected).
+ok   build: success (required)
+ok   test: skipped (not needed)
+```
+
+Judged with a config read from the checkout, the same plan is unusable:
+
+<!-- doctest: result ok=false -->
+```json
+{
+  "context": {
+    "event": "merge_group",
+    "mergeGroup": { "baseSha": "1111111111111111111111111111111111111111", "headSha": "2222222222222222222222222222222222222222", "baseRef": "main" },
+    "runSha": "2222222222222222222222222222222222222222",
+    "configOrigin": "workspace"
+  },
+  "needs": {
+    "changes": { "result": "success", "outputs": { "mode": "impact", "reason": "no workspace affected", "test": "false" } },
+    "build": { "result": "success" },
+    "test": { "result": "skipped" }
+  }
+}
+```
+
+<!-- doctest: verdict -->
+```text
+Plan: unusable (mode impact for an event that must run every job (mergeQueue applies only to the base commit's config, read with config-source: base)); every job had to run.
+ok   build: success (required)
+FAIL test: skipped (required)
+```
+
+Nothing from an earlier run counts: a merge group that GitHub rebuilds, or that holds a tree that passed before, is planned and judged from its own diff again. With `plan-evidence: recompute`, CI result also replans the merge group from its own checkout, which then needs `fetch-depth: 0` too.
 
 ## Lint
 
