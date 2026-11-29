@@ -24,7 +24,7 @@ import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
 import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
-import { tokenizeRuby } from "../src/adapters/ruby.mjs";
+import { MAX_INTERPOLATION_DEPTH, tokenizeRuby } from "../src/adapters/ruby.mjs";
 import { crateKey } from "../src/adapters/rust.mjs";
 import { tokenizeHcl } from "../src/adapters/terraform.mjs";
 import { isOpaque, readYaml } from "../src/adapters/yaml.mjs";
@@ -2063,6 +2063,29 @@ describe("ruby adapter", () => {
     assert.deepEqual(tokenizeRuby("\"a\\\"b\\\\c\\#d\" 'e\\'f\\g'").tokens, [
       { s: 'a"b\\c#d', literal: true },
       { s: "e'f\\g", literal: true },
+    ]);
+  });
+
+  it("reads strings interpolated inside strings to a fixed depth, and refuses deeper ones without overflowing", () => {
+    // Regression: each `"#{` nested a call, so a 512 KB gemspec of them overflowed the stack and
+    // the adapter (and discovery) threw instead of reporting the file as unknown.
+    const nested = (depth) => `x = ${'"#{'.repeat(depth)}y${'}"'.repeat(depth)}\n`;
+    assert.equal(tokenizeRuby(nested(MAX_INTERPOLATION_DEPTH)).error, undefined);
+    assert.equal(
+      tokenizeRuby(nested(MAX_INTERPOLATION_DEPTH + 1)).error,
+      `strings interpolated more than ${MAX_INTERPOLATION_DEPTH} deep`
+    );
+    assert.match(tokenizeRuby('"#{'.repeat(200_000)).error, /interpolated more than/);
+    const found = scan("ruby", {
+      Gemfile: 'gem "a", path: "gems/a"\n',
+      "gems/a/a.gemspec": `Gem::Specification.new do |s|\n  s.name = "a"\n  s.summary = ${'"#{'.repeat(100_000)}\nend\n`,
+    });
+    assert.deepEqual(found.unknown, [
+      {
+        dir: "gems/a",
+        manifest: "gems/a/a.gemspec",
+        reason: `not Ruby ci-kit can read: strings interpolated more than ${MAX_INTERPOLATION_DEPTH} deep`,
+      },
     ]);
   });
 
