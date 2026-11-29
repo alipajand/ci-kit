@@ -839,6 +839,28 @@ describe("jvm adapter", () => {
     assert.deepEqual(alternatives.unknown, []);
     assert.deepEqual(alternatives.commands.m.test, "mvn -pl m -am test");
     assert.deepEqual(alternatives.commands.v.test, "mvn -pl v -am -P java8 test");
+    // -P applies to every pom: java8 at the root and java17 in agg would activate both at the root.
+    const nested = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${profile("java8", ["agg"])}${profile("java17", ["agg"])}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("java17", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+    });
+    assert.deepEqual(nested.unknown, []);
+    assert.equal(nested.commands.agg.test, "mvn -pl agg -am -P java8 test");
+    assert.equal(nested.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P java17 test");
+    // Past 12 ids it takes the fewest profile hops, the first profile at each: a chain of 13.
+    const chain = { "pom.xml": pom("c0", `<profiles>${profile("p0", ["c1"])}${profile("q", ["c1"])}</profiles>`) };
+    for (let at = 1; at <= 13; at++) {
+      const dir = Array.from({ length: at }, (_, i) => `c${i + 1}`).join("/");
+      chain[`${dir}/pom.xml`] = pom(
+        `c${at}`,
+        at < 13 ? `<profiles>${profile(`p${at}`, [`c${at + 1}`])}</profiles>` : ""
+      );
+    }
+    const long = scan("jvm", chain);
+    assert.deepEqual(long.unknown, []);
+    const deepest = Object.keys(long.commands).sort().at(-1);
+    assert.match(long.commands[deepest].test, / -P p0,p1,p10,p11,p12,p2,p3,p4,p5,p6,p7,p8,p9 test$/);
     assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
       ": a profile with modules whose id isn't a literal name",
     ]);
