@@ -81,23 +81,14 @@ jobs:
           node-version: 24
           package-manager-cache: false # no dependency cache: nothing restored can poison a build
 
+      # The same code as `ci-kit release check` before tagging (src/release.mjs), limited to the
+      # checks that hold for a pushed tag: the tag names the package.json version, the tagged commit
+      # is on main, and CHANGELOG.md has a "## <version> " section. Built-ins only, so it runs
+      # before npm ci.
       - name: Check the tag
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          version="$(node -p 'require("./package.json").version')"
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Tag $TAG doesn't match package.json version $version."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::Tag $TAG isn't on main."
-            exit 1
-          fi
-          if ! grep -q "^## $version " CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no section for $version."
-            exit 1
-          fi
+        run: node bin/ci-kit.mjs release check --tag "$TAG" --branch origin/main --only version,changelog,branch
 
       - name: Install dependencies
         run: npm ci --ignore-scripts

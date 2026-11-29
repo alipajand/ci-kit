@@ -192,6 +192,26 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 `settings` is described in [Settings check](#settings-check). `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
+`release check` is for maintainers, before they tag a release (see [CONTRIBUTING.md](CONTRIBUTING.md#releasing)). It is a dry run and prints one pass/fail line per check:
+
+```bash
+node bin/ci-kit.mjs release check [--tag vX.Y.Z] [--branch main] [--only <check,...>]
+```
+
+| Check | Passes when |
+| --- | --- |
+| `version` | the tag (default `v` plus the package.json version) is `vX.Y.Z` and names the package.json version |
+| `changelog` | CHANGELOG.md has a `## X.Y.Z ` heading |
+| `changelog-date` | that heading reads `## X.Y.Z (YYYY-MM-DD)` with a real date |
+| `unreleased` | nothing is left under `## Unreleased` |
+| `clean-tree` | `git status` shows no changed or untracked file |
+| `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main` works too), judged with local git only |
+| `tag-absent` | the tag doesn't exist locally yet |
+| `pack-files` | every path `npm pack` would ship is covered by package.json `files` (or is one npm always ships), no `!` entry is shipped, and every entry ships something |
+| `pack-reproducible` | two `npm pack` runs give the same SHA-256 (the code `scripts/pack-check.mjs` uses) |
+
+It exits 0 only when every selected check passes, 1 when one fails and 2 on a usage error. It never creates a tag, a release or a commit, never pushes and never calls the network: git runs only `status`, `rev-parse`, `show-ref` and `merge-base --is-ancestor`, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag, so the tag is checked by the same code.
+
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 
 ## Developing
@@ -202,7 +222,7 @@ npm run test:coverage
 npm run format:check
 ```
 
-`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests.
+`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests. `node bin/ci-kit.mjs release check` runs it too, with the other release checks ([CLI](#cli)).
 
 The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. A failing property prints its seed; `FC_SEED=<seed> npm test` replays it. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
 

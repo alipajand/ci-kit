@@ -1,11 +1,11 @@
 /**
  * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and the
- * `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error fails the step, which is always
+ * `ci-kit` CLI (which also has `settings` and `release check`). Each returns an exit code; any thrown error fails the step, which is always
  * the safe direction (a failed plan makes the judge require every job).
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import {
@@ -33,6 +33,7 @@ import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
+import { CHECKS, RELEASE_USAGE, parseReleaseArgs, releaseCheck, renderReleaseCheck } from "./release.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { needsList, readWorkflow } from "./workflow.mjs";
@@ -488,4 +489,43 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/**
+ * `ci-kit release check`: a dry run that reports whether this checkout is ready to be tagged
+ * (src/release.mjs). Exits 0 when every selected check passes, 1 when one fails and 2 on a usage
+ * error. It creates no tag, release or commit, pushes nothing and calls no network. In Actions it
+ * also writes an `::error::` line for each failure and the table to the job summary.
+ */
+export function runReleaseCheck({
+  argv,
+  root: defaultRoot,
+  env = process.env,
+  out = log,
+  writeSummary = summary,
+  checks = {},
+}) {
+  const { options, error } = parseReleaseArgs(argv);
+  if (error) {
+    out(`ci-kit release: ${error}`);
+    out(RELEASE_USAGE);
+    return 2;
+  }
+  const root = options.root === undefined ? defaultRoot : resolve(defaultRoot, options.root);
+  const only = options.only ?? CHECKS.map(([id]) => id);
+  const report = releaseCheck({ root, tag: options.tag, branch: options.branch, only, ...checks });
+  const { lines, failed } = renderReleaseCheck(report, { skipped: CHECKS.length - report.results.length });
+  if (failed === 0 && options.only === undefined && report.tag) {
+    lines.push(`Tagging is yours: git tag -s ${report.tag} -m ${report.tag}, then git push origin ${report.tag}.`);
+  }
+  if (env.GITHUB_ACTIONS === "true") {
+    for (const result of report.results.filter((entry) => !entry.ok)) {
+      out(`::error title=ci-kit release check::${result.id}: ${result.detail}`);
+    }
+  }
+  for (const line of lines) {
+    out(line);
+  }
+  writeSummary(lines.join("\n"));
+  return failed === 0 ? 0 : 1;
 }

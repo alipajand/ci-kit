@@ -47,7 +47,14 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNA
 
 ## Releasing
 
-Releases are the owner's call. Bump `version` in package.json and add its CHANGELOG.md section in a pull request. After it merges, push a signed `v<version>` tag on the merge commit. The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog, runs the tests, checks that the tarball is reproducible (two packs and an independent rebuild job must agree), and publishes the release with the tarball, a CycloneDX SBOM, `SHA256SUMS`, a build provenance attestation and an SBOM attestation. Run `npm run pack:check` before you tag.
+Releases are the owner's call.
+
+1. In a pull request, bump `version` in package.json and move the `## Unreleased` entries under a new `## <version> (YYYY-MM-DD)` heading in CHANGELOG.md, leaving `## Unreleased` empty.
+2. After it merges, update your local `main` and check it out with a clean tree.
+3. Run `node bin/ci-kit.mjs release check`. It is a dry run: it checks that package.json, the changelog and the tag agree, that the tree is clean, that HEAD is on `main`, that the tag doesn't exist yet, and that `npm pack` ships exactly the package.json `files` and packs reproducibly. It creates no tag, release or commit, pushes nothing and calls no network. Fix whatever it reports as `FAIL`.
+4. Push a signed `v<version>` tag on the merge commit (the check prints the commands).
+
+The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog (the same code, `release check --only version,changelog,branch`), runs the tests, checks that the tarball is reproducible (two packs and an independent rebuild job must agree), and publishes the release with the tarball, a CycloneDX SBOM, `SHA256SUMS`, a build provenance attestation and an SBOM attestation.
 
 ## Reporting a vulnerability
 
