@@ -158,6 +158,12 @@ describe("config schema", () => {
     { ...base, fullLabels: [""] },
     { ...base, fullLabels: ["x".repeat(51)] },
     { ...base, fullLabels: ["ci\nfull"] },
+    { ...base, fullLabels: ["\u{1F600}".repeat(26)] },
+    { ...base, fullLabels: ["\u{1F600}".repeat(24) + "abc"] },
+    { ...base, fullLabels: ["\u{1F600}" + "x".repeat(49)] },
+    // An object literal can't spell a "__proto__" key; JSON.parse makes it an own key.
+    JSON.parse('{"jobs":{"__proto__":{"paths":["src/**"]}}}'),
+    JSON.parse('{"jobs":{"test":{"paths":["src/**"]},"__proto__":{"paths":["x/**"]}}}'),
     { ...base, fullBranches: "main" },
     { ...base, fullBranches: [""] },
     { ...base, workspaces: [null] },
@@ -306,6 +312,30 @@ describe("config schema", () => {
     assert.equal(agrees(config, drifted), false);
   });
 
+  it("counts a label's length as the validator does, in UTF-16 code units", () => {
+    const emoji = "\u{1F600}";
+    for (const [label, valid] of [
+      ["x".repeat(50), true],
+      ["x".repeat(51), false],
+      [emoji.repeat(25), true],
+      [emoji.repeat(26), false],
+      [emoji.repeat(24) + "ab", true],
+      [emoji.repeat(24) + "abc", false],
+      [emoji + "x".repeat(48), true],
+      [emoji + "x".repeat(49), false],
+    ]) {
+      const config = { ...GENERATED_BASE, fullLabels: [label] };
+      assert.equal(shapeError(config) === null, valid, `validator, ${label.length} code units`);
+      assert.equal(schemaErrors(config).length === 0, valid, `schema, ${label.length} code units`);
+    }
+    fc.assert(
+      fc.property(fc.string({ unit: "binary", maxLength: 60 }), (label) =>
+        agrees({ ...GENERATED_BASE, fullLabels: [label] })
+      ),
+      RUNS
+    );
+  });
+
   it("agrees with the validator on generated configs", () => {
     const leaf = fc.oneof(
       fc.constantFrom(null, true, false, 0, 1, "", "x", "src/**", "ci.yml", "a/ci.yml", "../x", "*", "test", "e2e"),
@@ -409,7 +439,8 @@ describe("actions contract", () => {
     assert.deepEqual(validate(JSON.parse(planned.outputs.jobs), jobsSchema), []);
     assert.notDeepEqual(validate({ "bad id": true }, jobsSchema), []);
     assert.notDeepEqual(validate({ test: "true" }, jobsSchema), []);
-    assert.notDeepEqual(validate(planned.outputs.jobs.replace("{", "["), outputs.jobs.schema), []);
+    assert.notDeepEqual(validate({ ...JSON.parse('{"__proto__":true}') }, jobsSchema), []);
+    assert.notDeepEqual(validate(`[${planned.outputs.jobs.slice(1)}`, outputs.jobs.schema), []);
   });
 
   it("fails the plan closed on a config version it doesn't read", () => {

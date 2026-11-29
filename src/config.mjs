@@ -42,7 +42,9 @@ const KEYS = new Set([...Object.keys(DEFAULTS), "$schema", "version", "jobs"]);
 
 /** Every top-level key a config may have; the schema's properties must be exactly these. */
 export const CONFIG_KEYS = [...KEYS];
-const JOB_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+// A workflow job id. `__proto__` is refused: assigned into a plain object it sets the prototype
+// instead of adding a key, so the job would vanish from the plan without an error.
+const JOB_NAME = /^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$/;
 
 const fail = (message) => {
   throw new Error(`ci-kit config: ${message}`);

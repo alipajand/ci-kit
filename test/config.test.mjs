@@ -41,6 +41,15 @@ describe("config", () => {
     assert.throws(() => normalizeConfig({ ...base, version: 2 }), /version 2 isn't supported/);
   });
 
+  it("refuses a __proto__ job instead of dropping it", () => {
+    for (const text of [
+      '{"jobs":{"__proto__":{"paths":["src/**"]}}}',
+      '{"jobs":{"test":{"paths":["src/**"]},"__proto__":{"paths":["x/**"]}}}',
+    ]) {
+      assert.throws(() => parseConfig(text), /job id "__proto__" must be a workflow job id/);
+    }
+  });
+
   it("turns markdownOnly: true into no exclusions", () => {
     assert.deepEqual(normalizeConfig({ ...base, markdownOnly: true }).markdownOnly, { exclude: [] });
   });

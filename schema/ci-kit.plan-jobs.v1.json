@@ -4,6 +4,6 @@
   "title": "ci-kit plan jobs output, version 1",
   "description": "The plan's jobs output, parsed: planned job id → whether it runs. Its keys are exactly the config's jobs, and every key is a workflow job id. The result judge rejects a jobs output that doesn't match the config.",
   "type": "object",
-  "propertyNames": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+  "propertyNames": { "type": "string", "pattern": "^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$" },
   "additionalProperties": { "type": "boolean" }
 }

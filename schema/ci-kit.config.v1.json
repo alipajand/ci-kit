@@ -41,9 +41,9 @@
       "default": ["main"]
     },
     "fullLabels": {
-      "description": "Pull request labels that force a full plan on a ready pull request. At most 50 printable characters each.",
+      "description": "Pull request labels that force a full plan on a ready pull request. Each is 1 to 50 printable characters, counted as JavaScript counts string length (UTF-16 code units: a character outside the Basic Multilingual Plane, such as most emoji, counts as 2).",
       "type": "array",
-      "items": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]{1,50}$" },
+      "items": { "$ref": "#/$defs/label" },
       "default": []
     },
     "workspaces": {
@@ -151,7 +151,16 @@
       "type": "array",
       "items": { "$ref": "#/$defs/nonEmptyString" }
     },
-    "jobId": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$" },
+    "jobId": {
+      "description": "A workflow job id. __proto__ is refused: it can't be a key of a plain object.",
+      "type": "string",
+      "pattern": "^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "label": {
+      "description": "1 to 50 printable UTF-16 code units. Each lookahead k refuses a label with at least k characters outside the Basic Multilingual Plane and at least 51 - k characters, which is 51 code units or more.",
+      "type": "string",
+      "pattern": "^(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){1})[\\s\\S]{50})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){2})[\\s\\S]{49})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){3})[\\s\\S]{48})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){4})[\\s\\S]{47})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){5})[\\s\\S]{46})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){6})[\\s\\S]{45})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){7})[\\s\\S]{44})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){8})[\\s\\S]{43})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){9})[\\s\\S]{42})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){10})[\\s\\S]{41})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){11})[\\s\\S]{40})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){12})[\\s\\S]{39})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){13})[\\s\\S]{38})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){14})[\\s\\S]{37})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){15})[\\s\\S]{36})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){16})[\\s\\S]{35})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){17})[\\s\\S]{34})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){18})[\\s\\S]{33})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){19})[\\s\\S]{32})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){20})[\\s\\S]{31})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){21})[\\s\\S]{30})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){22})[\\s\\S]{29})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){23})[\\s\\S]{28})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){24})[\\s\\S]{27})(?!(?=(?:[^\\u{10000}-\\u{10FFFF}]*[\\u{10000}-\\u{10FFFF}]){25})[\\s\\S]{26})[^\\u0000-\\u001f\\u007f]{1,50}$"
+    },
     "selector": {
       "type": "object",
       "additionalProperties": false,
