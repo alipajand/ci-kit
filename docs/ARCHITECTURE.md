@@ -20,6 +20,7 @@ src/cli.mjs                            the onboarding commands' conventions: str
 src/init.mjs, validate.mjs,            ci-kit init, validate, doctor and explain (local; git and
     doctor.mjs, explain.mjs            the checkout only, no network)
 src/pins.mjs                           ci-kit action pins in workflow files
+src/json-schema.mjs                    a small JSON Schema 2020-12 checker for ci-kit's own schemas
         │
         ├── src/github.mjs             Actions I/O: event payload, run context, outputs, summary,
         │                              the REST API client (path allowlist; POST and PATCH
