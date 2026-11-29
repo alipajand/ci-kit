@@ -1,0 +1,101 @@
+name: ci-kit verify
+
+# The protected verifier (docs/TRUST_MODEL.md, docs/VERIFIER_SETUP.md).
+#
+# NOT INDEPENDENTLY TRUSTED until the owner steps in docs/VERIFIER_SETUP.md are done: a dedicated
+# verifier GitHub App, its key in the two environments below, and the required "ci-kit verify"
+# check pinned to that App's integration id in the ruleset. Until then the check is UNPINNED: any
+# workflow with checks: write can post one of the same name. Don't make it required before an
+# end-to-end test on a real pull request, a fork's included.
+#
+# Under pull_request, GitHub runs the pull request's own copy of ci.yml, so CI result is a step the
+# pull request can edit. This workflow runs from the default branch's copy of this file, with
+# ci-kit pinned to a release, and never checks out or runs pull request code: it reads the run,
+# the pull request, its changed files and the base branch's config and workflow through the API,
+# checks the run's identity and job inventory, recomputes the plan, judges the run's job results,
+# and posts the "ci-kit verify" check run on the pull request's head.
+#
+# It fails when the pull request changes a workflow, a local action or .github/ci-kit.json: that
+# run executed the pull request's own policy. Such a pull request passes only through the
+# approve-policy job: a manual dispatch on the default branch that a required reviewer of the
+# ci-kit-policy-approval environment approves (docs/VERIFIER_SETUP.md, "Changing the policy").
+# It never plans `remerge`, so with remerge on a re-merge's skipped jobs fail it; turn remerge off
+# where this check is required.
+on:
+  # zizmor: ignore[dangerous-triggers] runs only pinned ci-kit on API data; no pull request code is checked out or run
+  workflow_run:
+    workflows: [CI] # the `name:` of ci.yml
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: Number of the pull request whose policy change you approve
+        required: true
+        type: number
+      head-sha:
+        description: The full head commit SHA you reviewed; the approval covers only that commit
+        required: true
+        type: string
+
+permissions: {}
+
+# One verdict at a time per head commit; a re-run's verdict replaces the earlier one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha || inputs.head-sha }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: ci-kit verify
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Holds the App's key. Limit its deployment branches to the default branch, so no pull
+    # request's workflow can read it (docs/VERIFIER_SETUP.md).
+    environment: ci-kit-verify
+    permissions: {} # every API call uses the App's token below
+    steps:
+      - name: Mint the verifier App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_KIT_VERIFY_CLIENT_ID }}
+          private-key: ${{ secrets.CI_KIT_VERIFY_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: write
+          permission-contents: read
+          permission-pull-requests: read
+      # No checkout: everything is read through the API, at the base branch's tip.
+      - name: Verify the run against the base's policy
+        uses: alipajand/ci-kit/verify@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        with:
+          token: ${{ steps.app.outputs.token }}
+          app-id: ${{ vars.CI_KIT_VERIFY_APP_ID }}
+
+  approve-policy:
+    name: ci-kit verify (policy approval)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Required reviewers approve each run, and GitHub records who did in the deployment log.
+    # Deployment branches: the default branch only.
+    environment: ci-kit-policy-approval
+    permissions: {}
+    steps:
+      - name: Mint the verifier App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_KIT_VERIFY_CLIENT_ID }}
+          private-key: ${{ secrets.CI_KIT_VERIFY_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: write
+          permission-contents: read
+          permission-pull-requests: read
+      - name: Verify the approved policy change
+        uses: alipajand/ci-kit/verify@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        with:
+          token: ${{ steps.app.outputs.token }}
+          app-id: ${{ vars.CI_KIT_VERIFY_APP_ID }}
+          approve-policy: ${{ inputs.pull-request }}
+          head-sha: ${{ inputs.head-sha }}
