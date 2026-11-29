@@ -323,7 +323,9 @@ const MARK = { pass: "pass", fail: "FAIL", unknown: "not verified", note: "note"
 /** The report lines: the state it judges, a Markdown table and a verdict. */
 export function renderReport({ heading, results, skipped = 0 }) {
   const { failed, unknown } = verdictOf(results);
-  const cell = (text) => text.replace(/\|/g, "\\|");
+  // Backslashes first, so a detail's own `\` can't turn the `\|` that follows into an escaped
+  // backslash and a bare pipe that splits the cell.
+  const cell = (text) => text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
   const lines = [
     heading,
     "",

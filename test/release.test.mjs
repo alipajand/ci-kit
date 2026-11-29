@@ -705,6 +705,9 @@ describe("release check with injected git and npm", () => {
     const { lines } = renderReport({ heading: "h", results: [row("pass"), row("unknown"), row("note")] });
     assert.ok(lines.includes("| unknown | not verified | a \\| b |"), lines.join("\n"));
     assert.ok(lines.includes("| note | note | a \\| b |"));
+    // A backslash before a pipe can't escape the escape: it is doubled first, so the pipe stays in the cell.
+    const slashed = renderReport({ heading: "h", results: [{ ...row("fail"), detail: "a\\|b \\" }] }).lines;
+    assert.ok(slashed.includes("| fail | FAIL | a\\\\\\|b \\\\ |"), slashed.join("\n"));
     assert.match(lines.at(-1), /^Not verified: 1 of 2 check\(s\) couldn't be checked; none failed\.$/);
     assert.match(
       renderReport({ heading: "h", results: [row("fail"), row("unknown")] }).lines.at(-1),
