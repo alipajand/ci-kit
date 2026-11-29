@@ -184,14 +184,14 @@ describe("fresh verification of the merge candidate", () => {
         { "apps/api/a.ts": "a\n" },
         { onBase: { ".github/ci-kit.json": configWith({ remerge: { workflow: "ci.yml" } }) } }
       );
-      // The pull request's head is a merge commit whose second parent passed earlier.
-      const merge = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-      const result = run("plan", root, { payload: pr(base, merge), env: PR_ENV });
+      // GitHub's default checkout: the merge of the pull request's head into the base.
+      const merge = execFileSync("git", ["rev-parse", "HEAD^2"], { cwd: root, encoding: "utf8" }).trim();
+      assert.equal(merge, head, "the checkout merges the pull request's head");
+      const result = run("plan", root, { payload: pr(base, head), env: PR_ENV });
       assert.equal(result.status, 0, result.stdout);
       assert.equal(result.outputs.mode, "impact");
       assert.equal(JSON.parse(result.outputs.jobs)["test-api"], true);
       assert.match(result.stdout, /"remerge" is disabled since ci-kit 1\.3\.2/);
-      assert.notEqual(head, merge);
     });
 
     it("plans a candidate that changes dependencies or unmapped files from its own diff", () => {

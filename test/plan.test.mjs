@@ -139,7 +139,11 @@ describe("plan", () => {
         remerge: { previous: "a".repeat(40), edited: ["docs/API.md"] },
       });
       assert.equal(plan.mode, "impact");
-      assert.deepEqual(selected(code).jobs, ["test-api", "test-web"]);
+      const run = Object.entries(plan.jobs)
+        .filter(([, on]) => on)
+        .map(([job]) => job)
+        .sort();
+      assert.deepEqual(run, ["test-api", "test-web"]);
       assert.equal(CONFIG.remerge.workflow, "ci.yml", "the key is still accepted");
     });
   });
