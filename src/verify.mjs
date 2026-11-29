@@ -94,16 +94,43 @@ const indentOf = (line) => line.length - line.trimStart().length;
 const isBlank = (line) => line.trim() === "" || line.trimStart().startsWith("#");
 const stripComment = (value) => value.replace(/\s+#.*$/, "").trim();
 
-/** The number of items in a flow list's inside (`a, b, c`), or null for anything but scalars. */
+/**
+ * The number of items in a flow list's inside (`a, "b,c", 'd'`), or null for anything but
+ * scalars. A comma inside a quoted scalar is part of it; an unterminated quote is null.
+ */
 function flowCount(inside) {
-  if (/[[\]{}]/.test(inside)) {
+  const items = [];
+  let item = "";
+  let quote = "";
+  for (let i = 0; i < inside.length; i++) {
+    const char = inside[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        item += char + (inside[++i] ?? "");
+        continue;
+      }
+      if (char === quote) {
+        quote = "";
+      }
+      item += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      item += char;
+    } else if ("[]{}".includes(char)) {
+      return null;
+    } else if (char === ",") {
+      items.push(item.trim());
+      item = "";
+    } else {
+      item += char;
+    }
+  }
+  if (quote) {
     return null;
   }
-  const items = inside
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-  return items.length > 0 ? items.length : null;
+  items.push(item.trim());
+  const values = items.filter(Boolean);
+  return values.length > 0 ? values.length : null;
 }
 
 /**
@@ -448,7 +475,10 @@ function runMismatches(run, { runId, eventRun, sha, number, pull, repository, wo
  *
  * @param {{ api: ReturnType<import("./github.mjs").verifierApi>, repository: string, runId?: number,
  *   eventRun?: object | null, approval?: { number: number, headSha: string, actor: string } | null,
- *   configPath?: string, conflictAttempts?: number, conflictIntervalMs?: number }} input
+ *   configPath?: string, conflictAttempts?: number, conflictIntervalMs?: number,
+ *   progress?: { sha?: string } }} input
+ *   `progress.sha` is set as soon as the head commit is known, so a caller can post a failure on
+ *   it when a later step throws.
  * @returns {Promise<{ ok: boolean, lines: string[], sha: string, summary: string }>}
  *   `sha` is the head commit the check belongs on ("" when it couldn't be told), and `summary` one
  *   short line for the check's title.
@@ -462,6 +492,7 @@ export async function verifyRun({
   configPath = ".github/ci-kit.json",
   conflictAttempts = 10,
   conflictIntervalMs = 3000,
+  progress = {},
 }) {
   const lines = [];
   let sha = "";
@@ -473,6 +504,7 @@ export async function verifyRun({
   if (approval) {
     number = approval.number;
     sha = SHA.test(approval.headSha ?? "") ? approval.headSha : "";
+    progress.sha = sha;
     if (!POSITIVE(number) || !sha) {
       return fail("an approval needs a pull request number and a full head SHA");
     }
@@ -483,6 +515,7 @@ export async function verifyRun({
       return fail("the API returned another run");
     }
     sha = SHA.test(run.head_sha ?? "") ? run.head_sha : "";
+    progress.sha = sha;
     if (!sha) {
       return fail("the run's head commit isn't a full SHA");
     }
@@ -617,6 +650,12 @@ export async function verifyRun({
 
   // 5. The changed files, complete, and whether any of them is policy the run executed.
   const listing = await api.files(number);
+  // The files API lists the pull request's head at the time of asking: a push since would list
+  // another revision's files.
+  const after = await api.pull(number);
+  if (after?.head?.sha !== sha) {
+    return fail(`#${number}'s head moved on from ${sha} while its files were listed; run CI again`);
+  }
   const files = [];
   for (const entry of listing.items) {
     for (const name of [entry?.filename, entry?.previous_filename]) {
@@ -705,8 +744,41 @@ export async function verifyRun({
   if (!jobs.complete || jobs.total === null || jobs.items.length !== jobs.total) {
     return fail(`the API listed ${jobs.items.length} of the run's ${jobs.total ?? "?"} jobs`);
   }
+  // The jobs are the latest attempt's: the run must still be the attempt whose conclusion is judged.
+  // (A partial re-run keeps jobs of earlier attempts, so only a later attempt is refused.)
+  const again = await api.run(runId);
+  const newer = jobs.items.some(
+    (entry) => Number.isSafeInteger(entry?.run_attempt) && entry.run_attempt > run.run_attempt
+  );
+  if (
+    again?.id !== runId ||
+    again.run_attempt !== run.run_attempt ||
+    again.status !== "completed" ||
+    again.conclusion !== run.conclusion ||
+    newer
+  ) {
+    return fail("the run was re-run while it was verified: its jobs and conclusion may be of different attempts");
+  }
   const mapped = mapRunJobs(inventoryText, jobs.items);
   const needs = { ...mapped.needs };
+  // An approval requires every job of the run to have succeeded, the planner's own result
+  // included, before the recomputed plan stands in for its outputs. The one exception is the
+  // policy's own: release jobs run only into a full branch.
+  const approvalProblems = [];
+  const exempt = [];
+  if (approval) {
+    const releaseSkips = config.fullBranches.includes(baseRef) ? [] : config.release.jobs;
+    for (const [job, { result }] of Object.entries(mapped.needs)) {
+      if (result === "success") {
+        continue;
+      }
+      if (result === "skipped" && releaseSkips.includes(job)) {
+        exempt.push(job);
+      } else {
+        approvalProblems.push(`${job}: ${result} (an approval requires every job of the run to succeed)`);
+      }
+    }
+  }
   const resultJob = needs[config.resultJob];
   delete needs[config.resultJob];
   const outputs = { mode: plan.mode, reason: plan.reason };
@@ -721,8 +793,16 @@ export async function verifyRun({
   // The judge's "Plan:" line repeats the recomputed plan; any other line, an unusable plan's
   // included, stays.
   const judged = verdict.lines.filter((line) => !line.startsWith(`Plan: ${plan.mode} (`));
-  for (const problem of mapped.problems) {
+  for (const problem of [...mapped.problems, ...approvalProblems]) {
     judged.push(`FAIL ${problem}`);
+  }
+  if (approvalProblems.length > 0) {
+    ok = false;
+  }
+  for (const job of exempt) {
+    judged.push(
+      `NOTE ${job}: skipped, a release job, which runs only into ${config.fullBranches.join(", ")}; the approval doesn't cover it`
+    );
   }
   const own = resultJob?.result ?? "missing";
   judged.push(`${own === "success" ? "ok  " : "FAIL"} ${config.resultJob}: ${own} (the workflow's own verdict)`);
@@ -735,7 +815,7 @@ export async function verifyRun({
   }
   const first = judged.find((line) => line.startsWith("FAIL "));
   const passed = approval
-    ? `Policy change approved, and every job of run ${runId} passed`
+    ? `Policy change approved, and every job of run ${runId} passed${exempt.length > 0 ? ` but release jobs ${exempt.join(", ")}` : ""}`
     : `Every job ran as the base's policy requires (${plan.mode})`;
   return { ok, lines: [...lines, ...judged], sha, summary: ok ? passed : first.slice(5) };
 }

@@ -33,7 +33,7 @@ What each permission is for:
 
 | Permission | Used for |
 | --- | --- |
-| `checks: write` | Posting the `ci-kit verify` check run on the head, and correcting it to a failure. Reading back every check run of that name on the head |
+| `checks: write` | Creating the `ci-kit verify` check run on the head in progress, and completing it with the verdict. Reading back every check run of that name on the head |
 | `actions: read` | The CI run, its jobs and, for an approval, the runs on a head commit |
 | `contents: read` | The base branch's tip and its config and workflow; the head's workspace manifests and, for an approval, the head's workflow file. All read as data, never run. The comparison of the head with the base's tip |
 | `pull-requests: read` | The pull request, its labels, mergeability and changed files; the open pull requests from a head branch, a fork's included |
@@ -128,10 +128,10 @@ On the real repository, with the App, the environments and the workflow in place
    ```
 
 2. **Fork pull request, code only.** The same result. The run lists no pull requests, so the verifier finds the pull request by the fork's owner and branch.
-3. **A skipped required job.** On a throwaway branch, make a job the plan needs skip, through an `if:` in a file the plan doesn't read. The verifier fails.
+3. **A skipped required job, without a policy change.** On a throwaway branch, change a file that selects a job (for example `apps/api/`), and make that job skip or fail at run time without editing a workflow, an action or the config: a test that exits early on that branch, or a job cancelled from the Actions page. The verifier fails, and its failure names that job. (An `if:` in the workflow is a policy change, so it fails for that reason instead.)
 4. **A policy change.** A pull request that edits a workflow fails automatically. The approval in "Changing the policy" then passes it after an environment reviewer approves.
 5. **A forged check.** On a throwaway same-repository branch, add a workflow step that posts `ci-kit verify` = success with `GITHUB_TOKEN` and `checks: write`. The verifier fails it as ambiguous ("come from App 15368"). Once step 4 is applied, the forged check doesn't satisfy the ruleset either.
-6. **A stale head and a moved base.** Push a new commit: the old verdict belongs to the old head and doesn't count. Merge something into the base: the verifier fails until the branch is updated and CI runs again.
+6. **A stale head and a moved base.** Push a new commit: the old verdict belongs to the old head and doesn't count. Merge something into the base: the verifier doesn't run again by itself, but with `strict_required_status_checks_policy` (step 4) the branch can't merge until it's updated, and the update runs CI and the verifier on the new head. Re-run the old head's CI without updating the branch instead: the verifier fails it with "update the branch".
 
 Only then apply step 4, and make the check required.
 
@@ -162,7 +162,7 @@ To merge such a pull request:
    - the pull request **does** change policy. A dispatch for one that doesn't fails, so the approval can't stand in for the automatic verdict;
    - the newest completed `pull_request` run of the planned workflow on that head, from the pull request's head repository, succeeded;
    - with **every** job required, each job of the head's workflow (read as data, the file the run executed) and each matrix leg is in the run exactly once, and has passed.
-5. It posts `ci-kit verify` on that head through the same App, with the approval in its summary.
+5. It posts `ci-kit verify` on that head through the same App, with the approval in its summary. Every job of the run must have succeeded, the planner's own included. The one exception is a release job (`release.jobs`) skipped in a pull request into a branch that isn't in `fullBranches`: the job runs only into those, so the check notes it as not covered by the approval.
 
 Guarantees and limits:
 

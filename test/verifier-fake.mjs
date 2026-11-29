@@ -21,8 +21,10 @@ export const HEAD = "a".repeat(40);
 export const BASE = "b".repeat(40);
 export const NEWER = "c".repeat(40);
 
+/** An API error as `src/github.mjs` throws it: `status` and GitHub's `message`. */
 export const httpError = (status, message = "") =>
   Object.assign(new Error(`HTTP ${status} for ${R}/…`), { status, githubMessage: message });
+/** A file as GET /contents/{path} returns it: `text`, base64-encoded. */
 export const file = (path, text) => ({
   type: "file",
   encoding: "base64",
@@ -31,6 +33,7 @@ export const file = (path, text) => ({
   sha: "d".repeat(40),
   content: Buffer.from(text).toString("base64"),
 });
+/** A directory listing as GET /contents/{parent} returns it: one subdirectory per name. */
 export const dir = (parent, names) =>
   names.map((name) => ({ name, path: `${parent}/${name}`, sha: "e".repeat(40), type: "dir" }));
 
@@ -120,8 +123,11 @@ export const checkRun = (id, appId, name = "ci-kit verify") => ({
 /**
  * A fake GitHub API for one scenario. `routes` maps a path (without the query) to an answer, a
  * function of the full path, or an Error to throw; `headRoutes` does the same for contents read at
- * the head commit, which otherwise match the base's. Every request is recorded. The check runs the
- * fake posts come from App `appId`; `otherChecks` are check runs other Apps already posted.
+ * the head commit, which otherwise match the base's. Every request is recorded: `asked` (GETs),
+ * `posted` and `patched` (`{ path, body }`). The check runs the fake posts come from App `appId`,
+ * and a PATCH updates the posted check, so `own` holds each one's latest state; `otherChecks` are
+ * check runs other Apps already posted. `routes.post` and `routes.patch` may be an Error to throw,
+ * and `routes.post` may be "no-id" for a created check without an id.
  */
 export function fakeGitHub({
   run = RUN,
@@ -183,7 +189,7 @@ export function fakeGitHub({
     if (routes.post instanceof Error) {
       throw routes.post;
     }
-    const created = { id: 5000 + posted.length, ...checkRun(5000 + posted.length, appId, body.name), ...body };
+    const created = { ...checkRun(5000 + posted.length, appId, body.name), conclusion: null, ...body };
     created.app = { id: appId, slug: `app-${appId}` };
     ownChecks.push(created);
     return routes.post === "no-id" ? { app: created.app } : structuredClone(created);
@@ -193,9 +199,14 @@ export function fakeGitHub({
     if (routes.patch instanceof Error) {
       throw routes.patch;
     }
-    return { id: Number(path.split("/").at(-1)), ...body };
+    const id = Number(path.split("/").at(-1));
+    const own = ownChecks.find((entry) => entry.id === id);
+    if (own) {
+      Object.assign(own, body);
+    }
+    return { id, ...body };
   };
-  return { get, post, patch, asked, posted, patched };
+  return { get, post, patch, asked, posted, patched, own: ownChecks };
 }
 
 /** The `page`th 100 of `items`, as `per_page=100&page=N` asks. */
@@ -204,6 +215,12 @@ function page(path, items) {
   return items.slice((n - 1) * 100, n * 100);
 }
 
+/**
+ * Runs `runVerify` against `fakeGitHub(scenario)`, with the scenario's run (or RUN) as the
+ * `workflow_run` event; `extra` overrides runVerify's arguments. Returns the exit code, the printed
+ * `lines` and their `text`, the fake's records (`asked`, `posted`, `patched`, `own`) and `check`,
+ * the latest state of the first check run the verifier posted (undefined when it posted none).
+ */
 export async function verify(scenario = {}, extra = {}) {
   const gh = fakeGitHub(scenario);
   const lines = [];
@@ -219,5 +236,5 @@ export async function verify(scenario = {}, extra = {}) {
     out: (line) => lines.push(line),
     ...extra,
   });
-  return { code, lines, text: lines.join("\n"), ...gh };
+  return { code, lines, text: lines.join("\n"), ...gh, check: gh.own[0] };
 }

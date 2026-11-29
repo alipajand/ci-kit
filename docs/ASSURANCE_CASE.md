@@ -7,7 +7,7 @@ This document argues that ci-kit meets its security requirements, and points to 
 What users can expect from ci-kit:
 
 1. **CI result never passes work that didn't run.** A required job that was skipped, failed, cancelled or never reported fails **CI result**. So does a plan that failed or that doesn't match the event.
-2. **The actions don't change anything.** They send only GET requests to the GitHub API, read git history, and write step outputs and the job summary.
+2. **The actions don't change anything, except the verifier's own check run.** `plan`, `result`, `merge-conflict` and `lint` send only GET requests to the GitHub API, read git history, and write step outputs and the job summary. `verify` also sends one POST, to create its `ci-kit verify` check run in progress on the head, and one PATCH, to complete that same check run with its verdict. Nothing else: its token is the verifier App's, downscoped to `checks: write`, `actions: read`, `contents: read` and `pull-requests: read`, and `verifierApi` in `src/github.mjs` is the only caller of POST and PATCH, both on the check-runs endpoint (docs/VERIFIER_SETUP.md).
 3. **Nothing from the event reaches a command line, an API path or an output unchecked.** Commit SHAs, the repository name, the pull request number and the API paths are validated before use.
 4. **No token reaches a log, an output or a summary.**
 5. **Releases can be verified.** Every release is built in CI from a commit on `main`, with a signed tag, a SHA256SUMS file and a signed build provenance attestation.

@@ -78,8 +78,9 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * request.
  */
 async function request(method, path, token, body) {
-  // `..` is refused anywhere but in a compare of two full commit SHAs (`/compare/<sha>...<sha>`).
-  const unrolled = path.replace(/\/compare\/[0-9a-f]{40,64}\.\.\.[0-9a-f]{40,64}(?=\?|$)/, "/compare/x");
+  // `..` is refused anywhere in the path but in a compare of two full commit SHAs
+  // (`/compare/<sha>...<sha>`). The query is a value (a check name may hold `..`), not a path.
+  const unrolled = path.split("?")[0].replace(/\/compare\/[0-9a-f]{40,64}\.\.\.[0-9a-f]{40,64}$/, "/compare/x");
   if (!API_PATH.test(path) || unrolled.includes("..")) {
     throw new Error("refusing an unexpected API path");
   }
@@ -448,7 +449,7 @@ function checkBody({ conclusion, title, summary, text, detailsUrl }) {
  * Every identifier is checked before it reaches a path: run and pull request numbers are positive
  * integers, commits full SHAs, repository paths and branches plain, and a branch name is
  * percent-encoded into a query. `get`, `post` and `patch` are the API calls, for tests. The only
- * writes are the verifier's own check run (POST, then PATCH to correct it).
+ * writes are the verifier's own check run (POST it in progress, then PATCH it complete).
  */
 export function verifierApi({ repository, token, get = api, post = apiPost, patch = apiPatch }) {
   if (!REPOSITORY.test(repository ?? "")) {
@@ -548,10 +549,24 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
           maxPages: 3,
         }
       ),
-    /** POST /check-runs: the verifier's verdict on `sha`, as a completed check run. */
-    createCheck: (sha, { name, ...rest }) =>
-      post(`${repo}/check-runs`, { name: checkName(name), head_sha: commit(sha), ...checkBody(rest) }, token),
-    /** PATCH /check-runs/{id}: corrects the verifier's own check run. */
+    /**
+     * POST /check-runs: the verifier's check run on `sha`, in progress. It is completed with
+     * `updateCheck` only once the verdict and the check's own identity are known, so a write that
+     * fails leaves it unfinished, never passing.
+     */
+    createCheck: (sha, { name, title, summary, detailsUrl }) =>
+      post(
+        `${repo}/check-runs`,
+        {
+          name: checkName(name),
+          head_sha: commit(sha),
+          status: "in_progress",
+          output: { title: String(title ?? "").slice(0, 200), summary: String(summary ?? "").slice(0, 2000) },
+          ...(detailsUrl ? { details_url: detailsUrl } : {}),
+        },
+        token
+      ),
+    /** PATCH /check-runs/{id}: completes the verifier's own check run with its verdict. */
     updateCheck: (id, fields) => patch(`${repo}/check-runs/${number(id, "check run id")}`, checkBody(fields), token),
   };
 }

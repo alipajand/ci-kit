@@ -39,22 +39,32 @@ import {
 
 describe("protected verifier", () => {
   it("passes a run whose jobs followed the base's plan, and posts success on the head", async () => {
-    const { code, text, posted, asked } = await verify();
+    const { code, text, posted, patched, check, asked } = await verify();
     assert.equal(code, 0, text);
     assert.match(text, /Plan \(recomputed\): impact \(affects api\)/);
     assert.match(text, /ok {3}test-api: success \(required\)/);
     assert.match(text, /ok {3}test-web: skipped \(not needed\)/);
     assert.match(text, /ok {3}result: success \(the workflow's own verdict\)/);
+    // The check is created in progress, then completed with the verdict once its App is checked.
     assert.equal(posted.length, 1);
     assert.equal(posted[0].path, `${R}/check-runs`);
-    const { output, ...body } = posted[0].body;
-    assert.deepEqual(body, {
+    const { output: pending, ...created } = posted[0].body;
+    assert.deepEqual(created, {
       name: "ci-kit verify",
       head_sha: HEAD,
+      status: "in_progress",
+      details_url: "https://github.com/o/r/actions/runs/555",
+    });
+    assert.equal(pending.title, "Verifying");
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].path, `${R}/check-runs/5001`);
+    const { output, ...body } = patched[0].body;
+    assert.deepEqual(body, {
       status: "completed",
       conclusion: "success",
       details_url: "https://github.com/o/r/actions/runs/555",
     });
+    assert.equal(check.status, "completed");
     // Without a pinned App the check says it isn't independently trusted.
     assert.equal(output.title, "UNPINNED: pass: Every job ran as the base's policy requires (impact)");
     assert.match(output.summary, /Not independently trusted/);
@@ -82,11 +92,11 @@ describe("protected verifier", () => {
     const jobs = IMPACT_JOBS().map((entry) =>
       entry.name === "Test (api)" ? { ...entry, conclusion: "skipped" } : entry
     );
-    const { code, text, posted } = await verify({ jobs });
+    const { code, text, check } = await verify({ jobs });
     assert.equal(code, 1);
     assert.match(text, /FAIL test-api: skipped \(required\)/);
-    assert.equal(posted[0].body.conclusion, "failure");
-    assert.equal(posted[0].body.output.title, "UNPINNED: fail: test-api: skipped (required)");
+    assert.equal(check.conclusion, "failure");
+    assert.equal(check.output.title, "UNPINNED: fail: test-api: skipped (required)");
   });
 
   it("requires every job the base's plan selects, whatever the run's own plan said", async () => {
@@ -106,13 +116,13 @@ describe("protected verifier", () => {
     ["a workflow, in another case", ".GitHub/Workflows/ci.yml"],
   ]) {
     it(`fails a pull request that changes ${what}, without judging its results`, async () => {
-      const { code, text, posted, asked } = await verify({
+      const { code, text, check, asked } = await verify({
         files: [changed("apps/api/src/server.ts"), changed(path)],
         pull: { ...PULL, changed_files: 2 },
       });
       assert.equal(code, 1);
       assert.match(text, /can't be trusted without a human review/);
-      assert.equal(posted[0].body.conclusion, "failure");
+      assert.equal(check.conclusion, "failure");
       assert.ok(!asked.some((p) => p.includes("/jobs")), "the run's jobs are never read");
     });
   }
@@ -301,10 +311,10 @@ describe("protected verifier", () => {
       `${R}/pulls`,
       `${R}/actions/runs/${RUN_ID}`,
     ]) {
-      const { code, text, posted } = await verify({ routes: { [path]: httpError(500) } });
+      const { code, text, posted, check } = await verify({ routes: { [path]: httpError(500) } });
       assert.equal(code, 1, path);
       assert.match(text, /FAIL couldn't verify the run \(HTTP 500/, path);
-      assert.equal(posted[0]?.body.conclusion, "failure", path);
+      assert.equal(check?.conclusion, "failure", path);
       assert.equal(posted[0].body.head_sha, HEAD);
     }
   });
@@ -460,7 +470,7 @@ describe("verifier run identity", () => {
     });
     assert.equal(behind.code, 1);
     assert.match(behind.text, new RegExp(`the head doesn't contain develop's tip ${BASE}.*update the branch`));
-    assert.equal(behind.posted[0].body.conclusion, "failure");
+    assert.equal(behind.check.conclusion, "failure");
     // The tip moved on since the pull request was opened: the newer tip is what counts.
     const moved = await verify({ baseTip: NEWER, compare: { status: "ahead", merge_base_commit: { sha: NEWER } } });
     assert.equal(moved.code, 0, moved.text);
@@ -510,17 +520,72 @@ describe("verifier run identity", () => {
   });
 });
 
+describe("verifier evidence that changes while it's read", () => {
+  it("fails when the pull request's head moves on while its files are listed", async () => {
+    let reads = 0;
+    const { code, text, check } = await verify({
+      routes: { [`${R}/pulls/7`]: () => (reads++ === 0 ? PULL : { ...PULL, head: { ...PULL.head, sha: NEWER } }) },
+    });
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`#7's head moved on from ${HEAD} while its files were listed`));
+    assert.equal(check.head_sha, HEAD);
+    assert.equal(check.conclusion, "failure");
+  });
+
+  it("fails when the run is re-run while it is verified", async () => {
+    let reads = 0;
+    const rerun = await verify({
+      routes: {
+        [`${R}/actions/runs/${RUN_ID}`]: () =>
+          reads++ === 0 ? RUN : { ...RUN, run_attempt: 2, status: "in_progress" },
+      },
+    });
+    assert.equal(rerun.code, 1);
+    assert.match(rerun.text, /the run was re-run while it was verified/);
+    // A job of a newer attempt in the listing is the same: the jobs aren't all of one attempt.
+    const jobs = IMPACT_JOBS().map((entry) => (entry.name === "Test (api)" ? { ...entry, run_attempt: 2 } : entry));
+    const newer = await verify({ jobs });
+    assert.equal(newer.code, 1);
+    assert.match(newer.text, /the run was re-run while it was verified/);
+    // A conclusion that changed between the reads is too.
+    reads = 0;
+    const flipped = await verify({
+      routes: { [`${R}/actions/runs/${RUN_ID}`]: () => (reads++ === 0 ? RUN : { ...RUN, conclusion: "failure" }) },
+    });
+    assert.equal(flipped.code, 1);
+    assert.match(flipped.text, /re-run while it was verified/);
+  });
+
+  it("posts an error on the head of the run it verifies, never on the event's other run", async () => {
+    // --run-id names run 9001; the event is another run, on another head.
+    const other = { workflow_run: { ...RUN, id: 1234, head_sha: NEWER } };
+    const broken = await verify(
+      { routes: { [`${R}/actions/runs/${RUN_ID}/jobs`]: httpError(500) } },
+      { runId: String(RUN_ID), payload: other }
+    );
+    assert.equal(broken.code, 1);
+    assert.match(broken.text, /couldn't verify the run \(HTTP 500/);
+    assert.equal(broken.posted[0].body.head_sha, HEAD);
+    // Before the run's head is known, nothing is posted, not even on the event's head.
+    const unknown = await verify({}, { runId: "9002", payload: other });
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.text, /couldn't verify the run \(HTTP 404/);
+    assert.deepEqual(unknown.posted, []);
+  });
+});
+
 describe("verifier check authenticity", () => {
   it("passes a check posted by the pinned verifier App, and says which App", async () => {
-    const { code, text, posted, patched } = await verify({ appId: VERIFIER_APP }, { appId: String(VERIFIER_APP) });
+    const { code, text, patched, check } = await verify({ appId: VERIFIER_APP }, { appId: String(VERIFIER_APP) });
     assert.equal(code, 0, text);
-    assert.deepEqual(patched, []);
-    assert.equal(posted[0].body.output.title, "pass: Every job ran as the base's policy requires (impact)");
-    assert.match(posted[0].body.output.summary, /Posted by the verifier App/);
+    assert.equal(patched.length, 1);
+    assert.equal(check.conclusion, "success");
+    assert.equal(check.output.title, "pass: Every job ran as the base's policy requires (impact)");
+    assert.match(check.output.summary, /Posted by the verifier App/);
     assert.match(text, new RegExp(`\\(App ${VERIFIER_APP}\\)`));
   });
 
-  it("fails when a check of the same name comes from another App, and corrects its own to a failure", async () => {
+  it("fails when a check of the same name comes from another App, and completes its own as a failure", async () => {
     const { code, text, patched } = await verify(
       { appId: VERIFIER_APP, otherChecks: [checkRun(1, ACTIONS_APP)] },
       { appId: String(VERIFIER_APP) }
@@ -560,13 +625,24 @@ describe("verifier check authenticity", () => {
     assert.equal(broken.patched[0].body.conclusion, "failure");
   });
 
-  it("fails the step when its own check can't be corrected", async () => {
+  it("fails the step, and leaves its check in progress, when the check can't be completed", async () => {
     const noId = await verify({ otherChecks: [checkRun(1, 999)], routes: { post: "no-id" } });
     assert.equal(noId.code, 1);
     assert.match(noId.text, /didn't return the check run's id/);
+    assert.equal(noId.patched.length, 0);
     const noPatch = await verify({ otherChecks: [checkRun(1, 999)], routes: { patch: httpError(403) } });
     assert.equal(noPatch.code, 1);
-    assert.match(noPatch.text, /couldn't correct the check run to a failure \(HTTP 403/);
+    assert.match(noPatch.text, /couldn't complete the check run \(HTTP 403.*stays in progress/);
+    assert.equal(noPatch.check.status, "in_progress");
+    // A passing verdict whose write fails never shows as success either.
+    const passing = await verify({ routes: { patch: httpError(502) } });
+    assert.equal(passing.code, 1);
+    assert.equal(passing.check.status, "in_progress");
+    assert.equal(passing.check.conclusion, null);
+    // Without an id, even a passing verdict can't be completed.
+    const passingNoId = await verify({ routes: { post: "no-id" } });
+    assert.equal(passingNoId.code, 1);
+    assert.equal(passingNoId.patched.length, 0);
   });
 });
 
@@ -591,18 +667,49 @@ describe("verifier policy-change approval", () => {
   const approve = (scenario = {}, extra = {}) => verify({ ...policyChange, ...scenario }, { ...dispatch, ...extra });
 
   it("passes an approved policy change whose run ran every job, and records who dispatched it", async () => {
-    const { code, text, posted, asked } = await approve();
+    const { code, text, check, asked } = await approve();
     assert.equal(code, 0, text);
     assert.match(text, /Policy-change approval of #7 at a{40}, dispatched by maintainer/);
     assert.match(text, /Run 9001 \(attempt 1\), the newest/);
     assert.match(text, /Plan \(recomputed\): full \(a policy change, approved at aaaaaaaaa: every job is required\)/);
-    assert.match(posted[0].body.output.summary, /dispatched by maintainer, through the protected environment/);
-    assert.match(posted[0].body.output.title, /Policy change approved, and every job of run 9001 passed/);
+    assert.match(check.output.summary, /dispatched by maintainer, through the protected environment/);
+    assert.match(check.output.title, /Policy change approved, and every job of run 9001 passed/);
     // The inventory is the head's workflow, read as data.
     assert.ok(asked.includes(`${R}/contents/.github/workflows/ci.yml?ref=${HEAD}`));
     assert.ok(
       asked.some((path) => path.startsWith(`${R}/actions/runs?event=pull_request&status=completed&head_sha=${HEAD}`))
     );
+  });
+
+  it("fails an approval when any job of the run didn't succeed, the planner's included", async () => {
+    const skipped = (name) =>
+      policyChange.jobs.map((entry) => (entry.name === name ? { ...entry, conclusion: "skipped" } : entry));
+    const planner = await approve({ jobs: skipped("Change impact") });
+    assert.equal(planner.code, 1);
+    assert.match(planner.text, /FAIL changes: skipped \(an approval requires every job of the run to succeed\)/);
+    assert.equal(planner.check.conclusion, "failure");
+    const other = await approve({ jobs: skipped("Migrations") });
+    assert.equal(other.code, 1);
+    assert.match(other.text, /FAIL migrations: skipped \(an approval requires every job of the run to succeed\)/);
+  });
+
+  it("lets a release job skip in an approval into a branch that isn't full, and says the approval doesn't cover it", async () => {
+    const jobs = policyChange.jobs.map((entry) =>
+      entry.name === "End-to-end" ? { ...entry, conclusion: "skipped" } : entry
+    );
+    const { code, text, check } = await approve({ jobs });
+    assert.equal(code, 0, text);
+    assert.match(text, /NOTE e2e: skipped, a release job, which runs only into main; the approval doesn't cover it/);
+    assert.equal(check.conclusion, "success");
+    // Into a full branch the release job is required like any other.
+    const intoMain = await approve({
+      jobs,
+      pull: { ...policyChange.pull, base: { ...PULL.base, ref: "main", label: "o:main" } },
+      run: { ...RUN, pull_requests: [{ ...RUN.pull_requests[0], base: { ref: "main", sha: BASE } }] },
+      routes: { [`${R}/branches/main`]: { name: "main", commit: { sha: BASE } } },
+    });
+    assert.equal(intoMain.code, 1);
+    assert.match(intoMain.text, /FAIL e2e: skipped/);
   });
 
   it("requires every job: an approval doesn't excuse a skipped one", async () => {
@@ -726,6 +833,15 @@ describe("verifier job inventory", () => {
     assert.equal(legs("      matrix: [a]\n"), null);
     assert.equal(legs("      fail-fast: true\n"), null);
     assert.equal(legs("      matrix:\n        os:\n"), null);
+    // A comma, bracket or brace inside a quoted value is part of the value.
+    assert.equal(legs('      matrix: { flavor: ["api,web", cli] }\n'), 2);
+    assert.equal(legs("      matrix:\n        flavor: ['a, [b]', \"c {d}\", e]\n"), 3);
+    // In a flow mapping a quoted bracket isn't read as a value: it fails closed.
+    assert.equal(legs("      matrix: { flavor: ['a, [b]', e] }\n"), null);
+    assert.equal(legs('      matrix: { flavor: ["a\\", b", c] }\n'), 2);
+    assert.equal(legs("      matrix:\n        flavor: ['it''s, here', b]\n"), 2);
+    assert.equal(legs('      matrix: { flavor: ["api, web] }\n'), null);
+    assert.equal(legs("      matrix: { flavor: ['api, web] }\n"), null);
     assert.equal(matrixLegs(null), null);
     assert.equal(matrixLegs({ inline: "x", block: "" }), null);
   });
@@ -820,13 +936,13 @@ describe("verifier full labels (#52)", () => {
 
   it("fails closed on a base config the verifier's release doesn't know, fullLabels included", async () => {
     const config = { ...JSON.parse(TEMPLATE_CONFIG), fullLabels: ["ci:full"] };
-    const { code, text, posted } = await verify({
+    const { code, text, check } = await verify({
       pull: { ...PULL, labels: [{ name: "ci:full" }] },
       routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
     });
     assert.equal(code, 1);
     assert.match(text, /FAIL couldn't verify the run/);
-    assert.equal(posted[0].body.conclusion, "failure");
+    assert.equal(check.conclusion, "failure");
   });
 });
 
@@ -871,12 +987,15 @@ describe("verifier API calls", () => {
         await assert.rejects(api(`${R}/compare/main...${HEAD}`, "t"), /unexpected API path/);
         await assert.rejects(api(`${R}/contents/a/../b`, "t"), /unexpected API path/);
         await assert.rejects(api(`${R}/compare/${BASE}...${HEAD}/../x`, "t"), /unexpected API path/);
+        // The guard reads the path only: a '..' in the query (a check name) is a value, not a path.
+        await api(`${R}/commits/${HEAD}/check-runs?check_name=ci..verify&filter=all`, "t");
+        await assert.rejects(api(`${R}/commits/../check-runs?check_name=ci-kit`, "t"), /unexpected API path/);
       }
     );
-    assert.equal(seen.length, 1);
+    assert.equal(seen.length, 2);
   });
 
-  it("posts a completed check run, corrects it with PATCH, and lists checks of every App", async () => {
+  it("creates the check run in progress, completes it with PATCH, and lists checks of every App", async () => {
     const seen = await withFetch(
       (url) =>
         new Response(
@@ -889,7 +1008,7 @@ describe("verifier API calls", () => {
         const gh = verifierApi({ repository: REPO, token: "t" });
         await gh.createCheck(HEAD, {
           name: "ci-kit verify",
-          conclusion: "failure",
+          conclusion: "success",
           title: "t".repeat(300),
           summary: "s",
         });
@@ -910,8 +1029,12 @@ describe("verifier API calls", () => {
       ]
     );
     assert.equal(seen[0].body.head_sha, HEAD);
-    assert.equal(seen[0].body.status, "completed");
+    // Created in progress, whatever else it's given: only the PATCH sets a conclusion.
+    assert.equal(seen[0].body.status, "in_progress");
+    assert.equal(seen[0].body.conclusion, undefined);
     assert.equal(seen[0].body.output.title.length, 200);
+    assert.equal(seen[1].body.status, "completed");
+    assert.equal(seen[1].body.conclusion, "failure");
     assert.equal(seen[1].body.details_url, "https://x");
   });
 
@@ -925,10 +1048,10 @@ describe("verifier API calls", () => {
     assert.throws(() => gh.run(0), /positive integer/);
     assert.throws(() => gh.pull(-1), /positive integer/);
     assert.throws(() => gh.pullsForHead("a/b", "x"), /head owner or branch/);
-    assert.throws(() => gh.createCheck("HEAD", { name: "c", conclusion: "success" }), /full SHA/);
-    assert.throws(() => gh.createCheck(HEAD, { name: "c", conclusion: "neutral" }), /unexpected check conclusion/);
-    assert.throws(() => gh.createCheck(HEAD, { name: "c\n", conclusion: "success" }), /unexpected check name/);
+    assert.throws(() => gh.createCheck("HEAD", { name: "c" }), /full SHA/);
+    assert.throws(() => gh.createCheck(HEAD, { name: "c\n" }), /unexpected check name/);
     assert.throws(() => gh.updateCheck(0, { conclusion: "failure" }), /positive integer/);
+    assert.throws(() => gh.updateCheck(5, { conclusion: "neutral" }), /unexpected check conclusion/);
     assert.throws(() => gh.checks(HEAD, "bad\nname"), /unexpected check name/);
     assert.throws(() => gh.branch("a/../b"), /unexpected branch name/);
     assert.throws(() => gh.branch("a b"), /unexpected branch name/);

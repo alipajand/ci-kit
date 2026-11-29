@@ -6,9 +6,10 @@
  * through the API and judges it against the base's policy. It fails any pull request that changes
  * a workflow, a local action or the config, and it fails a run that skipped a job the base's plan
  * requires, whatever the run's own plan and CI result said.
- * The verdict is a check run. After posting it, the verifier reads back the App that posted it
+ * The verdict is a check run, created in progress. The verifier reads back the App that posted it
  * and every check run of the same name on the head: a check of that name from another App fails
- * it, and so does a token that isn't the expected verifier App's.
+ * it, and so does a token that isn't the expected verifier App's. Only then is it completed with
+ * the verdict; a write that fails leaves it in progress, never passing.
  * Limitation: a forged check posted after the verifier's listing isn't seen by it; only the
  * ruleset's pin of the required check to the verifier App's integration id (docs/VERIFIER_SETUP.md)
  * keeps it from counting, and until that pin exists the check says UNPINNED. A same-repository
@@ -27,6 +28,7 @@ import {
   PULL,
   R,
   REPO,
+  RUN,
   VERIFIER_APP,
   changed,
   checkRun,
@@ -37,14 +39,14 @@ describe("adversarial: protected verifier", () => {
   it("fails a pull request whose own workflow skipped a required job and passed its CI result", async () => {
     // The pull request's ci.yml no longer runs test-api; its own CI result and the run succeeded.
     const jobs = IMPACT_JOBS().map((job) => (job.name === "Test (api)" ? { ...job, conclusion: "skipped" } : job));
-    const { code, text, posted } = await verify({
+    const { code, text, check } = await verify({
       files: [changed("apps/api/src/server.ts"), changed(".github/workflows/ci.yml")],
       pull: { ...PULL, changed_files: 2 },
       jobs,
     });
     assert.equal(code, 1);
     assert.match(text, /changes \.github\/workflows\/ci\.yml/);
-    assert.equal(posted[0].body.conclusion, "failure");
+    assert.equal(check.conclusion, "failure");
   });
 
   it("fails a pull request that adds a workflow of its own", async () => {
@@ -80,12 +82,20 @@ describe("adversarial: protected verifier", () => {
   });
 
   it("fails a replayed event that names an earlier attempt of the run", async () => {
-    const { code, text } = await verify(
-      {},
-      { payload: { workflow_run: { id: 9001, run_attempt: 0, head_sha: HEAD } } }
+    // The run was re-run (attempt 2); the replayed event is attempt 1's, the same in every other field.
+    const { code, text, check } = await verify(
+      { run: { ...RUN, run_attempt: 2 } },
+      { payload: { workflow_run: { ...RUN, run_attempt: 1 } } }
     );
     assert.equal(code, 1);
-    assert.match(text, /stale event/);
+    assert.match(text, /another attempt or commit\): stale event/);
+    assert.equal(check.conclusion, "failure");
+    // The same event for the attempt the API returns isn't stale.
+    const current = await verify(
+      { run: { ...RUN, run_attempt: 2 } },
+      { payload: { workflow_run: { ...RUN, run_attempt: 2 } } }
+    );
+    assert.equal(current.code, 0, current.text);
   });
 
   it("limitation: the check is posted with whatever token it's given, so the token decides whose verdict it is", async () => {
@@ -98,7 +108,7 @@ describe("adversarial: protected verifier", () => {
     try {
       await verifierApi({ repository: REPO, token: "app-installation-token" }).createCheck(HEAD, {
         name: "ci-kit verify",
-        conclusion: "success",
+        title: "Verifying",
       });
     } finally {
       globalThis.fetch = realFetch;
@@ -107,15 +117,15 @@ describe("adversarial: protected verifier", () => {
   });
 
   it("limitation: without a pinned App the check passes but says it is UNPINNED", async () => {
-    const { code, posted } = await verify();
+    const { code, check } = await verify();
     assert.equal(code, 0);
-    assert.match(posted[0].body.output.title, /^UNPINNED: /);
+    assert.match(check.output.title, /^UNPINNED: /);
   });
 
   it("limitation: a change to test code alone passes when its jobs pass; only review catches a weakened test", async () => {
-    const { code, posted } = await verify({ files: [changed("apps/api/test/server.test.ts")] });
+    const { code, posted, check } = await verify({ files: [changed("apps/api/test/server.test.ts")] });
     assert.equal(code, 0);
     assert.equal(posted[0].path, `${R}/check-runs`);
-    assert.equal(posted[0].body.conclusion, "success");
+    assert.equal(check.conclusion, "success");
   });
 });

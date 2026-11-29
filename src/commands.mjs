@@ -541,9 +541,10 @@ function checkOutput(result, { unpinned, approval, problems = [] }) {
  * event names (or `runId`), from the base's policy, and posts the verdict as the `checkName` check
  * run on the run's head. Any error is a failure, posted as one when the head is known.
  *
- * After posting, it reads back the App that posted the check and every check run of the same name
- * on the head: an App other than `appId`, or a check of that name from any other App, fails the
- * check (it is updated to a failure), since the required check can't be told from a forgery.
+ * The check is created in progress. The verifier then reads back the App that posted it and every
+ * check run of the same name on the head: an App other than `appId`, or a check of that name from
+ * any other App, fails the verdict, since the required check can't be told from a forgery. Only
+ * then is the check completed with the verdict; if that write fails it stays in progress.
  * Without `appId`, or when the App is github-actions, the check says it is UNPINNED and not
  * independently trusted.
  *
@@ -626,6 +627,9 @@ export async function runVerify({
   }
   const eventRun = !approval && payload?.workflow_run?.id === id ? payload.workflow_run : null;
   const api = verifierApi({ repository, token, get, post, patch });
+  // The head the verdict belongs to, once verifyRun knows it: a later error is posted there, and
+  // never on the event's head when `runId` names another run.
+  const progress = {};
   let result;
   try {
     result = await verifyRun({
@@ -637,10 +641,11 @@ export async function runVerify({
       configPath,
       conflictAttempts,
       conflictIntervalMs,
+      progress,
     });
   } catch (error) {
     const why = `couldn't verify the run (${printable(error instanceof Error ? error.message : String(error), 160)})`;
-    const head = approval ? approval.headSha : payload?.workflow_run?.head_sha;
+    const head = progress.sha || (approval ? approval.headSha : eventRun?.head_sha);
     result = { ok: false, lines: [`FAIL ${why}`], sha: /^[0-9a-f]{40,64}$/.test(head ?? "") ? head : "", summary: why };
   }
   result = { ...result, lines: result.lines.map((line) => printable(line, 400)) };
@@ -651,18 +656,28 @@ export async function runVerify({
   let posted = "";
   if (check && result.sha) {
     const detailsUrl = runUrl(env, repository);
+    // The check is created in progress, to learn its id and the App it was posted as, and it is
+    // completed with the verdict only after both are checked. A write that fails leaves it in
+    // progress, which never satisfies a required check.
     let created;
     try {
       created = await api.createCheck(result.sha, {
         name: checkName,
         detailsUrl,
-        ...checkOutput(result, { unpinned: expectedApp === 0, approval }),
+        title: "Verifying",
+        summary:
+          "ci-kit verify is checking who posted this check run before it completes it with the verdict. " +
+          "A check left in progress didn't pass.",
       });
     } catch (error) {
       out(`::error::ci-kit verify: couldn't post the check run (${printable(error.message, 160)}).`);
       return 1;
     }
     const checkId = created?.id;
+    if (!Number.isSafeInteger(checkId) || checkId <= 0) {
+      out("::error::ci-kit verify: the API didn't return the check run's id, so it can't be completed.");
+      return 1;
+    }
     const ownApp = Number.isSafeInteger(created?.app?.id) ? created.app.id : 0;
     const problems = [];
     if (expectedApp !== 0 && ownApp !== expectedApp) {
@@ -694,19 +709,18 @@ export async function runVerify({
       for (const problem of problems) {
         out(`FAIL ${printable(problem, 400)}`);
       }
-      if (!Number.isSafeInteger(checkId) || checkId <= 0) {
-        out("::error::ci-kit verify: the API didn't return the check run's id, so it can't be corrected.");
-        return 1;
-      }
-      try {
-        await api.updateCheck(checkId, {
-          detailsUrl,
-          ...checkOutput({ ...result, ok: false }, { unpinned, approval, problems }),
-        });
-      } catch (error) {
-        out(`::error::ci-kit verify: couldn't correct the check run to a failure (${printable(error.message, 160)}).`);
-        return 1;
-      }
+    }
+    try {
+      await api.updateCheck(checkId, {
+        detailsUrl,
+        ...checkOutput({ ...result, ok }, { unpinned, approval, problems }),
+      });
+    } catch (error) {
+      out(
+        `::error::ci-kit verify: couldn't complete the check run (${printable(error.message, 160)}); ` +
+          "it stays in progress, which doesn't pass."
+      );
+      return 1;
     }
     posted =
       `Check: ${checkName} = ${ok ? "success" : "failure"} on ${result.sha}` +
