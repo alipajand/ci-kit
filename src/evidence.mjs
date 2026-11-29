@@ -260,6 +260,15 @@ export function evidenceProblems(evidence, { config, outputs, source, context, p
   if (evidence.compared && evidence.compared.head !== evidence.checkout) {
     problems.push("the plan compared a commit other than its checkout");
   }
+  // A merge group is compared from the base commit GitHub built it on, and nothing else; a plan
+  // that skips work on one must have compared it.
+  if (context.event === "merge_group") {
+    if (evidence.compared && evidence.compared.base !== context.mergeGroup?.baseSha) {
+      problems.push("the plan compared the merge group from a commit other than its base");
+    } else if (!evidence.compared && (outputs.mode === "impact" || outputs.mode === "markdown")) {
+      problems.push(`the plan scoped the merge group (${outputs.mode}) without comparing it from its base`);
+    }
+  }
 
   differ("config.origin", evidence.config.origin, source.origin);
   differ("config.path", evidence.config.path, source.path);

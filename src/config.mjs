@@ -17,6 +17,12 @@ import { globToRegExp } from "./glob.mjs";
 
 export const DEFAULT_CONFIG_PATH = ".github/ci-kit.json";
 
+/**
+ * How a `merge_group` run plans: `full` (every job, as without the key) or `impact` (the jobs the
+ * merge group's changes select, from its base commit to its head; see plan.mjs, `mergeQueuePlan`).
+ */
+export const MERGE_QUEUE_PLANS = ["full", "impact"];
+
 /** The configuration versions this ci-kit reads. */
 export const CONFIG_VERSIONS = [1];
 
@@ -35,6 +41,7 @@ const DEFAULTS = {
   alwaysRunPaths: [],
   markdownOnly: false,
   remerge: false,
+  mergeQueue: false,
   release: { jobs: [] },
   manual: false,
   lint: { ignore: {} },
@@ -252,6 +259,16 @@ export function normalizeConfigShape(raw) {
     if (strict) {
       onlyKeys(config.remerge, ["workflow"], "remerge");
     }
+  }
+
+  if (config.mergeQueue !== false) {
+    // New in 1.5.0, so held to the schema whether or not the config has a version.
+    const queue = config.mergeQueue;
+    if (!isObject(queue) || !MERGE_QUEUE_PLANS.includes(queue.plan)) {
+      fail(`mergeQueue must be false or { "plan": ${MERGE_QUEUE_PLANS.map((p) => `"${p}"`).join(" or ")} }`);
+    }
+    onlyKeys(queue, ["plan"], "mergeQueue");
+    config.mergeQueue = { plan: queue.plan };
   }
 
   if (!config.release || typeof config.release !== "object" || (strict && Array.isArray(config.release))) {

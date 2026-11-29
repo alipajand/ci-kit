@@ -40,7 +40,7 @@ import { matchesAny } from "./glob.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { verifyResults } from "./result.mjs";
-import { readWorkflow, usesLines } from "./workflow.mjs";
+import { readWorkflow, splitLines, usesLines } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces } from "./workspaces.mjs";
 
 export const DEFAULT_CHECK_NAME = "ci-kit verify";
@@ -67,7 +67,7 @@ export function printable(value, max = 200) {
 /** Changes the run executed from the pull request: workflows, local actions and the config. */
 export function policyPatterns(configPath, workflowText) {
   const patterns = [".github/workflows/", ".github/actions/", "**/action.yml", "**/action.yaml", configPath];
-  for (const { ref } of usesLines(workflowText.split("\n"))) {
+  for (const { ref } of usesLines(splitLines(workflowText))) {
     // `./dir` and `$/dir` run this repository's action at the run's commit: the pull request's.
     const local = ref.match(/^(?:\.\/|\$\/)([^@\s]*)/)?.[1]?.replace(/\/+$/, "");
     if (local !== undefined) {
