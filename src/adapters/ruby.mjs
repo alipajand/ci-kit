@@ -605,37 +605,33 @@ function baseDirOf(arg, file) {
 
 /**
  * The repository path a `File.expand_path` or `File.join` call at `at` names, read from `file`,
- * or null when ci-kit can't tell. A relative path with no base is taken from the file's directory;
- * `__FILE__` as `expand_path`'s base is the file itself, so `"../lib"` from it is the file's `lib`.
+ * or null when ci-kit can't tell. A relative path with no base is Ruby's working directory, which
+ * ci-kit can't know, so it is null too. `__FILE__` as `expand_path`'s base is the file itself, so
+ * `"../lib"` from it is the file's `lib`.
  */
 function pathCallOf(tokens, at, file) {
   const args = argumentsOf(tokens, at);
   if (tokens[at].id === "expand_path") {
-    const rel = args.length === 1 || args.length === 2 ? stringOf(args[0]) : null;
+    const rel = args.length === 2 ? stringOf(args[0]) : null;
     if (rel === null) {
       return null;
     }
-    const base =
-      args.length === 1
-        ? dirOf(file)
-        : args[1].length === 1 && args[1][0].id === "__FILE__"
-          ? file
-          : baseDirOf(args[1], file);
+    const base = args[1].length === 1 && args[1][0].id === "__FILE__" ? file : baseDirOf(args[1], file);
     return base === null ? null : resolveRel(base, rel);
   }
   const based = args.length > 0 ? baseDirOf(args[0], file) : null;
-  const parts = (based === null ? args : args.slice(1)).map(stringOf);
-  if (parts.length === 0 || parts.includes(null)) {
+  const parts = args.slice(1).map(stringOf);
+  if (based === null || parts.length === 0 || parts.includes(null)) {
     return null;
   }
-  return resolveRel(based ?? dirOf(file), parts.join("/"));
+  return resolveRel(based, parts.join("/"));
 }
 
 /**
  * Why the load path `file` sets up isn't the gem's own `lib` (`ownLib`, a repository path), or
- * null when it is or the file sets none. Every `File.expand_path` and `File.join` in the file, and
- * every other string on a line that touches the load path, must name `ownLib`; anything ci-kit
- * can't resolve is odd.
+ * null when it is or the file sets none. Every `File.expand_path` and `File.join` in the file must
+ * name `ownLib` from a base ci-kit can place (`__dir__`, `__FILE__`), and a line that touches the
+ * load path may hold no other string: a relative one is Ruby's working directory's.
  */
 function loadPathReason(tokens, file, ownLib) {
   if (!tokens.some((token) => LOAD_PATHS.has(token.gvar))) {
@@ -667,9 +663,7 @@ function loadPathReason(tokens, file, ownLib) {
     }
     for (const token of line) {
       if (token.s !== undefined && !inCalls.has(token)) {
-        if (!token.literal || resolveRel(dirOf(file), token.s) !== ownLib) {
-          return odd;
-        }
+        return odd;
       } else if (token.id !== undefined && !LOAD_PATH_NAMES.has(token.id) && !pathVariable(lines, token.id)) {
         return odd;
       }
@@ -680,7 +674,7 @@ function loadPathReason(tokens, file, ownLib) {
 
 /**
  * Whether `name` is a local variable every assignment of which, a line to itself, is a
- * `File.expand_path` or `File.join` call (which the load path check reads) or a string literal.
+ * `File.expand_path` or `File.join` call, which the load path check reads.
  */
 function pathVariable(lines, name) {
   if (!/^[a-z_]\w*$/.test(name)) {
@@ -692,11 +686,10 @@ function pathVariable(lines, name) {
     assigned.every(
       ([, op, first, dot, call, ...rest]) =>
         op.p === "=" &&
-        ((first?.s !== undefined && first.literal && dot === undefined) ||
-          (first?.id === "File" &&
-            dot?.p === "." &&
-            (call?.id === "expand_path" || call?.id === "join") &&
-            !rest.some((token) => token.id !== undefined && !LOAD_PATH_NAMES.has(token.id))))
+        first?.id === "File" &&
+        dot?.p === "." &&
+        (call?.id === "expand_path" || call?.id === "join") &&
+        !rest.some((token) => token.id !== undefined && !LOAD_PATH_NAMES.has(token.id))
     )
   );
 }
@@ -1055,6 +1048,9 @@ function components(reader, { include = [] } = {}) {
   const found = new Map();
   const outside = [];
   const pathGems = [];
+  // Directories read with no gemspec in them: a Gemfile's path requirement on one, which may come
+  // after the directory was read, is checked once discovery is done.
+  const bare = new Set();
   for (let at = 0; at < queue.length; at++) {
     const dir = queue[at];
     const why = named.get(dir);
@@ -1076,9 +1072,7 @@ function components(reader, { include = [] } = {}) {
       } else if (why === "include" && read.gemfileFiles === 0 && read.links === 0) {
         unknown.push({ dir, manifest: dir, reason: "no gemspec or Gemfile where the config's include points" });
       }
-      if (needs.has(dir)) {
-        unknown.push({ dir, manifest: dir, reason: needs.get(dir) });
-      }
+      bare.add(dir);
     }
     if (read.gemfile) {
       if (!found.has(dir)) {
@@ -1107,6 +1101,11 @@ function components(reader, { include = [] } = {}) {
         }
         offered.forEach((candidate) => enqueue(candidate, null));
       }
+    }
+  }
+  for (const [dir, why] of needs) {
+    if (bare.has(dir)) {
+      unknown.push({ dir, manifest: dir, reason: why });
     }
   }
   // A Gemfile no component owns (the root's, when the root has no gemspec) reaches every component

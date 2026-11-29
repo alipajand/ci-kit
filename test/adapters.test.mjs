@@ -1622,6 +1622,12 @@ describe("ruby adapter", () => {
         [/the gem "a" points at a, whose gemspec names "b"/],
       ],
       [{ Gemfile: 'gem "a", path: "a"\n', "a/Gemfile": "" }, ["a"], ["a: no gemspec where a Gemfile's path points"]],
+      // The requirement comes from a component read after apps/a, by a literal include or a glob.
+      ...[["apps/a", "apps/z"], ["apps/*"]].map((include) => [
+        { "apps/a/Gemfile": "", "apps/z/Gemfile": 'gem "a", path: "../a"\n' },
+        include,
+        ["apps/a: no gemspec where a Gemfile's path points"],
+      ]),
       [
         {
           Gemfile: 'gem "a", path: "a"\neval_gemfile "a/Gemfile.shared"\n',
@@ -1667,6 +1673,11 @@ describe("ruby adapter", () => {
       [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib", base)\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", "  $: << File.join(dir)\n") }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", "  $: << Dir.pwd\n") }, ["a"], [/a load path other/]],
+      // A relative path with no base is Ruby's working directory, which ci-kit can't know.
+      [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib")\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  $: << File.join("lib")\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  $: << "lib"\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  here = "lib"\n  $: << here\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", '  dir = ENV["X"]\n  $: << dir\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", '  dir ||= "lib"\n  $: << dir\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", "  $LOAD_PATH.unshift(dir)\n") }, ["a"], [/a load path other/]],
@@ -1719,7 +1730,7 @@ describe("ruby adapter", () => {
         {
           "a/a.gemspec": spec(
             "a",
-            '  here = "lib"\n  $: << here\n  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib") << "lib"\n'
+            '  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib")\n'
           ),
         },
         ["a"]
