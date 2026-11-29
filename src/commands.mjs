@@ -6,7 +6,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { discoverRepository } from "./discover.mjs";
 import {
@@ -21,6 +21,7 @@ import {
 import {
   api,
   changedFilesBetween,
+  errorText,
   escapeData,
   escapeProperty,
   isPlainBranch,
@@ -463,10 +464,20 @@ export async function runSettings({
     return 2;
   }
   let config;
+  let configFile;
+  let workflowFile;
   try {
     config = loadConfig(root, configPath);
+    configFile = repositoryPath(configPath);
   } catch (error) {
-    out(`::error::${escapeData(error.message)}`);
+    out(`::error::${escapeData(errorText(error.message))}`);
+    return 2;
+  }
+  try {
+    // The report names it, CODEOWNERS is matched against it and the API path is built from it.
+    workflowFile = repositoryPath(config.workflow);
+  } catch {
+    out("::error::ci-kit settings: the config's workflow isn't a plain path inside the repository.");
     return 2;
   }
   const expected = check || resultCheckName(root, config);
@@ -489,17 +500,21 @@ export async function runSettings({
     }
   };
   const present = [...entries(""), ...entries(".github")].filter((path) => isAgentInstruction(path));
-  const policyPaths = [...new Set([config.workflow, configPath, ...ROOT_AGENT_FILES, ...present])];
+  const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
   const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
-  const files = Object.fromEntries([configPath, config.workflow].map((path) => [path, local(path)]));
+  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
-  const lines = report.findings.map(
-    (finding) =>
-      `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`
+  // One line each: a detail can hold a path or text from the repository, and a line break in it
+  // would start a line the runner reads as a workflow command.
+  const lines = report.findings.map((finding) =>
+    `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`.replace(
+      /[\r\n]+/g,
+      " "
+    )
   );
   const verdict = report.compliant
     ? `Compliant: every required setting of ${repository}@${branch} was read and holds.`
@@ -521,13 +536,23 @@ export async function runSettings({
   return report.compliant ? 0 : 1;
 }
 
-/** Control characters (and Unicode line separators) shown as `?` in a human-readable line. */
-const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+/**
+ * Control characters (and Unicode line separators) shown as `?` in a human-readable line, and
+ * the runner's legacy `##[` command marker, which it matches anywhere in a line, broken up.
+ */
+const printable = (value) =>
+  String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
+    .replace(/##\[/g, "#?[");
+
+/** JSON with each `##[` written `\u0023#[`: the same value to a parser, no command marker in a line. */
+const jsonWithoutMarkers = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
 
 /**
  * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
  * otherwise one line per finding, each starting with a fixed word so no manifest value can start
- * a line (and so a workflow command). Exits 0 when the scan ran, 2 when the root can't be read.
+ * a line (and so a `::` workflow command). Neither form prints a `##[` marker from a manifest.
+ * Exits 0 when the scan ran, 2 when the root can't be read.
  */
 export function runDiscover({ root, json = false, limits, out = log }) {
   let document;
@@ -540,7 +565,7 @@ export function runDiscover({ root, json = false, limits, out = log }) {
     return 2;
   }
   if (json) {
-    out(JSON.stringify(document, null, 2));
+    out(jsonWithoutMarkers(document));
     return 0;
   }
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
