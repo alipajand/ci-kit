@@ -63,7 +63,7 @@ A config that names a job with anything but a workflow job id now fails the plan
 - Fixed: `npm run pack:check` and `ci-kit release check` failed on Windows, where npm is `npm.cmd` and can't be started without a shell. ci-kit now runs the `npm-cli.js` beside the first `npm.cmd` on PATH with the running Node there; elsewhere it runs `npm` as before.
 - Fixed: the checkout reader behind `components` read a symbolic link whose target is missing, or a path through one, as no file at all, because resolving the link fails as a missing path does. Every link is now refused as a link, so the adapter reports it as unknown and plans `full`, whatever the link points at. The Windows run found it, where a test's link to `/etc/hosts` has no target.
 
-## 1.4.1
+## 1.4.1 (2026-11-29)
 
 A security release ([GHSA-65r6-pc6f-g83v](https://github.com/alipajand/ci-kit/security/advisories/GHSA-65r6-pc6f-g83v)). It changes nothing but the protected verifier.
 
