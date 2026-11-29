@@ -92,6 +92,15 @@ From the first release that includes this workflow (planned for 1.4.0; 1.3.2 and
 gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
 ```
 
+To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it:
+
+```bash
+node bin/ci-kit.mjs release verify --tag v<version> --repository alipajand/ci-kit
+node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> --repository alipajand/ci-kit
+```
+
+Both are read-only ([CLI](#cli)).
+
 You can rebuild a release yourself and compare it with the published tarball. `npm pack` writes fixed timestamps and file modes, so the same tree packed by the same npm version gives the same bytes; the release notes name the Node and npm versions the release was packed with. In a clean checkout of the tag:
 
 ```bash
@@ -340,6 +349,59 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 `settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
+`release` is for maintainers and for anyone checking a release. It separates two states, and none of its commands can tag, move a ref, publish a package or upload an asset (a test runs all three with logging wrappers around git, npm and gh and a recording `fetch`, and checks that only reads happened and no ref changed):
+
+- `release check`: **local readiness**, before the owner tags (see [CONTRIBUTING.md](CONTRIBUTING.md#releasing)). Local git and npm only, no network.
+- `release verify` and `release verify-upgrade`: **remote availability**, after the release workflow published. Read-only: GET requests to the GitHub API (through `src/github.mjs`) and `gh attestation verify`.
+
+Each prints a table of `pass`, `FAIL`, `not verified` and `note` rows and exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be verified, and 2 on a usage error. A check that can't run (no network, no `gh`, a rate limit, a field GitHub doesn't return) is `not verified`, never `pass`. In Actions each `FAIL` is an `::error` and each `not verified` a `::warning`.
+
+```bash
+node bin/ci-kit.mjs release check [--tag vX.Y.Z] [--branch main] [--only <check,...>] [--signers <file>]
+                                  [--sbom <file>] [--tarball <file>] [--no-runtime-deps]
+npm run release:check               # the same, with --no-runtime-deps: ci-kit has no runtime dependencies
+```
+
+| Check | Passes when |
+| --- | --- |
+| `version` | the tag (default `v` plus the package.json version) is `vX.Y.Z` or `vX.Y.Z-<prerelease>`, without `+` build metadata, and names the package.json version |
+| `changelog` | CHANGELOG.md has a `## X.Y.Z ` heading |
+| `changelog-date` | that heading reads `## X.Y.Z (YYYY-MM-DD)` with a real date |
+| `unreleased` | nothing is left under `## Unreleased` |
+| `doc-refs` | every `<owner>/<name>/<action>@<ref>` in the tracked Markdown and `templates/` has a `# vX.Y.Z` comment naming the version, and pins `<sha>` or the commit that tag points to locally (templates may keep the all-zero SHA with `# vX.Y.Z`) |
+| `clean-tree` | `git status` shows no changed or untracked file |
+| `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main`, `refs/heads/…` and `refs/remotes/…` work too, a tag never does), judged with local git only |
+| `tag-absent` | the tag doesn't exist locally yet |
+| `signing-key` | git's `user.signingkey` (OpenPGP key ID or fingerprint, or SSH key) is one of the expected signers in `.github/release-signers` (or `--signers`) |
+| `pack-reproducible` | two `npm pack` runs give the same SHA-256 (the code `scripts/pack-check.mjs` uses) |
+| `pack-files` | every file in the packed tarball is covered by package.json `files` (`*`, `**`, `?` and `[...]` as npm reads them), or is one npm always ships (package.json, README, LICENSE, COPYING, `main`, `bin`); no `!` entry is shipped, and every entry ships something. A tarball that can't be read as tar reads it (a truncated member, a global pax header, a file outside `package/`) fails |
+| `sbom` | the CycloneDX SBOM (`npm sbom`, without the dev dependencies; or `--sbom`) names the package.json and the tarball's package, and lists exactly the lockfile's runtime packages, covering every declared and bundled dependency; with `--no-runtime-deps`, none at all |
+
+git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
+
+```bash
+node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--branch main] [--signers <file>]
+```
+
+| Check | Passes when |
+| --- | --- |
+| `tag-signed` | the tag is annotated, GitHub verifies its signature, and the signer (the hashed issuer fingerprint) is in `.github/release-signers` or `--signers`; without a signers list it is `not verified` |
+| `tag-commit` | the tagged commit is on `--branch` (GitHub's compare says identical or ahead) |
+| `release-immutable` | the release names the tag, isn't a draft, and is immutable |
+| `release-workflow` | a successful push run of `.github/workflows/release.yml` for the tag and its commit exists |
+| `assets` | `SHA256SUMS` lists exactly one tarball, every listed asset downloads and hashes to its line (and to GitHub's own digest), and nothing else is attached but the tarball's two Sigstore bundles (`<tarball>.sigstore.json` and `<tarball>.sbom.sigstore.json`), which also match GitHub's digest. A confirmed mismatch fails even when another download got no answer |
+| `sbom` | the published SBOM matches the downloaded tarball and the tag's package-lock.json; `not verified` for a release without one (before 1.4.0) |
+| `attestation` | `gh attestation verify` accepts the tarball's SLSA provenance, signed by `release.yml` at `refs/tags/<tag>` and the tagged commit, on a GitHub-hosted runner. It verifies the attached bundle when the release has one, else GitHub's copy (the row says which); `not verified` without `gh` or GitHub |
+| `sbom-attestation` | the same for the CycloneDX SBOM attestation, whose verified predicate must also be the attached SBOM |
+
+The repository defaults to `GITHUB_REPOSITORY`, then package.json `repository`; `GITHUB_TOKEN` is optional for a public repository. `gh` must be installed and signed in (or have `GH_TOKEN`) for the attestation checks.
+
+```bash
+node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> [--repository owner/name] [--signers <file>]
+```
+
+Upgrade provenance, for a pin bump such as a Dependabot pull request: the new SHA must be the commit of a release tag (`to-release`), descend from the old one with a newer version (`ancestry`; a downgrade or a side branch fails), and pass every `release verify` check for that tag. The expected signers come from `--signers`, else from `.github/release-signers` at the old pin, so the release you already trust names who may sign the next one; an old pin without that file leaves `tag-signed` not verified.
+
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 
 ## Developing
@@ -350,7 +412,7 @@ npm run test:coverage
 npm run format:check
 ```
 
-`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests.
+`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests. `npm run release:check` runs it too, with the other local-readiness checks ([CLI](#cli)).
 
 The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. A failing property prints its seed; `FC_SEED=<seed> npm test` replays it. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
 

@@ -1,0 +1,5 @@
+# Who may sign a ci-kit release tag. `ci-kit release check` checks that git's signing key is one
+# of these before tagging; `ci-kit release verify` and `verify-upgrade` check that the tag's
+# signature names one. One OpenPGP fingerprint (or SSH SHA256: fingerprint) per line.
+# Changing this file changes who can release: CODEOWNERS review applies.
+63DF B662 BD99 D9B0 D424  97BF C641 62BF 1DC9 041E
