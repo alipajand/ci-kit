@@ -4,6 +4,13 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+### Security
+
+- Every job a config names is held to the workflow job id rule, as the `jobs` keys already were. `planJob`, `resultJob`, `alwaysRun`, `release.jobs` and `manual.jobs` only had to be non-empty strings, and CI result printed them in its log and job summary. With `config-source: workspace` a pull request supplies its own config, so a line break in one of these names wrote a workflow command (an annotation, `::add-mask::`, `::stop-commands::`) into the result job's log, and a backtick fence ended the summary's code block and rendered the rest as Markdown. The verdict could only get stricter: a name that isn't a job id is missing from `needs`, so CI result failed or required every job. The config schema matches (`$defs/jobIdList`).
+- CI result writes each verdict line as one log line. Every code block in a summary or check run (`result`, `verify`, `settings`) uses a fence longer than any run of backticks in its lines.
+
+A config that names a job with anything but a workflow job id now fails the plan: every job runs and CI result fails. GitHub job ids follow the same rule, so such a name never matched a job.
+
 ## 1.4.0 (2026-11-29)
 
 A security and correctness release, and the first with ecosystem adapters, repository discovery, versioned contracts and release verification. It adds no required input and changes no default: a 1.3.2 workflow and configuration keep planning and judging the same way (the compatibility suite checks every config shape from 1.0.0 to 1.3.2). The new protections are opt-in, and the template turns them on.
