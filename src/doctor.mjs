@@ -157,7 +157,7 @@ export function runDoctor({
     }
   }
   if (error || configPath === undefined) {
-    err(`ci-kit doctor: ${error ?? "--config must be a plain path inside the repository"}`);
+    err(`ci-kit doctor: ${printable(error ?? "--config must be a plain path inside the repository")}`);
     err(DOCTOR_USAGE);
     return EXIT.usage;
   }
@@ -183,7 +183,7 @@ export function runDoctor({
   if (options.json) {
     out(jsonText({ version: contractOf("doctor"), ok, checks }));
   } else {
-    for (const check of checks) out(`${MARK[check.status]} ${check.id}: ${check.detail}`);
+    for (const check of checks) out(printable(`${MARK[check.status]} ${check.id}: ${check.detail}`));
     const failed = checks.filter((check) => check.status === "fail").length;
     const warned = checks.filter((check) => check.status === "warn").length;
     out(

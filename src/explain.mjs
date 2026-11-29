@@ -100,7 +100,7 @@ export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.o
     flags: ["json"],
   });
   const usage = (message) => {
-    err(`ci-kit explain: ${message}`);
+    err(`ci-kit explain: ${printable(message)}`);
     err(EXPLAIN_USAGE);
     return EXIT.usage;
   };
@@ -221,8 +221,8 @@ export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.o
   for (const item of affected) out(`affected ${printable(item.name)}: ${printable(describeCause(item))}`);
   for (const path of selection.unplaced.slice(0, 20))
     out(`unplaced ${printable(path)}: no workspace, input or job path`);
-  for (const job of jobs) out(`job ${job.id}: ${job.runs ? "runs" : "skipped"} (${printable(job.reason)})`);
+  for (const job of jobs) out(`job ${printable(job.id)}: ${job.runs ? "runs" : "skipped"} (${printable(job.reason)})`);
   for (const id of config.alwaysRun)
-    out(`always-run ${id}: not selected by the plan (the README's Modes says when it runs)`);
+    out(printable(`always-run ${id}: not selected by the plan (the README's Modes says when it runs)`));
   return EXIT.ok;
 }

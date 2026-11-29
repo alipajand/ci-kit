@@ -15,6 +15,7 @@ import {
   setOutputs,
 } from "../src/github.mjs";
 import { onDisk } from "./platform.mjs";
+import { parseOutputFile } from "./runner.mjs";
 
 /** A git repository with one commit holding `files`; returns its root and commit SHA. */
 function repository(files) {
@@ -59,13 +60,19 @@ describe("github", () => {
     }
   });
 
-  it("writes each output on one line, so a value can't add a key", () => {
+  it("writes a value with line breaks as a heredoc: the runner reads it back whole, and it adds no key", () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-outputs-"));
     const saved = process.env.GITHUB_OUTPUT;
     process.env.GITHUB_OUTPUT = join(dir, "output");
     try {
-      setOutputs({ reason: "first\nmode=full\r\nsecond", mode: "impact" });
-      assert.equal(readFileSync(process.env.GITHUB_OUTPUT, "utf8"), "reason=first mode=full second\nmode=impact\n");
+      const reason = "first\nmode=full\r\nsecond\rjobs={}\n";
+      setOutputs({ reason, mode: "impact" });
+      const text = readFileSync(process.env.GITHUB_OUTPUT, "utf8");
+      assert.deepEqual(parseOutputFile(text), [
+        ["reason", reason],
+        ["mode", "impact"],
+      ]);
+      assert.match(text, /^mode=impact$/m);
     } finally {
       if (saved === undefined) delete process.env.GITHUB_OUTPUT;
       else process.env.GITHUB_OUTPUT = saved;

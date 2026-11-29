@@ -476,7 +476,7 @@ describe("settings", () => {
       output.join("|")
     );
     assert.ok(
-      output.some((line) => line.includes("a ::add-mask::b")),
+      output.some((line) => line.includes("a?::add-mask::b")),
       "the text stays readable on its line"
     );
   });

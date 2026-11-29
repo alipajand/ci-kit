@@ -5,6 +5,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { outputFileText, plainText } from "./encode.mjs";
 
 /** An action input (`with:`), as the runner passes it: `INPUT_<NAME>`. */
 export function input(name, fallback = "") {
@@ -75,49 +76,22 @@ export function mergeGroupOf(event, payload) {
   };
 }
 
-/** Single-line value for `$GITHUB_OUTPUT`: newlines would start a new key. */
-const oneLine = (value) => String(value).replace(/[\r\n]+/g, " ");
-
-/** Appends `key=value` lines to `$GITHUB_OUTPUT` (and prints them outside Actions). */
+/**
+ * Writes `outputs` to `$GITHUB_OUTPUT` (src/encode.mjs `outputFileText`: a value with a line break
+ * goes in a heredoc, so it reads back the same and can't add a key). Outside Actions it prints
+ * them, each line as plain text.
+ */
 export function setOutputs(outputs) {
-  const text = Object.entries(outputs)
-    .map(([key, value]) => `${key}=${oneLine(value)}`)
-    .join("\n");
+  const text = outputFileText(outputs);
   if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `${text}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, text);
   } else {
-    process.stdout.write(`${text}\n`);
+    for (const line of text.split("\n").slice(0, -1)) process.stdout.write(`${plainText(line)}\n`);
   }
 }
 
-/**
- * A workflow command's message, escaped as the runner unescapes it: a CR or LF in an error or a
- * path can't start a line of its own, and so can't be read as another workflow command.
- */
-export const escapeData = (text) => String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-
-/** A workflow command's property value (`file=`, `title=`), escaped as the runner expects. */
-export const escapeProperty = (text) => escapeData(text).replace(/:/g, "%3A").replace(/,/g, "%2C");
-
-/**
- * An error message fit for the log: control characters other than tab and line breaks (an ESC
- * from a config key, say) become `?`, and it is cut at `max` characters. Escape it (`escapeData`)
- * before it goes into a workflow command.
- */
-export function errorText(text, max = 500) {
-  const clean = String(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "?");
-  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
-}
-
-/**
- * Lines as a Markdown code block. The fence is one backtick longer than the longest run of
- * backticks in the lines, so no line can close it and have the rest read as Markdown.
- */
-export function codeBlock(lines) {
-  const runs = lines.flatMap((line) => String(line).match(/`+/g) ?? []);
-  const fence = "`".repeat(Math.max(2, ...runs.map((run) => run.length)) + 1);
-  return [fence, ...lines, fence];
-}
+// The workflow-command and Markdown encoders moved to src/encode.mjs; these names stay importable here.
+export { codeBlock, errorText, escapeData, escapeProperty } from "./encode.mjs";
 
 /** Appends Markdown to the job summary, when there is one. */
 export function summary(markdown) {

@@ -39,6 +39,14 @@ The template triggers on `merge_group`; README adds "Merge queues", and docs/gui
 
 ### Security
 
+- Output-boundary encoding. Changed paths, manifest names, config values and API text keep every character inside ci-kit (planning, matching, graphs and evidence use them as they are) and are encoded only where they leave it, by one module, `src/encode.mjs`, with one encoder per boundary:
+  - a log or terminal line (the plan, CI result, verify, settings, release and every CLI text line): control characters, DEL, C1 controls and the Unicode line, paragraph and bidirectional characters show as `?`, one for one, and the runner's command markers (`##[` anywhere, `::` at the start of a line) are broken up;
+  - a workflow command (every `::error`, `::warning` and `::notice`): data and properties escaped as the runner unescapes them, built by one function;
+  - `$GITHUB_OUTPUT`: a value with a line break is written as a heredoc with a random delimiter, so the runner reads back the exact value. The `reason` output used to turn line breaks into spaces; it now keeps them, so read it through `env:` (README, "Modes");
+  - Markdown (the plan summary, the lint summary): every character Markdown or HTML gives a meaning is escaped;
+  - JSON (`--json`): C1 controls, DEL, the Unicode characters above and `##[` are written as `\u` escapes, the same value to a parser.
+
+  The encoding changes no verdict, required job or evidence, and the unencoded text couldn't change one in any earlier release either (a presentation and log-integrity fix, so no advisory). The regression tests plan pull requests whose file names hold line breaks, workflow commands, terminal escapes, Unicode separators and Markdown, check that no sink acts on them, and that the plan, the jobs and the evidence digest equal those of the same change with plain names. `test/runner.mjs` ports the runner's stdout and `$GITHUB_OUTPUT` parsers for these tests.
 - Every job a config names is held to the workflow job id rule, as the `jobs` keys already were. `planJob`, `resultJob`, `alwaysRun`, `release.jobs` and `manual.jobs` only had to be non-empty strings, and CI result printed them in its log and job summary. With `config-source: workspace` a pull request supplies its own config, so a line break in one of these names wrote a workflow command (an annotation, `::add-mask::`, `::stop-commands::`) into the result job's log, and a backtick fence ended the summary's code block and rendered the rest as Markdown. The verdict could only get stricter: a name that isn't a job id is missing from `needs`, so CI result failed or required every job. The config schema matches (`$defs/jobIdList`).
 - CI result writes each verdict line as one log line. Every code block in a summary or check run (`result`, `verify`, `settings`) uses a fence longer than any run of backticks in its lines.
 

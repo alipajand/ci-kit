@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { discoverRepository } from "./discover.mjs";
+import { commandData, jsonText, markdownText, plainText, workflowCommand } from "./encode.mjs";
 import {
   PLAN_EVIDENCE,
   buildEvidence,
@@ -25,7 +26,6 @@ import {
   codeBlock,
   errorText,
   escapeData,
-  escapeProperty,
   isPlainBranch,
   readFileAtCommit,
   readSettings,
@@ -183,7 +183,7 @@ export async function computePlan({
     conflict = found.conflict;
     if (!found.known) {
       say(
-        `::warning::Couldn't tell whether the pull request conflicts (${escapeData(found.detail)}); planning as usual.`
+        `::warning::Couldn't tell whether the pull request conflicts (${commandData(found.detail)}); planning as usual.`
       );
     }
   }
@@ -259,14 +259,17 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
     token,
   });
   const sourceLine = describeSource(source);
-  log(sourceLine);
+  log(plainText(sourceLine));
   // Bootstrap: the checkout's config only names the jobs; the plan runs all of them.
   const config = source.config ?? loadConfig(root, configPath);
   const untrusted = source.origin === "bootstrap" ? `no trusted config: ${source.path} isn't on the base yet` : "";
   if (source.origin === "base" && source.changed) {
     const what = context.event === "merge_group" ? "merge group" : "pull request";
     log(
-      `::notice::This ${what} changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
+      workflowCommand(
+        "notice",
+        `This ${what} changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
+      )
     );
   }
   if (config.remerge) {
@@ -289,14 +292,16 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
     buildEvidence({ plan, source, context, payload, env, checkout, compared, changedFiles })
   );
   setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs), ...evidence });
-  const rows = Object.entries(plan.jobs).map(([job, run]) => `| ${job} | ${run ? "runs" : "skipped"} |`);
+  // The summary is Markdown: the reason holds changed paths and manifest names, so it is escaped
+  // there, as it is plain text in the log. The outputs and the evidence keep it as it is.
+  const rows = Object.entries(plan.jobs).map(([job, run]) => `| ${markdownText(job)} | ${run ? "runs" : "skipped"} |`);
   summary(
     [
       `### ci-kit plan: \`${plan.mode}\``,
       "",
-      plan.reason,
+      markdownText(plan.reason),
       "",
-      sourceLine,
+      markdownText(sourceLine),
       "",
       `Evidence: \`${evidence["evidence-digest"]}\``,
       "",
@@ -305,7 +310,7 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
       ...rows,
     ].join("\n")
   );
-  log(`mode=${plan.mode} (${plan.reason})`);
+  log(plainText(`mode=${plan.mode} (${plan.reason})`));
   log(`evidence ${evidence["evidence-digest"]}`);
   return 0;
 }
@@ -431,7 +436,8 @@ export async function runResult({
     ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
     : verdict;
   // One log line per verdict line: a line break inside one can't start a workflow command.
-  const lines = result.lines.map((line) => String(line).replace(/[\r\n]+/g, " "));
+  // The lines hold the plan's reason and job names from the run: plain text, one line each.
+  const lines = result.lines.map(plainText);
   for (const line of lines) {
     log(line);
   }
@@ -448,11 +454,14 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
   const found = await conflictOf(context, token, attempts, intervalMs);
   if (found.conflict) {
     log(
-      `::${fail ? "error" : "notice"}::Pull request #${context.prNumber} has a merge conflict (${found.detail}). ` +
-        "Push the resolution, or re-run this workflow if the base branch cleared it."
+      workflowCommand(
+        fail ? "error" : "notice",
+        `Pull request #${context.prNumber} has a merge conflict (${found.detail}). ` +
+          "Push the resolution, or re-run this workflow if the base branch cleared it."
+      )
     );
   } else if (!found.known) {
-    log(`::warning::Couldn't tell whether #${context.prNumber} conflicts (${escapeData(found.detail)}); continuing.`);
+    log(`::warning::Couldn't tell whether #${context.prNumber} conflicts (${commandData(found.detail)}); continuing.`);
   }
   setOutputs({ conflict: String(found.conflict) });
   return found.conflict && fail ? 1 : 0;
@@ -461,9 +470,7 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
 export function runLint({ root, configPath }) {
   const findings = lintRepository(root, configPath);
   for (const f of findings) {
-    log(
-      `::error file=${escapeProperty(f.file)}${f.line ? `,line=${f.line}` : ""},title=ci-kit ${f.rule}::${escapeData(f.message)}`
-    );
+    log(workflowCommand("error", f.message, { file: f.file, line: f.line || undefined, title: `ci-kit ${f.rule}` }));
   }
   if (findings.length === 0) {
     log("ci-kit lint: no findings.");
@@ -474,7 +481,11 @@ export function runLint({ root, configPath }) {
         "",
         "| Rule | File | Finding |",
         "| --- | --- | --- |",
-        ...findings.map((f) => `| ${f.rule} | ${f.file}${f.line ? `:${f.line}` : ""} | ${f.message} |`),
+        // A finding quotes the workflow (job names, step text): escaped, so it can't break the table.
+        ...findings.map(
+          (f) =>
+            `| ${f.rule} | ${markdownText(`${f.file}${f.line ? `:${f.line}` : ""}`)} | ${markdownText(f.message)} |`
+        ),
       ].join("\n")
     );
   }
@@ -572,9 +583,8 @@ export async function runSettings({
   // One line each: a detail can hold a path or text from the repository, and a line break in it
   // would start a line the runner reads as a workflow command.
   const lines = report.findings.map((finding) =>
-    `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`.replace(
-      /[\r\n]+/g,
-      " "
+    plainText(
+      `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`
     )
   );
   const verdict = report.compliant
@@ -700,28 +710,18 @@ export async function runRelease({
 
   if (env.GITHUB_ACTIONS === "true") {
     for (const result of report.results) {
-      if (result.status === "fail") out(`::error title=ci-kit release ${command}::${result.id}: ${result.detail}`);
-      if (result.status === "unknown") out(`::warning title=ci-kit release ${command}::${result.id}: ${result.detail}`);
+      // The detail can quote the API (a tag's message, an asset name): escaped like any message.
+      const title = `ci-kit release ${command}`;
+      if (result.status === "fail") out(workflowCommand("error", `${result.id}: ${result.detail}`, { title }));
+      if (result.status === "unknown") out(workflowCommand("warning", `${result.id}: ${result.detail}`, { title }));
     }
   }
   for (const line of report.lines) {
-    out(line);
+    out(plainText(line));
   }
   writeSummary(report.lines.join("\n"));
   return verdictOf(report.results).code;
 }
-
-/**
- * Control characters (and Unicode line separators) shown as `?` in a human-readable line, and
- * the runner's legacy `##[` command marker, which it matches anywhere in a line, broken up.
- */
-const printableLine = (value) =>
-  String(value)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
-    .replace(/##\[/g, "#?[");
-
-/** JSON with each `##[` written `\u0023#[`: the same value to a parser, no command marker in a line. */
-const jsonWithoutMarkers = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
 
 /**
  * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
@@ -735,12 +735,12 @@ export function runDiscover({ root, json = false, limits, out = log }) {
     document = discoverRepository(root, limits ? { limits } : {});
   } catch (error) {
     out(
-      `::error::ci-kit discover: can't read the root directory (${escapeData(printableLine(error.code ?? "not a directory"))}).`
+      `::error::ci-kit discover: can't read the root directory (${escapeData(plainText(error.code ?? "not a directory"))}).`
     );
     return 2;
   }
   if (json) {
-    out(jsonWithoutMarkers(document));
+    out(jsonText(document));
     return 0;
   }
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -753,17 +753,17 @@ export function runDiscover({ root, json = false, limits, out = log }) {
     ),
     ...document.components.map(
       (item) =>
-        `component ${item.ecosystem} ${printableLine(item.dir)}${item.name === null ? "" : ` ${printableLine(item.name)}`}`
+        `component ${item.ecosystem} ${plainText(item.dir)}${item.name === null ? "" : ` ${plainText(item.name)}`}`
     ),
     ...document.workspaces.map(
-      (item) => `workspace ${item.ecosystem} ${printableLine(item.manifest)}: ${count(item.members.length, "member")}`
+      (item) => `workspace ${item.ecosystem} ${plainText(item.manifest)}: ${count(item.members.length, "member")}`
     ),
-    ...document.workflows.map((item) => `workflow ${printableLine(item.path)}: ${count(item.jobs.length, "job")}`),
+    ...document.workflows.map((item) => `workflow ${plainText(item.path)}: ${count(item.jobs.length, "job")}`),
     `config ${document.config.path}: ${document.config.status}`,
     document.suggestion.workspaces === null
-      ? `suggest workspaces: unknown (${printableLine(document.suggestion.basis)})`
-      : `suggest workspaces: ${printableLine(JSON.stringify(document.suggestion.workspaces))}`,
-    ...document.unknown.map((item) => `unknown ${printableLine(item.path)}: ${printableLine(item.reason)}`),
+      ? `suggest workspaces: unknown (${plainText(document.suggestion.basis)})`
+      : `suggest workspaces: ${plainText(JSON.stringify(document.suggestion.workspaces))}`,
+    ...document.unknown.map((item) => `unknown ${plainText(item.path)}: ${plainText(item.reason)}`),
   ];
   for (const line of lines) {
     out(line);
@@ -950,7 +950,7 @@ export async function runVerify({
           "A check left in progress didn't pass.",
       });
     } catch (error) {
-      out(`::error::ci-kit verify: couldn't post the check run (${printable(error.message, 160)}).`);
+      out(workflowCommand("error", `ci-kit verify: couldn't post the check run (${printable(error.message, 160)}).`));
       return 1;
     }
     const checkId = created?.id;
@@ -1018,8 +1018,11 @@ export async function runVerify({
       });
     } catch (error) {
       out(
-        `::error::ci-kit verify: couldn't complete the check run (${printable(error.message, 160)}); ` +
-          "it stays in progress, which doesn't pass."
+        workflowCommand(
+          "error",
+          `ci-kit verify: couldn't complete the check run (${printable(error.message, 160)}); ` +
+            "it stays in progress, which doesn't pass."
+        )
       );
       return 1;
     }

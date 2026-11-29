@@ -69,7 +69,7 @@ const VERB = {
 export function runInit({ argv = [], root: cwd = process.cwd(), out = STDIO.out, err = STDIO.err, discover } = {}) {
   const { options, error } = parseArgs(argv, { values: ["root"], flags: ["force", "dry-run", "json"] });
   if (error) {
-    err(`ci-kit init: ${error}`);
+    err(`ci-kit init: ${printable(error)}`);
     err(INIT_USAGE);
     return EXIT.usage;
   }
@@ -96,7 +96,7 @@ export function runInit({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
       );
     } else {
       for (const file of (problem.files ?? []).filter((done) => done.written))
-        out(`init: ${VERB[file.action][0]} ${file.path}`);
+        out(printable(`init: ${VERB[file.action][0]} ${file.path}`));
       err(`ci-kit init: ${printable(detail)}`);
     }
     return EXIT.environment;
@@ -108,7 +108,7 @@ export function runInit({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
     return EXIT.ok;
   }
   for (const file of files) {
-    out(`init: ${VERB[file.action][dryRun ? 1 : 0]} ${file.path}`);
+    out(printable(`init: ${VERB[file.action][dryRun ? 1 : 0]} ${file.path}`));
     // A new file's diff is its whole content: shown in a dry run, which is for looking.
     if (file.diff && (file.action !== "create" || dryRun)) {
       for (const line of file.diff.trimEnd().split("\n")) out(printable(line));
@@ -116,6 +116,6 @@ export function runInit({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
   }
   const written = files.filter((file) => file.written).length;
   out(dryRun ? "init: dry run, nothing written." : `init: ${written} file(s) written.`);
-  for (const note of notes) out(`note: ${note}`);
+  for (const note of notes) out(`note: ${printable(note)}`);
   return EXIT.ok;
 }

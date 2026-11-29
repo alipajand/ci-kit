@@ -25,6 +25,8 @@ src/json-schema.mjs                    a small JSON Schema 2020-12 checker for c
         ├── src/github.mjs             Actions I/O: event payload, run context, outputs, summary,
         │                              the REST API client (path allowlist; POST and PATCH
         │                              only for the verifier's own check run), git
+        ├── src/encode.mjs             one encoder per output boundary: a plain log or terminal
+        │                              line, a workflow command, $GITHUB_OUTPUT, Markdown, JSON
         ├── src/config.mjs             loads and validates .github/ci-kit.json, fills defaults
         ├── src/config-source.mjs      which copy of the config to trust: the checkout or the base
         ├── src/plan.mjs               plan modes and job selection (pure)
