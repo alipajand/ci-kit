@@ -20,7 +20,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 - Bootstrap integrity. With `config-source: base` and no config on the base, CI result also checks `needs` against a trusted job inventory: the `needs` of this same job (`GITHUB_JOB`) in the base's copy of the running workflow (`GITHUB_WORKFLOW_REF`). A job it lists that `needs` lacks fails, and so does one the checkout's config names. With no trusted inventory the verdict says so in a `NOTE` line; the new `bootstrap: require-inventory` input (`--bootstrap` in the CLI) fails it instead. The default, `allow`, keeps adoption possible for a new workflow.
 - Plan evidence ([#26](https://github.com/alipajand/ci-kit/issues/26), the security subset). `ci-kit/plan` writes `evidence` (canonical JSON: the run, workflow, event, checked-out and compared commits, the pull request's base and head, the config's origin and `sha256` digest, a digest of the changed files, the mode and jobs) and `evidence-digest`. New `plan-evidence` input on `ci-kit/result` (and `--plan-evidence` in the CLI): `off` (the default, unchanged), `verify` (the evidence must name this run, commit and config and agree with the outputs) or `recompute` (the judge also replans from its own checkout and the plan must select at least as much). A plan that fails a check is unusable, so every planned job must have succeeded. This closes the mixed-source case #36 left open and catches stale, replayed and narrowed plans; it is a consistency check, not proof of authenticity (new docs/TRUST_MODEL.md).
 - New lint rule `plan-evidence`: a result step that checks evidence needs the plan job to forward it. RULES.md adds rule 30.
-- The template and ci-kit's own CI forward `evidence` and judge with `plan-evidence: recompute`; their result jobs check out the full history and get `actions: read`.
+- The template and ci-kit's own CI forward `evidence` and judge with `plan-evidence: recompute`; their result jobs check out the full history.
 - `resolveConfig` returns the config file's digest. The plan's core moved into `computePlan`, which the plan and the recomputing judge share.
 - New `config-source` input on `ci-kit/plan` and `ci-kit/result` (and `--config-source` in the CLI). With `base`, a pull request is planned and judged by `.github/ci-kit.json` from its base commit, read with git or the contents API, so it can't narrow its own jobs by editing the config. The default stays `workspace`. A base with no config runs every job and requires every job in `needs` to succeed; any other failure to read the base config fails the plan and CI result ([#14](https://github.com/alipajand/ci-kit/issues/14)).
 - `ci-kit/result` takes a `token` input (default `github.token`, `contents: read`) to read the base's config.
@@ -32,6 +32,21 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 - An adversarial suite (`test/adversarial/`) models a hostile pull request, one file per bypass vector, each with its threat, defence and limitation. docs/ASSURANCE_CASE.md maps each vector to its defence and to the control that covers what ci-kit can't.
 - New lint rule `plan-isolation`: nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`. RULES.md adds rule 29.
 - Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every planned and always-run job ran and succeeded (the plan job's own result isn't required), and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
+
+## 1.3.2 (2026-11-29)
+
+A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.2 release commit SHA, plan and result together.
+
+- Security ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)): `remerge` is disabled. It skipped every job when a pull request's head re-merged an earlier head that had passed, but the earlier run doesn't establish what it verified: it may have run under a different workflow, ci-kit configuration, dependency set or base branch, and the combined merge candidate never ran. So CI result could pass a change whose jobs never ran under its own verification definition. The plan no longer produces `remerge`, and CI result rejects a `remerge` plan and requires every job.
+- Compatibility impact of the fix:
+  - The `remerge` key is still accepted and validated. The plan ignores it and logs a warning; remove it.
+  - Pull requests that `remerge` skipped now run the jobs their changes select.
+  - The plan job no longer needs `actions: read`.
+  - A plan action older than 1.3.2 that reports `remerge` fails CI result 1.3.2, which requires every job. Upgrade both pins together.
+- Fresh verification of the merge candidate (#52):
+  - New `fullLabels` config key. A ready pull request carrying one of these labels plans `full`. CI result treats a skipping plan (`impact`, `markdown`) on such a pull request as unusable and requires every job. Drafts stay blocked. Add `labeled` and `unlabeled` to the workflow's `pull_request` types so adding the label re-runs CI on the current merge candidate.
+  - The starter template ships with `remerge` off, and its plan job no longer requests `actions: read`.
+  - ci-kit's own CI turns `remerge` off, drops `actions: read` and uses the `ci:full` label.
 
 ## 1.3.1 (2026-11-28)
 

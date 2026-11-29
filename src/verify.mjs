@@ -83,7 +83,7 @@ export const policyChanges = (patterns, changedFiles) =>
 
 /**
  * The first of the config's `fullLabels` (#52) among the pull request's labels, or "". A config
- * without the key requests nothing; the plan itself reads the key once it knows it.
+ * without the key requests nothing. The verdict names the label; `planJobs` reads the labels too.
  */
 export function fullLabelRequested(config, labels) {
   const wanted = Array.isArray(config?.fullLabels) ? config.fullLabels : [];
@@ -734,7 +734,6 @@ export async function verifyRun({
     changedFiles: files,
     workspaces: graph.workspaces ?? [],
     labels,
-    remerge: null,
     untrusted,
   });
   lines.push(`Plan (recomputed): ${plan.mode} (${plan.reason}).`);

@@ -934,15 +934,33 @@ describe("verifier full labels (#52)", () => {
     assert.equal(fullLabelRequested(null, []), "");
   });
 
-  it("fails closed on a base config the verifier's release doesn't know, fullLabels included", async () => {
+  const labeled = (jobs) => {
     const config = { ...JSON.parse(TEMPLATE_CONFIG), fullLabels: ["ci:full"] };
-    const { code, text, check } = await verify({
+    return verify({
+      jobs,
       pull: { ...PULL, labels: [{ name: "ci:full" }] },
       routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
     });
+  };
+
+  it("requires every job when the base's fullLabels names a label the pull request carries", async () => {
+    // The run planned impact and skipped the jobs apps/api doesn't select; the label asks for all.
+    const { code, text, check } = await labeled();
     assert.equal(code, 1);
-    assert.match(text, /FAIL couldn't verify the run/);
+    assert.match(text, /Plan \(recomputed\): full \(label ci:full requests full verification\)/);
+    assert.match(text, /FAIL test-web: skipped \(required\)/);
+    assert.match(text, /FAIL migrations: skipped \(required\)/);
     assert.equal(check.conclusion, "failure");
+  });
+
+  it("passes a labeled run that ran every job", async () => {
+    const jobs = IMPACT_JOBS().map((entry) =>
+      entry.name === "End-to-end" ? entry : { ...entry, conclusion: "success" }
+    );
+    const { code, text, check } = await labeled(jobs);
+    assert.equal(code, 0, text);
+    assert.match(text, /Plan \(recomputed\): full/);
+    assert.equal(check.conclusion, "success");
   });
 });
 

@@ -24,7 +24,6 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/result.mjs             the fail-closed result judge (pure)
         ├── src/evidence.mjs           canonical plan evidence and its checks (pure)
         ├── src/lint.mjs, workflow.mjs workflow rules and a minimal workflow YAML reader (pure)
-        ├── src/remerge.mjs            "this head only re-merges a tested head" detection (git)
         ├── src/merge-conflict.mjs     polls the API for mergeability
         ├── src/verify.mjs             the protected verifier: a completed run judged against
         │                              the base's policy, through the API only
@@ -33,11 +32,11 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         └── src/glob.mjs               path globs
 ```
 
-The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `remerge.mjs`, `merge-conflict.mjs`) are small and validate what they read.
+The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
 
 ## Data flow in a workflow run
 
-1. **Plan job** (`ci-kit/plan`). Reads the event payload and run context, the changed files (`git diff` between validated commit SHAs) and the configuration. It asks the API whether the pull request conflicts and, with `remerge`, whether the previous head passed CI. It outputs a `mode`, a `reason` and one `true`/`false` per planned job.
+1. **Plan job** (`ci-kit/plan`). Reads the event payload and run context, the changed files (`git diff` between validated commit SHAs) and the configuration. It asks the API whether the pull request conflicts. It outputs a `mode`, a `reason` and one `true`/`false` per planned job.
 2. **Planned jobs** run on `needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false'`, so a failed or missing plan runs them: an error leads to running more, never less.
 3. **Result job** (`ci-kit/result`) runs `if: always()` with `toJSON(needs)`. It re-checks the plan against the event, then requires every job's result to match the plan. A missing, failed, cancelled or unexpected result fails it. This is the one required check.
 4. **Lint** (`ci-kit/lint`) checks the workflow files and their wiring to the configuration statically.

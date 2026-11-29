@@ -4,7 +4,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 ## Supply chain
 
-1. **Pin every action to a full commit SHA**, with the tag as a comment: `uses: actions/checkout@<40-hex sha> # v6.1.0`. Pin Docker images by `@sha256:` digest. A tag can be moved; a SHA can't. Reference this repository's own actions as `uses: $/path`: it runs the path at the running commit, needs no checkout, and can't load an action written into the workspace by an earlier step, as `./path` can. *Lint (`pinned-uses`), zizmor.*
+1. **Pin every action to a full commit SHA**, with the tag as a comment: `uses: actions/checkout@<40-hex sha> # v6.1.0`. Pin Docker images by `@sha256:` digest. A tag can be moved; a SHA can't. Reference this repository's own actions as `uses: $/path`: it runs the path at the running commit, needs no checkout, and can't load an action written into the workspace by an earlier step, as `./path` can. _Lint (`pinned-uses`), zizmor._
 2. **Let Dependabot propose upgrades**, with a cooldown so a freshly compromised release isn't adopted the day it ships:
 
    ```yaml
@@ -18,31 +18,31 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 ## Permissions and credentials
 
-4. **Set top-level `permissions: contents: read`**, and grant more per job, with a comment saying why (`pull-requests: read # the merge-conflict check`). *Lint (`permissions`), zizmor.*
-5. **Set `persist-credentials: false` on every checkout.** A step that needs to push gets its own token explicitly. *Lint (`checkout-credentials`), zizmor.*
-6. **Never interpolate untrusted context into `run:`.** Pass `github.event.*`, `github.head_ref` and similar through `env:` and quote the variable. *zizmor.*
-7. **No `pull_request_target` or `workflow_run` running pull request code.** *zizmor.*
+4. **Set top-level `permissions: contents: read`**, and grant more per job, with a comment saying why (`pull-requests: read # the merge-conflict check`). _Lint (`permissions`), zizmor._
+5. **Set `persist-credentials: false` on every checkout.** A step that needs to push gets its own token explicitly. _Lint (`checkout-credentials`), zizmor._
+6. **Never interpolate untrusted context into `run:`.** Pass `github.event.*`, `github.head_ref` and similar through `env:` and quote the variable. _zizmor._
+7. **No `pull_request_target` or `workflow_run` running pull request code.** _zizmor._
 8. **Never echo secrets or untrusted inputs to logs or summaries.** Validate the shape of an input (a 40-hex SHA, say) before printing it.
 
 ## Cost and speed
 
-9. **Every job sets `timeout-minutes`.** The default is six hours. *Lint (`timeout`).*
-10. **Set `concurrency` per pull request with `cancel-in-progress`**, and per commit for pushes, so a newer push cancels an older run but one merge never cancels another's validation. *Lint (`concurrency`).*
-11. **Run only what the change needs.** Map jobs to workspaces and paths in `.github/ci-kit.json`, and skip Markdown-only and re-merge pull requests. Anything unmapped runs everything.
+9. **Every job sets `timeout-minutes`.** The default is six hours. _Lint (`timeout`)._
+10. **Set `concurrency` per pull request with `cancel-in-progress`**, and per commit for pushes, so a newer push cancels an older run but one merge never cancels another's validation. _Lint (`concurrency`)._
+11. **Run only what the change needs.** Map jobs to workspaces and paths in `.github/ci-kit.json`, and skip Markdown-only pull requests. Anything unmapped runs everything.
 12. **Pin runner images** (`ubuntu-24.04`, not `ubuntu-latest`), so an image upgrade is a change you make, not one that happens to you.
 
 ## Drafts
 
-13. **Trigger on `ready_for_review` and `converted_to_draft`.** A workflow that skips drafts but doesn't trigger on `ready_for_review` never runs when the draft is marked ready. Moving a pull request back to draft cancels the in-flight run. *Lint (`draft-ready`).*
+13. **Trigger on `ready_for_review` and `converted_to_draft`.** A workflow that skips drafts but doesn't trigger on `ready_for_review` never runs when the draft is marked ready. Moving a pull request back to draft cancels the in-flight run. _Lint (`draft-ready`)._
 14. **A draft fails CI result**, so it can't be merged by accident. Its jobs don't run.
 
 ## Required checks
 
-15. **Make one check required: CI result.** A skipped job counts as passing, so a required job check is one bad `if:` away from waving a pull request through. The protected verifier's check (rule 31) can sit next to it or replace it; job checks never should. *Lint (`result-job`).*
-16. **CI result runs `if: always()` and `needs` every job.** By default, an unusable plan requires every planned job to succeed. With `exactPlan` enabled, an unusable plan fails the result and each deselected planned job must report `skipped`. *Lint (`result-job`).*
-17. **Planned jobs fail open.** They run unless the plan succeeded and said skip: `!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false')`. *Lint (`plan-guard`).*
-18. **Always-run jobs run whenever the plan didn't succeed.** *Lint (`always-run`).*
-19. **The config and the workflow agree.** Every job the config names exists, and the plan job exposes each planned job. *Lint (`config`, `plan-job`, `config-job`).*
+15. **Make one check required: CI result.** A skipped job counts as passing, so a required job check is one bad `if:` away from waving a pull request through. The protected verifier's check (rule 31) can sit next to it or replace it; job checks never should. _Lint (`result-job`)._
+16. **CI result runs `if: always()` and `needs` every job.** By default, an unusable plan requires every planned job to succeed. With `exactPlan` enabled, an unusable plan fails the result and each deselected planned job must report `skipped`. _Lint (`result-job`)._
+17. **Planned jobs fail open.** They run unless the plan succeeded and said skip: `!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false')`. _Lint (`plan-guard`)._
+18. **Always-run jobs run whenever the plan didn't succeed.** _Lint (`always-run`)._
+19. **The config and the workflow agree.** Every job the config names exists, and the plan job exposes each planned job. _Lint (`config`, `plan-job`, `config-job`)._
 
 ## Release branches
 
@@ -51,18 +51,18 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 ## Agent instructions
 
-22. **Audit the agent instruction files in CI**: AGENTS.md, CLAUDE.md, and the Cursor, Copilot and MCP config. Fail on medium or worse: unsafe permissions, contradictions, or commands that don't exist. *agent-readiness-action with `context-audit`.*
+22. **Audit the agent instruction files in CI**: AGENTS.md, CLAUDE.md, and the Cursor, Copilot and MCP config. Fail on medium or worse: unsafe permissions, contradictions, or commands that don't exist. _agent-readiness-action with `context-audit`._
 23. **Never let a pull request lower the agent-readiness score.** Compare against the base (`baseline-ref`, `max-score-drop: 0`), and keep `min-score` at the current score.
-24. **Agent instruction files are never "just docs".** A change to one runs the always-run jobs, even with the Markdown-only skip on. The list covers the current agent tools and ignores case. *ci-kit plan.*
-25. **Flag the files a human must review**, and read the reviewer's config from the base so a pull request can't change its own review. *agent-pr-reviewer-lite with `--config-ref`.*
+24. **Agent instruction files are never "just docs".** A change to one runs the always-run jobs, even with the Markdown-only skip on. The list covers the current agent tools and ignores case. _ci-kit plan._
+25. **Flag the files a human must review**, and read the reviewer's config from the base so a pull request can't change its own review. _agent-pr-reviewer-lite with `--config-ref`._
 26. **Pin tools installed from git to a commit SHA**, and allow git installs explicitly (`npm install --allow-git=all github:owner/repo#<sha>`).
 
 ## Policy
 
-27. **Plan and judge a pull request with the base's config.** Set `config-source: base` on `ci-kit/plan` and `ci-kit/result`, so a pull request can't narrow its own jobs by editing `.github/ci-kit.json`. Both steps must read the same source. *Lint (`config-source`).*
+27. **Plan and judge a pull request with the base's config.** Set `config-source: base` on `ci-kit/plan` and `ci-kit/result`, so a pull request can't narrow its own jobs by editing `.github/ci-kit.json`. Both steps must read the same source. _Lint (`config-source`)._
 28. **Make the policy files code-owned.** List the workflows, `.github/ci-kit.json` and the agent instruction files in CODEOWNERS and require code-owner review on the protected branches. A pull request still supplies its own workflow file, and only review, a workflow the organization requires, or the protected verifier (rule 31) stops a rewritten result job from merging.
-29. **The plan job only plans.** Before `ci-kit/plan`, run nothing but `actions/checkout`. Any other step could run pull request code that rewrites the config, the clone or the event file the plan reads. *Lint (`plan-isolation`).*
-30. **Bind the verdict to the plan's evidence.** Forward the plan's `evidence` output and set `plan-evidence: recompute` (or at least `verify`) on `ci-kit/result`, so a plan from another config, run or commit, or one that selects less than the judge's own plan, makes every planned job required. This checks consistency, not authenticity: rule 28, or a required workflow, still has to protect the workflow file (docs/TRUST_MODEL.md). *Lint (`plan-evidence`).*
+29. **The plan job only plans.** Before `ci-kit/plan`, run nothing but `actions/checkout`. Any other step could run pull request code that rewrites the config, the clone or the event file the plan reads. _Lint (`plan-isolation`)._
+30. **Bind the verdict to the plan's evidence.** Forward the plan's `evidence` output and set `plan-evidence: recompute` (or at least `verify`) on `ci-kit/result`, so a plan from another config, run or commit, or one that selects less than the judge's own plan, makes every planned job required. This checks consistency, not authenticity: rule 28, or a required workflow, still has to protect the workflow file (docs/TRUST_MODEL.md). _Lint (`plan-evidence`)._
 31. **Verify the run from outside it.** Add the protected verifier (`templates/.github/workflows/ci-kit-verify.yml`) and, once it has passed an end-to-end test, make its **ci-kit verify** check a required check, next to or in place of CI result. It runs from the default branch on `workflow_run`, executes no pull request code, checks the run's identity and job inventory, recomputes the plan from the base's policy, and fails a pull request that changes a workflow, a local action or the config. Post it with a token from a GitHub App only the verifier's environments hold the key to, and pin the required check to that App's `integration_id` (docs/VERIFIER_SETUP.md). Until then it isn't independently trusted. Merge a policy change only through the audited approval, never a bypass. It is not a human review (docs/TRUST_MODEL.md, "Solo maintainers").
 
 ## Silencing a rule
