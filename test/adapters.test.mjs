@@ -753,7 +753,7 @@ describe("jvm adapter", () => {
       { p: "(" },
       { s: 'x"y', literal: true },
       { p: ")" },
-      { id: "b" },
+      { id: "b", nl: true },
       { s: "$z", literal: true },
       { s: "$v", literal: false },
       { s: "t\n", literal: true },
@@ -765,6 +765,14 @@ describe("jvm adapter", () => {
       { s: "$x\t", literal: true },
       { s: "a\\qb", literal: false },
       { s: "a\\b", literal: false },
+    ]);
+    // A token that starts a line is marked: after a line break, a line comment, or a block
+    // comment that holds one, but not after a block comment on one line.
+    assert.deepEqual(tokenizeGradle("a /* c */ b /* \n */ c\r\n d").tokens, [
+      { id: "a" },
+      { id: "b" },
+      { id: "c", nl: true },
+      { id: "d", nl: true },
     ]);
     assert.match(tokenizeGradle("/* x").error, /comment/);
     assert.match(tokenizeGradle('"x\n"').error, /string/);
@@ -1178,6 +1186,11 @@ describe("jvm adapter", () => {
       'project(":a").projectDir = file("apps").resolve("a")':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       'project(":a").projectDir = file("x") + "y"': 'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      // An infix call continues the expression: Gradle uses apps/a, not apps.
+      'project(":a").projectDir = file("apps") child "a"':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("apps") as File':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       'rootProject.children.each { it.projectDir = file("x") }':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       '"x': "not Gradle code ci-kit can read: a string that isn't closed",
@@ -1237,6 +1250,23 @@ describe("jvm adapter", () => {
     assert.deepEqual(build("apply from: file('x.gradle') + y\n", { "a/x.gradle": "" }), [
       "a: an applied script whose path ci-kit can't resolve",
     ]);
+    // A name on the same line continues the expression; in apply(from = ...) only ) or , ends it.
+    assert.deepEqual(build("apply from: 'deps-' as String\n", { "a/deps-": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    for (const kts of [
+      'apply(from = "deps-" as String + flavor + ".gradle")\n',
+      'apply(from = "deps-"\n    as String)\n',
+      'apply(from = file("deps-")\n    child "x")\n',
+    ]) {
+      assert.deepEqual(
+        unknownOf("jvm", { "settings.gradle.kts": 'include("a")\n', "a/build.gradle.kts": kts, "a/deps-": "" }),
+        ["a: an applied script whose path ci-kit can't resolve"],
+        kts
+      );
+    }
+    // A statement on the next line ends the unparenthesized form.
+    assert.deepEqual(build("apply from: 'x.gradle'\nversion = '1'\n", { "a/x.gradle": "" }), []);
     assert.deepEqual(
       unknownOf("jvm", {
         "settings.gradle.kts": 'include("a")\n',

@@ -300,25 +300,35 @@ function readPom(reader, dir) {
  * Gradle code as tokens, comments dropped: `{ s, literal }` for a string (`literal` false when it
  * holds a `$` template, an escape other than the simple ones and `\uXXXX`, or any backslash in a
  * triple-quoted string, which Groovy and Kotlin read differently), `{ id }` for a name or number,
- * `{ p }` for one punctuation character, or `{ error }` when a string or comment isn't closed.
+ * `{ p }` for one punctuation character, or `{ error }` when a string or comment isn't closed. A
+ * token that starts a line (after a line break, a line comment or a comment holding one) also has
+ * `nl: true`.
  */
 const ESCAPES = { t: "\t", b: "\b", n: "\n", r: "\r", "'": "'", '"': '"', "\\": "\\", $: "$" };
 
 export function tokenizeGradle(text) {
   const tokens = [];
+  let line = false;
+  const push = (token) => {
+    tokens.push(line ? { ...token, nl: true } : token);
+    line = false;
+  };
   let i = 0;
   while (i < text.length) {
     const char = text[i];
     if (/\s/.test(char)) {
+      line ||= char === "\n";
       i++;
     } else if (text.startsWith("//", i)) {
       const end = text.indexOf("\n", i);
+      line = true;
       i = end === -1 ? text.length : end + 1;
     } else if (text.startsWith("/*", i)) {
       const end = text.indexOf("*/", i + 2);
       if (end === -1) {
         return { error: "a comment that isn't closed" };
       }
+      line ||= text.slice(i, end).includes("\n");
       i = end + 2;
     } else if (char === '"' || char === "'") {
       const fence = text.startsWith(char.repeat(3), i) ? char.repeat(3) : char;
@@ -355,17 +365,17 @@ export function tokenizeGradle(text) {
         }
         value += text[j++];
       }
-      tokens.push({ s: value, literal });
+      push({ s: value, literal });
       i = j + fence.length;
     } else if (/[A-Za-z0-9_$]/.test(char)) {
       let j = i + 1;
       while (j < text.length && /[A-Za-z0-9_$]/.test(text[j])) {
         j++;
       }
-      tokens.push({ id: text.slice(i, j) });
+      push({ id: text.slice(i, j) });
       i = j;
     } else {
-      tokens.push({ p: char });
+      push({ p: char });
       i++;
     }
   }
@@ -518,8 +528,12 @@ function readSettings(reader) {
   return { path, projects, builds };
 }
 
-/** Whether `token` ends a statement: the end of the file, `;`, `}`, or the next statement's name. */
-const ends = (token) => token === undefined || token.id !== undefined || isP(token, ";") || isP(token, "}");
+/**
+ * Whether `token` ends a statement: the end of the file, `;`, `}`, or a name that starts the next
+ * line. A name on the same line continues the expression (`file("apps") child "app"`, `as String`).
+ */
+const ends = (token) =>
+  token === undefined || isP(token, ";") || isP(token, "}") || (token.id !== undefined && token.nl === true);
 
 /** Whether `from` at `tokens[i]` is `apply from: ...` or `apply(from = ...)`. */
 const applies = (tokens, i) =>
@@ -559,7 +573,7 @@ function inApply(tokens, i) {
  * the project), `$rootDir/...`, `$projectDir/...`, `file("...")` or `rootProject.file("...")`.
  * Null for anything else, a URL included.
  */
-function scriptPath(tokens, i, dir) {
+function scriptPath(tokens, i, dir, wrapped) {
   let base = dir;
   if (isId(tokens[i], "rootProject") && isP(tokens[i + 1], ".") && isId(tokens[i + 2], "file")) {
     base = "";
@@ -571,8 +585,9 @@ function scriptPath(tokens, i, dir) {
     token = tokens[i + 2];
     after = tokens[i + 4];
   }
-  // The literal must be the whole path: `"deps-" + flavor + ".gradle"` isn't `deps-`.
-  if (token?.s === undefined || !(isP(after, ")") || isP(after, ",") || ends(after))) {
+  // The literal must be the whole path: `"deps-" + flavor + ".gradle"` isn't `deps-`. In
+  // apply(from = ...) the argument ends at `)` or `,`; in apply from: ... also at the statement's end.
+  if (token?.s === undefined || !(isP(after, ")") || isP(after, ",") || (!wrapped && ends(after)))) {
     return null;
   }
   let value = token.s;
@@ -653,7 +668,7 @@ function scanScript(tokens, text, dir, projectPath) {
     } else if (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{")) {
       return { unknown: "an apply { } block, which ci-kit doesn't read" };
     } else if (isId(token, "from") && applies(tokens, i)) {
-      const script = scriptPath(tokens, i + 2, dir);
+      const script = scriptPath(tokens, i + 2, dir, isP(tokens[i - 1], "("));
       if (script === null) {
         return { unknown: "an applied script whose path ci-kit can't resolve" };
       }
