@@ -122,7 +122,15 @@ describe("adapter readers", () => {
     mkdirSync(join(root, "apps"));
     symlinkSync(missing, join(root, "apps/package.json"), "file");
     symlinkSync(missing, join(root, "linked"), "dir");
+    // On Windows a junction is a link to Node too; elsewhere the type is ignored.
+    symlinkSync(missing, join(root, "junction"), "junction");
+    writeFileSync(join(root, "file.json"), "{}");
     const reader = checkoutReader(root);
+    assert.throws(() => reader.read("junction/package.json"), /junction\/package\.json is or passes through/);
+    assert.throws(() => reader.listDirs("junction"), /symbolic link/);
+    // A path through a file is absent, as it is in git, never an error naming the checkout.
+    assert.equal(reader.read("file.json/package.json"), null);
+    assert.deepEqual(reader.listDirs("file.json/x"), []);
     assert.throws(() => reader.read("apps/package.json"), /apps\/package\.json is or passes through a symbolic link/);
     assert.throws(
       () => reader.read("linked/package.json"),
@@ -137,6 +145,71 @@ describe("adapter readers", () => {
     assert.equal(reader.read("apps/missing/package.json"), null);
     assert.equal(reader.read("nowhere.json"), null);
     assert.deepEqual(reader.listDirs("nowhere"), []);
+  });
+
+  it("every reader refuses a link anywhere on a path, and a path that isn't plain, alike", () => {
+    // The checkout, a commit and a test's memory are the same tree here, and must answer alike: a
+    // path one or more levels below a linked directory throws (git, which finds no tree below a
+    // link, used to read it as absent), and so does a path that could leave the repository.
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-contract-"));
+    mkdirSync(join(root, "real/sub/deep"), { recursive: true });
+    writeFileSync(join(root, "real/sub/deep/package.json"), "{}");
+    writeFileSync(join(root, "real/package.json"), "{}");
+    symlinkSync("real", join(root, "link"), "dir");
+    const git = (...args) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@example.com",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.symlinks=true",
+          ...args,
+        ],
+        { cwd: root, encoding: "utf8" }
+      ).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "tree");
+    const readers = {
+      checkout: checkoutReader(root),
+      commit: commitReader(root, git("rev-parse", "HEAD")),
+      memory: memoryReader({ "real/sub/deep/package.json": "{}", "real/package.json": "{}", link: SYMLINK }),
+    };
+    for (const [name, reader] of Object.entries(readers)) {
+      assert.equal(reader.read("real/sub/deep/package.json"), "{}", name);
+      assert.equal(reader.read("real/missing/package.json"), null, name);
+      assert.deepEqual(reader.listLinks(""), ["link"], name);
+      for (const path of ["link", "link/package.json", "link/sub/deep/package.json"]) {
+        assert.throws(() => reader.read(path), /is or passes through a symbolic link/, `${name}: ${path}`);
+      }
+      for (const dir of ["link", "link/sub", "link/sub/deep"]) {
+        assert.throws(() => reader.listDirs(dir), /symbolic link/, `${name}: ${dir}`);
+        assert.throws(() => reader.listFiles(dir), /symbolic link/, `${name}: ${dir}`);
+        assert.throws(() => reader.listLinks(dir), /symbolic link/, `${name}: ${dir}`);
+      }
+      for (const path of [
+        "../outside",
+        "real/../../outside",
+        "/etc/hosts",
+        "C:/x",
+        "real\\x",
+        "./real",
+        "real//x",
+        "a\0b",
+      ]) {
+        assert.throws(() => reader.read(path), /isn't plain repository-relative/, `${name}: ${JSON.stringify(path)}`);
+        assert.throws(
+          () => reader.listDirs(path),
+          /isn't plain repository-relative/,
+          `${name}: ${JSON.stringify(path)}`
+        );
+      }
+    }
   });
 
   it("a cached reader reads once and remembers errors, and tryRead says which", () => {
@@ -2797,7 +2870,7 @@ describe("docker adapter", () => {
       [
         { ...compose("  a:\n    build: a\n"), "a/Dockerfile": SYMLINK },
         [],
-        ["a: unreadable: a/Dockerfile is a symbolic link"],
+        ["a: unreadable: a/Dockerfile is or passes through a symbolic link"],
       ],
       [
         { ...compose("  a:\n    build: .\n"), Dockerfile: "FROM x\nCOPY ../etc /etc\n" },
