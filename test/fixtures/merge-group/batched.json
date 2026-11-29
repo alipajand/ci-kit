@@ -1,0 +1,28 @@
+{
+  "action": "checks_requested",
+  "merge_group": {
+    "head_sha": "5b3f0c1a9e2d4b7f8c6a1e0d9b8a7f6e5d4c3b2a",
+    "head_ref": "refs/heads/gh-readonly-queue/develop/pr-8-d6fde92930d4715a2b49857d24b940956b26d2d3",
+    "base_sha": "d6fde92930d4715a2b49857d24b940956b26d2d3",
+    "base_ref": "refs/heads/develop",
+    "head_commit": {
+      "id": "5b3f0c1a9e2d4b7f8c6a1e0d9b8a7f6e5d4c3b2a",
+      "tree_id": "9f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6",
+      "message": "Merge pull request #8 from acme/docs\n\nDocument the worker",
+      "timestamp": "2026-11-20T10:16:40Z",
+      "author": { "name": "Hubot", "email": "hubot@example.com" },
+      "committer": { "name": "GitHub", "email": "noreply@github.com" }
+    }
+  },
+  "repository": {
+    "id": 186853002,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxODY4NTMwMDI=",
+    "name": "repo",
+    "full_name": "acme/repo",
+    "private": true,
+    "owner": { "login": "acme", "id": 6811672, "type": "Organization" },
+    "default_branch": "develop"
+  },
+  "organization": { "login": "acme", "id": 6811672 },
+  "sender": { "login": "github-merge-queue[bot]", "id": 118344674, "type": "Bot" }
+}
