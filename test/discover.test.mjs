@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -201,6 +202,46 @@ describe("discovery scan bounds", () => {
     assert.deepEqual(read("package.json"), { skipped: "unreadable" });
   });
 
+  it("doesn't read through a listed directory swapped for a link after the listing", () => {
+    const outside = tree({ "package.json": '{"name":"outside"}' });
+    const root = tree({ "a/package.json": '{"name":"a"}' });
+    const { read } = createReader(root, ["a/package.json"]);
+    renameSync(join(root, "a"), join(root, "a.moved"));
+    symlinkSync(outside, join(root, "a"));
+    assert.deepEqual(read("a/package.json"), { skipped: "a parent directory is a symbolic link now" });
+  });
+
+  it("doesn't descend into a directory swapped for a link after its parent was listed", () => {
+    const outside = tree({ "package.json": '{"name":"outside"}' });
+    const root = tree({ "a/package.json": '{"name":"a"}', "package.json": '{"name":"top"}' });
+    const fs = createRequire(import.meta.url)("node:fs");
+    const original = fs.readdirSync;
+    let swapped = false;
+    fs.readdirSync = function (path, ...rest) {
+      const entries = original.call(this, path, ...rest);
+      if (!swapped && path === root) {
+        swapped = true;
+        renameSync(join(root, "a"), join(root, "a.moved"));
+        symlinkSync(outside, join(root, "a"));
+      }
+      return entries;
+    };
+    syncBuiltinESMExports();
+    let document;
+    try {
+      document = discoverRepository(root);
+    } finally {
+      fs.readdirSync = original;
+      syncBuiltinESMExports();
+    }
+    assert.ok(swapped);
+    assert.deepEqual(
+      document.components.map((item) => item.name),
+      ["top"]
+    );
+    assert.deepEqual(reasons(document), [".: 1 symbolic links weren't followed"]);
+  });
+
   it("is deterministic: the same tree, in any listing order, gives the same document", () => {
     const files = { "b/package.json": '{"name":"b"}', "a/package.json": '{"name":"a"}', "package.json": "{}" };
     const read = (path) => ({ text: files[path] });
@@ -215,6 +256,16 @@ describe("discovery manifest readers", () => {
   it("pnpm-workspace.yaml: block and flow lists, or unsupported", () => {
     assert.deepEqual(readPnpmWorkspace("packages: ['a/*', \"b\"]\n"), { packages: ["a/*", "b"], unsupported: null });
     assert.deepEqual(readPnpmWorkspace("catalog:\n  x: 1\n"), { packages: [], unsupported: null });
+    // A block sequence at the key's own indent, then the next key.
+    assert.deepEqual(readPnpmWorkspace("packages:\n- a # first\n- 'b'\nfoo: x\n- c\n"), {
+      packages: ["a", "b"],
+      unsupported: null,
+    });
+    assert.deepEqual(readPnpmWorkspace("packages:\n  - a\n\n  # note\n  - b\n"), {
+      packages: ["a", "b"],
+      unsupported: null,
+    });
+    assert.equal(readPnpmWorkspace("packages:\n-\n").unsupported, "packages isn't a plain list");
     assert.equal(readPnpmWorkspace("packages: [[a]]\n").unsupported, "packages isn't a plain list");
     assert.equal(readPnpmWorkspace("packages: [*alias]\n").unsupported, "packages isn't a plain list");
     assert.equal(readPnpmWorkspace("packages: &anchor\n  - a\n").unsupported, "packages isn't a plain list");
@@ -279,6 +330,39 @@ describe("discovery manifest readers", () => {
       ),
       { name: "own", modules: ["m"], unsupported: [] }
     );
+    assert.deepEqual(readMavenPom("<project><build/><artifactId>own</artifactId></project>").name, "own");
+    assert.deepEqual(readMavenPom("<project><!-- open <artifactId>x</artifactId></project>"), {
+      name: null,
+      modules: [],
+      unsupported: ["an unclosed comment"],
+    });
+    assert.deepEqual(readMavenPom("<project><build><artifactId>x</artifactId></project>").unsupported, [
+      "an unclosed <build>",
+    ]);
+    assert.equal(readMavenPom("<project><artifactId><x/></artifactId></project>").name, null);
+  });
+
+  it("parses a hostile manifest at the size cap in linear time", () => {
+    const size = LIMITS.maxFileBytes;
+    const fill = (unit) => unit.repeat(Math.floor(size / unit.length));
+    const cases = [
+      () => readMavenPom(fill("<!--")),
+      () => readMavenPom(`<project>${fill("<build>")}`),
+      () => readMavenPom(`<project>${fill("<profiles>")}`),
+      () => readMavenPom(`<project><artifactId>${fill(" ")}x`),
+      () => readMavenPom(`<project><modules>${fill("<module>")}`),
+      () => readGradleSettings(fill("include ")),
+      () => readGradleSettings(fill("include ':a'x")),
+      () => readPnpmWorkspace(`packages:\n  - a${fill(" ")}x\n`),
+      () => readPnpmWorkspace(`packages: ${fill(" ")}x`),
+      () => readToml(fill("a = [")),
+    ];
+    for (const parse of cases) {
+      const started = process.hrtime.bigint();
+      parse();
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      assert.ok(ms < 2000, `${parse} took ${Math.round(ms)} ms`);
+    }
   });
 
   it("rejects workspace patterns ci-kit's matcher would read differently", () => {
@@ -368,6 +452,25 @@ describe("ci-kit discover", () => {
       assert.match(line, /^(discover:|ecosystem|component|workspace|workflow|config|suggest|unknown) /);
     }
     assert.ok(lines.includes("component node . ?::error::injected??"));
+  });
+
+  it("fails when an option is given without its value", () => {
+    for (const args of [["--root"], ["--json", "--root"], ["--root", "--json"]]) {
+      const result = spawnSync(process.execPath, [CLI, "discover", ...args], {
+        encoding: "utf8",
+        cwd: join(TREES, "npm"),
+      });
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "::error::ci-kit: --root needs a value\n");
+    }
+    // A directory whose name starts with `-` is still a value.
+    const root = tree({ "-dir/package.json": '{"name":"dash"}' });
+    const result = spawnSync(process.execPath, [CLI, "discover", "--json", "--root", "-dir"], {
+      encoding: "utf8",
+      cwd: root,
+    });
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).components[0].name, "dash");
   });
 
   it("exits 2 when the root can't be read, and the CLI wires the command", () => {

@@ -87,8 +87,15 @@ export function readComponents(reader, selection) {
   for (const { adapter, include } of selection) {
     const scan = scanAdapter(adapter, reader, { include, withCommands: false });
     const nameAt = new Map(scan.components.map((component) => [component.dir, component.name]));
+    const depsOf = new Map();
+    for (const edge of scan.edges) {
+      if (!depsOf.has(edge.from)) {
+        depsOf.set(edge.from, []);
+      }
+      depsOf.get(edge.from).push(nameAt.get(edge.to));
+    }
     for (const component of scan.components) {
-      const deps = scan.edges.filter((edge) => edge.from === component.dir).map((edge) => nameAt.get(edge.to));
+      const deps = depsOf.get(component.dir) ?? [];
       components.push({
         ecosystem: adapter,
         name: component.name,

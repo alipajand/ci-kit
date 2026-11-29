@@ -147,8 +147,8 @@
       "test": "mvn -f legacy/pom.xml test"
     },
     "legacy/extras": {
-      "build": "mvn -f legacy/pom.xml -pl extras -am verify",
-      "test": "mvn -f legacy/pom.xml -pl extras -am test"
+      "build": "mvn -f legacy/pom.xml -pl extras -am -P extras verify",
+      "test": "mvn -f legacy/pom.xml -pl extras -am -P extras test"
     },
     "legacy/model": {
       "build": "mvn -f legacy/pom.xml -pl model -am verify",
