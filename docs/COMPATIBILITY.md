@@ -13,7 +13,7 @@ What ci-kit runs on, what it does on each event, and the interfaces it keeps sta
 | The `result` action | the runner's `node24` | `runs.using` in result/action.yml |
 | The `merge-conflict` action | the runner's `node24` | `runs.using` in merge-conflict/action.yml |
 | The `lint` action | the runner's `node24` | `runs.using` in lint/action.yml |
-| Tested in `.github/workflows/ci.yml` | Node.js `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
+| Tested in `.github/workflows/ci.yml` | Node.js `22`, `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Tested in `.github/workflows/release.yml` | Node.js `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Runtime dependencies | none | `dependencies` in package.json |
 

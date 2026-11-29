@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { DOCUMENT, generate } from "./compatibility.mjs";
+import { DOCUMENT, generate, workflowFacts } from "./compatibility.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -24,5 +24,27 @@ describe("compatibility matrix", () => {
       assert.ok(text.includes(`| ${event} | \`full\` | all |`), event);
     }
     assert.ok(text.includes("| **`needs`**,") || text.includes("**`needs`**"), "result's required input");
+  });
+
+  it("reads a Node matrix", () => {
+    const text = [
+      "jobs:",
+      "  test:",
+      "    runs-on: ubuntu-24.04",
+      "    strategy:",
+      "      matrix:",
+      '        node: [22, "24"]',
+      "    steps:",
+      "      - uses: actions/setup-node@0000000000000000000000000000000000000000 # v0",
+      "        with:",
+      "          node-version: ${{ matrix.node }}",
+      "  release:",
+      "    runs-on: ubuntu-24.04",
+      "    steps:",
+      "      - with:",
+      "          node-version: '24' # the release line",
+    ].join("\n");
+    assert.deepEqual(workflowFacts(text), { runners: ["ubuntu-24.04"], nodes: ["22", "24"] });
+    assert.throws(() => workflowFacts("node-version: ${{ matrix.missing }}"), /no missing: \[\.\.\.\] list/);
   });
 });

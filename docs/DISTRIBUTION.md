@@ -102,10 +102,11 @@ Done once, before tagging v1.4.0:
 **Path B: it needs the package to exist first.**
 
 4. Leave `NPM_PUBLISH` unset and push the signed `v1.4.0` tag. The GitHub release is created as before, and the npm job is skipped.
-5. Download and verify the tarball with the README's release-tarball commands, then publish it from that file:
+5. Download and verify the tarball with the README's release-tarball commands, then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
 
    <!-- doctest: skip owner: the manual first publication, path B -->
    ```bash
+   npm --version   # 11.5.1 or later; upgrade npm first if it's older
    npm login
    npm publish alipajand-ci-kit-1.4.0.tgz --access public --provenance=false --ignore-scripts
    npm logout

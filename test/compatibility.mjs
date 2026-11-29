@@ -25,13 +25,22 @@ const code = (text) => `\`${text}\``;
 const row = (cells) => `| ${cells.join(" | ")} |`;
 const table = (head, rows) => [row(head), row(head.map(() => "---")), ...rows.map(row)].join("\n");
 
-/** The runners and Node versions a workflow file uses, in order of appearance. */
-function workflowFacts(path) {
-  const text = read(path);
+/**
+ * The runners a workflow's text uses, in order of appearance, and its Node versions, sorted. A
+ * `node-version: ${{ matrix.<key> }}` reads the values of that matrix key's list.
+ */
+export function workflowFacts(text) {
   const unique = (values) => [...new Set(values)];
+  const nodes = [...text.matchAll(/^\s*node-version:\s*(.+?)\s*(?:#.*)?$/gm)].flatMap(([, value]) => {
+    const key = /^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/.exec(value)?.[1];
+    if (!key) return [value.replace(/^["']|["']$/g, "")];
+    const list = new RegExp(`^\\s*${key}:\\s*\\[([^\\]]*)\\]`, "m").exec(text);
+    if (!list) throw new Error(`node-version reads matrix.${key}, and no ${key}: [...] list was found`);
+    return list[1].split(",").map((item) => item.trim().replace(/^["']|["']$/g, ""));
+  });
   return {
     runners: unique([...text.matchAll(/^\s*runs-on:\s*([\w.-]+)/gm)].map((m) => m[1])),
-    nodes: unique([...text.matchAll(/^\s*node-version:\s*["']?([\w.]+)/gm)].map((m) => m[1])),
+    nodes: unique(nodes).sort((a, b) => a.localeCompare(b, "en", { numeric: true })),
   };
 }
 
@@ -79,7 +88,7 @@ export function generate() {
   const pkg = JSON.parse(read("package.json"));
   const actions = ACTIONS.map((name) => ({ ...readActionMetadata(read(`${name}/action.yml`)), name }));
   const usage = /usage: ci-kit ([a-z|-]+)/.exec(read("bin/ci-kit.mjs"))[1].split("|");
-  const workflows = WORKFLOWS.map((path) => ({ path, ...workflowFacts(path) }));
+  const workflows = WORKFLOWS.map((path) => ({ path, ...workflowFacts(read(path)) }));
 
   const runtime = table(
     ["What", "Version", "Source"],
