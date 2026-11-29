@@ -15,15 +15,18 @@
  * build's is its directory's name. A project depends on another when its build file holds that
  * project's path in a string (`project(":x")`, `evaluationDependsOn(":x")`), or a relative
  * `project("x")`, names it with a type-safe accessor (`projects.libs.core`), or applies a script
- * from its directory. A project depends on any project above it whose build file configures
- * `subprojects` or `allprojects`. Paths and accessors are matched in the file's text, comments
- * included: a false match only adds impact.
+ * from its directory; an applied script is read as part of the build that applies it. A project
+ * depends on any project above it whose build file configures `subprojects` or `allprojects`, on
+ * a project whose build holds a `project(":it") { }` block, and on everything the root build file
+ * names (the root build can configure any project). Paths and accessors are matched in the file's
+ * text, comments included: a false match only adds impact.
  *
  * What the adapter can't read is unknown: XML that isn't well formed or has a DOCTYPE, an
  * `artifactId`, `<module>` or `relativePath` that isn't a literal, a Gradle file that doesn't
  * tokenize, an `include`, `includeBuild` or `project(...)` whose argument isn't a string literal,
  * `includeFlat`, `buildFileName`, a settings script applied from another file, a `projectDir`
- * other than the literal form, an applied script whose path ci-kit can't resolve, a module or
+ * other than the literal form, an applied script whose path ci-kit can't resolve or that isn't
+ * there, a `configure` block or another project's `allprojects` in a project's build, a module or
  * included build with no manifest where it points, both the Groovy and the Kotlin form of one
  * file, and a directory two components claim. Settings plugins that add projects are not seen:
  * their files belong to no component, or to a project above them, and plan accordingly.
@@ -39,9 +42,18 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const ENTITIES = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
 const XML_NAME = /[A-Za-z_][\w.:-]*/y;
-const XML_ATTRIBUTE = /\s+[A-Za-z_][\w.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*')/y;
+const XML_ATTRIBUTE = /\s+[A-Za-z_][\w.:-]*\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 const XML_TAG_END = /\s*(\/?)>/y;
 const MAX_XML_DEPTH = 200;
+
+/** Whether a character reference names a character XML allows (the Char production). */
+const isXmlChar = (code) =>
+  code === 0x9 ||
+  code === 0xa ||
+  code === 0xd ||
+  (code >= 0x20 && code <= 0xd7ff) ||
+  (code >= 0xe000 && code <= 0xfffd) ||
+  (code >= 0x10000 && code <= 0x10ffff);
 
 /** Text with its entity and character references decoded, or null for one XML doesn't define. */
 function decodeXml(text) {
@@ -55,7 +67,7 @@ function decodeXml(text) {
       : /^#x[0-9A-Fa-f]{1,6}$/.test(body)
         ? parseInt(body.slice(2), 16)
         : NaN;
-    if (semi === ";" && code > 0 && code <= 0x10ffff) {
+    if (semi === ";" && isXmlChar(code)) {
       return String.fromCodePoint(code);
     }
     bad = true;
@@ -132,7 +144,15 @@ export function readXml(text) {
         return fail("a tag ci-kit can't read");
       }
       let i = lt + 1 + name.length;
-      for (XML_ATTRIBUTE.lastIndex = i; XML_ATTRIBUTE.test(text); XML_ATTRIBUTE.lastIndex = i) {
+      for (XML_ATTRIBUTE.lastIndex = i; ; XML_ATTRIBUTE.lastIndex = i) {
+        const attribute = XML_ATTRIBUTE.exec(text);
+        if (attribute === null) {
+          break;
+        }
+        // The value isn't kept, but it must be well formed too.
+        if (decodeXml(attribute[1] ?? attribute[2]) === null) {
+          return fail("an entity reference XML doesn't define");
+        }
         i = XML_ATTRIBUTE.lastIndex;
       }
       XML_TAG_END.lastIndex = i;
@@ -252,9 +272,12 @@ function readPom(reader, dir) {
 
 /**
  * Gradle code as tokens, comments dropped: `{ s, literal }` for a string (`literal` false when it
- * holds a `$` template), `{ id }` for a name or number, `{ p }` for one punctuation character, or
- * `{ error }` when a string or comment isn't closed.
+ * holds a `$` template, an escape other than the simple ones and `\uXXXX`, or any backslash in a
+ * triple-quoted string, which Groovy and Kotlin read differently), `{ id }` for a name or number,
+ * `{ p }` for one punctuation character, or `{ error }` when a string or comment isn't closed.
  */
+const ESCAPES = { t: "\t", b: "\b", n: "\n", r: "\r", "'": "'", '"': '"', "\\": "\\", $: "$" };
+
 export function tokenizeGradle(text) {
   const tokens = [];
   let i = 0;
@@ -281,9 +304,25 @@ export function tokenizeGradle(text) {
           return { error: "a string that isn't closed" };
         }
         if (text[j] === "\\" && fence.length === 1) {
-          value += text[j + 1] ?? "";
+          const next = text[j + 1] ?? "";
+          const unicode = /^u[0-9A-Fa-f]{4}/.exec(text.slice(j + 1, j + 6));
+          if (unicode !== null) {
+            value += String.fromCharCode(parseInt(unicode[0].slice(1), 16));
+            j += 6;
+            continue;
+          }
+          if (Object.hasOwn(ESCAPES, next)) {
+            value += ESCAPES[next];
+          } else {
+            // Not an escape both languages read the same way: keep the text, but not as a literal.
+            literal = false;
+            value += `\\${next}`;
+          }
           j += 2;
           continue;
+        }
+        if (text[j] === "\\") {
+          literal = false;
         }
         if (char === '"' && text[j] === "$") {
           literal = false;
@@ -343,7 +382,12 @@ function literalArgs(tokens, at) {
     }
     i++;
   }
-  return wrapped && !isP(tokens[i], ")") ? null : args;
+  if (wrapped) {
+    return isP(tokens[i], ")") ? args : null;
+  }
+  // Without parentheses, an operator after the last literal makes the argument an expression.
+  const next = tokens[i];
+  return next === undefined || next.id !== undefined || isP(next, ";") || isP(next, "}") ? args : null;
 }
 
 /** `<dir>/<base>.gradle(.kts)`: `{ absent }`, `{ unknown, path }` or `{ path, text, tokens }`. */
@@ -380,9 +424,9 @@ function readSettings(reader) {
   }
   const { tokens, path } = file;
   const unknown = (reason) => ({ unknown: reason, path });
+  // In statement order: a project's default directory is its parent's directory when it's included.
   const projects = new Map();
   const builds = [];
-  const relocated = new Map();
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (isId(token, "include") && bare(tokens, i)) {
@@ -396,7 +440,8 @@ function readSettings(reader) {
         for (let n = 1; n <= segments.length; n++) {
           const projectPath = `:${segments.slice(0, n).join(":")}`;
           if (!projects.has(projectPath)) {
-            projects.set(projectPath, segments.slice(0, n).join("/"));
+            const parent = n === 1 ? "" : projects.get(`:${segments.slice(0, n - 1).join(":")}`);
+            projects.set(projectPath, joinPath(parent, segments[n - 1]));
           }
         }
       }
@@ -432,11 +477,8 @@ function readSettings(reader) {
       if (dir === null) {
         return unknown('a projectDir that isn\'t project(":x").projectDir = file("dir")');
       }
-      relocated.set(`:${projectPath.s.replace(/^:/, "")}`, dir);
+      projects.set(`:${projectPath.s.replace(/^:/, "")}`, dir);
     }
-  }
-  for (const [projectPath, dir] of relocated) {
-    projects.set(projectPath, dir);
   }
   return { path, projects, builds };
 }
@@ -479,44 +521,108 @@ function scriptPath(tokens, i, dir) {
 }
 
 /**
- * What a project's build file references: `{ absent }`, `{ unknown, path }` or
- * `{ path, paths, accessors, scripts, configuresBelow }`.
+ * What one Gradle script references, read in the context of the project at `dir` (`projectPath`,
+ * "" for the root): `{ unknown }` or `{ paths, accessors, scripts, configuresBelow, configures }`.
  */
-function readBuild(reader, dir, projectPath) {
-  const file = readGradleFile(reader, dir, "build");
-  if (file.absent || file.unknown) {
-    return file;
-  }
-  const { tokens, text, path } = file;
-  const unknown = (reason) => ({ unknown: reason, path });
+function scanScript(tokens, text, dir, projectPath) {
   const paths = new Set([...text.matchAll(QUOTED_PATH)].map((match) => match[1]));
   const accessors = new Set([...text.matchAll(ACCESSOR)].map((match) => match[1].replace(/\s/g, "").slice(1)));
   const scripts = [];
+  const configures = new Set();
   let configuresBelow = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
     if (isId(token, "project") && isP(tokens[i + 1], "(") && bare(tokens, i)) {
       // project(":x"), project("x"), project(path: ":x") or project(path = ":x"); project() is this one.
       const named = isId(tokens[i + 2], "path") && (isP(tokens[i + 3], ":") || isP(tokens[i + 3], "="));
-      const arg = tokens[named ? i + 4 : i + 2];
+      const at = named ? i + 4 : i + 2;
+      const arg = tokens[at];
       if (isP(arg, ")")) {
         continue;
       }
-      if (!isLiteral(arg) || !PROJECT_PATH.test(arg.s)) {
-        return unknown("a project(...) whose path isn't a string literal");
+      // The literal must be the whole path: `project(":lib-" + variant)` isn't `:lib-`.
+      const ends = isP(tokens[at + 1], ")") || isP(tokens[at + 1], ",");
+      if (!isLiteral(arg) || !PROJECT_PATH.test(arg.s) || !ends) {
+        return { unknown: "a project(...) whose path isn't a string literal" };
       }
-      paths.add(arg.s.startsWith(":") ? arg.s : `${projectPath}:${arg.s}`);
+      const target = arg.s.startsWith(":") ? arg.s : `${projectPath}:${arg.s}`;
+      paths.add(target);
+      // project(":x") { ... } configures :x from here.
+      const close = tokens.findIndex((item, n) => n > at && isP(item, ")"));
+      if (isP(tokens[close + 1], "{")) {
+        configures.add(target);
+      }
     } else if (isId(token, "from") && applies(tokens, i)) {
       const script = scriptPath(tokens, i + 2, dir);
       if (script === null) {
-        return unknown("an applied script whose path ci-kit can't resolve");
+        return { unknown: "an applied script whose path ci-kit can't resolve" };
       }
       scripts.push(script);
     } else if ((isId(token, "subprojects") || isId(token, "allprojects")) && bare(tokens, i)) {
       configuresBelow = true;
+    } else if (
+      projectPath !== "" &&
+      (isId(token, "configure") || isId(token, "subprojects") || isId(token, "allprojects")) &&
+      isP(tokens[i - 1], ".")
+    ) {
+      // rootProject.allprojects { ... } or another project's configure(...): targets ci-kit can't place.
+      return { unknown: `a ${token.id} block on another project, whose targets ci-kit doesn't read` };
+    } else if (projectPath !== "" && isId(token, "configure") && bare(tokens, i)) {
+      return { unknown: "a configure block, whose targets ci-kit doesn't read" };
     }
   }
-  return { path, paths, accessors, scripts, configuresBelow };
+  return { paths, accessors, scripts, configuresBelow, configures };
+}
+
+const MAX_SCRIPTS = 64;
+
+/**
+ * What a project's build file and the scripts it applies (transitively, each once) reference:
+ * `{ absent }`, `{ unknown, path }` or `{ path, paths, accessors, scripts, configuresBelow,
+ * configures }`. An applied script resolves from the project's directory, as Gradle does.
+ */
+function readBuild(reader, dir, projectPath) {
+  const file = readGradleFile(reader, dir, "build");
+  if (file.absent || file.unknown) {
+    return file;
+  }
+  const { path } = file;
+  const unknown = (reason) => ({ unknown: reason, path });
+  const first = scanScript(file.tokens, file.text, dir, projectPath);
+  if (first.unknown) {
+    return unknown(first.unknown);
+  }
+  const merged = { path, ...first, scripts: [...first.scripts] };
+  const seen = new Set([path]);
+  for (let at = 0; at < merged.scripts.length; at++) {
+    const script = merged.scripts[at];
+    if (seen.has(script)) {
+      continue;
+    }
+    seen.add(script);
+    if (seen.size > MAX_SCRIPTS) {
+      return unknown("more applied scripts than ci-kit reads");
+    }
+    const got = tryRead(reader, script);
+    if (got.absent || got.error) {
+      return unknown(`the applied script ${script} ${got.absent ? "isn't there" : `is ${got.error}`}`);
+    }
+    const tokenized = tokenizeGradle(got.text);
+    if (tokenized.error) {
+      return unknown(`the applied script ${script} isn't Gradle code ci-kit can read: ${tokenized.error}`);
+    }
+    const scanned = scanScript(tokenized.tokens, got.text, dir, projectPath);
+    if (scanned.unknown) {
+      return unknown(`the applied script ${script} has ${scanned.unknown}`);
+    }
+    scanned.paths.forEach((item) => merged.paths.add(item));
+    scanned.accessors.forEach((item) => merged.accessors.add(item));
+    scanned.configures.forEach((item) => merged.configures.add(item));
+    merged.scripts.push(...scanned.scripts);
+    merged.configuresBelow ||= scanned.configuresBelow;
+  }
+  merged.scripts = [...new Set(merged.scripts)];
+  return merged;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -563,20 +669,21 @@ function components(reader, { include = [] } = {}) {
   unknown.push(...members.unknown);
   const queue = [];
   const queued = new Set();
-  const required = new Set();
+  // dir → why it must hold a pom: "maven" (a module or an explicit parent) or "include" (the config).
+  const required = new Map();
   const absent = [];
-  const enqueue = (dir, isRequired) => {
-    if (isRequired) {
-      required.add(dir);
+  const enqueue = (dir, why) => {
+    if (why === "maven" || (why === "include" && !required.has(dir))) {
+      required.set(dir, why);
     }
     if (!queued.has(dir)) {
       queued.add(dir);
       queue.push(dir);
     }
   };
-  enqueue("", false);
-  members.literal.forEach((dir) => enqueue(dir, true));
-  members.globbed.forEach((dir) => enqueue(dir, false));
+  enqueue("", null);
+  members.literal.forEach((dir) => enqueue(dir, "include"));
+  members.globbed.forEach((dir) => enqueue(dir, null));
   for (let at = 0; at < queue.length; at++) {
     const dir = queue[at];
     const manifest = joinPath(dir, "pom.xml");
@@ -591,9 +698,9 @@ function components(reader, { include = [] } = {}) {
       unknown.push({ dir, manifest, reason: got.unknown });
     } else {
       claim({ name: got.pom.name, dir, manifest });
-      got.pom.modules.forEach((module) => enqueue(module, true));
+      got.pom.modules.forEach((module) => enqueue(module, "maven"));
       if (got.pom.parent !== null) {
-        enqueue(got.pom.parent.dir, got.pom.parent.required);
+        enqueue(got.pom.parent.dir, got.pom.parent.required ? "maven" : null);
       }
     }
   }
@@ -631,6 +738,11 @@ function components(reader, { include = [] } = {}) {
         unknown.push({ dir, manifest: fallback, reason: "no Gradle build where an includeBuild points" });
       }
     }
+    // The root build configures the projects (subprojects, allprojects, project(":x") { }).
+    const root = readBuild(reader, "", "");
+    if (root.unknown) {
+      unknown.push({ dir: "", manifest: root.path, reason: root.unknown });
+    }
     for (const [projectPath, dir] of settings.projects) {
       const fallback = joinPath(dir, "build.gradle.kts");
       if (dir === "" || !isPlainDir(dir)) {
@@ -648,12 +760,19 @@ function components(reader, { include = [] } = {}) {
     }
   }
 
-  for (const dir of absent.filter((item) => required.has(item) && !gradleDirs.has(item))) {
-    unknown.push({
-      dir,
-      manifest: joinPath(dir, "pom.xml"),
-      reason: "no pom.xml or Gradle project where a module, parent or the config's include points",
-    });
+  // A Gradle project satisfies the config's include, but not a Maven module or parent.
+  for (const dir of absent) {
+    const why = required.get(dir);
+    if (why === "maven" || (why === "include" && !gradleDirs.has(dir))) {
+      unknown.push({
+        dir,
+        manifest: joinPath(dir, "pom.xml"),
+        reason:
+          why === "maven"
+            ? "no pom.xml where a Maven module or parent points"
+            : "no pom.xml or Gradle project where the config's include points",
+      });
+    }
   }
   const list = [...found.values()].filter((component) => component !== null).sort((a, b) => compare(a.dir, b.dir));
   return { components: list, unknown };
@@ -697,22 +816,7 @@ function dependencies(reader, found) {
       edges.push({ from, to });
     }
   };
-  for (const component of found.filter((item) => kindOf(item) === MAVEN)) {
-    for (const artifact of readPom(reader, component.dir).pom.uses) {
-      (byArtifact.get(artifact) ?? []).forEach((to) => link(component.dir, to));
-    }
-  }
-  for (const { component, build } of projects) {
-    const from = component.dir;
-    builds.forEach((to) => link(from, to));
-    for (const other of projects) {
-      if (other.build?.configuresBelow && component.name.startsWith(`${other.component.name}:`)) {
-        link(from, other.component.dir);
-      }
-    }
-    if (build === null) {
-      continue;
-    }
+  const references = (from, build) => {
     build.paths.forEach((path) => link(from, byPath.get(path)));
     for (const chain of build.accessors) {
       // `projects.libs.core.dependencyProject` names `libs.core`: the longest known prefix.
@@ -726,18 +830,109 @@ function dependencies(reader, found) {
       }
     }
     build.scripts.forEach((script) => link(from, ownerOf(script)));
+  };
+  for (const component of found.filter((item) => kindOf(item) === MAVEN)) {
+    for (const artifact of readPom(reader, component.dir).pom.uses) {
+      (byArtifact.get(artifact) ?? []).forEach((to) => link(component.dir, to));
+    }
+  }
+  // What the root build references, every project may use: it can configure any of them.
+  const root = projects.length > 0 ? readBuild(reader, "", "") : { absent: true };
+  // A project depends on each ancestor whose build configures `subprojects` or `allprojects`.
+  const configuresBelow = new Map(
+    projects.filter(({ build }) => build?.configuresBelow).map(({ component }) => [component.name, component.dir])
+  );
+  for (const { component, build } of projects) {
+    const from = component.dir;
+    builds.forEach((to) => link(from, to));
+    const segments = component.name.slice(1).split(":");
+    for (let n = 1; n < segments.length; n++) {
+      link(from, configuresBelow.get(`:${segments.slice(0, n).join(":")}`));
+    }
+    if (!root.absent && !root.unknown) {
+      references(from, root);
+    }
+    if (build === null || build.unknown) {
+      continue;
+    }
+    references(from, build);
+    // project(":x") { ... } here configures :x, so :x depends on this project.
+    for (const path of build.configures) {
+      const target = byPath.get(path);
+      if (target !== undefined) {
+        link(target, from);
+      }
+    }
   }
   return { edges: dedupeEdges(edges), unknown: [] };
+}
+
+/** `to` relative to the directory `from`, both repository paths. */
+function relativeTo(from, to) {
+  const a = from === "" ? [] : from.split("/");
+  const b = to === "" ? [] : to.split("/");
+  let common = 0;
+  while (common < a.length && common < b.length && a[common] === b[common]) {
+    common++;
+  }
+  return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/") || ".";
+}
+
+/**
+ * Each Maven component's reactor: the top pom that reaches it through `<modules>`, the root pom
+ * when it does, or the component itself when no pom lists it.
+ */
+function reactorsOf(reader, found) {
+  const maven = new Set(found.filter((item) => kindOf(item) === MAVEN).map((item) => item.dir));
+  // module dir → the poms that list it, in a fixed order.
+  const listedBy = new Map();
+  for (const dir of [...maven].sort(compare)) {
+    for (const module of readPom(reader, dir).pom.modules) {
+      if (maven.has(module)) {
+        listedBy.set(module, [...(listedBy.get(module) ?? []), dir]);
+      }
+    }
+  }
+  const reactors = new Map();
+  for (const dir of maven) {
+    // Breadth first up the aggregators; the root pom wins, else the first top one.
+    const seen = new Set([dir]);
+    const queue = [dir];
+    let top = null;
+    for (let at = 0; at < queue.length; at++) {
+      const above = listedBy.get(queue[at]) ?? [];
+      if (above.length === 0 && top === null) {
+        top = queue[at];
+      }
+      for (const item of above.filter((up) => !seen.has(up))) {
+        seen.add(item);
+        queue.push(item);
+      }
+    }
+    reactors.set(dir, seen.has("") && maven.has("") ? "" : (top ?? dir));
+  }
+  return reactors;
 }
 
 function commands(reader, found) {
   const gradle = tryRead(reader, "gradlew").absent ? "gradle" : "./gradlew";
   const mvn = tryRead(reader, "mvnw").absent ? "mvn" : "./mvnw";
+  const reactors = reactorsOf(reader, found);
   const out = {};
   for (const component of found) {
     const kind = kindOf(component);
     if (kind === MAVEN) {
-      const select = component.dir === "" ? "" : ` -pl ${component.dir} -am`;
+      // The root reactor selects the module; another reactor needs its pom with -f; a pom no
+      // reactor lists builds on its own.
+      const reactor = reactors.get(component.dir);
+      const select =
+        reactor === ""
+          ? component.dir === ""
+            ? ""
+            : ` -pl ${component.dir} -am`
+          : reactor === component.dir
+            ? ` -f ${joinPath(component.dir, "pom.xml")}`
+            : ` -f ${joinPath(reactor, "pom.xml")} -pl ${relativeTo(reactor, component.dir)} -am`;
       out[component.dir] = { build: `${mvn}${select} verify`, test: `${mvn}${select} test` };
     } else if (kind === GRADLE) {
       out[component.dir] = {

@@ -516,7 +516,7 @@ describe("jvm components on a pull request", () => {
     isFull(plan({ ...MODEL, "legacy/model/pom.xml": null }));
     const pointed = plan({ "legacy/model": null });
     isFull(pointed);
-    assert.match(pointed.outputs.reason, /legacy\/model\/pom\.xml \(no pom\.xml or Gradle project where a module/);
+    assert.match(pointed.outputs.reason, /legacy\/model\/pom\.xml \(no pom\.xml where a Maven module or parent points/);
     const gone = plan({
       "legacy/model": null,
       "legacy/pom.xml":
@@ -525,6 +525,18 @@ describe("jvm components on a pull request", () => {
     });
     assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
     assert.equal(gone.jobs["test-legacy"], true, "legacy-service depends on legacy-model on the base");
+  });
+
+  it("reads an applied script's dependencies into the project that applies it", () => {
+    const APP = { "app/src/main/kotlin/acme/Main.kt": "package acme\n\nfun main() = Unit\n" };
+    const SCRIPT = "libs/util-io/version.gradle";
+    const applied = plan(APP, {
+      onBase: { [SCRIPT]: "ext.v = '1'\ndependencies { implementation project(':app') }\n" },
+    });
+    assert.equal(applied.outputs.mode, "impact", applied.outputs.reason);
+    assert.equal(applied.jobs["test-api"], true, "services/api applies a script that depends on :app");
+    assert.equal(plan(APP).jobs["test-api"], false, "without that script line, the api doesn't use the app");
+    isFull(plan({ ...APP, [SCRIPT]: null }));
   });
 
   it("still runs test-core when the pull request deletes its build file", () => {
