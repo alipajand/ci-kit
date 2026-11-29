@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import fc from "fast-check";
 import { CONFIG_KEYS, CONFIG_VERSIONS, normalizeConfig, normalizeConfigShape } from "../src/config.mjs";
 import { CONFIG_SOURCES } from "../src/config-source.mjs";
-import { BOOTSTRAP } from "../src/commands.mjs";
+import { BOOTSTRAP, CHECK_NAME, ID } from "../src/commands.mjs";
 import { PLAN_EVIDENCE } from "../src/evidence.mjs";
 import { MODES } from "../src/plan.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -430,6 +430,16 @@ describe("actions contract", () => {
     assert.deepEqual(result.inputs["config-source"].schema.enum, CONFIG_SOURCES);
     assert.deepEqual(result.inputs["plan-evidence"].schema.enum, PLAN_EVIDENCE);
     assert.deepEqual(result.inputs.bootstrap.schema.enum, BOOTSTRAP);
+    const { verify } = ACTIONS.actions;
+    assert.equal(verify.inputs["check-name"].schema.pattern, CHECK_NAME.source);
+    for (const name of ["app-id", "approve-policy"]) {
+      assert.equal(verify.inputs[name].schema.pattern, `^(|${ID.source.slice(1, -1)})$`, name);
+    }
+    const checkName = verify.inputs["check-name"].schema;
+    assert.deepEqual(validate("x".repeat(100), checkName), []);
+    for (const rejected of ["CI@verify", "x".repeat(101), ""]) {
+      assert.notDeepEqual(validate(rejected, checkName), [], JSON.stringify(rejected));
+    }
     assert.deepEqual(plan.outputs.mode.schema.enum, MODES);
   });
 

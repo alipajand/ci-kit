@@ -110,7 +110,11 @@
           "default": ".github/ci-kit.json",
           "schema": { "type": "string", "minLength": 1 }
         },
-        "check-name": { "required": false, "default": "ci-kit verify", "schema": { "type": "string", "minLength": 1 } },
+        "check-name": {
+          "required": false,
+          "default": "ci-kit verify",
+          "schema": { "type": "string", "pattern": "^[A-Za-z0-9 _.:()/-]{1,100}$" }
+        },
         "app-id": {
           "required": false,
           "default": "",

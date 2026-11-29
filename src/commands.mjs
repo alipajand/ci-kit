@@ -413,7 +413,7 @@ export function runLint({ root, configPath }) {
   return findings.length === 0 ? 0 : 1;
 }
 
-const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+export const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
 const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
 
 /**
@@ -550,7 +550,7 @@ export const GITHUB_ACTIONS_APP_ID = 15368;
 // A login: letters, digits and hyphens, an underscore for a managed user's shortcode (`mona_octo`),
 // and `[bot]` for an App.
 const ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})(?:\[bot\])?$/;
-const ID = /^[1-9][0-9]{0,15}$/;
+export const ID = /^[1-9][0-9]{0,15}$/;
 
 /** The verdict as a check run's title, summary and text. */
 function checkOutput(result, { unpinned, approval, problems = [] }) {
