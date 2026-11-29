@@ -41,6 +41,7 @@ import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
+import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -171,6 +172,8 @@ export async function computePlan({
   let changedFiles = null;
   let compared = null;
   let workspaces = readWorkspaces(root, config.workspaces);
+  const adapters = config.components ?? [];
+  let components = adapters.length > 0 ? readComponentsInCheckout(root, adapters) : { components: [], unknown: [] };
   if (context.event === "pull_request") {
     const range = pullRequestRange(root, payload);
     compared = { base: range.base, head: range.head };
@@ -179,6 +182,11 @@ export async function computePlan({
       // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
       // pull request's manifests can only add to the change's impact.
       workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
+    }
+    if (changedFiles !== null && adapters.length > 0) {
+      // The same for the ecosystem adapters' components; one only the pull request declares
+      // adds impact but places no file (mergeComponentGraphs).
+      components = mergeComponentGraphs(readComponentsAtCommit(root, range.base, adapters), components);
     }
   } else if (context.event === "push") {
     compared = { base: context.before, head: context.after };
@@ -191,7 +199,8 @@ export async function computePlan({
     draft: context.draft,
     conflict,
     changedFiles,
-    workspaces,
+    workspaces: [...workspaces, ...components.components],
+    unknown: components.unknown,
     labels: context.labels,
     untrusted,
   });

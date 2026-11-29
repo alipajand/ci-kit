@@ -96,13 +96,14 @@ export function readWorkspacesAtCommit(root, sha, patterns) {
  * under each name it has, with the dependencies it has in each, and remembers which graphs it came
  * from (`graphs`, their indexes). Planning with the union means a pull request can't shrink its own
  * impact by renaming a workspace, dropping a dependency or removing a manifest: whatever either
- * graph says is affected, is.
+ * graph says is affected, is. Components from an ecosystem adapter (src/adapters/) carry an
+ * `ecosystem`, which is part of their identity.
  */
 export function mergeWorkspaces(...graphs) {
   const seen = new Map();
   graphs.forEach((graph, index) => {
     for (const ws of graph) {
-      const key = `${ws.name}\0${ws.dir}`;
+      const key = `${ws.ecosystem ?? ""}\0${ws.name}\0${ws.dir}`;
       const known = seen.get(key);
       seen.set(
         key,
@@ -119,7 +120,9 @@ export function mergeWorkspaces(...graphs) {
  * The workspaces that own `path`. In each graph that's the workspace with the longest directory
  * prefix of `path`; a merged graph (`mergeWorkspaces`) gives the owners in every graph it came
  * from. So a workspace one graph nests inside another can't take a file away from the workspace
- * the other graph places it in.
+ * the other graph places it in. Ecosystems are apart: a Go module nested in a Python project
+ * doesn't take the project's files away either. A component at the repository root (dir "") owns
+ * no file: it would place every file, and a file nothing else places must still run every job.
  */
 export function ownersOf(workspaces, path) {
   const longest = new Map();
@@ -128,9 +131,10 @@ export function ownersOf(workspaces, path) {
       continue;
     }
     for (const graph of ws.graphs ?? [0]) {
-      const best = longest.get(graph);
+      const group = `${graph}\0${ws.ecosystem ?? ""}`;
+      const best = longest.get(group);
       if (!best || ws.dir.length > best.length) {
-        longest.set(graph, { length: ws.dir.length, owners: [ws] });
+        longest.set(group, { length: ws.dir.length, owners: [ws] });
       } else if (ws.dir.length === best.length) {
         best.owners.push(ws);
       }

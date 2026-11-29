@@ -1,0 +1,6 @@
+{
+  "name": "api",
+  "private": true,
+  "scripts": { "build": "tsc -p .", "test": "node --test" },
+  "dependencies": { "@acme/shared": "workspace:*" }
+}

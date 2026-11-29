@@ -12,6 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ADAPTER_IDS, parsePattern } from "./adapters/patterns.mjs";
 import { globToRegExp } from "./glob.mjs";
 
 export const DEFAULT_CONFIG_PATH = ".github/ci-kit.json";
@@ -27,6 +28,7 @@ const DEFAULTS = {
   fullBranches: ["main"],
   fullLabels: [],
   workspaces: [],
+  components: [],
   workspaceInputs: {},
   noImpact: [],
   alwaysRun: [],
@@ -96,6 +98,33 @@ const optionalList = (object, key, strict) =>
 
 /** `object[key]` when it's given, else `{}`: a versioned config's optional nested object. */
 const optionalObject = (object, key) => (Object.hasOwn(object, key) ? object[key] : {});
+
+/**
+ * The `components` key: the ecosystem adapters to read components with, each an adapter id
+ * (`"python"`) or `{ "adapter": "python", "include": [directory patterns] }`. Normalized to
+ * `[{ adapter, include }]`, in the config's order.
+ */
+function componentList(value, strict) {
+  if (!Array.isArray(value)) {
+    fail(`components must be a list of adapters (${ADAPTER_IDS.join(", ")})`);
+  }
+  return value.map((entry, index) => {
+    const where = `components[${index}]`;
+    const item = typeof entry === "string" ? { adapter: entry } : entry;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      fail(`${where} must be an adapter id or { "adapter": id, "include": [patterns] }`);
+    }
+    for (const key of Object.keys(item)) {
+      if (key !== "adapter" && key !== "include") {
+        fail(`${where} has unknown key ${JSON.stringify(key)}`);
+      }
+    }
+    if (!ADAPTER_IDS.includes(item.adapter)) {
+      fail(`${where} isn't an adapter: use ${ADAPTER_IDS.join(", ")}`);
+    }
+    return { adapter: item.adapter, include: stringList(optionalList(item, "include", strict), `${where}.include`) };
+  });
+}
 
 /** Validates a parsed configuration and fills in the defaults. */
 export function normalizeConfig(raw) {
@@ -171,6 +200,8 @@ export function normalizeConfigShape(raw) {
     fail("jobs must name at least one planned job");
   }
   config.jobs = jobs;
+
+  config.components = componentList(config.components, strict);
 
   if (!isObject(config.workspaceInputs)) {
     fail("workspaceInputs must be an object of workspace name → globs");
@@ -257,6 +288,20 @@ export function normalizeConfigShape(raw) {
 
 /** The rules across fields that no JSON Schema can express. Returns the config, or throws. */
 function checkJobRules(config) {
+  const adapters = new Set();
+  config.components.forEach(({ adapter, include }, index) => {
+    const where = `components[${index}]`;
+    if (adapters.has(adapter)) {
+      fail(`${where}: the ${adapter} adapter is listed twice`);
+    }
+    adapters.add(adapter);
+    for (const pattern of include) {
+      const parsed = parsePattern(pattern);
+      if (parsed.unsupported || parsed.literal === null) {
+        fail(`${where}.include has a pattern ci-kit can't read: use <dir>, <dir>/* or <dir>/**`);
+      }
+    }
+  });
   if (Object.values(config.jobs).filter(({ workspaces }) => workspaces.includes("*")).length > 1) {
     fail('only one job may claim the "*" workspace');
   }

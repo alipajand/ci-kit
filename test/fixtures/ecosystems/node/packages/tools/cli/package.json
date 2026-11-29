@@ -1,0 +1,6 @@
+{
+  "name": "@acme/cli",
+  "private": true,
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "shared-local": "link:../../shared" }
+}

@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import fc from "fast-check";
+import { ADAPTER_IDS } from "../src/adapters/patterns.mjs";
 import { CONFIG_KEYS, CONFIG_VERSIONS, normalizeConfig, normalizeConfigShape } from "../src/config.mjs";
 import { CONFIG_SOURCES } from "../src/config-source.mjs";
 import { BOOTSTRAP, CHECK_NAME, ID } from "../src/commands.mjs";
@@ -37,7 +38,8 @@ const base = { jobs: { test: { paths: ["src/**"] } } };
 
 // Rules a JSON Schema can't express. The validator alone enforces them, so the schema accepts
 // these and the validator rejects them, with or without a version.
-const VALIDATOR_ONLY = /is in both|only one job may claim|isn't in release\.jobs/;
+const VALIDATOR_ONLY =
+  /is in both|only one job may claim|isn't in release\.jobs|is listed twice|a pattern ci-kit can't read/;
 
 const GENERATED_BASE = { version: 1, jobs: { test: { paths: ["src/**"] } } };
 
@@ -76,6 +78,10 @@ describe("schemas", () => {
     }
   });
 
+  it("name the adapters a config can select", () => {
+    assert.deepEqual(CONFIG_SCHEMA.$defs.adapterId.enum, [...ADAPTER_IDS]);
+  });
+
   it("ship in the npm package", () => {
     assert.ok(readJson("package.json").files.includes("schema/"));
   });
@@ -107,6 +113,7 @@ describe("config schema", () => {
       resultJob: "ci-result",
       exactPlan: true,
       fullBranches: ["main", "release/*"],
+      components: ["node", { adapter: "python", include: ["services/*", "!services/legacy"] }],
       fullLabels: ["ci:full"],
       workspaces: ["apps/*"],
       jobs: { a: { workspaces: ["*"] }, b: { paths: ["b/**"] }, c: { workspaces: ["x"], paths: [] } },
@@ -225,6 +232,7 @@ describe("config schema", () => {
     { ...base, $schema: 1 },
     { jobs: { test: { paths: ["x"], workspaces: null } } },
     { jobs: { test: { paths: ["x"], workspaces: false } } },
+    { ...base, components: [{ adapter: "go", include: null }] },
   ];
   for (const config of legacy) {
     it(`rejects ${JSON.stringify(config)} once it has a version`, () => {
@@ -241,6 +249,8 @@ describe("config schema", () => {
     { ...base, planJob: "test" },
     { ...base, release: { jobs: ["result"] } },
     { ...base, manual: { jobs: ["e2e"] } },
+    { ...base, components: ["node", { adapter: "node" }] },
+    { ...base, components: [{ adapter: "go", include: ["libs/[ab]"] }] },
   ];
   for (const config of validatorOnly) {
     it(`leaves ${JSON.stringify(config)} to the validator`, () => {
