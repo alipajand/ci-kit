@@ -288,7 +288,11 @@ const ZERO_SHA = "0".repeat(40);
  * Version consistency in the docs: every `<owner>/<name>/<action>@<ref> # vX.Y.Z` in a tracked
  * Markdown file (not CHANGELOG.md, which is history) or under templates/ must carry a version
  * comment naming `version`. The ref must be the `<sha>` placeholder, or a real SHA that is the
- * commit the named tag points to locally; templates may keep the all-zero SHA with `# vX.Y.Z`.
+ * commit the named tag points to locally. Placeholders that name no version pass: `<sha>` with no
+ * comment (prose, not a pin anyone can copy), and the Marketplace template's `CI_KIT_SHA`, which
+ * the listing's build replaces. The all-zero SHA is a placeholder too: under templates/ with
+ * `# vX.Y.Z`, elsewhere (executed guide samples need a full-length SHA) with the version itself.
+ * Any other pin, a real SHA above all, still needs the version and the tag's commit.
  * `files` maps a path to its text; `tagCommit(tag)` is the local commit of a tag, or undefined.
  */
 export function checkDocRefs({ repository, version, files, tagCommit }) {
@@ -309,12 +313,15 @@ export function checkDocRefs({ repository, version, files, tagCommit }) {
         const [, pin, comment] = match;
         const where = `${printable(path)}:${index + 1}`;
         if (comment === undefined) {
-          problems.push(`${where} has no "# vX.Y.Z" comment`);
+          const placeholder = pin === "<sha>" || (pin === "CI_KIT_SHA" && path.startsWith("docs/marketplace/"));
+          if (!placeholder) problems.push(`${where} has no "# vX.Y.Z" comment`);
         } else if (comment === "vX.Y.Z") {
           if (!path.startsWith("templates/")) problems.push(`${where} has the "vX.Y.Z" placeholder outside templates/`);
           else if (pin !== ZERO_SHA) problems.push(`${where} pins a SHA with the "vX.Y.Z" placeholder`);
         } else if (comment !== `v${version}`) {
           problems.push(`${where} names ${printable(comment)}, not v${version}`);
+        } else if (pin === ZERO_SHA && !path.startsWith("templates/")) {
+          // A placeholder that names the version: the reader replaces it with the release commit.
         } else if (pin !== "<sha>" && !(SHA.test(pin) && tagCommit(comment) === pin)) {
           problems.push(`${where} pins a ref that isn't the commit of ${comment} here`);
         }

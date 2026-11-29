@@ -725,6 +725,42 @@ describe("release check with injected git and npm", () => {
     assert.ok(passed(report["pack-files"]) && passed(report.sbom), JSON.stringify(report));
   });
 
+  it("passes doc placeholders that name no version or the version, and still fails a real pin", () => {
+    const repository = "o/r";
+    const tagged = "c".repeat(40);
+    const zero = "0".repeat(40);
+    const check = (text, path = "README.md") =>
+      checkDocRefs({ repository, version: "1.4.0", files: { [path]: text }, tagCommit: () => tagged });
+    // Prose and tables name an action path with `<sha>` and no version: not a pin anyone can copy.
+    assert.ok(check("The action paths (`o/r/plan@<sha>` and the others) stay as they are.").ok);
+    assert.ok(check("| `o/r/result@<sha>` | `needs` | none |", "docs/COMPATIBILITY.md").ok);
+    // The Marketplace template's sed token, only where that template lives.
+    const marketplace = "`uses: o/r/plan@CI_KIT_SHA # CI_KIT_VERSION`, and the same for `result`";
+    assert.ok(check(marketplace, "docs/marketplace/README.template.md").ok);
+    assert.match(check(marketplace).detail, /README\.md:1 has no "# vX\.Y\.Z" comment/);
+    // Executed guide samples pin the all-zero SHA with the version being released.
+    const sample = `        uses: o/r/plan@${zero} # v1.4.0 or later: replace with the release commit SHA`;
+    const verdict = check(sample, "docs/guides/adopting.md");
+    assert.ok(verdict.ok, verdict.detail);
+    assert.equal(verdict.detail, "1 ref(s) name v1.4.0 or a placeholder");
+    // Still fail closed: the zero SHA naming another version, or none; a real SHA that isn't the
+    // tag's commit, or has no comment; `<sha>` naming another version; the zero SHA naming the
+    // version under templates/, where the placeholder is `# vX.Y.Z`.
+    for (const [text, path, problem] of [
+      [`uses: o/r/plan@${zero} # v1.3.2 or later`, "docs/guides/adopting.md", /names v1\.3\.2, not v1\.4\.0/],
+      [`uses: o/r/plan@${zero}`, "docs/guides/adopting.md", /no "# vX\.Y\.Z" comment/],
+      [`uses: o/r/plan@${"d".repeat(40)} # v1.4.0`, "docs/guides/adopting.md", /isn't the commit of v1\.4\.0/],
+      [`uses: o/r/plan@${tagged}`, "README.md", /no "# vX\.Y\.Z" comment/],
+      ["uses: o/r/plan@<sha> # v1.3.2", "README.md", /names v1\.3\.2, not v1\.4\.0/],
+      [`uses: o/r/plan@${zero} # v1.4.0`, "templates/.github/workflows/ci.yml", /isn't the commit of v1\.4\.0/],
+      ["uses: o/r/plan@CI_KIT_SHA # v1.4.0", "docs/marketplace/README.template.md", /isn't the commit/],
+    ]) {
+      const result = check(text, path);
+      assert.equal(result.ok, false, text);
+      assert.match(result.detail, problem, text);
+    }
+  });
+
   it("checks the docs' action refs against the version and the local tag commit", () => {
     const repository = "o/r";
     const tagged = "c".repeat(40);
@@ -737,7 +773,7 @@ describe("release check with injected git and npm", () => {
     assert.match(check(zero).detail, /README\.md:1 has the "vX\.Y\.Z" placeholder outside templates\//);
     assert.ok(check(`uses: o/r/result@${tagged} # v1.2.0`).ok);
     assert.match(check("uses: o/r/plan@<sha> # v1.1.0").detail, /names v1\.1\.0, not v1\.2\.0/);
-    assert.match(check("uses: o/r/plan@<sha>").detail, /no "# vX\.Y\.Z" comment/);
+    assert.match(check("uses: o/r/plan@main").detail, /no "# vX\.Y\.Z" comment/);
     assert.match(check(`uses: o/r/plan@${"d".repeat(40)} # v1.2.0`).detail, /isn't the commit of v1\.2\.0/);
     assert.match(
       check(`uses: o/r/plan@${"d".repeat(40)} # vX.Y.Z`, "templates/x.yml").detail,
