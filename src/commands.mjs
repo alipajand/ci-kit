@@ -22,6 +22,7 @@ import {
 import {
   api,
   changedFilesBetween,
+  codeBlock,
   errorText,
   escapeData,
   escapeProperty,
@@ -389,10 +390,12 @@ export async function runResult({
   const result = source.config
     ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
     : verdict;
-  for (const line of result.lines) {
+  // One log line per verdict line: a line break inside one can't start a workflow command.
+  const lines = result.lines.map((line) => String(line).replace(/[\r\n]+/g, " "));
+  for (const line of lines) {
     log(line);
   }
-  summary([`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", "```", ...result.lines, "```"].join("\n"));
+  summary([`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", ...codeBlock(lines)].join("\n"));
   return result.ok ? 0 : 1;
 }
 
@@ -544,9 +547,7 @@ export async function runSettings({
     [
       `### ci-kit settings: ${report.compliant ? "compliant" : "not shown compliant"}`,
       "",
-      "```",
-      ...lines,
-      "```",
+      ...codeBlock(lines),
       "",
       verdict,
     ].join("\n")
@@ -771,7 +772,7 @@ function checkOutput(result, { unpinned, approval, problems = [] }) {
     conclusion: ok ? "success" : "failure",
     title,
     summary: notes.join("\n\n"),
-    text: ["```", ...result.lines, ...problems.map((problem) => `FAIL ${problem}`), "```"].join("\n"),
+    text: codeBlock([...result.lines, ...problems.map((problem) => `FAIL ${problem}`)]).join("\n"),
   };
 }
 
@@ -990,9 +991,11 @@ export async function runVerify({
     out("::error::ci-kit verify: no head commit to post the check on.");
   }
   summary(
-    [`### ci-kit verify: ${ok ? "pass" : "fail"}`, "", "```", ...result.lines, ...(posted ? [posted] : []), "```"].join(
-      "\n"
-    )
+    [
+      `### ci-kit verify: ${ok ? "pass" : "fail"}`,
+      "",
+      ...codeBlock([...result.lines, ...(posted ? [posted] : [])]),
+    ].join("\n")
   );
   return ok ? 0 : 1;
 }
