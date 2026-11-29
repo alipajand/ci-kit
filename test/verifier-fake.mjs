@@ -104,7 +104,8 @@ const manifest = (path) => readFileSync(join(FIXTURE, path), "utf8");
 
 /**
  * A fake GitHub API for one scenario. `routes` maps a path (without the query) to an answer, a
- * function of the full path, or an Error to throw. Every request is recorded.
+ * function of the full path, or an Error to throw; `headRoutes` does the same for contents read at
+ * the head commit, which otherwise match the base's. Every request is recorded.
  */
 export function fakeGitHub({
   run = RUN,
@@ -113,6 +114,7 @@ export function fakeGitHub({
   files = [changed("apps/api/src/server.ts")],
   jobs,
   routes = {},
+  headRoutes = {},
 } = {}) {
   const asked = [];
   const posted = [];
@@ -137,7 +139,8 @@ export function fakeGitHub({
   };
   const get = async (path) => {
     asked.push(path);
-    const answer = table[path.split("?")[0]];
+    const bare = path.split("?")[0];
+    const answer = path.endsWith(`?ref=${HEAD}`) && bare in headRoutes ? headRoutes[bare] : table[bare];
     if (answer === undefined) {
       throw httpError(404, "Not Found");
     }

@@ -6,8 +6,9 @@
  * step the pull request can rewrite. The verifier runs instead from a `workflow_run` workflow on
  * the default branch, with ci-kit pinned at a trusted revision, and reads everything through the
  * API: the run, the pull request, its changed files, and the base commit's config, workflow and
- * workspace manifests. It never checks out or executes the pull request's code, and reads nothing
- * from the pull request's tree but its list of changed files. It then:
+ * workspace manifests. It never checks out or executes the pull request's code; from the pull
+ * request's tree it reads only its list of changed files and, as data, its workspace manifests.
+ * It then:
  *
  * 1. finds the open pull request whose head is the run's head commit and repository (a fork's
  *    `workflow_run.pull_requests` is empty, so it asks by head);
@@ -15,7 +16,7 @@
  *    pull request's current head;
  * 3. fails if the pull request changes a workflow, a local action or the config: the run executed
  *    those files from the pull request, so its job results say nothing without a human review;
- * 4. recomputes the plan with the base's config and workspace graph;
+ * 4. recomputes the plan with the base's config and the base's and head's workspace graphs, merged;
  * 5. maps the run's jobs to the base workflow's job ids by their names, and fails on any name it
  *    can't place;
  * 6. judges the results with `verifyResults`, as CI result would with a trusted plan.
@@ -33,7 +34,7 @@ import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { verifyResults } from "./result.mjs";
 import { readWorkflow, usesLines } from "./workflow.mjs";
-import { readWorkspaces } from "./workspaces.mjs";
+import { mergeWorkspaces, readWorkspaces } from "./workspaces.mjs";
 
 export const DEFAULT_STATUS_CONTEXT = "ci-kit verify";
 
@@ -174,11 +175,12 @@ export function mapRunJobs(workflowText, runJobs) {
 }
 
 /**
- * The base's workspace graph, read through the API: the manifests are written to a temporary
- * directory and read there by `readWorkspaces`, so the graph is built exactly as the plan builds
- * it. Returns `{ workspaces }` or `{ untrusted: why }`, which plans every job.
+ * The workspace graph at commit `sha` (`which`: "base" or "head"), read through the API: the
+ * manifests are written to a temporary directory and read there by `readWorkspaces`, so the graph
+ * is built exactly as the plan builds it. The manifests are data: nothing in them is run. Returns
+ * `{ workspaces }` or `{ untrusted: why }`, which plans every job.
  */
-async function baseWorkspaces(api, sha, patterns) {
+async function workspacesAt(api, sha, patterns, which) {
   if (patterns.length === 0) {
     return { workspaces: [] };
   }
@@ -223,7 +225,7 @@ async function baseWorkspaces(api, sha, patterns) {
     }
     return { workspaces: readWorkspaces(dir, patterns) };
   } catch (error) {
-    return { untrusted: `the base's workspace graph couldn't be read (${printable(error.message, 120)})` };
+    return { untrusted: `the ${which}'s workspace graph couldn't be read (${printable(error.message, 120)})` };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -379,7 +381,13 @@ export async function verifyRun({
       lines.push(`NOTE couldn't tell whether #${number} conflicts (${printable(found.detail, 80)}); planned as usual.`);
     }
   }
-  const graph = await baseWorkspaces(api, baseSha, config.workspaces);
+  // The base's graph and the head's, merged as the plan merges them (GHSA-22rh-jppg-7h4h): the
+  // pull request's manifests can only add to a change's impact, never take from it.
+  const baseGraph = await workspacesAt(api, baseSha, config.workspaces, "base");
+  const headGraph = baseGraph.untrusted ? baseGraph : await workspacesAt(api, sha, config.workspaces, "head");
+  const graph = headGraph.untrusted
+    ? headGraph
+    : { workspaces: mergeWorkspaces(baseGraph.workspaces, headGraph.workspaces) };
   const plan = planJobs(config, {
     event: "pull_request",
     baseRef,

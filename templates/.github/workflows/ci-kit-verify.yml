@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read # the run and its jobs
-      contents: read # the base commit's config, workflow and workspace manifests
+      contents: read # the base's config and workflow, and the base's and head's workspace manifests
       pull-requests: read # the pull request, its changed files and mergeability
       statuses: write # the ci-kit verify commit status
     steps:

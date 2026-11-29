@@ -16,8 +16,8 @@ inputs:
     default: ci-kit verify
   token:
     description: >-
-      Token for the API: actions read (the run and its jobs), contents read (the base's config,
-      workflow and workspace manifests), pull-requests read (the pull request and its files) and
+      Token for the API: actions read (the run and its jobs), contents read (the base's config
+      and workflow, and the base's and head's workspace manifests), pull-requests read (the pull request and its files) and
       statuses write (the verdict). A GitHub App installation token that only this workflow holds
       keeps any other workflow from posting the same status; see docs/TRUST_MODEL.md.
     required: false

@@ -45,12 +45,17 @@ describe("protected verifier", () => {
         },
       },
     ]);
-    // Everything is read at the base commit; nothing at the head.
+    // The policy is read at the base commit only; the head is read for its workspace manifests.
     const contents = asked.filter((path) => path.includes("/contents"));
-    assert.ok(contents.length > 0);
+    const atHead = contents.filter((path) => path.endsWith(`?ref=${HEAD}`));
+    assert.ok(contents.length > atHead.length && atHead.length > 0);
     assert.ok(
-      contents.every((path) => path.endsWith(`?ref=${BASE}`)),
+      contents.every((path) => path.endsWith(`?ref=${BASE}`) || path.endsWith(`?ref=${HEAD}`)),
       contents.join("\n")
+    );
+    assert.ok(
+      atHead.every((path) => /\/contents\/(apps|packages)(\/[a-z]+\/package\.json)?\?/.test(path)),
+      atHead.join("\n")
     );
     assert.ok(asked.includes(`${R}/pulls?state=open&head=o%3Afeature%2Fapi&per_page=100&page=1`));
   });
@@ -269,6 +274,42 @@ describe("protected verifier", () => {
       assert.equal(posted[0]?.body.state, "failure", path);
       assert.equal(posted[0].path, `${R}/statuses/${HEAD}`);
     }
+  });
+
+  it("requires what the head's manifests add to a change's impact (GHSA-22rh-jppg-7h4h)", async () => {
+    // In the base, api depends on an outside package, left-pad. The pull request renames the worker
+    // workspace to left-pad, which makes api its dependent: only the head's graph says so.
+    const api = file("apps/api/package.json", '{"name":"api","dependencies":{"@acme/shared":"*","left-pad":"*"}}');
+    const renamed = file("apps/worker/package.json", '{"name":"left-pad"}');
+    const jobs = IMPACT_JOBS().map((entry) =>
+      entry.name === "Test (api)"
+        ? { ...entry, conclusion: "skipped" }
+        : entry.name === "Test (web, packages)"
+          ? { ...entry, conclusion: "success" }
+          : entry
+    );
+    const scenario = {
+      files: [changed("apps/worker/package.json")],
+      jobs,
+      routes: { [`${R}/contents/apps/api/package.json`]: api },
+      headRoutes: { [`${R}/contents/apps/worker/package.json`]: renamed },
+    };
+    const { code, text } = await verify(scenario);
+    assert.equal(code, 1, text);
+    assert.match(text, /affects api, left-pad, worker/);
+    assert.match(text, /FAIL test-api: skipped \(required\)/);
+    // Without the rename, the base's graph alone decides, and only test-web is needed.
+    const { code: plain, text: plainText } = await verify({ ...scenario, headRoutes: {} });
+    assert.equal(plain, 0, plainText);
+    assert.match(plainText, /affects worker\)/);
+  });
+
+  it("plans every job when the head's workspace graph can't be read", async () => {
+    const { code, text } = await verify({
+      headRoutes: { [`${R}/contents/apps/api/package.json`]: file("apps/api/package.json", "{ not json") },
+    });
+    assert.equal(code, 1);
+    assert.match(text, /full \(the head's workspace graph couldn't be read/);
   });
 
   it("plans every job when the base's workspace graph can't be read", async () => {

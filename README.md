@@ -58,13 +58,13 @@ This is the quick start: six steps from nothing to one required check, and a sev
 
 ### Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.3.0`. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.3.1`. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
 
 From 1.2.1, the [release workflow](.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
 ```bash
-gh attestation verify ci-kit-1.3.0.tgz --repo alipajand/ci-kit
-gh release verify v1.3.0 --repo alipajand/ci-kit
+gh attestation verify ci-kit-1.3.1.tgz --repo alipajand/ci-kit
+gh release verify v1.3.1 --repo alipajand/ci-kit
 ```
 
 ## Configuration
@@ -78,7 +78,7 @@ gh release verify v1.3.0 --repo alipajand/ci-kit
 | `exactPlan` | `false` | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects. |
 | `resultJob` | `result` | The job that runs `ci-kit/result`. |
 | `fullBranches` | `["main"]` | Base branches whose pull requests and pushes run every job. |
-| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. |
+| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
 | `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace no other job names. |
 | `workspaceInputs` | `{}` | Workspace name → globs outside its directory that also affect it, such as `db/**`. |
 | `noImpact` | `[]` | Globs that select no job: docs, `.gitignore`, example env files. |
@@ -133,7 +133,7 @@ It prints one line per job (`ok`, `FAIL`) and a summary table.
 
 ## Protected verifier
 
-Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a step the pull request can edit. The protected verifier, [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml), runs after each CI run on `workflow_run` (`types: [completed]`), from the default branch's copy of the file, and checks out nothing. The `verify` action reads the run, its jobs, the pull request, its changed files and the base commit's config, workflow and workspace manifests through the API, recomputes the plan from the base's policy, judges the run's job results the way CI result does, and posts the **ci-kit verify** commit status on the pull request's head.
+Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a step the pull request can edit. The protected verifier, [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml), runs after each CI run on `workflow_run` (`types: [completed]`), from the default branch's copy of the file, and checks out nothing. The `verify` action reads the run, its jobs, the pull request, its changed files, the base commit's config, workflow and workspace manifests, and the head's workspace manifests (as data) through the API, recomputes the plan from the base's policy with both workspace graphs merged as the plan merges them, judges the run's job results the way CI result does, and posts the **ci-kit verify** commit status on the pull request's head.
 
 It fails, and so blocks the merge, when:
 
