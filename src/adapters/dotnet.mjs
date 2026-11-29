@@ -228,12 +228,18 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
   }
   for (const alias of descendants(element, new Set(["PackageId", "AssemblyName"]))) {
     // `$(MSBuildProjectName)` is the project file's name; any other property could make the alias
-    // a name a PackageReference uses, which ci-kit wouldn't see.
+    // a name a PackageReference uses, which ci-kit wouldn't see. MSBuild decodes `%XX` in the
+    // value, as a PackageReference's name is decoded, so `Acme%2ECore` is `Acme.Core`.
     const raw = textOf(alias).trim();
-    const value = raw.replace(/\$\(MSBuildProjectName\)/gi, () => project.name);
-    if (PROPERTY.test(value)) {
+    const parts = raw.split(/\$\(MSBuildProjectName\)/i);
+    if (PROPERTY.test(parts.join(""))) {
       return `the ${alias.name} ${JSON.stringify(raw)} holds a property ci-kit doesn't read`;
     }
+    const decoded = parts.map(unescapeMsbuild);
+    if (decoded.includes(null)) {
+      return `the ${alias.name} ${JSON.stringify(raw)} escapes a control character`;
+    }
+    const value = decoded.join(project.name);
     if (value !== "") {
       project.aliases.add(nameKey(value));
     }
@@ -526,8 +532,9 @@ function dependencies(reader, found) {
 function commands(reader, found) {
   const out = {};
   for (const component of found) {
-    // A path that starts with `-` would read as a switch: `./-Tools.csproj` is the same file.
-    const manifest = shellQuote(component.manifest.startsWith("-") ? `./${component.manifest}` : component.manifest);
+    // A path that starts with `-` would read as a switch, and one that starts with `@` as a
+    // response file: `./-Tools.csproj` is the same file.
+    const manifest = shellQuote(/^[-@]/.test(component.manifest) ? `./${component.manifest}` : component.manifest);
     out[component.dir] = {
       build: `dotnet build ${manifest}`,
       lint: `dotnet format ${manifest} --verify-no-changes`,
