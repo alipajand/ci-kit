@@ -1678,6 +1678,14 @@ describe("ruby adapter", () => {
       [{ "a/a.gemspec": spec("a", '  $: << File.join("lib")\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", '  $: << "lib"\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", '  here = "lib"\n  $: << here\n') }, ["a"], [/a load path other/]],
+      // A variable is accepted only when its assignment is the File call and nothing more.
+      ...[
+        '  here = File.join(__dir__, "lib") + "/../../b/lib"\n  $: << here\n',
+        '  here = File.join(__dir__, "lib"), "x"\n  $: << here\n',
+        '  here = File.join(__dir__, "lib").sub("a", "b")\n  $: << here\n',
+        '  a = File.join(__dir__, "lib")\n  $: << a + a\n',
+        "  $: << :lib\n",
+      ].map((body) => [{ "a/a.gemspec": spec("a", body) }, ["a"], [/a load path other/]]),
       [{ "a/a.gemspec": spec("a", '  dir = ENV["X"]\n  $: << dir\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", '  dir ||= "lib"\n  $: << dir\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", "  $LOAD_PATH.unshift(dir)\n") }, ["a"], [/a load path other/]],
@@ -1730,7 +1738,7 @@ describe("ruby adapter", () => {
         {
           "a/a.gemspec": spec(
             "a",
-            '  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib")\n'
+            '  lib = File.join __dir__, "lib"\n  own = File.expand_path("lib", File.dirname(__FILE__))\n  $: << lib << own\n  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib")\n'
           ),
         },
         ["a"]

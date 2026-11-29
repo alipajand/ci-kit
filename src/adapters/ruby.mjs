@@ -81,6 +81,39 @@ const REQUIRED_OPAQUE = new Set([
 ]);
 const ASSIGNS = new Set(["=", "||=", "&&=", "+="]);
 const LOAD_PATHS = new Set(["$LOAD_PATH", "$:", "$-I"]);
+/** The punctuation a line that sets the load path may hold. */
+const LINE_MARKS = new Set([".", "(", ")", ",", "<<"]);
+/** The punctuation inside a `File.expand_path` or `File.join` call's arguments. */
+const CALL_MARKS = new Set([".", "(", ")", ","]);
+
+/**
+ * Whether `rest`, what follows `File.expand_path` or `File.join` in an assignment, is only the
+ * call's arguments: names from `LOAD_PATH_NAMES`, strings and `CALL_MARKS`, and in parentheses
+ * that close at its end when it opens with one.
+ */
+function callOnly(rest) {
+  const plain = rest.every(
+    (token) =>
+      (token.id !== undefined && LOAD_PATH_NAMES.has(token.id)) ||
+      (token.s !== undefined && Object.keys(token).every((key) => key === "s" || key === "literal")) ||
+      CALL_MARKS.has(token.p)
+  );
+  if (!plain || rest.length === 0) {
+    return false;
+  }
+  if (rest[0].p !== "(") {
+    return !rest.some((token) => token.p === "(" || token.p === ")") || rest.at(-1).p === ")";
+  }
+  let depth = 0;
+  for (let at = 0; at < rest.length; at++) {
+    depth += rest[at].p === "(" ? 1 : rest[at].p === ")" ? -1 : 0;
+    if (depth === 0) {
+      return at === rest.length - 1;
+    }
+  }
+  return false;
+}
+
 /** The names a line that sets the load path may use, besides variables `pathVariable` accepts. */
 const LOAD_PATH_NAMES = new Set([
   "unshift",
@@ -664,7 +697,12 @@ function loadPathReason(tokens, file, ownLib) {
     for (const token of line) {
       if (token.s !== undefined && !inCalls.has(token)) {
         return odd;
-      } else if (token.id !== undefined && !LOAD_PATH_NAMES.has(token.id) && !pathVariable(lines, token.id)) {
+      } else if (token.id !== undefined) {
+        if (!LOAD_PATH_NAMES.has(token.id) && !pathVariable(lines, token.id)) {
+          return odd;
+        }
+      } else if (!LOAD_PATHS.has(token.gvar) && !(token.s !== undefined || LINE_MARKS.has(token.p))) {
+        // `+`, `*`, `[`, a symbol or another variable could make a path ci-kit doesn't read.
         return odd;
       }
     }
@@ -673,8 +711,8 @@ function loadPathReason(tokens, file, ownLib) {
 }
 
 /**
- * Whether `name` is a local variable every assignment of which, a line to itself, is a
- * `File.expand_path` or `File.join` call, which the load path check reads.
+ * Whether `name` is a local variable every assignment of which, a line to itself, is exactly a
+ * `File.expand_path` or `File.join` call (which the load path check reads), with nothing after it.
  */
 function pathVariable(lines, name) {
   if (!/^[a-z_]\w*$/.test(name)) {
@@ -689,7 +727,7 @@ function pathVariable(lines, name) {
         first?.id === "File" &&
         dot?.p === "." &&
         (call?.id === "expand_path" || call?.id === "join") &&
-        !rest.some((token) => token.id !== undefined && !LOAD_PATH_NAMES.has(token.id))
+        callOnly(rest)
     )
   );
 }
