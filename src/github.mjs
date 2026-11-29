@@ -82,10 +82,11 @@ export function mergeGroupOf(event, payload) {
  * them, each line as plain text.
  */
 export function setOutputs(outputs) {
-  const text = outputFileText(outputs);
   if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, text);
+    appendFileSync(process.env.GITHUB_OUTPUT, outputFileText(outputs));
   } else {
+    // Shown, never read back: framed with LF on every platform, so no line ends in a CR shown as `?`.
+    const text = outputFileText(outputs, { windows: false });
     for (const line of text.split("\n").slice(0, -1)) process.stdout.write(`${plainText(line)}\n`);
   }
 }
