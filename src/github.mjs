@@ -568,7 +568,7 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
       }),
     /** The open pull requests whose head is `owner:branch` (a fork's owner for a fork). */
     pullsForHead: (owner, branch) => {
-      if (!/^[A-Za-z0-9-]{1,39}$/.test(owner ?? "") || typeof branch !== "string" || branch === "") {
+      if (!/^[A-Za-z0-9_-]{1,39}$/.test(owner ?? "") || typeof branch !== "string" || branch === "") {
         throw new Error("refusing an unexpected head owner or branch");
       }
       return listPages(`${repo}/pulls?state=open&head=${encodeQueryValue(`${owner}:${branch}`)}`, {

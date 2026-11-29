@@ -547,7 +547,9 @@ export function runUrl(env = process.env, repository = "") {
 /** The github-actions App: every `GITHUB_TOKEN` posts as it, so its check runs prove nothing. */
 export const GITHUB_ACTIONS_APP_ID = 15368;
 
-const ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
+// A login: letters, digits and hyphens, an underscore for a managed user's shortcode (`mona_octo`),
+// and `[bot]` for an App.
+const ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})(?:\[bot\])?$/;
 const ID = /^[1-9][0-9]{0,15}$/;
 
 /** The verdict as a check run's title, summary and text. */
@@ -560,7 +562,7 @@ function checkOutput(result, { unpinned, approval, problems = [] }) {
       ? "**Not independently trusted.** This check wasn't posted by a pinned verifier App, so any workflow with " +
         "the same token could post one of this name. See docs/VERIFIER_SETUP.md."
       : "Posted by the verifier App. It is trusted only as far as the ruleset pins the required check to this App " +
-        "(docs/VERIFIER_SETUP.md).",
+        "(docs/VERIFIER_SETUP.md); the verifier doesn't read the ruleset, so this check doesn't show the pin exists.",
     ...(approval ? [`Policy-change approval dispatched by ${approval.actor}, through the protected environment.`] : []),
     ...problems.map((problem) => `FAIL ${problem}`),
   ];
@@ -724,7 +726,7 @@ export async function runVerify({
     try {
       const listed = await api.checks(result.sha, checkName);
       const foreign = listed.items.filter((entry) => !ownApp || entry?.app?.id !== ownApp);
-      if (!listed.complete) {
+      if (!listed.complete || listed.total === null || listed.items.length !== listed.total) {
         problems.push(`the API didn't list every check run named ${checkName} on the head`);
       }
       if (foreign.length > 0) {
@@ -738,6 +740,27 @@ export async function runVerify({
       }
     } catch (error) {
       problems.push(`couldn't list the check runs named ${checkName} (${printable(error.message, 120)})`);
+    }
+    if (ok && problems.length === 0 && result.run) {
+      // A passing verdict is the attempt it judged: read the run once more right before recording
+      // it, so a re-run started meanwhile isn't passed. The write itself can't be conditional, so a
+      // re-run after this read is left to that attempt's own verification.
+      try {
+        const now = await api.run(result.run.id);
+        if (
+          now?.id !== result.run.id ||
+          now.run_attempt !== result.run.attempt ||
+          now.status !== "completed" ||
+          now.conclusion !== result.run.conclusion ||
+          now.head_sha !== result.run.sha
+        ) {
+          problems.push(
+            "the run was re-run before its verdict was recorded: the verdict would be an earlier attempt's"
+          );
+        }
+      } catch (error) {
+        problems.push(`couldn't read the run again before recording the verdict (${printable(error.message, 120)})`);
+      }
     }
     const unpinned = expectedApp === 0 || ownApp === GITHUB_ACTIONS_APP_ID;
     if (problems.length > 0) {

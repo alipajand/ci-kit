@@ -92,7 +92,30 @@ export function fullLabelRequested(config, labels) {
 
 const indentOf = (line) => line.length - line.trimStart().length;
 const isBlank = (line) => line.trim() === "" || line.trimStart().startsWith("#");
-const stripComment = (value) => value.replace(/\s+#.*$/, "").trim();
+
+/**
+ * `value` without a trailing comment: a `#` after whitespace, outside a quoted scalar (so
+ * `["api # preview", cli] # legs` keeps the quoted `#`). An unterminated quote keeps the rest,
+ * which the list counts then refuse.
+ */
+function stripComment(value) {
+  let quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "#" && i > 0 && /\s/.test(value[i - 1])) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
 
 /**
  * The index of the `]` that closes a flow list starting at `from`, skipping quoted scalars (so
@@ -448,18 +471,26 @@ async function workspacesAt(api, sha, patterns, which) {
         writeFileSync(join(dir, path, "package.json"), found.text);
       }
     };
+    // The plan reads any path and any directory name; the API reader only plain segments. A path it
+    // can't read makes the graph untrusted rather than smaller, since a skipped workspace could be
+    // a dependent the plan would select.
+    const readable = (parts) => parts.every((part) => SEGMENT.test(part) && part !== "." && part !== "..");
     for (const pattern of patterns) {
       const clean = pattern.replace(/\/+$/, "");
       const parts = clean.split("/");
       if (!clean.includes("*")) {
-        if (parts.every((part) => SEGMENT.test(part) && part !== "." && part !== "..")) {
-          await copy(clean);
+        if (!readable(parts)) {
+          throw new Error("a workspace path isn't one the verifier can read through the API");
         }
+        await copy(clean);
         continue;
       }
       const parent = parts.slice(0, -1);
-      if (parts.at(-1) !== "*" || parent.some((part) => !SEGMENT.test(part) || part === "." || part === "..")) {
+      if (parts.at(-1) !== "*") {
         continue; // readWorkspaces refuses the pattern below, as it would in the plan.
+      }
+      if (!readable(parent)) {
+        throw new Error("a workspace pattern's directory isn't one the verifier can read through the API");
       }
       const entries = await api.directory(sha, parent.join("/"));
       if (entries === null) {
@@ -469,9 +500,15 @@ async function workspacesAt(api, sha, patterns, which) {
         throw new Error(`${parent.join("/") || "the root"} lists 1000 entries or more`);
       }
       for (const entry of entries) {
-        if (entry?.type === "dir" && SEGMENT.test(entry.name ?? "") && entry.name !== "." && entry.name !== "..") {
-          await copy([...parent, entry.name].join("/"));
+        if (entry?.type !== "dir") {
+          continue;
         }
+        if (typeof entry.name !== "string" || !readable([entry.name])) {
+          throw new Error(
+            `${parent.join("/") || "the root"} has a directory whose name the verifier can't read through the API`
+          );
+        }
+        await copy([...parent, entry.name].join("/"));
       }
     }
     return { workspaces: readWorkspaces(dir, patterns) };
@@ -881,5 +918,7 @@ export async function verifyRun({
   const passed = approval
     ? `Policy change approved, and every job of run ${runId} passed${exempt.length > 0 ? ` but release jobs ${exempt.join(", ")}` : ""}`
     : `Every job ran as the base's policy requires (${plan.mode})`;
-  return { ok, lines: [...lines, ...judged], sha, summary: ok ? passed : first.slice(5) };
+  // The run judged, so the caller can read it again right before it records the verdict.
+  const judgedRun = { id: runId, attempt: run.run_attempt, conclusion: run.conclusion, sha };
+  return { ok, lines: [...lines, ...judged], sha, summary: ok ? passed : first.slice(5), run: judgedRun };
 }

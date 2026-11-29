@@ -150,6 +150,14 @@ describe("protected verifier", () => {
     assert.equal(code, 0, text);
     assert.match(text, /Pull request #7 from fork-owner\/r into develop/);
     assert.ok(asked.includes(`${R}/pulls?state=open&head=fork-owner%3Apatch-1&per_page=100&page=1`));
+    // A fork of a managed user's account: the owner's login carries an underscore.
+    const managed = { full_name: "mona-cat_octo/r" };
+    const emu = await verify({
+      run: { ...run, head_repository: { ...managed, owner: { login: "mona-cat_octo" } } },
+      pull: { ...pull, head: { ...pull.head, repo: managed } },
+    });
+    assert.equal(emu.code, 0, emu.text);
+    assert.ok(emu.asked.includes(`${R}/pulls?state=open&head=mona-cat_octo%3Apatch-1&per_page=100&page=1`));
   });
 
   it("doesn't tie a run to a same-named branch of another repository", async () => {
@@ -289,9 +297,11 @@ describe("protected verifier", () => {
     assert.match(deep.text, /Changed files: 5, from the git trees \(the comparison lists 300 or more\)/);
     assert.match(deep.text, /#7 changes \.github\/workflows\/ci\.yml/);
     assert.ok(deep.asked.includes(`${R}/git/trees/${HEAD}?recursive=1`));
-    // Without the workflow change, the tree diff plans and passes like the comparison.
+    // Without the workflow change, the tree diff plans like the comparison: tools/, old.txt and
+    // new.txt are outside every mapped path, so a run of every job passes.
     const plain = await verify({
       files: capped,
+      jobs: IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" })),
       routes: {
         ...trees,
         [`${R}/git/trees/${HEAD}`]: {
@@ -301,7 +311,13 @@ describe("protected verifier", () => {
       },
     });
     assert.match(plain.text, /Changed files: 4, from the git trees/);
+    assert.match(
+      plain.text,
+      /Plan \(recomputed\): full \(outside any mapped path: new\.txt, old\.txt, tools\/run\.sh\)/
+    );
     assert.doesNotMatch(plain.text, /changes \.github/);
+    assert.equal(plain.code, 0, plain.text);
+    assert.equal(plain.check.conclusion, "success");
   });
 
   it("fails when the changed files can't all be listed", async () => {
@@ -444,6 +460,33 @@ describe("protected verifier", () => {
     });
     assert.equal(huge.code, 1);
     assert.match(huge.text, /full \(the base's workspace graph couldn't be read.*1000 entries or more/);
+  });
+
+  it("plans every job when a workspace path or directory can't be read through the API", async () => {
+    // The plan reads any directory name; the verifier's reader only plain ones. Skipping one could
+    // drop a dependent the plan selects, so the graph is untrusted instead.
+    const config = JSON.parse(TEMPLATE_CONFIG);
+    const withConfig = (workspaces) => ({
+      [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify({ ...config, workspaces })),
+    });
+    const odd = await verify({
+      routes: { [`${R}/contents/apps`]: dir("apps", ["api", "web", "web+worker"]) },
+    });
+    assert.equal(odd.code, 1);
+    assert.match(
+      odd.text,
+      /full \(the base's workspace graph couldn't be read \(apps has a directory whose name the verifier can't read/
+    );
+    assert.match(odd.text, /FAIL test-web: skipped \(required\)/);
+    for (const workspaces of [
+      ["apps/*", "apps/web+worker/*"],
+      ["apps/*", "apps/web+worker"],
+      ["apps/*", "../x"],
+    ]) {
+      const { code, text } = await verify({ routes: withConfig(workspaces) });
+      assert.equal(code, 1, JSON.stringify(workspaces));
+      assert.match(text, /full \(the base's workspace graph couldn't be read \(a workspace (path|pattern)/);
+    }
   });
 
   it("fails the step when the check can't be posted", async () => {
@@ -602,6 +645,39 @@ describe("verifier evidence that changes while it's read", () => {
     assert.ok(!asked.some((path) => path.includes("/pulls/7/files")));
   });
 
+  it("doesn't record a pass when the run is re-run just before the verdict is written", async () => {
+    // verifyRun reads the run twice; runVerify reads it once more before the passing write.
+    for (const later of [
+      { ...RUN, run_attempt: 2, status: "in_progress", conclusion: null },
+      { ...RUN, conclusion: "failure" },
+      httpError(502),
+    ]) {
+      let reads = 0;
+      const { code, text, check } = await verify({
+        routes: {
+          [`${R}/actions/runs/${RUN_ID}`]: () => {
+            if (reads++ < 2) {
+              return RUN;
+            }
+            if (later instanceof Error) {
+              throw later;
+            }
+            return later;
+          },
+        },
+      });
+      assert.equal(code, 1, text);
+      assert.match(
+        text,
+        later instanceof Error
+          ? /couldn't read the run again before recording the verdict \(HTTP 502/
+          : /the run was re-run before its verdict was recorded/
+      );
+      assert.equal(check.conclusion, "failure");
+      assert.equal(reads, 3);
+    }
+  });
+
   it("fails when the run is re-run while it is verified", async () => {
     let reads = 0;
     const rerun = await verify({
@@ -689,6 +765,12 @@ describe("verifier check authenticity", () => {
     const capped = await verify({ routes: { [`${R}/commits/${HEAD}/check-runs`]: many } });
     assert.equal(capped.code, 1);
     assert.match(capped.text, /didn't list every check run named ci-kit verify/);
+    // A last page short of the reported total is incomplete too: a check may be missing from it.
+    const short = { total_count: 2, check_runs: [] };
+    const shorted = await verify({ routes: { [`${R}/commits/${HEAD}/check-runs`]: short } });
+    assert.equal(shorted.code, 1);
+    assert.match(shorted.text, /didn't list every check run named ci-kit verify/);
+    assert.equal(shorted.check.conclusion, "failure");
     const broken = await verify({ routes: { [`${R}/commits/${HEAD}/check-runs`]: httpError(500) } });
     assert.equal(broken.code, 1);
     assert.match(broken.text, /couldn't list the check runs named ci-kit verify \(HTTP 500/);
@@ -855,6 +937,10 @@ describe("verifier policy-change approval", () => {
       assert.equal(code, 2, JSON.stringify(extra));
       assert.deepEqual(posted, []);
     }
+    // A managed user's login carries an underscore and its enterprise's shortcode.
+    const managed = await approve({}, { env: { ...dispatch.env, GITHUB_TRIGGERING_ACTOR: "mona-cat_octo" } });
+    assert.equal(managed.code, 0, managed.text);
+    assert.match(managed.text, /dispatched by mona-cat_octo/);
     // A local dry run may skip the dispatch check: it posts nothing.
     const dry = await approve({}, { env: { GITHUB_REPOSITORY: REPO, GITHUB_ACTOR: "me" }, check: false });
     assert.equal(dry.code, 0, dry.text);
@@ -916,6 +1002,11 @@ describe("verifier job inventory", () => {
     assert.equal(legs("      matrix:\n        flavor: ['it''s, here', b]\n"), 2);
     assert.equal(legs('      matrix: { flavor: ["api, web] }\n'), null);
     assert.equal(legs("      matrix: { flavor: ['api, web] }\n"), null);
+    // A `#` inside a quoted value is part of it; one after whitespace outside quotes is a comment.
+    assert.equal(legs('      matrix: { flavor: ["api # preview", cli] } # two legs\n'), 2);
+    assert.equal(legs("      matrix:\n        flavor: ['a # b', c] # legs\n"), 2);
+    assert.equal(legs("      matrix:\n        os:\n          - 'a # b' # c\n          - d\n"), 2);
+    assert.equal(legs("      matrix:\n        os: [a#b, c]\n"), 2);
     assert.equal(matrixLegs(null), null);
     assert.equal(matrixLegs({ inline: "x", block: "" }), null);
   });

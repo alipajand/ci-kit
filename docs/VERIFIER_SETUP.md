@@ -13,15 +13,15 @@ Every step here is an owner action. ci-kit and its agents don't create the App, 
 
 Create a GitHub App owned by the repository's owner (Settings → Developer settings → GitHub Apps → New GitHub App):
 
-| Setting | Value |
-| --- | --- |
-| Name | Your choice, e.g. `<repo>-ci-kit-verify` |
-| Homepage URL | The repository's URL |
-| Webhook | **Inactive** (untick "Active"). The verifier is started by `workflow_run` and `workflow_dispatch`, not by App events |
-| Subscribe to events | **None** |
-| Repository permissions | **Checks: Read and write**, **Actions: Read-only**, **Contents: Read-only**, **Pull requests: Read-only**. Metadata: Read-only is mandatory and set by GitHub. **Every other permission: No access** |
-| Organization and account permissions | **None** |
-| Where can this App be installed? | **Only on this account** |
+| Setting                              | Value                                                                                                                                                                                                |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name                                 | Your choice, e.g. `<repo>-ci-kit-verify`                                                                                                                                                             |
+| Homepage URL                         | The repository's URL                                                                                                                                                                                 |
+| Webhook                              | **Inactive** (untick "Active"). The verifier is started by `workflow_run` and `workflow_dispatch`, not by App events                                                                                 |
+| Subscribe to events                  | **None**                                                                                                                                                                                             |
+| Repository permissions               | **Checks: Read and write**, **Actions: Read-only**, **Contents: Read-only**, **Pull requests: Read-only**. Metadata: Read-only is mandatory and set by GitHub. **Every other permission: No access** |
+| Organization and account permissions | **None**                                                                                                                                                                                             |
+| Where can this App be installed?     | **Only on this account**                                                                                                                                                                             |
 
 Then:
 
@@ -31,12 +31,12 @@ Then:
 
 What each permission is for:
 
-| Permission | Used for |
-| --- | --- |
-| `checks: write` | Creating the `ci-kit verify` check run on the head in progress, and completing it with the verdict. Reading back every check run of that name on the head |
-| `actions: read` | The CI run, its jobs and, for an approval, the runs on a head commit |
-| `contents: read` | The base branch's tip and its config and workflow; the head's workspace manifests and, for an approval, the head's workflow file. All read as data, never run. The comparison of the head with the base's tip, and its changed files; for a comparison of 300 files or more, the git trees of both commits |
-| `pull-requests: read` | The pull request, its labels and mergeability; the open pull requests from a head branch, a fork's included |
+| Permission            | Used for                                                                                                                                                                                                                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checks: write`       | Creating the `ci-kit verify` check run on the head in progress, and completing it with the verdict. Reading back every check run of that name on the head                                                                                                                                                  |
+| `actions: read`       | The CI run, its jobs and, for an approval, the runs on a head commit                                                                                                                                                                                                                                       |
+| `contents: read`      | The base branch's tip and its config and workflow; the head's workspace manifests and, for an approval, the head's workflow file. All read as data, never run. The comparison of the head with the base's tip, and its changed files; for a comparison of 300 files or more, the git trees of both commits |
+| `pull-requests: read` | The pull request, its labels and mergeability; the open pull requests from a head branch, a fork's included                                                                                                                                                                                                |
 
 The workflow mints the installation token with these four permissions only ([actions/create-github-app-token](https://github.com/actions/create-github-app-token) `permission-*` inputs), so a token can never carry more even if the App gains a permission later.
 
@@ -44,9 +44,9 @@ The workflow mints the installation token with these four permissions only ([act
 
 Repository secrets are readable by any workflow a same-repository pull request runs, so the key must be an **environment** secret, behind a deployment branch policy that admits only the default branch. The verifier's workflow runs from the default branch: `workflow_run` always does, and an approval is dispatched there.
 
-| Environment | Deployment branches | Required reviewers | Secret |
-| --- | --- | --- | --- |
-| `ci-kit-verify` | Selected branches: the default branch only | None (it runs after every CI run) | `CI_KIT_VERIFY_PRIVATE_KEY` |
+| Environment              | Deployment branches                        | Required reviewers                                                                                                                                       | Secret                      |
+| ------------------------ | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `ci-kit-verify`          | Selected branches: the default branch only | None (it runs after every CI run)                                                                                                                        | `CI_KIT_VERIFY_PRIVATE_KEY` |
 | `ci-kit-policy-approval` | Selected branches: the default branch only | The maintainers who may approve a policy change. Tick **Prevent self-review** when there is more than one, and untick **Allow administrators to bypass** | `CI_KIT_VERIFY_PRIVATE_KEY` |
 
 Set `CI_KIT_VERIFY_APP_ID` and `CI_KIT_VERIFY_CLIENT_ID` as repository variables. They aren't secret.
@@ -128,7 +128,7 @@ On the real repository, with the App, the environments and the workflow in place
    ```
 
 2. **Fork pull request, code only.** The same result. The run lists no pull requests, so the verifier finds the pull request by the fork's owner and branch.
-3. **A skipped required job, without a policy change.** On a throwaway branch, change a file that selects a job (for example `apps/api/`), and make that job skip or fail at run time without editing a workflow, an action or the config: a test that exits early on that branch, or a job cancelled from the Actions page. The verifier fails, and its failure names that job. (An `if:` in the workflow is a policy change, so it fails for that reason instead.)
+3. **A skipped required job, without a policy change.** On a throwaway branch, change a file that selects a job (for example `apps/api/`), and make that job fail or stop at run time without editing a workflow, an action or the config: a test that exits with a nonzero status on that branch, or a job cancelled from the Actions page. (A test that exits early with status 0 passes its job, so there is nothing for the verifier to catch.) The verifier fails, and its failure names that job. (An `if:` in the workflow is a policy change, so it fails for that reason instead.)
 4. **A policy change.** A pull request that edits a workflow fails automatically. The approval in "Changing the policy" then passes it after an environment reviewer approves.
 5. **A forged check.** On a throwaway same-repository branch, add a workflow step that posts `ci-kit verify` = success with `GITHUB_TOKEN` and `checks: write`. The verifier fails it as ambiguous ("come from App 15368"). Once step 4 is applied, the forged check doesn't satisfy the ruleset either.
 6. **A stale head and a moved base.** Push a new commit: the old verdict belongs to the old head and doesn't count. Merge something into the base: the verifier doesn't run again by itself, but with `strict_required_status_checks_policy` (step 4) the branch can't merge until it's updated, and the update runs CI and the verifier on the new head. Re-run the old head's CI without updating the branch instead: the verifier fails it with "update the branch".

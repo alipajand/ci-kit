@@ -173,7 +173,7 @@ It fails, and so blocks the merge, when:
 - another App posted a check of the same name on the head, or the token isn't the App the `app-id` input names. The verifier then completes its own check as a failure;
 - anything can't be read or decided, an API error included. The failure is posted as the check.
 
-Without `app-id`, or with `github.token`, the check's title starts with `UNPINNED` and says it isn't independently trusted. It never plans `remerge` (it has no clone), so with remerge on, a re-merge's skipped jobs fail it: turn remerge off where it's required.
+Without `app-id`, or with `github.token`, the check's title starts with `UNPINNED` and says it isn't independently trusted. A title without it doesn't show that the ruleset pins the check to the App: the verifier doesn't read the ruleset, so check the pin yourself ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md), step 4). It never plans `remerge` (it has no clone), so with remerge on, a re-merge's skipped jobs fail it: turn remerge off where it's required.
 
 A label in a `fullLabels` setting ([#52](https://github.com/alipajand/ci-kit/issues/52)) requires the full job set. A verifier release that doesn't know the setting fails closed on it.
 
