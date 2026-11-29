@@ -64,8 +64,62 @@ describe("expression evaluator", () => {
     is("true == 1", true);
     is("true == false", false);
     is("'0x10' == 16", true);
-    is("'abc' == 0", false);
+    is("'merge_group' == 0", false);
+    is("'a b' == 0", false);
     is("inputs.n == 3", true);
+  });
+
+  it("converts text to a number as the runner's ParseNumber does, and only where that is certain", () => {
+    const is = (text, expected) => assert.deepEqual(value(`\${{ ${text} }}`), literal(expected), text);
+    // The review's case: GitHub reads '0o10' as 8, so this group is the constant 'ci'.
+    assert.deepEqual(value("${{ '0o10' == 8 && 'ci' || github.sha }}"), literal("ci"));
+    is("'0o17' == 15", true);
+    is("'0x1F' == 31", true);
+    is("'0xfffffff' == 268435455", true);
+    is("'1e3' == 1000", true);
+    is("'-1.5E+1' == -15", true);
+    is("'+.5' == 0.5", true);
+    is("'1.' == 1", true);
+    is("'010' == 10", true);
+    is("' 8 ' == 8", true);
+    is("'\t8\n' == 8", true);
+    is("'   ' == 0", true);
+    is("'Infinity' == 1e400", true);
+    is("'-Infinity' == -1e400", true);
+    is("'0' == false", true);
+    // Truthiness of text never converts it: any non-empty string is true.
+    is("'0' && 'yes'", "yes");
+    is("' ' && 'yes'", "yes");
+    is("0 && 'yes'", 0);
+    for (const [text, message] of [
+      ["'0xffffffff' == -1", /a form ci-kit doesn't model/],
+      ["'0x' == 0", /a form ci-kit doesn't model/],
+      ["'0X10' == 16", /a form ci-kit doesn't model/],
+      ["'0o77777777777' == 1", /a form ci-kit doesn't model/],
+      ["'0o8' == 0", /a form ci-kit doesn't model/],
+      ["'infinity' == 0", /a form ci-kit doesn't model/],
+      ["'NaN' == 0", /a form ci-kit doesn't model/],
+      ["'abc' == 0", /a form ci-kit doesn't model/],
+      ["'1e' != 1", /a form ci-kit doesn't model/],
+      ["'\u00a08' == 8", /non-ASCII text to a number/],
+      ["'É' == 'é'", /non-ASCII text/],
+    ]) {
+      assert.match(error(`\${{ ${text} }}`) ?? "", message, text);
+    }
+    is("'é' == 'é'", true);
+  });
+
+  it("reads only number literals whose value is certain", () => {
+    for (const text of ["0o10", ".5", "1.", "+1", "0X1F", "01", "-0x1", "0x12345678", "1e"]) {
+      assert.match(error(`\${{ ${text} }}`) ?? "", /syntax/, text);
+    }
+  });
+
+  it("turns only integers below 1e15 into text", () => {
+    assert.deepEqual(value("a-${{ 12 }}-${{ -3 }}"), literal("a-12--3"));
+    for (const text of ["a-${{ 1.5 }}", "${{ format('{0}', 1e15) }}", "a${{ -0 }}", "${{ join(0.1) }}"]) {
+      assert.match(error(text) ?? "", /a number ci-kit can't turn into text/, text);
+    }
   });
 
   it("formats and joins", () => {
@@ -75,6 +129,12 @@ describe("expression evaluator", () => {
     assert.deepEqual(value("${{ join('a') }}"), literal("a"));
     assert.ok(isUnique(value("${{ join(github.sha, ',') }}")));
     assert.equal(value("${{ join(github.workflow) }}"), OPAQUE);
+    // join() returns a string argument as it is, with what is known about it.
+    assert.ok(isUnique(value("${{ join(format('ci-{0}', github.sha)) }}")));
+    assert.ok(isUnique(value("${{ join(format('ci-{0}', github.sha), '-') }}")));
+    assert.deepEqual(value("${{ join(format('ci-{0}', 'x')) }}"), literal("ci-x"));
+    const text = value("${{ join(format('{0}', github.workflow)) }}");
+    assert.ok(!isUnique(text) && truthy(text) === undefined, "an opaque part stays unproven");
     assert.ok(isUnique(value("${{ github.workflow }}-${{ github.sha }}")));
     assert.ok(!isUnique(value("${{ github.workflow }}-${{ github.head_ref }}")));
     assert.equal(truthy(value("${{ format('{0}', github.workflow) }}")), undefined);

@@ -14,7 +14,17 @@ import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
-import { fieldKeys, needsList, readWorkflow, scalarOf, stepFields, usesLines, valueOf } from "./workflow.mjs";
+import {
+  fieldKeys,
+  needsList,
+  plainScalar,
+  quotedScalar,
+  readWorkflow,
+  scalarOf,
+  stepFields,
+  usesLines,
+  valueOf,
+} from "./workflow.mjs";
 
 export const RULES = {
   permissions: "The workflow sets top-level `permissions:` (least privilege, usually `contents: read`).",
@@ -71,25 +81,19 @@ function mergeGroupContext(path) {
 
 /**
  * A YAML scalar's string, as GitHub reads it: a block scalar (`|`, `>`, with chomping), a quoted
- * or a plain string. Null for anything else (a flow mapping, say), which lint can't check.
+ * string (read from the raw line, so a `#` inside quotes isn't a comment) or a plain one. Null for
+ * anything lint can't read as a string (a flow mapping, an undefined escape), which is a finding.
  */
-function scalarText(entry) {
+function scalarText(lines, entry) {
   if (/^[|>][+-]?\d?$/.test(entry.inline)) {
-    const lines = entry.block.split("\n").map((line) => line.trim());
-    return lines.join(entry.inline.startsWith(">") ? " " : "\n");
+    const block = entry.block.split("\n").map((line) => line.trim());
+    return block.join(entry.inline.startsWith(">") ? " " : "\n");
   }
-  const text = [entry.inline, entry.block.trim()].filter(Boolean).join(" ");
-  if (/^".*"$/s.test(text)) {
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
+  const raw = lines[entry.line].slice(lines[entry.line].indexOf(":") + 1);
+  if (/^\s*["']/.test(raw)) {
+    return quotedScalar(entry.block ? `${raw}\n${entry.block}` : raw);
   }
-  if (/^'.*'$/s.test(text)) {
-    return text.slice(1, -1).replaceAll("''", "'");
-  }
-  return /^[{[|>"'&*!%@`]/.test(text) ? null : text;
+  return plainScalar(entry.inline, entry.block);
 }
 
 /**
@@ -100,7 +104,7 @@ function scalarText(entry) {
  */
 function mergeGroupProblem(lines, entry) {
   const group = entry.inline === "" ? fieldKeys(lines, entry).get("group") : entry;
-  const text = group ? scalarText(group) : null;
+  const text = group ? scalarText(lines, group) : null;
   if (text === null) {
     return "can't be read as a string, so ci-kit can't tell it apart for each merge group";
   }

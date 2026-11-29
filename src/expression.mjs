@@ -55,8 +55,10 @@ function splitTemplate(text) {
   return segments;
 }
 
+// Number literals: JSON's forms and short `0x` hex, whose value the runner's parser gives the same.
+// Any other number-like token (`0o10`, `.5`, `1.`, `+1`, `0X1F`, `01`) is an error, not a guess.
 const TOKEN =
-  /\s*(?:(?<string>'(?:[^']|'')*')|(?<number>-?(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?))(?![\w.])|(?<ident>[A-Za-z_][\w-]*)|(?<op>==|!=|&&|\|\||[!().,[\]])|(?<other>\S))/giy;
+  /\s*(?:(?<string>'(?:[^']|'')*')|(?<number>0x[0-9a-fA-F]{1,7}|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.])|(?<ident>[A-Za-z_][\w-]*)|(?<op>==|!=|&&|\|\||[!().,[\]])|(?<other>\S))/gy;
 
 function tokenize(source) {
   const tokens = [];
@@ -190,7 +192,42 @@ export function truthy(value) {
   }
 }
 
-/** GitHub's number coercion for a loose comparison. */
+/**
+ * A string as the runner's `ParseNumber` reads it (actions/runner, ExpressionUtility.cs): trimmed;
+ * empty is 0; then .NET `Double.TryParse` with a sign, a decimal point and an exponent; then
+ * `0x` hex and `0o` octal as an Int32; then `Infinity` and `-Infinity`; anything else is NaN.
+ * Only forms whose result is certain are modelled: ASCII text, hex up to 7 digits and octal up
+ * to 10 (no two's-complement wrap), and NaN only for text with a character no accepted form has
+ * (`_`, `/`, `:`, a space inside). Anything else throws, so a comparison that hangs on it is a
+ * finding, never a guess.
+ */
+function parseNumber(string) {
+  if (/[^\x00-\x7f]/.test(string)) {
+    throw new ExpressionError("a comparison that converts non-ASCII text to a number");
+  }
+  const text = string.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, "");
+  if (text === "") {
+    return 0;
+  }
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) {
+    return Number(text);
+  }
+  if (/^0x[0-9a-fA-F]{1,7}$/.test(text)) {
+    return parseInt(text.slice(2), 16);
+  }
+  if (/^0o[0-7]{1,10}$/.test(text)) {
+    return parseInt(text.slice(2), 8);
+  }
+  if (text === "Infinity" || text === "-Infinity") {
+    return text === "Infinity" ? Infinity : -Infinity;
+  }
+  if (/[^0-9A-Za-z.+-]/.test(text)) {
+    return NaN;
+  }
+  throw new ExpressionError("a comparison that converts text to a number in a form ci-kit doesn't model");
+}
+
+/** The runner's number coercion for a comparison of mixed types. */
 function toNumber(value) {
   if (value === null || value === false) {
     return 0;
@@ -198,19 +235,21 @@ function toNumber(value) {
   if (value === true) {
     return 1;
   }
-  if (typeof value === "number") {
-    return value;
-  }
-  const text = value.trim();
-  if (text === "") {
-    return 0;
-  }
-  return /^[+-]?(?:0x[0-9a-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)$/i.test(text) ? Number(text) : NaN;
+  return typeof value === "number" ? value : parseNumber(value);
 }
 
-/** GitHub's `==` on two known values: strings ignore case, other mixed types compare as numbers. */
+/**
+ * The runner's `==` on two known values: strings compare ignoring case, other mixed types as
+ * numbers. Case folding is certain only for ASCII, so unequal text with anything else throws.
+ */
 function looselyEqual(a, b) {
   if (typeof a === "string" && typeof b === "string") {
+    if (a === b) {
+      return true;
+    }
+    if (/[^\x00-\x7f]/.test(a + b)) {
+      throw new ExpressionError("a comparison of non-ASCII text");
+    }
     return a.toLowerCase() === b.toLowerCase();
   }
   if (a === null && b === null) {
@@ -239,7 +278,16 @@ function concat(parts) {
   };
 }
 
-const textOf = (value) => (value === null ? "" : String(value));
+/**
+ * A known value as text. A number's text depends on the runner's number format, which is certain
+ * only for an integer below 1e15 (and not -0), so any other number throws.
+ */
+function textOf(value) {
+  if (typeof value === "number" && !(Number.isInteger(value) && Math.abs(value) < 1e15 && !Object.is(value, -0))) {
+    throw new ExpressionError("a number ci-kit can't turn into text");
+  }
+  return value === null ? "" : String(value);
+}
 
 function decide(value, what) {
   const known = truthy(value);
@@ -302,7 +350,10 @@ function format(args, resolve) {
   return concat(parts);
 }
 
-/** `join(value, separator)`: on a string, the string itself; on an unknown value, unknown. */
+/**
+ * `join(value, separator)`: on a string, the string itself, with what is known about it; on an
+ * opaque value (possibly an array), unknown.
+ */
 function join(args, resolve) {
   if (args.length < 1 || args.length > 2) {
     throw new ExpressionError("`join()` with the wrong number of arguments");
@@ -311,7 +362,7 @@ function join(args, resolve) {
   if (value.kind === "literal") {
     return literal(textOf(value.value));
   }
-  return value.kind === "unique" ? concat([value]) : OPAQUE;
+  return value.kind === "opaque" ? OPAQUE : concat([value]);
 }
 
 /**

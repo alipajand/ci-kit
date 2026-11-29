@@ -255,3 +255,125 @@ export function fieldKeys(lines, entry) {
 /** A field's one-line value without quotes; empty for a block scalar or a missing field. */
 // Trimmed as the runner trims an input.
 export const scalarOf = (entry) => (entry && !/^[|>]/.test(entry.inline) ? unquote(entry.inline).trim() : "");
+
+// YAML 1.2 double-quoted escapes (spec 5.7). Any other escape is an error.
+const ESCAPES = {
+  0: "\0",
+  a: "\x07",
+  b: "\b",
+  t: "\t",
+  "\t": "\t",
+  n: "\n",
+  v: "\v",
+  f: "\f",
+  r: "\r",
+  e: "\x1b",
+  " ": " ",
+  '"': '"',
+  "/": "/",
+  "\\": "\\",
+  N: "\x85",
+  _: "\xa0",
+  L: " ",
+  P: " ",
+};
+const HEX_ESCAPES = { x: 2, u: 4, U: 8 };
+const isSpace = (char) => char === " " || char === "\t";
+
+/**
+ * A quoted YAML scalar's string, by YAML 1.2's rules for flow scalars: `''` in single quotes; in
+ * double quotes, the spec's escapes, and a backslash before a line break joins the lines; other
+ * line breaks fold to a space (an empty line to a newline), with the white space around them
+ * dropped. `raw` runs from after the key's colon, continuation lines included. Null when the
+ * scalar is unclosed, has an escape YAML doesn't define, or has anything but a comment after it.
+ */
+export function quotedScalar(raw) {
+  const text = raw.trimStart();
+  const quote = text[0];
+  if (quote !== '"' && quote !== "'") {
+    return null;
+  }
+  let out = "";
+  let kept = 0; // out[0, kept) is content; white space after it may be folded away
+  let i = 1;
+  for (;;) {
+    if (i >= text.length) {
+      return null;
+    }
+    const char = text[i];
+    if (char === quote) {
+      if (quote === "'" && text[i + 1] === "'") {
+        out += "'";
+        i += 2;
+        kept = out.length;
+        continue;
+      }
+      break;
+    }
+    if (char === "\\" && quote === '"') {
+      const next = text[i + 1];
+      if (next === "\n") {
+        i += 2;
+        while (isSpace(text[i])) i++;
+        kept = out.length;
+        continue;
+      }
+      if (Object.hasOwn(ESCAPES, next)) {
+        out += ESCAPES[next];
+        i += 2;
+      } else if (Object.hasOwn(HEX_ESCAPES, next)) {
+        const digits = text.slice(i + 2, i + 2 + HEX_ESCAPES[next]);
+        if (digits.length !== HEX_ESCAPES[next] || !/^[0-9a-fA-F]+$/.test(digits) || parseInt(digits, 16) > 0x10ffff) {
+          return null;
+        }
+        out += String.fromCodePoint(parseInt(digits, 16));
+        i += 2 + digits.length;
+      } else {
+        return null;
+      }
+      kept = out.length;
+      continue;
+    }
+    if (char === "\n") {
+      let end = out.length;
+      while (end > kept && isSpace(out[end - 1])) end--;
+      out = out.slice(0, end);
+      let breaks = 0;
+      while (text[i] === "\n") {
+        breaks++;
+        i++;
+        while (isSpace(text[i])) i++;
+      }
+      out += breaks === 1 ? " " : "\n".repeat(breaks - 1);
+      kept = out.length;
+      continue;
+    }
+    out += char;
+    i++;
+  }
+  return /^(?:[ \t]*|[ \t]+#[^\n]*)$/.test(text.slice(i + 1)) ? out : null;
+}
+
+/**
+ * A plain YAML scalar's string: its lines trimmed and folded, a space between two lines and a
+ * newline for an empty one. Null when it starts with an indicator (a flow collection, an anchor,
+ * a tag, an alias), or a continuation line could hold a comment, which would end the scalar.
+ */
+export function plainScalar(first, block) {
+  const lines = [first, ...(block ? block.split("\n") : [])].map((line) => line.trim());
+  if (/^[{[|>"'&*!%@`#]/.test(lines[0]) || lines.slice(1).some((line) => /(?:^|\s)#/.test(line))) {
+    return null;
+  }
+  let out = lines[0];
+  let empty = 0;
+  for (const line of lines.slice(1)) {
+    if (line === "") {
+      empty++;
+      continue;
+    }
+    out += empty > 0 ? "\n".repeat(empty) : " ";
+    out += line;
+    empty = 0;
+  }
+  return out;
+}

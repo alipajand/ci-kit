@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
 import { RULES, lintRepository, lintWorkflow } from "../src/lint.mjs";
-import { needsList, readWorkflow } from "../src/workflow.mjs";
+import { needsList, plainScalar, quotedScalar, readWorkflow } from "../src/workflow.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const SHA = "a".repeat(40);
@@ -35,6 +35,61 @@ jobs:
       - uses: $/local
       - uses: docker://alpine@sha256:${"b".repeat(64)}
 `;
+
+describe("YAML flow scalars", () => {
+  it("decodes every YAML 1.2 double-quoted escape, and nothing else", () => {
+    const escapes = {
+      "\\0": "\0",
+      "\\a": "\x07",
+      "\\b": "\b",
+      "\\t": "\t",
+      "\\\t": "\t",
+      "\\n": "\n",
+      "\\v": "\v",
+      "\\f": "\f",
+      "\\r": "\r",
+      "\\e": "\x1b",
+      "\\ ": " ",
+      '\\"': '"',
+      "\\/": "/",
+      "\\\\": "\\",
+      "\\N": "\x85",
+      "\\_": "\xa0",
+      "\\L": "\u2028",
+      "\\P": "\u2029",
+      "\\x41": "A",
+      "\\u00e9": "\u00e9",
+      "\\U0001F600": "\u{1F600}",
+    };
+    for (const [escape, decoded] of Object.entries(escapes)) {
+      assert.equal(quotedScalar(` "a${escape}b"`), `a${decoded}b`, escape);
+    }
+    for (const bad of ["\\q", "\\x4", "\\u12", "\\U00110000", "\\'", "\\"]) {
+      assert.equal(quotedScalar(` "a${bad}"`), null, bad);
+    }
+  });
+
+  it("folds line breaks: a space, a newline per empty line, none after a backslash", () => {
+    assert.equal(quotedScalar(' "a\\\n   b"'), "ab");
+    assert.equal(quotedScalar(' "a \\\n   b"'), "a b", "white space before the backslash is kept");
+    assert.equal(quotedScalar(' "a  \n   b"'), "a b", "white space around a break is dropped");
+    assert.equal(quotedScalar(' "a\\t\n b"'), "a\t b", "an escaped tab is content, not white space");
+    assert.equal(quotedScalar(' "a\n\n  b"'), "a\nb");
+    assert.equal(quotedScalar(' "a\n\n\n  b"'), "a\n\nb");
+    assert.equal(quotedScalar(" 'it''s\n  here'"), "it's here");
+    assert.equal(quotedScalar(" '\\n'"), "\\n", "no escapes in single quotes");
+    assert.equal(quotedScalar(' "a" # c'), "a");
+    assert.equal(quotedScalar(' "a"# c'), null);
+    assert.equal(quotedScalar(' "a" b'), null);
+    assert.equal(quotedScalar(" 'a"), null);
+    assert.equal(quotedScalar(" a"), null);
+    assert.equal(plainScalar("a", "  b\n\n  c"), "a b\nc");
+    assert.equal(plainScalar("a", ""), "a");
+    assert.equal(plainScalar("a", "  # c"), null);
+    assert.equal(plainScalar("a", "  b #c"), null);
+    assert.equal(plainScalar("&x a", ""), null);
+  });
+});
 
 describe("workflow reader", () => {
   it("reads triggers, types, jobs and needs in every form", () => {
@@ -492,9 +547,39 @@ describe("merge-queue rule", () => {
       assert.deepEqual(findings(withGroup(text)), [], form);
     }
     assert.deepEqual(findings(withGroup('concurrency: "ci-${{ github.sha }}"\n')), [], "double-quoted");
-    for (const text of ['concurrency: "ci-\\q"\n', "concurrency: { group: ci }\n", "concurrency: &a ci\n"]) {
+    for (const text of [
+      'concurrency: "ci-\\q"\n',
+      'concurrency: "ci-\\x4"\n',
+      'concurrency: "ci-${{ github.sha }}" x\n',
+      'concurrency: "ci-${{ github.sha }}\n',
+      "concurrency: { group: ci }\n",
+      "concurrency: &a ci\n",
+      "concurrency: ci-\n  # a comment\n  ${{ github.sha }}\n",
+    ]) {
       assert.match(findings(withGroup(text))[0]?.message ?? "", /can't be read as a string/, text);
     }
+  });
+
+  it("reads quoted and multi-line scalars by YAML's rules", () => {
+    for (const text of [
+      // A backslash before the line break joins the lines with no space.
+      'concurrency: "ci-\\\n  ${{ github.sha }}"\n',
+      'concurrency:\n  group: "ci-\\\n    ${{ github.sha }}"\n',
+      // Other line breaks fold to a space; YAML's escapes, not JSON's.
+      'concurrency: "ci-\n  ${{ github.sha }}"\n',
+      'concurrency: "ci\\x2D\\u002d\\U0000002D\\_\\ \\/${{ github.sha }}"\n',
+      'concurrency: "ci #1 ${{ github.sha }}" # a comment\n',
+      "concurrency: 'ci-''q''-${{ github.sha }}'\n",
+      "concurrency: 'ci-\n  ${{ github.sha }}'\n",
+      "concurrency: ci-\n  ${{ github.sha }}\n",
+    ]) {
+      assert.deepEqual(findings(withGroup(text)), [], text);
+    }
+    // A quote that YAML decodes changes the expression: '' is one quote inside a quoted scalar.
+    const constant = "concurrency: '${{ github.head_ref || ''ci'' }}'\n";
+    assert.match(findings(withGroup(constant))[0]?.message ?? "", /the same for every merge group/);
+    const escaped = "concurrency: \"\\x24{{ github.head_ref || 'ci' }}\"\n";
+    assert.match(findings(withGroup(escaped))[0]?.message ?? "", /the same for every merge group/, escaped);
   });
 
   it("is silenced inline like any rule", () => {
