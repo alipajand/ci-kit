@@ -555,10 +555,8 @@ describe("jvm components on a pull request", () => {
         { onBase: { "app/build.gradle.kts": APP_BUILD.replace('project(":libs:feature")', accessor) } }
       );
       isFull(accessed);
-      assert.match(
-        accessed.outputs.reason,
-        new RegExp(`${accessor.replace(/\./g, "\\.")} that names a project the settings don't include`)
-      );
+      const reason = `${accessor} that names a project the settings don't include`;
+      assert.ok(accessed.outputs.reason.includes(reason), accessed.outputs.reason);
     }
   });
 
