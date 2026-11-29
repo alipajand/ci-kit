@@ -36,7 +36,7 @@ import { planJobs } from "./plan.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
-import { needsList, readWorkflow } from "./workflow.mjs";
+import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -77,14 +77,14 @@ export async function bootstrapInventory({
   readAt = readFileAtCommit,
 }) {
   let declared = null;
-  try {
+  // No config in this job's checkout: nothing self-declared to compare. One that is there but
+  // doesn't load throws, which fails CI result: a broken config can't drop the jobs it names.
+  if (existsSync(join(root, configPath))) {
     const own = loadConfig(root, configPath);
     declared = {
       where: `${configPath} in the checkout`,
       jobs: knownJobs(own).filter((job) => job !== own.resultJob && job !== env.GITHUB_JOB),
     };
-  } catch {
-    // No readable config in this job's checkout: nothing self-declared to compare.
   }
   const path = workflowPathOf(env.GITHUB_WORKFLOW_REF, repository);
   const job = env.GITHUB_JOB ?? "";
@@ -95,9 +95,14 @@ export async function bootstrapInventory({
   if (found === null) {
     return { declared, trusted: null, untrusted: `${path} isn't on the base` };
   }
-  const base = readWorkflow(found.text).jobs.find((entry) => entry.id === job);
+  const wf = readWorkflow(found.text);
+  const base = wf.jobs.find((entry) => entry.id === job);
   if (!base) {
     return { declared, trusted: null, untrusted: `the base's ${path} has no job \`${job}\`` };
+  }
+  const unreadable = unreadableJob(wf, base);
+  if (unreadable) {
+    return { declared, trusted: null, untrusted: `in the base's ${path}, ${unreadable}` };
   }
   return {
     declared,
