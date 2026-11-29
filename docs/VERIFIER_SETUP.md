@@ -35,8 +35,8 @@ What each permission is for:
 | --- | --- |
 | `checks: write` | Creating the `ci-kit verify` check run on the head in progress, and completing it with the verdict. Reading back every check run of that name on the head |
 | `actions: read` | The CI run, its jobs and, for an approval, the runs on a head commit |
-| `contents: read` | The base branch's tip and its config and workflow; the head's workspace manifests and, for an approval, the head's workflow file. All read as data, never run. The comparison of the head with the base's tip |
-| `pull-requests: read` | The pull request, its labels, mergeability and changed files; the open pull requests from a head branch, a fork's included |
+| `contents: read` | The base branch's tip and its config and workflow; the head's workspace manifests and, for an approval, the head's workflow file. All read as data, never run. The comparison of the head with the base's tip, and its changed files; for a comparison of 300 files or more, the git trees of both commits |
+| `pull-requests: read` | The pull request, its labels and mergeability; the open pull requests from a head branch, a fork's included |
 
 The workflow mints the installation token with these four permissions only ([actions/create-github-app-token](https://github.com/actions/create-github-app-token) `permission-*` inputs), so a token can never carry more even if the App gains a permission later.
 

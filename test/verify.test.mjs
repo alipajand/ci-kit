@@ -248,18 +248,79 @@ describe("protected verifier", () => {
       routes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", matrix) },
     });
     assert.equal(code, 0, text);
-    assert.ok(asked.includes(`${R}/pulls/7/files?per_page=100&page=2`));
+    assert.match(
+      text,
+      new RegExp(`Changed files: 150, from the comparison ${BASE.slice(0, 9)}\\.\\.\\.${HEAD.slice(0, 9)}`)
+    );
+    // The files come from the comparison of two commits, never the pull request's files API.
+    assert.ok(!asked.some((path) => path.includes("/pulls/7/files")));
     assert.ok(asked.includes(`${R}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100&page=2`));
   });
 
-  it("fails when the API can't list every changed file", async () => {
-    const short = await verify({ pull: { ...PULL, changed_files: 2 } });
-    assert.equal(short.code, 1);
-    assert.match(short.text, /the API listed 1 of #7's 2 changed files/);
-    const capped = Array.from({ length: 3000 }, (_, i) => changed(`apps/api/f${i}.ts`));
-    const cap = await verify({ files: capped, pull: { ...PULL, changed_files: 3500 } });
-    assert.equal(cap.code, 1);
-    assert.match(cap.text, /without the full list a workflow change can't be ruled out/);
+  it("diffs the two commits' git trees when the comparison lists 300 files or more", async () => {
+    // The comparison stops at 300 files; the workflow change is past them, so only the trees show it.
+    const capped = Array.from({ length: 300 }, (_, i) => changed(`apps/api/f${i}.ts`));
+    const blob = (path, sha, mode = "100644") => ({ path, mode, type: "blob", sha });
+    const baseTree = {
+      sha: BASE,
+      truncated: false,
+      tree: [
+        { path: "apps", mode: "040000", type: "tree", sha: "1".repeat(40) },
+        blob("apps/api/src/server.ts", "2".repeat(40)),
+        blob(".github/workflows/ci.yml", "3".repeat(40)),
+        blob("tools/run.sh", "4".repeat(40)),
+        blob("old.txt", "5".repeat(40)),
+      ],
+    };
+    const headTree = {
+      sha: HEAD,
+      truncated: false,
+      tree: [
+        { path: "apps", mode: "040000", type: "tree", sha: "6".repeat(40) },
+        blob("apps/api/src/server.ts", "7".repeat(40)),
+        blob(".github/workflows/ci.yml", "8".repeat(40)),
+        blob("tools/run.sh", "4".repeat(40), "100755"),
+        blob("new.txt", "5".repeat(40)),
+      ],
+    };
+    const trees = { [`${R}/git/trees/${BASE}`]: baseTree, [`${R}/git/trees/${HEAD}`]: headTree };
+    const deep = await verify({ files: capped, routes: trees });
+    assert.equal(deep.code, 1);
+    assert.match(deep.text, /Changed files: 5, from the git trees \(the comparison lists 300 or more\)/);
+    assert.match(deep.text, /#7 changes \.github\/workflows\/ci\.yml/);
+    assert.ok(deep.asked.includes(`${R}/git/trees/${HEAD}?recursive=1`));
+    // Without the workflow change, the tree diff plans and passes like the comparison.
+    const plain = await verify({
+      files: capped,
+      routes: {
+        ...trees,
+        [`${R}/git/trees/${HEAD}`]: {
+          ...headTree,
+          tree: headTree.tree.map((entry) => (entry.path === ".github/workflows/ci.yml" ? baseTree.tree[2] : entry)),
+        },
+      },
+    });
+    assert.match(plain.text, /Changed files: 4, from the git trees/);
+    assert.doesNotMatch(plain.text, /changes \.github/);
+  });
+
+  it("fails when the changed files can't all be listed", async () => {
+    const capped = Array.from({ length: 300 }, (_, i) => changed(`apps/api/f${i}.ts`));
+    const whole = { sha: BASE, truncated: false, tree: [] };
+    for (const [what, trees] of [
+      [
+        "a truncated tree",
+        { [`${R}/git/trees/${BASE}`]: whole, [`${R}/git/trees/${HEAD}`]: { ...whole, truncated: true } },
+      ],
+      ["a tree without the flag", { [`${R}/git/trees/${BASE}`]: { tree: [] }, [`${R}/git/trees/${HEAD}`]: whole }],
+    ]) {
+      const { code, text } = await verify({ files: capped, routes: trees });
+      assert.equal(code, 1, what);
+      assert.match(text, /couldn't all be listed; without the full list a workflow change can't be ruled out/, what);
+    }
+    const none = await verify({ compare: { files: undefined } });
+    assert.equal(none.code, 1);
+    assert.match(none.text, /couldn't all be listed/);
   });
 
   it("counts a renamed file's old name as changed", async () => {
@@ -521,15 +582,24 @@ describe("verifier run identity", () => {
 });
 
 describe("verifier evidence that changes while it's read", () => {
-  it("fails when the pull request's head moves on while its files are listed", async () => {
+  it("binds the changed files to the head commit, so a push and a push back can't swap them (A, B, A)", async () => {
+    // The head is A (HEAD), which changes the workflow. While the verifier works, the branch is
+    // pushed to B, whose files API answer has no policy change, and back to A. Every read of the
+    // pull request says A, and the files API says B: the verifier must judge A's own files.
     let reads = 0;
-    const { code, text, check } = await verify({
-      routes: { [`${R}/pulls/7`]: () => (reads++ === 0 ? PULL : { ...PULL, head: { ...PULL.head, sha: NEWER } }) },
+    const { code, text, check, asked } = await verify({
+      files: [changed("apps/api/src/server.ts"), changed(".github/workflows/ci.yml")],
+      routes: {
+        [`${R}/pulls/7`]: () => (reads++ % 2 === 0 ? PULL : { ...PULL, head: { ...PULL.head, sha: NEWER } }),
+        [`${R}/pulls/7/files`]: [changed("apps/api/src/server.ts")],
+      },
     });
     assert.equal(code, 1);
-    assert.match(text, new RegExp(`#7's head moved on from ${HEAD} while its files were listed`));
+    assert.match(text, /#7 changes \.github\/workflows\/ci\.yml/);
     assert.equal(check.head_sha, HEAD);
     assert.equal(check.conclusion, "failure");
+    assert.ok(asked.includes(`${R}/compare/${BASE}...${HEAD}?per_page=1`));
+    assert.ok(!asked.some((path) => path.includes("/pulls/7/files")));
   });
 
   it("fails when the run is re-run while it is verified", async () => {
@@ -836,8 +906,12 @@ describe("verifier job inventory", () => {
     // A comma, bracket or brace inside a quoted value is part of the value.
     assert.equal(legs('      matrix: { flavor: ["api,web", cli] }\n'), 2);
     assert.equal(legs("      matrix:\n        flavor: ['a, [b]', \"c {d}\", e]\n"), 3);
-    // In a flow mapping a quoted bracket isn't read as a value: it fails closed.
-    assert.equal(legs("      matrix: { flavor: ['a, [b]', e] }\n"), null);
+    // In a flow mapping too, a quoted bracket is part of its value.
+    assert.equal(legs("      matrix: { flavor: ['a, [b]', e], os: [x] }\n"), 2);
+    assert.equal(legs('      matrix: { flavor: ["a\\"]", e] }\n'), 2);
+    assert.equal(legs("      matrix: { flavor: [a, [b]] }\n"), null);
+    assert.equal(legs("      matrix: { flavor: [a] os: [b] }\n"), null);
+    assert.equal(legs("      matrix: { flavor: ['a] }\n"), null);
     assert.equal(legs('      matrix: { flavor: ["a\\", b", c] }\n'), 2);
     assert.equal(legs("      matrix:\n        flavor: ['it''s, here', b]\n"), 2);
     assert.equal(legs('      matrix: { flavor: ["api, web] }\n'), null);
@@ -1034,6 +1108,7 @@ describe("verifier API calls", () => {
         await gh.checks(HEAD, "ci-kit verify");
         await gh.branch("feature/api");
         await gh.runsForHead(HEAD);
+        await gh.tree(HEAD);
       }
     );
     assert.deepEqual(
@@ -1044,6 +1119,7 @@ describe("verifier API calls", () => {
         `GET ${R}/commits/${HEAD}/check-runs?check_name=ci-kit%20verify&filter=all&per_page=100&page=1`,
         `GET ${R}/branches/feature/api`,
         `GET ${R}/actions/runs?event=pull_request&status=completed&head_sha=${HEAD}&per_page=100&page=1`,
+        `GET ${R}/git/trees/${HEAD}?recursive=1`,
       ]
     );
     assert.equal(seen[0].body.head_sha, HEAD);
@@ -1075,6 +1151,7 @@ describe("verifier API calls", () => {
     assert.throws(() => gh.branch("a b"), /unexpected branch name/);
     assert.throws(() => gh.compare("main", HEAD), /full SHA/);
     assert.throws(() => gh.runsForHead("x"), /full SHA/);
+    assert.throws(() => gh.tree("main"), /full SHA/);
     await assert.rejects(gh.directory(HEAD, "../x"), /unexpected repository path/);
     await assert.rejects(gh.file(HEAD, "a/../b"), /unexpected repository path/);
     assert.throws(() => verifierApi({ repository: "nope" }), /owner\/name/);

@@ -499,8 +499,8 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
     },
     /** GET /pulls/{number}: the pull request, with `mergeable` and `changed_files`. */
     pull: (n) => get(`${repo}/pulls/${number(n, "pull request number")}`, token),
-    /** The pull request's changed files; the API lists at most 3000. */
-    files: (n) => listPages(`${repo}/pulls/${number(n, "pull request number")}/files`, { token, get, maxPages: 30 }),
+    /** GET /git/trees/{sha}?recursive=1: every path of the commit's tree, with `truncated`. */
+    tree: (sha) => get(`${repo}/git/trees/${commit(sha)}?recursive=1`, token),
     /** GET /branches/{branch}: the branch, and the commit at its tip. */
     branch: (name) => {
       if (!BRANCH_NAME.test(name ?? "") || name.split("/").some((part) => /^\.\.?$/.test(part))) {

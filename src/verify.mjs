@@ -52,8 +52,8 @@ const SEGMENT = /^[A-Za-z0-9_.-]+$/;
 const BRANCH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
 const POSITIVE = (value) => Number.isSafeInteger(value) && value > 0;
 
-/** The most changed files the pulls API lists; at the cap the list may be incomplete. */
-export const FILES_CAP = 3000;
+/** The most changed files a comparison lists; at the cap the list may be incomplete. */
+export const COMPARE_FILES_CAP = 300;
 
 /** The most workspace manifests the verifier reads; past it, the plan runs every job. */
 const MANIFESTS_CAP = 300;
@@ -95,6 +95,29 @@ const isBlank = (line) => line.trim() === "" || line.trimStart().startsWith("#")
 const stripComment = (value) => value.replace(/\s+#.*$/, "").trim();
 
 /**
+ * The index of the `]` that closes a flow list starting at `from`, skipping quoted scalars (so
+ * `['a, [b]', c]` closes after `c`), or -1 when there is none.
+ */
+function closingBracket(text, from) {
+  let quote = "";
+  for (let i = from; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "]") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
  * The number of items in a flow list's inside (`a, "b,c", 'd'`), or null for anything but
  * scalars. A comma inside a quoted scalar is part of it; an unterminated quote is null.
  */
@@ -134,6 +157,62 @@ function flowCount(inside) {
 }
 
 /**
+ * The changed files of `sha` against the base's tip `baseSha`, which `sha` contains, so this is
+ * what the pull request adds and what would merge. Both lists name the two commits, never the
+ * pull request (whose files API lists whatever its head is when asked, so a push and a push back
+ * between two reads could swap in another revision's list):
+ * - the comparison's own files, already read with `compared`, when it lists fewer than its cap;
+ * - otherwise the difference of the two commits' git trees, path by path.
+ * Renames name both paths. A list that may be incomplete (a truncated tree) or an answer of an
+ * unexpected shape is a problem: a workflow change in the missing part couldn't be ruled out.
+ *
+ * @returns {Promise<{ files: string[], source: string } | { problem: string }>}
+ */
+async function changedFiles(api, compared, baseSha, sha) {
+  const unknown = {
+    problem:
+      `the changed files between ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} couldn't all be listed; without the ` +
+      "full list a workflow change can't be ruled out, so this needs a human review",
+  };
+  if (!Array.isArray(compared?.files)) {
+    return unknown;
+  }
+  if (compared.files.length < COMPARE_FILES_CAP) {
+    const files = [];
+    for (const entry of compared.files) {
+      for (const name of [entry?.filename, entry?.previous_filename]) {
+        if (typeof name === "string" && name !== "") {
+          files.push(name);
+        }
+      }
+    }
+    return { files, source: "from the comparison" };
+  }
+  const [base, head] = [await api.tree(baseSha), await api.tree(sha)];
+  const entries = (tree) => {
+    if (tree?.truncated !== false || !Array.isArray(tree?.tree)) {
+      return null;
+    }
+    const map = new Map();
+    for (const entry of tree.tree) {
+      if (entry?.type !== "tree" && typeof entry?.path === "string" && entry.path !== "") {
+        map.set(entry.path, `${entry.type} ${entry.mode} ${entry.sha}`);
+      }
+    }
+    return map;
+  };
+  const before = entries(base);
+  const after = entries(head);
+  if (!before || !after) {
+    return unknown;
+  }
+  const files = [...new Set([...before.keys(), ...after.keys()])]
+    .filter((path) => before.get(path) !== after.get(path))
+    .sort();
+  return { files, source: `from the git trees (the comparison lists ${COMPARE_FILES_CAP} or more) of` };
+}
+
+/**
  * The number of legs a job's `strategy:` makes: the product of its matrix axes, each a list of
  * literal values (`os: [a, b]`, or a block list). Null when it can't be told without running the
  * workflow: an expression, `include` or `exclude`, a list of mappings, or a shape this reader
@@ -158,16 +237,18 @@ export function matrixLegs(strategy) {
     }
     let rest = inline.slice(1, -1).trim();
     while (rest !== "") {
-      const pair = rest.match(/^([A-Za-z_][\w-]*)\s*:\s*\[([^\]]*)\]\s*(?:,\s*|$)/);
-      if (!pair || pair[1] === "include" || pair[1] === "exclude") {
+      const key = rest.match(/^([A-Za-z_][\w-]*)\s*:\s*\[/);
+      if (!key || key[1] === "include" || key[1] === "exclude") {
         return null;
       }
-      const count = flowCount(pair[2]);
+      const end = closingBracket(rest, key[0].length);
+      const after = end < 0 ? null : rest.slice(end + 1).match(/^\s*(?:,\s*|$)/);
+      const count = after ? flowCount(rest.slice(key[0].length, end)) : null;
       if (count === null) {
         return null;
       }
       counts.push(count);
-      rest = rest.slice(pair[0].length);
+      rest = rest.slice(end + 1 + after[0].length);
     }
   } else {
     const body = [];
@@ -649,28 +730,12 @@ export async function verifyRun({
   }
 
   // 5. The changed files, complete, and whether any of them is policy the run executed.
-  const listing = await api.files(number);
-  // The files API lists the pull request's head at the time of asking: a push since would list
-  // another revision's files.
-  const after = await api.pull(number);
-  if (after?.head?.sha !== sha) {
-    return fail(`#${number}'s head moved on from ${sha} while its files were listed; run CI again`);
+  const changed = await changedFiles(api, compared, baseSha, sha);
+  if (changed.problem) {
+    return fail(changed.problem);
   }
-  const files = [];
-  for (const entry of listing.items) {
-    for (const name of [entry?.filename, entry?.previous_filename]) {
-      if (typeof name === "string" && name !== "") {
-        files.push(name);
-      }
-    }
-  }
-  const counted = listing.items.length;
-  if (!listing.complete || counted >= FILES_CAP || counted !== pull.changed_files) {
-    return fail(
-      `the API listed ${counted} of #${number}'s ${Number.isSafeInteger(pull.changed_files) ? pull.changed_files : "?"} changed files; ` +
-        "without the full list a workflow change can't be ruled out, so this needs a human review"
-    );
-  }
+  const files = changed.files;
+  lines.push(`Changed files: ${files.length}, ${changed.source} ${baseSha.slice(0, 9)}...${sha.slice(0, 9)}.`);
   const edited = policyChanges(policyPatterns(path, workflowFile.text), files);
   const shown = edited.slice(0, 5).map((file) => printable(file, 80));
   const named = `${shown.join(", ")}${edited.length > 5 ? ", …" : ""}`;

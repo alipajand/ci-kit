@@ -68,7 +68,7 @@ export const PULL = {
   changed_files: 1,
 };
 
-/** A changed file as GET /pulls/{number}/files lists it. */
+/** A changed file as GET /compare/{base}...{head} lists it in `files`. */
 export const changed = (filename, extra = {}) => ({
   sha: "f".repeat(40),
   filename,
@@ -123,7 +123,9 @@ export const checkRun = (id, appId, name = "ci-kit verify") => ({
 /**
  * A fake GitHub API for one scenario. `routes` maps a path (without the query) to an answer, a
  * function of the full path, or an Error to throw; `headRoutes` does the same for contents read at
- * the head commit, which otherwise match the base's. Every request is recorded: `asked` (GETs),
+ * the head commit, which otherwise match the base's. `files` are the changed files the comparison
+ * of the base's tip with the head lists, and `compare` overrides its other fields. Every request
+ * is recorded: `asked` (GETs),
  * `posted` and `patched` (`{ path, body }`). The check runs the fake posts come from App `appId`,
  * and a PATCH updates the posted check, so `own` holds each one's latest state; `otherChecks` are
  * check runs other Apps already posted. `routes.post` and `routes.patch` may be an Error to throw,
@@ -140,7 +142,7 @@ export function fakeGitHub({
   appId = ACTIONS_APP,
   otherChecks = [],
   baseTip = BASE,
-  compare = { status: "ahead", ahead_by: 1, behind_by: 0, merge_base_commit: { sha: BASE } },
+  compare = {},
 } = {}) {
   const asked = [];
   const posted = [];
@@ -151,14 +153,20 @@ export function fakeGitHub({
     [`${R}/actions/runs/${RUN_ID}`]: run,
     [`${R}/actions/runs`]: { total_count: 1, workflow_runs: [run] },
     [`${R}/branches/develop`]: { name: "develop", commit: { sha: baseTip } },
-    [`${R}/compare/${baseTip}...${HEAD}`]: compare,
+    [`${R}/compare/${baseTip}...${HEAD}`]: {
+      status: "ahead",
+      ahead_by: 1,
+      behind_by: 0,
+      merge_base_commit: { sha: baseTip },
+      files,
+      ...compare,
+    },
     [`${R}/commits/${HEAD}/check-runs`]: () => {
       const all = [...otherChecks, ...ownChecks];
       return { total_count: all.length, check_runs: all };
     },
     [`${R}/pulls`]: pulls ?? [pull],
     [`${R}/pulls/7`]: pull,
-    [`${R}/pulls/7/files`]: (path) => page(path, files),
     [`${R}/actions/runs/${RUN_ID}/jobs`]: (path) => ({ total_count: runJobs.length, jobs: page(path, runJobs) }),
     [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", TEMPLATE_CONFIG),
     [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", TEMPLATE),

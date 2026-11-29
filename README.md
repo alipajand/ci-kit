@@ -164,10 +164,10 @@ Under `pull_request`, GitHub runs the pull request's own copy of the workflow, s
 
 It fails, and so blocks the merge, when:
 
-- the run isn't a completed `pull_request` run of the planned workflow, its identity doesn't match the pull request's, the pull request's head has moved on (a stale run, checked again after the files are listed), the event names another attempt (a stale event), the run was re-run while it was verified, or the run can't be tied to exactly one open pull request;
+- the run isn't a completed `pull_request` run of the planned workflow, its identity doesn't match the pull request's, the pull request's head has moved on (a stale run), the event names another attempt (a stale event), the run was re-run while it was verified, or the run can't be tied to exactly one open pull request;
 - the head doesn't contain the base branch's tip: update the branch and run CI again;
 - the base has no `.github/ci-kit.json` (a bootstrap: there is no trusted policy);
-- the pull request changes a workflow, a local action, an `action.yml` or the config: that run executed the pull request's own policy. Only the audited approval passes it ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md#changing-the-policy)). It also fails when the API can't list every changed file (it stops at 3000), since such a change couldn't be ruled out;
+- the pull request changes a workflow, a local action, an `action.yml` or the config: that run executed the pull request's own policy. Only the audited approval passes it ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md#changing-the-policy)). The changed files are those of the head commit itself, from the comparison of the base's tip with the head (or, at 300 files or more, the difference of the two commits' git trees), so a push and a push back can't swap in another revision's list. It also fails when they can't all be listed (a truncated tree), since such a change couldn't be ruled out;
 - the inventory doesn't match: a missing job or matrix leg, an extra or duplicated one, a matrix whose legs can't be counted from the workflow (`include`, `exclude`, an expression), a job that calls a reusable workflow, or a `name:` with an expression;
 - a job the recomputed plan requires didn't succeed, or the result job or the run didn't;
 - another App posted a check of the same name on the head, or the token isn't the App the `app-id` input names. The verifier then completes its own check as a failure;
