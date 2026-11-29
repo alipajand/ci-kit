@@ -33,7 +33,7 @@ A job that selects nothing is an error, and so is a job listed twice:
 }
 ```
 
-A config error fails the plan step, and CI result then requires every job. The same holds for any other plan failure: nothing ci-kit can't decide is ever skipped.
+A config error fails the plan step, so every planned job runs. CI result loads the same config, so it fails too, even when every job succeeded: an invalid config never passes. With `config-source: base`, a base config that can't be read (an API error, say) fails CI result the same way. That differs from a plan job that fails while CI result can still load a valid config (the plan's runner was lost, say): CI result then passes once every job has run and succeeded. Either way, nothing ci-kit can't decide is ever skipped.
 
 ## Read the config from the base
 
@@ -87,7 +87,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
         with:
           config-source: base
 
@@ -123,12 +123,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
         with:
           needs: ${{ toJSON(needs) }}
 ```
 
-The fix is `config-source: base` on the result step as well, as in [adopting](adopting.md).
+The fix is `config-source: base` on the result step as well, as in [adopting](adopting.md). Pin both actions to a release from 1.4.0, the first with `config-source`: an older release ignores the setting and reads the pull request's config.
 
 ## The pull request that adopts ci-kit
 

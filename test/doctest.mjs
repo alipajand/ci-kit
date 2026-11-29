@@ -1,5 +1,5 @@
 /**
- * Doc tests: every fenced code block in a tracked Markdown file carries an annotation on the line
+ * Doc tests: every fenced code block (backtick or tilde) in a tracked Markdown file carries an annotation on the line
  * just above it, and test/docs.test.mjs runs or checks it by kind.
  *
  *   <!-- doctest: repo -->            json: files of a new example repository, path → content
@@ -44,7 +44,7 @@ export const SKIP_REASONS = {
   fragment: "a fragment of a larger file",
 };
 
-const FENCE = /^(\s*)(`{3,})([\w-]*)\s*$/;
+const FENCE = /^(\s*)(`{3,}|~{3,})([\w-]*)\s*$/;
 const ANNOTATION = /^\s*<!-- doctest: ([a-z-]+)(.*?) -->\s*$/;
 
 /**
@@ -63,7 +63,7 @@ export function extractBlocks(text) {
     let j = i + 1;
     for (; j < lines.length; j++) {
       const close = FENCE.exec(lines[j]);
-      if (close && close[2].length >= ticks.length && close[3] === "") break;
+      if (close && close[2][0] === ticks[0] && close[2].length >= ticks.length && close[3] === "") break;
       body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : lines[j]);
     }
     const above = ANNOTATION.exec(lines[i - 1] ?? "");

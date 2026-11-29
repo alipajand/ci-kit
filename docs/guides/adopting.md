@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
         with:
           config-source: base
 
@@ -98,13 +98,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
 ```
 
-Pin `alipajand/ci-kit/plan` and `result` to the commit of the release you adopt, as above for v1.3.1. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check it.
+Replace the all-zero SHA with the commit of the release you adopt, for both `plan` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check the SHA.
 
 Three details carry the design:
 

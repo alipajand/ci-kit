@@ -22,12 +22,120 @@ A job can be in only one of `jobs`, `alwaysRun` and `release.jobs`. `manual.jobs
 
 ## Wiring
 
-A release job doesn't read the plan. It runs on its own condition, after the jobs it builds on:
+A release job doesn't read the plan. It runs on its own condition, after the jobs it builds on. The manual entry point needs three pieces: a `workflow_dispatch` trigger with a `sha` input, a release job whose condition includes `workflow_dispatch`, and the result step passing that input as `sha`. The complete workflow:
 
-- `e2e` sets `needs: build` and `if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch') }}`.
-- `visual` is the same without the `workflow_dispatch` part.
+<!-- doctest: workflow -->
+```yaml
+name: CI
 
-The result job needs them like any other job. The [template](../../templates/.github/workflows/ci.yml) has a complete `e2e` job.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit to test, the tip of the branch the run starts on
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      test: ${{ fromJSON(steps.plan.outputs.jobs)['test'] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
+        with:
+          config-source: base
+
+  build:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm run build
+
+  test:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm test
+
+  e2e:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm run e2e
+
+  visual:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'pull_request' && github.base_ref == 'main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm run visual
+
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, build, test, e2e, visual]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
+        with:
+          config-source: base
+          needs: ${{ toJSON(needs) }}
+          sha: ${{ inputs.sha }} # empty on every other event
+```
+
+- `e2e` runs on a pull request into `main` and on a manual run; `visual` only on a pull request into `main`.
+- The result job needs both, like any other job.
+- `sha` is empty on every other event, and CI result reads it only on a manual run.
+
+To start a manual run, pick the branch whose tip is the commit you want tested, and pass that commit's full SHA: in the Actions tab ("Run workflow"), or with `gh workflow run ci.yml --ref main -f sha=<full commit SHA>`.
+
+The run checks out the tip of `--ref` (`GITHUB_SHA`). If the branch moved between choosing the SHA and the run starting, the two differ and CI result fails: the run didn't test the commit it was asked to.
 
 ## On a pull request into a feature branch
 

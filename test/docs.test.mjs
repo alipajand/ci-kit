@@ -97,6 +97,14 @@ function runDocument(file) {
         const path = args.path ?? ".github/workflows/ci.yml";
         mkdirSync(dirname(join(state.repo, path)), { recursive: true });
         writeFileSync(join(state.repo, path), `${block.body}\n`);
+        if (file.startsWith("docs/guides/")) {
+          // A guide documents this checkout's actions. A real release SHA could name a release
+          // without the inputs the sample uses (config-source is new in 1.4.0) and silently read
+          // the pull request's own config, so guides pin the placeholder.
+          for (const [, sha] of block.body.matchAll(/alipajand\/ci-kit\/[\w-]+@([0-9a-f]{40})/g)) {
+            assert.equal(sha, "0".repeat(40), `${where}: a guide pins ci-kit to the all-zero placeholder SHA`);
+          }
+        }
         const findings = lintRepository(state.repo);
         const rules = [...new Set(findings.map((f) => f.rule))].sort();
         const expected = typeof args.findings === "string" ? args.findings.split(",").sort() : [];
@@ -220,6 +228,19 @@ describe("doctest annotations", () => {
       [
         { line: 2, lang: "bash", body: "false", kind: "run", args: { exit: "1" } },
         { line: 8, lang: "json", body: "{}", kind: undefined, args: undefined },
+      ]
+    );
+  });
+
+  it("reads tilde fences, and closes a fence only with its own character", () => {
+    const blocks = extractBlocks(
+      ["~~~bash", "echo unannotated", "~~~", "<!-- doctest: dev -->", "~~~~bash", "```", "npm test", "~~~~"].join("\n")
+    );
+    assert.deepEqual(
+      blocks.map(({ line, lang, body, annotation }) => ({ line, lang, body, kind: annotation?.kind })),
+      [
+        { line: 1, lang: "bash", body: "echo unannotated", kind: undefined },
+        { line: 5, lang: "bash", body: "```\nnpm test", kind: "dev" },
       ]
     );
   });

@@ -10,14 +10,15 @@ import { describe, it } from "node:test";
 const ROOT = join(import.meta.dirname, "..");
 const TRACKED = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
 const FILES = new Set(TRACKED);
-const DIRS = new Set(
-  TRACKED.flatMap((file) =>
+const DIRS = new Set([
+  ".",
+  ...TRACKED.flatMap((file) =>
     file
       .split("/")
       .slice(0, -1)
       .map((_, i, parts) => parts.slice(0, i + 1).join("/"))
-  )
-);
+  ),
+]);
 const DOCS = TRACKED.filter((file) => file.endsWith(".md"));
 
 /** The text of a Markdown file with fenced blocks and inline code blanked, line numbers kept. */
@@ -63,11 +64,12 @@ export function anchorsOf(text) {
     seen.set(slug, count + 1);
     anchors.add(count ? `${slug}-${count}` : slug);
   }
-  for (const [, id] of text.matchAll(/<a\s+(?:name|id)="([^"]+)"/g)) anchors.add(id);
+  // Only in prose: an <a name> inside a code sample renders as text and makes no anchor.
+  for (const [, id] of proseOf(text).matchAll(/<a\s+(?:name|id)="([^"]+)"/g)) anchors.add(id);
   return anchors;
 }
 
-/** The links of a Markdown file: [{ line, target }], inline and reference definitions. */
+/** The links of a Markdown file: [{ line, target }]: inline, reference definitions, HTML and autolinks. */
 export function linksOf(text) {
   const links = [];
   proseOf(text)
@@ -79,6 +81,14 @@ export function linksOf(text) {
       const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
       if (definition) links.push({ line: index + 1, target: definition[1] });
       for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
+      // Autolinks, which GitHub renders too: <scheme:…>, and bare http(s):// or www. URLs.
+      for (const match of line.matchAll(/<([a-z][a-z0-9+.-]*:[^\s<>]+)>/gi))
+        links.push({ line: index + 1, target: match[1] });
+      const bare = (definition ? "" : line).replace(/\]\([^)]*\)/g, "]").replace(/<[^>]*>/g, " ");
+      for (const match of bare.matchAll(/(?<![\w/.-])(https?:\/\/|www\.)[^\s<>()]+/gi)) {
+        const url = match[0].replace(/[.,:;!?'"\]*_~]+$/, "");
+        links.push({ line: index + 1, target: /^www\./i.test(url) ? `http://${url}` : url });
+      }
     });
   return links;
 }
@@ -96,7 +106,7 @@ export function checkLink(file, target) {
   }
   const [path, anchor] = target.split("#", 2);
   const resolved = path ? normalize(join(dirname(file), decodeURIComponent(path))).replace(/\/$/, "") : file;
-  if (resolved.startsWith("..")) {
+  if (resolved === ".." || resolved.startsWith("../")) {
     return `${target}: points outside the repository`;
   }
   if (!FILES.has(resolved) && !DIRS.has(resolved)) {
@@ -156,5 +166,42 @@ describe("link checker", () => {
     assert.match(checkLink("README.md", "#no-such-heading"), /has no heading/);
     assert.match(checkLink("README.md", "http://example.com"), /use https/);
     assert.match(checkLink("README.md", "../outside.md"), /outside the repository/);
+    assert.match(checkLink("docs/ARCHITECTURE.md", "../../outside.md"), /outside the repository/);
+  });
+
+  it("accepts links to the repository root", () => {
+    assert.equal(checkLink("README.md", "."), null);
+    assert.equal(checkLink("README.md", "./"), null);
+    assert.equal(checkLink("docs/ARCHITECTURE.md", "../"), null);
+  });
+
+  it("takes explicit anchors from prose only", () => {
+    const code = ["```html", '<a name="example"></a>', "```"].join("\n");
+    assert.equal(anchorsOf(code).has("example"), false);
+    assert.equal(anchorsOf(`Some prose. <a name="example"></a>\n\n${code}`).has("example"), true);
+    assert.equal(anchorsOf('Inline `<a name="example"></a>` code.').has("example"), false);
+  });
+
+  it("checks autolinks", () => {
+    const text = [
+      "Bare http://example.com, and <http://example.org>.",
+      "Fine: https://example.com/a. And <https://example.org/b>, www.example.net.",
+      "Not twice: [https://example.com/c](https://example.com/c). <!-- doctest: dev -->",
+      "Code: `http://in-code.example`.",
+    ].join("\n");
+    const links = linksOf(text);
+    assert.deepEqual(links, [
+      { line: 1, target: "http://example.org" },
+      { line: 1, target: "http://example.com" },
+      { line: 2, target: "https://example.org/b" },
+      { line: 2, target: "https://example.com/a" },
+      { line: 2, target: "http://www.example.net" },
+      { line: 3, target: "https://example.com/c" },
+      { line: 3, target: "https://example.com/c" },
+    ]);
+    assert.deepEqual(
+      links.map(({ target }) => checkLink("README.md", target) !== null),
+      [true, true, false, false, true, false, false]
+    );
   });
 });
