@@ -1,6 +1,6 @@
 /**
  * Threat: with the `components` key, the component graph comes from manifests the pull request
- * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work). Renaming a
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files, .sln, .slnx and MSBuild project files, Gemfiles and gemspecs). Renaming a
  * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
  * component, declaring a new component, or breaking a manifest could take a change away from the
  * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
 
 const ENV = { GITHUB_EVENT_NAME: "pull_request" };
@@ -29,7 +30,7 @@ function planner(ecosystem) {
   const plan = (changes, options = {}) => {
     const { root, base, head } = pullRequestCheckout(changes, { ...options, fixture });
     const result = run("plan", root, { payload: pr(base, head), env: ENV });
-    return { ...result, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
+    return { ...result, root, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
   };
   /** The fixture's config with `components` (and anything else) replaced, as JSON text. */
   const withConfig = (patch) => `${JSON.stringify({ ...config, ...patch }, null, 2)}\n`;
@@ -322,5 +323,666 @@ describe("go components on a pull request", () => {
 
   it("plans full when the pull request's go.work doesn't parse", () => {
     isFull(plan({ ...AUTH, "go.work": "go 1.22\nuse (\n" }));
+  });
+});
+
+describe("rust components on a pull request", () => {
+  const { plan, withConfig } = planner("rust");
+  const CORE = { "crates/core/src/lib.rs": "pub const VERSION: u32 = 2;\n" };
+  const UTIL = { "libs/util/src/lib.rs": "pub const VERSION: u32 = 2;\n" };
+  const SERVER = { "apps/server/src/main.rs": "fn main() { let _ = 2; }\n" };
+
+  it("plans a change by its crate and every crate that depends on it", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, {
+      "test-server": true,
+      "test-core": true,
+      "test-proto": true,
+      "test-util": false,
+      "test-rest": true,
+    });
+    const util = plan(UTIL);
+    assert.deepEqual(
+      util.jobs,
+      { "test-server": true, "test-core": false, "test-proto": false, "test-util": true, "test-rest": false },
+      "libs/util is a component through the server's renamed path dependency"
+    );
+  });
+
+  it("still runs test-util when the pull request renames the crate", () => {
+    const renamed = plan({ ...UTIL, "libs/util/Cargo.toml": '[package]\nname = "acme-util2"\nversion = "0.1.0"\n' });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-util"], true);
+    assert.equal(renamed.jobs["test-server"], true, "the server depends on libs/util on the base");
+  });
+
+  it("still runs test-core when the pull request deletes the manifest, its name, or the crate", () => {
+    isFull(plan({ ...CORE, "crates/core/Cargo.toml": null }));
+    isFull(plan({ ...CORE, "crates/core/Cargo.toml": '[package]\nversion = "0.1.0"\n' }));
+    const pointed = plan({ "crates/core": null });
+    isFull(pointed);
+    assert.match(
+      pointed.outputs.reason,
+      /crates\/core\/Cargo\.toml \(no Cargo\.toml where a member or path dependency points\)/
+    );
+    const gone = plan({
+      "crates/core": null,
+      "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\nversion = "0.1.0"\n',
+      "tools/xtask/Cargo.toml": '[package]\nname = "xtask"\nversion = "0.1.0"\n',
+    });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
+    assert.equal(gone.jobs["test-core"], true);
+    assert.equal(gone.jobs["test-proto"], true, "proto depends on core on the base");
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the edges while changing the dependency", () => {
+    const dropped = plan({
+      ...CORE,
+      ...UTIL,
+      "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\nversion = "0.1.0"\n',
+      "apps/server/Cargo.toml": '[package]\nname = "server"\nversion = "0.1.0"\n',
+      "tools/xtask/Cargo.toml": '[package]\nname = "xtask"\nversion = "0.1.0"\n',
+    });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-proto"], true, "proto depends on core on the base");
+    assert.equal(dropped.jobs["test-server"], true, "the server depends on proto and util on the base");
+  });
+
+  it("still runs the dependents' jobs when the pull request moves the workspace dependency or the patch", () => {
+    const moved = plan(
+      {
+        ...CORE,
+        "vendor/acme-vendored/src/lib.rs": "pub const VERSION: u32 = 2;\n",
+        "Cargo.toml":
+          '[workspace]\nmembers = ["crates/*", "apps/server"]\nexclude = ["crates/scratch"]\n\n[workspace.dependencies]\nacme-proto = "1"\n',
+      },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["Cargo.toml"] }) } }
+    );
+    assert.equal(moved.outputs.mode, "impact", moved.outputs.reason);
+    assert.equal(
+      moved.jobs["test-server"],
+      true,
+      "the base inherits proto from crates/proto and patches acme-vendored"
+    );
+  });
+
+  it("still runs test-server for a vendored change when the pull request drops the patch", () => {
+    const unpatched = plan(
+      {
+        "vendor/acme-vendored/src/lib.rs": "pub const VERSION: u32 = 2;\n",
+        "Cargo.toml":
+          '[workspace]\nmembers = ["crates/*", "apps/server"]\nexclude = ["crates/scratch"]\n\n[workspace.dependencies]\nacme-proto = { path = "crates/proto" }\n',
+      },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["Cargo.toml"] }) } }
+    );
+    assert.equal(unpatched.outputs.mode, "impact", unpatched.outputs.reason);
+    assert.equal(unpatched.jobs["test-server"], true, "the base patches acme-vendored, which the server uses");
+    assert.equal(unpatched.jobs["test-core"], false);
+  });
+
+  it("still runs test-server when the pull request adds a crate inside the server crate", () => {
+    const config = withConfig({ components: [{ adapter: "rust", include: ["tools/*", "apps/server/plugins/*"] }] });
+    const nested = plan(
+      {
+        "apps/server/plugins/plug/Cargo.toml": '[package]\nname = "decoy"\nversion = "0.1.0"\n',
+        "apps/server/plugins/plug/src/lib.rs": "pub const V: u32 = 2;\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "apps/server/plugins/plug/src/lib.rs": "pub const V: u32 = 1;\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-server"], true, "on the base, apps/server/plugins/plug is part of the server");
+  });
+
+  it("plans full when the pull request turns a member into a nested workspace", () => {
+    isFull(
+      plan({ ...SERVER, "apps/server/Cargo.toml": '[package]\nname = "server"\n\n[workspace]\nmembers = ["x"]\n' })
+    );
+  });
+
+  it("adds a crate's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      ...UTIL,
+      "crates/core/Cargo.toml":
+        '[package]\nname = "acme-core"\n\n[dependencies]\nacme-util = { path = "../../libs/util" }\n',
+    });
+    assert.equal(added.jobs["test-core"], true);
+    assert.equal(added.jobs["test-proto"], true, "proto depends on core, which now depends on util");
+    const head = scanAdapter("rust", checkoutReader(added.root), { include: ["tools/*"], withCommands: false });
+    assert.ok(
+      head.edges.some((edge) => edge.from === "crates/core" && edge.to === "libs/util"),
+      "the head graph has the new core -> util edge"
+    );
+  });
+
+  it("plans full for a crate only the pull request declares", () => {
+    isFull(plan({ "crates/new/Cargo.toml": '[package]\nname = "new"\n', "crates/new/src/lib.rs": "" }));
+  });
+
+  it("plans full when the base's Cargo.toml doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...CORE, "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\n' },
+      { onBase: { "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\n[dependencies\n' } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /crates\/proto\/Cargo\.toml \(not TOML ci-kit can read\)/);
+  });
+
+  it("plans full when the pull request's Cargo.toml has a dependency ci-kit can't read", () => {
+    isFull(
+      plan({ ...SERVER, "apps/server/Cargo.toml": '[package]\nname = "server"\n[dependencies]\nx = """\n1\n"""\n' })
+    );
+  });
+});
+
+describe("jvm components on a pull request", () => {
+  const { plan, withConfig } = planner("jvm");
+  const CORE = { "libs/core/src/main/kotlin/acme/Greeting.kt": 'package acme\n\nfun greeting() = "hi"\n' };
+  const MODEL = {
+    "legacy/model/src/main/java/acme/Model.java": "package acme;\n\npublic final class Model { int v; }\n",
+  };
+  const pom = (artifact, body = "") =>
+    `<project><parent><artifactId>legacy-parent</artifactId></parent><artifactId>${artifact}</artifactId>${body}</project>\n`;
+  const SERVICE = pom(
+    "legacy-service",
+    "<dependencies><dependency><artifactId>legacy-model</artifactId></dependency></dependencies>"
+  );
+
+  it("plans a change by its component and every component that depends on it, in Gradle and Maven", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, {
+      "test-app": true,
+      "test-api": true,
+      "test-core": true,
+      "test-legacy": false,
+      "test-rest": true,
+    });
+    const model = plan(MODEL);
+    assert.equal(model.outputs.mode, "impact", model.outputs.reason);
+    assert.deepEqual(model.jobs, {
+      "test-app": false,
+      "test-api": false,
+      "test-core": false,
+      "test-legacy": true,
+      "test-rest": true,
+    });
+    const logic = plan({
+      "build-logic/src/main/kotlin/acme.kotlin.gradle.kts": 'plugins {\n    kotlin("jvm")\n    `maven-publish`\n}\n',
+    });
+    assert.equal(logic.outputs.mode, "impact", logic.outputs.reason);
+    assert.deepEqual(
+      logic.jobs,
+      { "test-app": true, "test-api": true, "test-core": true, "test-legacy": false, "test-rest": true },
+      "every project depends on the included build"
+    );
+  });
+
+  it("still runs test-legacy when the pull request renames the artifact", () => {
+    const renamed = plan({
+      "legacy/service/src/main/java/acme/Service.java": "package acme;\n\npublic final class Service { int v; }\n",
+      "legacy/service/pom.xml": SERVICE.replace("legacy-service", "legacy-service2"),
+    });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-legacy"], true, "the base's graph still calls legacy/service legacy-service");
+  });
+
+  it("still runs test-legacy when the pull request renames the model it depends on, leaving the service alone", () => {
+    const renamed = plan({ "legacy/model/pom.xml": pom("legacy-model2") });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-legacy"], true, "on the base, legacy-service depends on legacy-model");
+  });
+
+  it("plans full for a change under a project only a settings plugin adds, which the app depends on", () => {
+    // :libs:feature isn't in the settings: its files belong to :libs, and the app's dependency on
+    // it can't be placed. The change must not select :libs alone and skip the app.
+    const APP_BUILD =
+      'plugins {\n    id("acme.kotlin")\n    application\n}\n\ndependencies {\n    implementation(projects.libs.core)\n    implementation(project(":api"))\n    implementation(project(":libs:feature"))\n}\n';
+    const feature = plan(
+      { "libs/feature/src/main/kotlin/acme/Feature.kt": "package acme\n\nfun feature() = 2\n" },
+      { onBase: { "app/build.gradle.kts": APP_BUILD } }
+    );
+    isFull(feature);
+    assert.match(feature.outputs.reason, /:libs:feature, a project the settings don't include/);
+    // The same through a type-safe accessor: projects.libs.feature isn't projects.libs, and nor is
+    // projects.libs.dependencyProject, Gradle 9's getter for a child :libs:dependency-project.
+    for (const [accessor, dir] of [
+      ["projects.libs.feature", "libs/feature"],
+      ["projects.libs.dependencyProject", "libs/dependency-project"],
+    ]) {
+      const accessed = plan(
+        { [`${dir}/src/main/kotlin/acme/Feature.kt`]: "package acme\n\nfun feature() = 2\n" },
+        { onBase: { "app/build.gradle.kts": APP_BUILD.replace('project(":libs:feature")', accessor) } }
+      );
+      isFull(accessed);
+      const reason = `${accessor} that names a project the settings don't include`;
+      assert.ok(accessed.outputs.reason.includes(reason), accessed.outputs.reason);
+    }
+  });
+
+  it("plans full when the pull request edits the root settings file or a root build file", () => {
+    isFull(plan({ ...CORE, "settings.gradle.kts": 'include(":app", ":libs:util-io", ":api")\n' }));
+    isFull(plan({ "gradle/libs.versions.toml": '[versions]\nkotlin = "2.1.10"\n' }));
+  });
+
+  it("still runs test-legacy when the pull request deletes the pom or the module", () => {
+    isFull(plan({ ...MODEL, "legacy/model/pom.xml": null }));
+    const pointed = plan({ "legacy/model": null });
+    isFull(pointed);
+    assert.match(pointed.outputs.reason, /legacy\/model\/pom\.xml \(no pom\.xml where a Maven module or parent points/);
+    const gone = plan({
+      "legacy/model": null,
+      "legacy/pom.xml":
+        "<project><artifactId>legacy-parent</artifactId><modules><module>service</module></modules></project>\n",
+      "legacy/service/pom.xml": pom("legacy-service"),
+    });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
+    assert.equal(gone.jobs["test-legacy"], true, "legacy-service depends on legacy-model on the base");
+  });
+
+  it("reads an applied script's dependencies into the project that applies it", () => {
+    const APP = { "app/src/main/kotlin/acme/Main.kt": "package acme\n\nfun main() = Unit\n" };
+    const SCRIPT = "libs/util-io/version.gradle";
+    const applied = plan(APP, {
+      onBase: { [SCRIPT]: "ext.v = '1'\ndependencies { implementation project(':app') }\n" },
+    });
+    assert.equal(applied.outputs.mode, "impact", applied.outputs.reason);
+    assert.equal(applied.jobs["test-api"], true, "services/api applies a script that depends on :app");
+    assert.equal(plan(APP).jobs["test-api"], false, "without that script line, the api doesn't use the app");
+    isFull(plan({ ...APP, [SCRIPT]: null }));
+  });
+
+  it("still runs test-core when the pull request deletes its build file", () => {
+    const deleted = plan({ ...CORE, "libs/core/build.gradle.kts": null });
+    assert.equal(deleted.outputs.mode, "impact", deleted.outputs.reason);
+    assert.equal(deleted.jobs["test-core"], true, "a Gradle project needs no build file");
+    assert.equal(deleted.jobs["test-app"], true);
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the edges while changing the dependency", () => {
+    const gradle = plan({
+      ...CORE,
+      "app/build.gradle.kts": "plugins {\n    application\n}\n",
+      "services/api/build.gradle.kts": "plugins {\n    `java-library`\n}\n",
+      "libs/util-io/build.gradle": "",
+      "libs/build.gradle.kts": "",
+    });
+    assert.equal(gradle.outputs.mode, "impact", gradle.outputs.reason);
+    assert.equal(gradle.jobs["test-app"], true, "the app depends on core on the base");
+    assert.equal(gradle.jobs["test-api"], true, "the api depends on core on the base");
+    const maven = plan({ ...MODEL, "legacy/service/pom.xml": pom("legacy-service") });
+    assert.equal(maven.jobs["test-legacy"], true, "legacy-service depends on legacy-model on the base");
+  });
+
+  it("still runs test-app when the pull request adds a pom inside the app project", () => {
+    const config = withConfig({ components: [{ adapter: "jvm", include: ["legacy", "app/plugins/*"] }] });
+    const nested = plan(
+      {
+        "app/plugins/decoy/pom.xml": "<project><artifactId>decoy</artifactId></project>\n",
+        "app/plugins/decoy/src/Decoy.java": "class Decoy { int v; }\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "app/plugins/decoy/src/Decoy.java": "class Decoy {}\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-app"], true, "on the base, app/plugins/decoy is part of :app");
+  });
+
+  it("adds a component's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      "services/api/src/main/java/acme/Api.java": "package acme;\n\npublic final class Api { int v; }\n",
+      "libs/core/build.gradle.kts": 'dependencies {\n    implementation(project(":api"))\n}\n',
+    });
+    assert.equal(added.outputs.mode, "impact", added.outputs.reason);
+    assert.equal(added.jobs["test-core"], true, "core now depends on the api");
+  });
+
+  it("plans full for a component only the pull request declares", () => {
+    const config = withConfig({ components: [{ adapter: "jvm", include: ["legacy", "tools/*"] }] });
+    isFull(
+      plan(
+        { "tools/gen/pom.xml": "<project><artifactId>gen</artifactId></project>\n", "tools/gen/src/Gen.java": "" },
+        { onBase: { ".github/ci-kit.json": config } }
+      )
+    );
+  });
+
+  it("plans full when the base's pom doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...MODEL, "legacy/service/pom.xml": SERVICE },
+      { onBase: { "legacy/service/pom.xml": "<project>\n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /legacy\/service\/pom\.xml \(not XML ci-kit can read/);
+  });
+
+  it("plans full when the pull request's manifests hold what ci-kit can't read", () => {
+    const doctype = '<!DOCTYPE project [<!ENTITY m "legacy-model">]>\n' + SERVICE.replace("legacy-model", "&m;");
+    isFull(plan({ ...MODEL, "legacy/service/pom.xml": doctype }));
+    isFull(plan({ ...CORE, "app/build.gradle.kts": "dependencies {\n    implementation(project(name))\n}\n" }));
+    isFull(plan({ ...CORE, "app/build.gradle": "" }));
+  });
+});
+
+describe("dotnet components on a pull request", () => {
+  const { plan, withConfig } = planner("dotnet");
+  const fixture = (path) => readFileSync(join(ECOSYSTEMS, "dotnet", path), "utf8");
+  const CORE = {
+    "src/Acme.Core/Guard.cs":
+      "namespace Acme.Core;\n\npublic static class Guard\n{\n    public static int Version => 2;\n}\n",
+  };
+  const WORKER = { "src/Acme.Worker/Program.fs": "[<EntryPoint>]\nlet main _ = 1\n" };
+  const GEN = { "tools/Acme.Gen/Program.cs": 'System.Console.WriteLine("gen 2");\n' };
+  const API_PROJECT = "src/Acme.Api/Acme.Api.csproj";
+  const WORKER_PROJECT = "src/Acme.Worker/Acme.Worker.fsproj";
+  const csproj = (body = "") => `<Project Sdk="Microsoft.NET.Sdk">${body}</Project>\n`;
+
+  it("plans a change by its project and every project that references it, by path or package", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, { "test-api": true, "test-core": true, "test-worker": true, "test-rest": true });
+    const worker = plan(WORKER);
+    assert.equal(worker.outputs.mode, "impact", worker.outputs.reason);
+    assert.deepEqual(worker.jobs, { "test-api": false, "test-core": false, "test-worker": true, "test-rest": false });
+    const gen = plan(GEN);
+    assert.equal(gen.outputs.mode, "impact", gen.outputs.reason);
+    assert.deepEqual(
+      gen.jobs,
+      { "test-api": true, "test-core": false, "test-worker": false, "test-rest": true },
+      "Acme.Api names acme-gen as a package"
+    );
+  });
+
+  // The solution at the root belongs to no component, so a pull request that edits it plans full.
+  // These variants change the solution on the base instead, so only the base's graph keeps a job.
+  const SLN = fixture("Acme.sln");
+  const WITHOUT_WORKER = SLN.replace(/Project\("\{F2A71F9B[^\n]*\nEndProject\n/, "");
+  const WITHOUT_CORE = SLN.replace(/Project\("\{FAE04EC0[^\n]*Acme\.Core\.csproj[^\n]*\nEndProject\n/, "");
+
+  it("still runs test-worker when the pull request renames the project file", () => {
+    const renamed = plan(
+      { ...WORKER, [WORKER_PROJECT]: null, "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT) },
+      {
+        onBase: {
+          ".github/ci-kit.json": withConfig({
+            components: [{ adapter: "dotnet", include: ["tools/*", "src/Acme.Worker"] }],
+          }),
+          "Acme.sln": WITHOUT_WORKER,
+        },
+      }
+    );
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-worker"], true, "the base's graph still calls src/Acme.Worker Acme.Worker");
+    // Renaming it in the solution too edits a root file, which plans full.
+    isFull(
+      plan({
+        ...WORKER,
+        [WORKER_PROJECT]: null,
+        "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT),
+        "Acme.sln": SLN.replace("Acme.Worker.fsproj", "Acme.Worker2.fsproj"),
+      })
+    );
+  });
+
+  it("still runs test-worker when the pull request stops reaching the project", () => {
+    // On the base, the solution doesn't list Acme.Worker: Acme.Api's reference reaches it.
+    const reaching = fixture(API_PROJECT).replace(
+      "<ProjectReference ",
+      '<ProjectReference Include="..\\Acme.Worker\\Acme.Worker.fsproj" />\n    <ProjectReference '
+    );
+    assert.notEqual(reaching, fixture(API_PROJECT));
+    const dropped = plan(
+      { ...WORKER, [API_PROJECT]: fixture(API_PROJECT) },
+      { onBase: { "Acme.sln": WITHOUT_WORKER, [API_PROJECT]: reaching } }
+    );
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-worker"], true, "on the base, src/Acme.Worker is Acme.Worker");
+    isFull(plan({ ...WORKER, "Acme.sln": WITHOUT_WORKER }));
+  });
+
+  it("still runs test-core when the pull request deletes its project file", () => {
+    const pointed = plan({ ...CORE, "src/Acme.Core/Acme.Core.csproj": null });
+    isFull(pointed);
+    assert.match(pointed.outputs.reason, /Acme\.Core\.csproj \(no project file where a solution or ProjectReference/);
+    const unreferenced = {
+      ...CORE,
+      "src/Acme.Core/Acme.Core.csproj": null,
+      [API_PROJECT]: csproj(),
+      [WORKER_PROJECT]: csproj(),
+      "tests/Acme.Api.Tests/Acme.Api.Tests.csproj": csproj(),
+      "tools/Acme.Gen/Acme.Gen.csproj": csproj(),
+    };
+    // On the base, the solution doesn't list Acme.Core: the references reach it.
+    const gone = plan(unreferenced, { onBase: { "Acme.sln": WITHOUT_CORE } });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
+    assert.equal(gone.jobs["test-core"], true, "on the base, src/Acme.Core is Acme.Core");
+    isFull(plan({ ...unreferenced, "Acme.sln": WITHOUT_CORE }));
+  });
+
+  // A reference in build/Refs.props, which Acme.Worker or Acme.Core imports: the file belongs to no
+  // component (test-build covers it), so editing it selects no workspace job by itself, and an
+  // edge is the only reason a consumer's job runs.
+  const REFS = "build/Refs.props";
+  const refs = (target) =>
+    `<Project>\n  <ItemGroup>\n${target ? `    <ProjectReference Include="$(MSBuildProjectDirectory)\\..\\${target}" />\n` : ""}  </ItemGroup>\n</Project>\n`;
+  const importing = (project) =>
+    fixture(project)
+      .replace(/ *<ProjectReference [^\n]*\n/, "")
+      .replace("</Project>", '  <Import Project="..\\..\\build\\Refs.props" />\n</Project>');
+  const throughRefs = (project, target) => ({
+    ".github/ci-kit.json": withConfig({ jobs: { ...JOBS, "test-build": { paths: ["build/**"] } } }),
+    [project]: importing(project),
+    [REFS]: refs(target),
+  });
+  const JOBS = JSON.parse(fixture(".github/ci-kit.json")).jobs;
+  const CORE_REF = "Acme.Core\\Acme.Core.csproj";
+
+  it("still runs the dependents' jobs when the pull request drops the references while changing the dependency", () => {
+    const onBase = throughRefs(WORKER_PROJECT, CORE_REF);
+    // Editing the references alone selects no workspace job: Acme.Worker's own files don't change.
+    const alone = plan({ [REFS]: refs() }, { onBase });
+    assert.equal(alone.outputs.mode, "impact", alone.outputs.reason);
+    assert.equal(alone.jobs["test-worker"], false, alone.outputs.reason);
+    const dropped = plan({ ...CORE, [REFS]: refs() }, { onBase });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base, and only there");
+    // Without the reference on the base, the same change leaves test-worker out.
+    const never = plan({ ...CORE, [REFS]: `${refs()}\n` }, { onBase: throughRefs(WORKER_PROJECT) });
+    assert.equal(never.jobs["test-worker"], false, never.outputs.reason);
+    // A dropped package name: Acme.Api edits its own project, so this only checks the plan stays impact.
+    const unpackaged = plan({ ...GEN, [API_PROJECT]: csproj() });
+    assert.equal(unpackaged.outputs.mode, "impact", unpackaged.outputs.reason);
+    assert.equal(unpackaged.jobs["test-api"], true);
+  });
+
+  it("still runs test-core when the pull request adds a project inside Acme.Core", () => {
+    const config = withConfig({ components: [{ adapter: "dotnet", include: ["tools/*", "src/Acme.Core/Plugins/*"] }] });
+    const nested = plan(
+      {
+        "src/Acme.Core/Plugins/Decoy/Decoy.csproj": csproj(),
+        "src/Acme.Core/Plugins/Decoy/Decoy.cs": "class Decoy { int v; }\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "src/Acme.Core/Plugins/Decoy/Decoy.cs": "class Decoy {}\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-core"], true, "on the base, src/Acme.Core/Plugins is part of Acme.Core");
+  });
+
+  it("adds a project's jobs when the pull request adds a reference to it", () => {
+    // Acme.Core imports build/Refs.props, so the new reference leaves Acme.Core's files alone.
+    const onBase = throughRefs("src/Acme.Core/Acme.Core.csproj");
+    const before = plan(WORKER, { onBase });
+    assert.equal(before.jobs["test-core"], false, before.outputs.reason);
+    const added = plan({ ...WORKER, [REFS]: refs("Acme.Worker\\Acme.Worker.fsproj") }, { onBase });
+    assert.equal(added.outputs.mode, "impact", added.outputs.reason);
+    assert.equal(added.jobs["test-core"], true, "Acme.Core now references Acme.Worker, and only on the head");
+  });
+
+  it("plans full for a project only the pull request declares, or a root build file", () => {
+    isFull(plan({ "tools/Acme.New/Acme.New.csproj": csproj(), "tools/Acme.New/Program.cs": "" }));
+    isFull(plan({ ...WORKER, "Directory.Build.props": "<Project />\n" }));
+    isFull(plan({ "global.json": '{ "sdk": { "version": "9.0.200" } }\n' }));
+  });
+
+  it("plans full when the base's project file doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...WORKER, [WORKER_PROJECT]: fixture(WORKER_PROJECT) },
+      { onBase: { [WORKER_PROJECT]: "<Project>\n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /Acme\.Worker\.fsproj \(not XML ci-kit can read/);
+  });
+
+  it("plans full when the pull request's project files hold what ci-kit can't read", () => {
+    const property = fixture(API_PROJECT).replace("..\\Acme.Core\\Acme.Core.csproj", "$(CoreDir)\\Acme.Core.csproj");
+    isFull(plan({ ...CORE, [API_PROJECT]: property }));
+    const wildcard = fixture(API_PROJECT).replace("..\\Acme.Core\\Acme.Core.csproj", "..\\*\\*.csproj");
+    isFull(plan({ ...CORE, [API_PROJECT]: wildcard }));
+    isFull(plan({ ...CORE, [API_PROJECT]: `<!DOCTYPE Project>\n${fixture(API_PROJECT)}` }));
+    const second = plan({
+      ...CORE,
+      "src/Acme.Core/Acme.Core.Extra.csproj": csproj(),
+      [WORKER_PROJECT]: fixture(WORKER_PROJECT).replace("Acme.Core.csproj", "Acme.Core.Extra.csproj"),
+    });
+    isFull(second);
+    assert.match(second.outputs.reason, /is in the same directory/);
+  });
+});
+
+describe("ruby components on a pull request", () => {
+  const { plan, withConfig } = planner("ruby");
+  const fixture = (path) => readFileSync(join(ECOSYSTEMS, "ruby", path), "utf8");
+  const CORE = {
+    "gems/acme-core/lib/acme/core.rb": "module Acme\n  module Core\n    def self.answer = 43\n  end\nend\n",
+  };
+  const BILLING = { "engines/billing/lib/billing.rb": "module Acme\n  module Billing\n    RATE = 2\n  end\nend\n" };
+  const BILLING_SPEC = "engines/billing/acme-billing.gemspec";
+  const ADMIN_GEMFILE = "engines/admin/Gemfile";
+
+  it("plans a change by its gem and every component that depends on it", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, { "test-core": true, "test-billing": true, "test-web": true, "test-rest": true });
+    const billing = plan(BILLING);
+    assert.equal(billing.outputs.mode, "impact", billing.outputs.reason);
+    assert.deepEqual(billing.jobs, { "test-core": false, "test-billing": true, "test-web": true, "test-rest": true });
+    const web = plan({ "apps/web/app/application.rb": "class Application\nend\n" });
+    assert.equal(web.outputs.mode, "impact", web.outputs.reason);
+    assert.deepEqual(web.jobs, { "test-core": false, "test-billing": false, "test-web": true, "test-rest": false });
+  });
+
+  it("still runs test-billing when the pull request renames the gem", () => {
+    const renamed = plan({
+      ...BILLING,
+      [BILLING_SPEC]: fixture(BILLING_SPEC).replace('"acme-billing"', '"acme-billing2"'),
+    });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-billing"], true, "the base's graph still calls engines/billing acme-billing");
+  });
+
+  it("still runs test-billing and test-core when the pull request deletes their gemspecs", () => {
+    const billing = plan({ ...BILLING, [BILLING_SPEC]: null });
+    assert.equal(billing.outputs.mode, "impact", billing.outputs.reason);
+    assert.equal(billing.jobs["test-billing"], true, "on the base, engines/billing is acme-billing");
+    assert.equal(billing.jobs["test-web"], true);
+    const core = plan({ ...CORE, "gems/acme-core/acme-core.gemspec": null });
+    isFull(core);
+    assert.match(core.outputs.reason, /gems\/acme-core \(no gemspec where a Gemfile's path points/);
+  });
+
+  // A dependency in gemfiles/<gem>.rb, which the gem's own Gemfile evaluates: the file belongs to
+  // no component (test-gemfiles covers it), so editing it selects no workspace job by itself, and
+  // an edge is the only reason a dependent's job runs.
+  const JOBS = JSON.parse(fixture(".github/ci-kit.json")).jobs;
+  const DEPS = (gem) => `gemfiles/${gem}.rb`;
+  const deps = (name) => (name ? `gem "${name}"\n` : "# No dependencies.\n");
+  const throughGemfile = (dir, gem, name, gemspec = {}) => ({
+    ".github/ci-kit.json": withConfig({ jobs: { ...JOBS, "test-gemfiles": { paths: ["gemfiles/**"] } } }),
+    [`${dir}/Gemfile`]: `source "https://rubygems.org"\n\ngemspec\neval_gemfile "../../${DEPS(gem)}"\n`,
+    [DEPS(gem)]: deps(name),
+    ...gemspec,
+  });
+  // acme-billing's gemspec no longer names acme-core: only gemfiles/billing.rb can.
+  const BILLING_NO_CORE = {
+    [BILLING_SPEC]: fixture(BILLING_SPEC).replace('  s.add_dependency "acme-core", "~> 1.4"\n', ""),
+  };
+
+  it("still runs the dependents' jobs when the pull request drops the dependencies while changing the gem", () => {
+    const onBase = throughGemfile("engines/billing", "billing", "acme-core", BILLING_NO_CORE);
+    // Editing the dependencies alone selects no workspace job: acme-billing's own files don't change.
+    const alone = plan({ [DEPS("billing")]: deps() }, { onBase });
+    assert.equal(alone.outputs.mode, "impact", alone.outputs.reason);
+    assert.equal(alone.jobs["test-billing"], false, alone.outputs.reason);
+    const dropped = plan({ ...CORE, [DEPS("billing")]: deps() }, { onBase });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-billing"], true, "acme-billing depends on acme-core on the base, and only there");
+    // Without the dependency on the base, the same change leaves test-billing out.
+    const never = plan(
+      { ...CORE, [DEPS("billing")]: `${deps()}\n` },
+      { onBase: throughGemfile("engines/billing", "billing", undefined, BILLING_NO_CORE) }
+    );
+    assert.equal(never.outputs.mode, "impact", never.outputs.reason);
+    assert.equal(never.jobs["test-billing"], false, never.outputs.reason);
+  });
+
+  it("still runs test-core when the pull request adds a gem inside acme-core", () => {
+    const config = withConfig({ components: [{ adapter: "ruby", include: ["apps/*", "gems/acme-core/plugins/*"] }] });
+    const nested = plan(
+      {
+        "gems/acme-core/plugins/decoy/decoy.gemspec": 'Gem::Specification.new "decoy" do |s|\nend\n',
+        "gems/acme-core/plugins/decoy/lib/decoy.rb": "module Decoy\n  V = 1\nend\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "gems/acme-core/plugins/decoy/lib/decoy.rb": "module Decoy\nend\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-core"], true, "on the base, gems/acme-core/plugins is part of acme-core");
+  });
+
+  it("adds a gem's jobs when the pull request adds a dependency on it", () => {
+    // acme-core evaluates gemfiles/core.rb, so the new dependency leaves acme-core's files alone.
+    const onBase = throughGemfile("gems/acme-core", "core");
+    const before = plan(BILLING, { onBase });
+    assert.equal(before.outputs.mode, "impact", before.outputs.reason);
+    assert.equal(before.jobs["test-core"], false, before.outputs.reason);
+    const added = plan({ ...BILLING, [DEPS("core")]: deps("acme-billing") }, { onBase });
+    assert.equal(added.outputs.mode, "impact", added.outputs.reason);
+    assert.equal(added.jobs["test-core"], true, "acme-core now depends on acme-billing, and only on the head");
+  });
+
+  it("plans full for a gem only the pull request declares, or a root Bundler file", () => {
+    isFull(
+      plan({
+        "engines/fresh/fresh.gemspec": 'Gem::Specification.new "fresh" do |s|\nend\n',
+        "engines/fresh/lib/fresh.rb": "",
+      })
+    );
+    isFull(plan({ ...BILLING, "Gemfile.lock": `${fixture("Gemfile.lock")}\n` }));
+    isFull(plan({ ...BILLING, "gemfiles/tools.rb": 'gem "acme-lint", path: "../tools/acme-lint"\ngem "rack"\n' }));
+    isFull(plan({ ...BILLING, ".bundle/config": '---\nBUNDLE_GEMFILE: "apps/web/Gemfile"\n' }));
+  });
+
+  it("plans full when the base's gemspec doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...BILLING, [BILLING_SPEC]: fixture(BILLING_SPEC) },
+      { onBase: { [BILLING_SPEC]: 'Gem::Specification.new "acme-billing' } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /acme-billing\.gemspec \(not Ruby ci-kit can read/);
+  });
+
+  it("plans full when the pull request's files hold what ci-kit can't read", () => {
+    const computed = fixture(BILLING_SPEC).replace('s.add_dependency "acme-core"', "s.add_dependency CORE");
+    isFull(plan({ ...CORE, [BILLING_SPEC]: computed }));
+    const hidden = `require_relative "lib/deps"\n${fixture(BILLING_SPEC)}`;
+    isFull(
+      plan({
+        ...CORE,
+        [BILLING_SPEC]: hidden,
+        "engines/billing/lib/deps.rb": "def deps(s) = s.add_dependency('acme-core')\n",
+      })
+    );
+    isFull(plan({ ...CORE, [ADMIN_GEMFILE]: 'instance_eval File.read("../../Gemfile.shared")\n' }));
+    isFull(
+      plan({ ...CORE, [ADMIN_GEMFILE]: 'Dir["../../gems/*"].each { |dir| gem File.basename(dir), path: dir }\n' })
+    );
   });
 });

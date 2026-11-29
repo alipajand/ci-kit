@@ -1,0 +1,3 @@
+<Project>
+  <Target Name="AcmeCoreStamp" BeforeTargets="Build" />
+</Project>

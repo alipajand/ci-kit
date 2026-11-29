@@ -53,6 +53,7 @@ Set `CI_KIT_VERIFY_APP_ID` and `CI_KIT_VERIFY_CLIENT_ID` as repository variables
 
 With `gh`, as the owner (replace `OWNER/REPO`, `main` and the reviewer's user id; don't run this from an agent):
 
+<!-- doctest: skip owner: creates the verifier's environments on a live repository -->
 ```bash
 gh api -X PUT repos/OWNER/REPO/environments/ci-kit-verify \
   -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'
@@ -86,6 +87,7 @@ The privileged jobs never execute candidate code. They have no checkout and no `
 
 In the default branch's ruleset, the `required_status_checks` rule becomes:
 
+<!-- doctest: skip fragment: one rule of a ruleset, not a whole ruleset -->
 ```json
 {
   "type": "required_status_checks",
@@ -107,6 +109,7 @@ In the default branch's ruleset, the `required_status_checks` rule becomes:
 
 To apply it, the owner reads the ruleset, replaces that one rule, and writes back the whole ruleset (a `PUT` replaces every rule):
 
+<!-- doctest: skip owner: edits a live repository's ruleset -->
 ```bash
 gh api repos/OWNER/REPO/rulesets --jq '.[] | {id, name, target}'
 gh api repos/OWNER/REPO/rulesets/RULESET_ID > ruleset.json
@@ -122,6 +125,7 @@ On the real repository, with the App, the environments and the workflow in place
 
 1. **Same-repository pull request, code only.** `ci-kit verify` succeeds. The check's App is the verifier App, and its title doesn't start with `UNPINNED`:
 
+   <!-- doctest: skip network: reads a pull request's check runs from GitHub -->
    ```bash
    gh api "repos/OWNER/REPO/commits/HEAD_SHA/check-runs?check_name=ci-kit%20verify&filter=all" \
      --jq '.check_runs[] | {app: .app.id, conclusion, title: .output.title}'
@@ -151,6 +155,7 @@ To merge such a pull request:
 1. A maintainer reviews the pull request's full diff at one head commit.
 2. They dispatch the approval from the default branch: Actions → ci-kit verify → Run workflow, with `pull-request` and the reviewed `head-sha`, or:
 
+   <!-- doctest: skip owner: starts a workflow run on a live repository -->
    ```bash
    gh workflow run ci-kit-verify.yml --ref main -f pull-request=123 -f head-sha=HEAD_SHA
    ```

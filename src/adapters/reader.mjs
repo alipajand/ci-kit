@@ -8,11 +8,15 @@
  *   there but can't be read (a symbolic link, too large, a git error).
  * - `listDirs(dir)`: the names of `dir`'s subdirectories, sorted, or [] when there is no such
  *   directory. It throws when the directory can't be listed.
+ * - `listFiles(dir)`: the names of the regular files directly in `dir`, sorted, the same way. A
+ *   symbolic link is neither a file nor a directory here.
+ * - `listLinks(dir)`: the names of the symbolic links directly in `dir`, sorted, the same way, so
+ *   an adapter can report a manifest it won't follow instead of not seeing it.
  */
 
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { listTreeDirs, readBlobAtCommit } from "../github.mjs";
+import { listTreeDirs, listTreeFiles, listTreeLinks, readBlobAtCommit } from "../github.mjs";
 
 /** The largest manifest a checkout reader reads. */
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -42,6 +46,16 @@ export function checkoutReader(root) {
     }
     return lstatSync(real);
   };
+  const list = (dir, keep) => {
+    const stat = resolve(dir);
+    if (stat === null || !stat.isDirectory()) {
+      return [];
+    }
+    return readdirSync(dir ? join(top, dir) : top, { withFileTypes: true })
+      .filter(keep)
+      .map((entry) => entry.name)
+      .sort(compare);
+  };
   return {
     read(path) {
       const stat = resolve(path);
@@ -56,16 +70,9 @@ export function checkoutReader(root) {
       }
       return readFileSync(join(top, path), "utf8");
     },
-    listDirs(dir) {
-      const stat = resolve(dir);
-      if (stat === null || !stat.isDirectory()) {
-        return [];
-      }
-      return readdirSync(dir ? join(top, dir) : top, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort(compare);
-    },
+    listDirs: (dir) => list(dir, (entry) => entry.isDirectory()),
+    listFiles: (dir) => list(dir, (entry) => entry.isFile()),
+    listLinks: (dir) => list(dir, (entry) => entry.isSymbolicLink()),
   };
 }
 
@@ -76,18 +83,52 @@ export function checkoutReader(root) {
  */
 export function commitReader(root, sha) {
   listTreeDirs(root, sha, "");
+  const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+  // A commit doesn't change: each directory's links are listed once, for read and listLinks.
+  const linkCache = new Map();
+  const links = (dir) => {
+    if (!linkCache.has(dir)) {
+      linkCache.set(dir, listTreeLinks(root, sha, dir).sort(compare));
+    }
+    return linkCache.get(dir);
+  };
   return {
-    read: (path) => readBlobAtCommit(root, sha, path),
+    read(path) {
+      // git would hand back a link's target as its text: refuse it, as the checkout reader does.
+      if (links(dirOf(path)).includes(path.slice(path.lastIndexOf("/") + 1))) {
+        throw new Error(`${path} is a symbolic link`);
+      }
+      return readBlobAtCommit(root, sha, path);
+    },
     listDirs: (dir) => listTreeDirs(root, sha, dir).sort(compare),
+    listFiles: (dir) => listTreeFiles(root, sha, dir).sort(compare),
+    listLinks: (dir) => [...links(dir)],
   };
 }
 
+/** In a memoryReader's files, a value that stands for a symbolic link. */
+export const SYMLINK = Symbol("a symbolic link");
+
 /**
  * A reader over `files`, a map of path to text. A value that is an Error is thrown when read, to
- * stand for a file that can't be read. Directories are those the paths imply.
+ * stand for a file that can't be read, and `SYMLINK` stands for a symbolic link. Directories are
+ * those the paths imply.
  */
 export function memoryReader(files) {
   const entries = Object.entries(files);
+  const list = (dir, keep) => {
+    const prefix = dir ? `${dir}/` : "";
+    const names = new Set();
+    for (const [path] of entries) {
+      if (path.startsWith(prefix)) {
+        const rest = path.slice(prefix.length).split("/");
+        if (keep(rest, path)) {
+          names.add(rest[0]);
+        }
+      }
+    }
+    return [...names].sort(compare);
+  };
   return {
     read(path) {
       if (!Object.hasOwn(files, path)) {
@@ -97,21 +138,14 @@ export function memoryReader(files) {
       if (value instanceof Error) {
         throw value;
       }
+      if (value === SYMLINK) {
+        throw new Error(`${path} is a symbolic link`);
+      }
       return value;
     },
-    listDirs(dir) {
-      const prefix = dir ? `${dir}/` : "";
-      const names = new Set();
-      for (const [path] of entries) {
-        if (path.startsWith(prefix)) {
-          const rest = path.slice(prefix.length).split("/");
-          if (rest.length > 1) {
-            names.add(rest[0]);
-          }
-        }
-      }
-      return [...names].sort(compare);
-    },
+    listDirs: (dir) => list(dir, (rest) => rest.length > 1),
+    listFiles: (dir) => list(dir, (rest, path) => rest.length === 1 && files[path] !== SYMLINK),
+    listLinks: (dir) => list(dir, (rest, path) => rest.length === 1 && files[path] === SYMLINK),
   };
 }
 
@@ -119,6 +153,8 @@ export function memoryReader(files) {
 export function cachedReader(reader) {
   const reads = new Map();
   const lists = new Map();
+  const files = new Map();
+  const links = new Map();
   const remember = (cache, key, fn) => {
     if (!cache.has(key)) {
       try {
@@ -136,6 +172,8 @@ export function cachedReader(reader) {
   return {
     read: (path) => remember(reads, path, () => reader.read(path)),
     listDirs: (dir) => remember(lists, dir, () => reader.listDirs(dir)),
+    listFiles: (dir) => remember(files, dir, () => reader.listFiles(dir)),
+    listLinks: (dir) => remember(links, dir, () => reader.listLinks(dir)),
   };
 }
 

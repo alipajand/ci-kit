@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "ruby", "include": ["apps/*"] }],
+  "jobs": {
+    "test-core": { "workspaces": ["acme-core"] },
+    "test-billing": { "workspaces": ["acme-billing"] },
+    "test-web": { "workspaces": ["web"] },
+    "test-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}

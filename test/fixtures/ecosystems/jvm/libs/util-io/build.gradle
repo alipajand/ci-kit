@@ -1,0 +1,4 @@
+// Groovy, on purpose: the adapter reads both forms.
+dependencies {
+    api project(':libs:core')
+}

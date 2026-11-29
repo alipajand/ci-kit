@@ -1,0 +1,183 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "gradle"
+    ],
+    "evidence": [
+      "settings.gradle.kts",
+      "build.gradle.kts"
+    ]
+  },
+  "adapter": "jvm",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": ":app",
+      "dir": "app",
+      "manifest": "app/build.gradle.kts"
+    },
+    {
+      "name": "build-logic",
+      "dir": "build-logic",
+      "manifest": "build-logic/settings.gradle.kts"
+    },
+    {
+      "name": "legacy-parent",
+      "dir": "legacy",
+      "manifest": "legacy/pom.xml"
+    },
+    {
+      "name": "legacy-extras",
+      "dir": "legacy/extras",
+      "manifest": "legacy/extras/pom.xml"
+    },
+    {
+      "name": "legacy-model",
+      "dir": "legacy/model",
+      "manifest": "legacy/model/pom.xml"
+    },
+    {
+      "name": "legacy-service",
+      "dir": "legacy/service",
+      "manifest": "legacy/service/pom.xml"
+    },
+    {
+      "name": ":libs",
+      "dir": "libs",
+      "manifest": "libs/build.gradle.kts"
+    },
+    {
+      "name": ":libs:core",
+      "dir": "libs/core",
+      "manifest": "libs/core/build.gradle.kts"
+    },
+    {
+      "name": ":libs:util-io",
+      "dir": "libs/util-io",
+      "manifest": "libs/util-io/build.gradle"
+    },
+    {
+      "name": ":api",
+      "dir": "services/api",
+      "manifest": "services/api/build.gradle.kts"
+    }
+  ],
+  "edges": [
+    {
+      "from": "app",
+      "to": "build-logic"
+    },
+    {
+      "from": "app",
+      "to": "libs/core"
+    },
+    {
+      "from": "app",
+      "to": "services/api"
+    },
+    {
+      "from": "legacy/extras",
+      "to": "legacy"
+    },
+    {
+      "from": "legacy/extras",
+      "to": "legacy/service"
+    },
+    {
+      "from": "legacy/model",
+      "to": "legacy"
+    },
+    {
+      "from": "legacy/service",
+      "to": "legacy"
+    },
+    {
+      "from": "legacy/service",
+      "to": "legacy/model"
+    },
+    {
+      "from": "libs",
+      "to": "build-logic"
+    },
+    {
+      "from": "libs/core",
+      "to": "build-logic"
+    },
+    {
+      "from": "libs/core",
+      "to": "libs"
+    },
+    {
+      "from": "libs/util-io",
+      "to": "build-logic"
+    },
+    {
+      "from": "libs/util-io",
+      "to": "libs"
+    },
+    {
+      "from": "libs/util-io",
+      "to": "libs/core"
+    },
+    {
+      "from": "services/api",
+      "to": "build-logic"
+    },
+    {
+      "from": "services/api",
+      "to": "libs/core"
+    },
+    {
+      "from": "services/api",
+      "to": "libs/util-io"
+    }
+  ],
+  "commands": {
+    "app": {
+      "build": "gradle :app:build",
+      "lint": "gradle :app:check",
+      "test": "gradle :app:test"
+    },
+    "build-logic": {
+      "build": "gradle -p build-logic build"
+    },
+    "legacy": {
+      "build": "mvn -f legacy/pom.xml verify",
+      "test": "mvn -f legacy/pom.xml test"
+    },
+    "legacy/extras": {
+      "build": "mvn -f legacy/pom.xml -pl extras -am -P extras verify",
+      "test": "mvn -f legacy/pom.xml -pl extras -am -P extras test"
+    },
+    "legacy/model": {
+      "build": "mvn -f legacy/pom.xml -pl model -am verify",
+      "test": "mvn -f legacy/pom.xml -pl model -am test"
+    },
+    "legacy/service": {
+      "build": "mvn -f legacy/pom.xml -pl service -am verify",
+      "test": "mvn -f legacy/pom.xml -pl service -am test"
+    },
+    "libs": {
+      "build": "gradle :libs:build",
+      "lint": "gradle :libs:check",
+      "test": "gradle :libs:test"
+    },
+    "libs/core": {
+      "build": "gradle :libs:core:build",
+      "lint": "gradle :libs:core:check",
+      "test": "gradle :libs:core:test"
+    },
+    "libs/util-io": {
+      "build": "gradle :libs:util-io:build",
+      "lint": "gradle :libs:util-io:check",
+      "test": "gradle :libs:util-io:test"
+    },
+    "services/api": {
+      "build": "gradle :api:build",
+      "lint": "gradle :api:check",
+      "test": "gradle :api:test"
+    }
+  },
+  "unknown": []
+}

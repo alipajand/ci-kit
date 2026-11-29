@@ -1,0 +1,7 @@
+[package]
+name = "acme-proto"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+acme-core = { path = "../core" }

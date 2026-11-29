@@ -1,0 +1,91 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "bundler"
+    ],
+    "evidence": [
+      "Gemfile",
+      "Gemfile.lock",
+      ".ruby-version"
+    ]
+  },
+  "adapter": "ruby",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "web",
+      "dir": "apps/web",
+      "manifest": "apps/web/Gemfile"
+    },
+    {
+      "name": "acme-admin",
+      "dir": "engines/admin",
+      "manifest": "engines/admin/acme-admin.gemspec"
+    },
+    {
+      "name": "acme-billing",
+      "dir": "engines/billing",
+      "manifest": "engines/billing/acme-billing.gemspec"
+    },
+    {
+      "name": "acme-core",
+      "dir": "gems/acme-core",
+      "manifest": "gems/acme-core/acme-core.gemspec"
+    },
+    {
+      "name": "acme-lint",
+      "dir": "tools/acme-lint",
+      "manifest": "tools/acme-lint/acme-lint.gemspec"
+    }
+  ],
+  "edges": [
+    {
+      "from": "apps/web",
+      "to": "engines/admin"
+    },
+    {
+      "from": "engines/admin",
+      "to": "engines/billing"
+    },
+    {
+      "from": "engines/admin",
+      "to": "gems/acme-core"
+    },
+    {
+      "from": "engines/billing",
+      "to": "gems/acme-core"
+    },
+    {
+      "from": "tools/acme-lint",
+      "to": "gems/acme-core"
+    }
+  ],
+  "commands": {
+    "apps/web": {
+      "lint": "BUNDLE_GEMFILE=apps/web/Gemfile bundle exec rubocop ./apps/web",
+      "test": "BUNDLE_GEMFILE=apps/web/Gemfile bundle exec rake -C ./apps/web test"
+    },
+    "engines/admin": {
+      "build": "(cd ./engines/admin && gem build ./acme-admin.gemspec)",
+      "lint": "BUNDLE_GEMFILE=engines/admin/Gemfile bundle exec rubocop ./engines/admin",
+      "test": "BUNDLE_GEMFILE=engines/admin/Gemfile bundle exec rake -C ./engines/admin test"
+    },
+    "engines/billing": {
+      "build": "(cd ./engines/billing && gem build ./acme-billing.gemspec)",
+      "lint": "bundle exec rubocop ./engines/billing",
+      "test": "bundle exec rake -C ./engines/billing test"
+    },
+    "gems/acme-core": {
+      "build": "(cd ./gems/acme-core && gem build ./acme-core.gemspec)",
+      "lint": "bundle exec rubocop ./gems/acme-core",
+      "test": "bundle exec rake -C ./gems/acme-core test"
+    },
+    "tools/acme-lint": {
+      "build": "(cd ./tools/acme-lint && gem build ./acme-lint.gemspec)",
+      "lint": "bundle exec rubocop ./tools/acme-lint",
+      "test": "bundle exec rake -C ./tools/acme-lint test"
+    }
+  },
+  "unknown": []
+}

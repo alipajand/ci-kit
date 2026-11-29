@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The legacy Maven build, listed in the config's include. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.acme</groupId>
+  <artifactId>legacy-parent</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>model</module>
+    <module>service</module>
+  </modules>
+  <profiles>
+    <profile>
+      <id>extras</id>
+      <modules>
+        <module>extras/pom.xml</module>
+      </modules>
+    </profile>
+  </profiles>
+</project>

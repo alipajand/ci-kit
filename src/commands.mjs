@@ -1,12 +1,12 @@
 /**
  * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
- * and the `ci-kit` CLI (which also has `settings` and `discover`). Each returns an exit code; any
+ * and the `ci-kit` CLI (which also has `settings`, `discover` and `release`). Each returns an exit code; any
  * thrown error fails the step, which is always the safe direction (a failed plan makes the judge
  * require every job).
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { discoverRepository } from "./discover.mjs";
@@ -37,6 +37,21 @@ import {
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { isAgentInstruction, planJobs } from "./plan.mjs";
+import {
+  CHECKS,
+  RELEASE_USAGE,
+  SIGNERS_PATH,
+  isReleaseTag,
+  loadSigners,
+  oneLine,
+  parseReleaseArgs,
+  releaseCheck,
+  renderReleaseCheck,
+  renderReport,
+  repositoryOf,
+  verdictOf,
+} from "./release.mjs";
+import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
@@ -537,6 +552,122 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/**
+ * `ci-kit release check | verify | verify-upgrade` (src/release.mjs, src/release-verify.mjs).
+ *
+ * - `check`: local readiness, a dry run with local git and npm only.
+ * - `verify`: remote availability of a published release, read-only (GET requests and
+ *   `gh attestation verify`).
+ * - `verify-upgrade --from <sha> --to <sha>`: upgrade provenance, read-only.
+ *
+ * Exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be
+ * verified, and 2 on a usage error. Nothing here creates a tag, a ref, a release, an asset or a
+ * commit, pushes or publishes. In Actions it writes an `::error::` line per failure, a
+ * `::warning::` line per check it couldn't verify, and the table to the job summary. `checks` and
+ * `remote` inject the local and remote dependencies for tests.
+ */
+export async function runRelease({
+  argv,
+  root: defaultRoot,
+  env = process.env,
+  out = log,
+  writeSummary = summary,
+  checks = {},
+  remote,
+}) {
+  const { command, options, error } = parseReleaseArgs(argv);
+  const usage = (message) => {
+    out(`ci-kit release: ${message}`);
+    out(RELEASE_USAGE);
+    return 2;
+  };
+  if (error) return usage(error);
+  const root = options.root === undefined ? defaultRoot : resolve(defaultRoot, options.root);
+
+  let report;
+  if (command === "check") {
+    const only = options.only ?? CHECKS.map(([id]) => id);
+    const checked = releaseCheck({
+      root,
+      tag: options.tag,
+      branch: options.branch,
+      only,
+      signersFile: options.signers,
+      sbomFile: options.sbom,
+      tarballFile: options.tarball,
+      noRuntimeDependencies: options["no-runtime-deps"] === true,
+      ...checks,
+    });
+    report = renderReleaseCheck(checked, { skipped: CHECKS.length - checked.results.length });
+    report.results = checked.results;
+    if (report.failed === 0 && options.only === undefined && checked.tag) {
+      report.lines.push(
+        `Tagging is yours: git tag -s ${checked.tag} -m ${checked.tag}, then git push origin ${checked.tag}.`
+      );
+    }
+  } else {
+    let pkg;
+    try {
+      pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    } catch {
+      pkg = undefined;
+    }
+    const fromEnv = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? "")
+      ? env.GITHUB_REPOSITORY
+      : undefined;
+    const repository = options.repository ?? fromEnv ?? repositoryOf(pkg);
+    if (!repository) return usage("no repository: pass --repository <owner/name>");
+    const deps = remote ?? remoteDeps({ token: env.GITHUB_TOKEN, root });
+    let signers;
+    if (options.signers !== undefined || command === "verify") {
+      try {
+        signers = loadSigners(root, options.signers);
+      } catch (problem) {
+        signers = new Error(`the expected signers can't be read (${oneLine(String(problem?.message ?? problem))})`);
+      }
+    }
+    if (command === "verify") {
+      const tag = options.tag ?? (typeof pkg?.version === "string" ? `v${pkg.version}` : undefined);
+      if (!isReleaseTag(tag)) return usage("no release tag: pass --tag vX.Y.Z");
+      const verified = await releaseVerify({ repository, tag, branch: options.branch, signers, deps });
+      report = renderReport({
+        heading: `ci-kit release verify ${tag} of ${repository}: remote availability (read-only)`,
+        results: verified.results,
+      });
+      report.results = verified.results;
+    } else {
+      const upgraded = await upgradeVerify({
+        repository,
+        from: options.from,
+        to: options.to,
+        branch: options.branch,
+        signers,
+        signersPath: SIGNERS_PATH,
+        deps,
+      });
+      report = renderReport({
+        heading:
+          `ci-kit release verify-upgrade ${options.from.slice(0, 12)} → ${options.to.slice(0, 12)} ` +
+          `of ${repository}: upgrade provenance (read-only)`,
+        results: upgraded.results,
+      });
+      report.results = upgraded.results;
+    }
+  }
+
+  if (env.GITHUB_ACTIONS === "true") {
+    for (const result of report.results) {
+      if (result.status === "fail") out(`::error title=ci-kit release ${command}::${result.id}: ${result.detail}`);
+      if (result.status === "unknown") out(`::warning title=ci-kit release ${command}::${result.id}: ${result.detail}`);
+    }
+  }
+  for (const line of report.lines) {
+    out(line);
+  }
+  writeSummary(report.lines.join("\n"));
+  return verdictOf(report.results).code;
 }
 
 /**

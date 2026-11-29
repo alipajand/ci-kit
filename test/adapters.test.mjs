@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   ADAPTERS,
   ADAPTER_IDS,
   ADAPTER_VERSION,
+  SYMLINK,
   checkoutReader,
   commitReader,
   memoryReader,
@@ -15,9 +17,14 @@ import {
   readComponentsAtCommit,
   scanAdapter,
 } from "../src/adapters/index.mjs";
+import { msbuildPath, readSolution } from "../src/adapters/dotnet.mjs";
 import { readGoDirectives } from "../src/adapters/go.mjs";
+import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
+import { tokenizeRuby } from "../src/adapters/ruby.mjs";
+import { crateKey } from "../src/adapters/rust.mjs";
 import { cachedReader, MAX_MANIFEST_BYTES, tryRead } from "../src/adapters/reader.mjs";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
 import { readToml } from "../src/discover.mjs";
@@ -123,6 +130,52 @@ describe("adapter readers", () => {
     assert.deepEqual(tryRead(reader, "bad"), { error: "unreadable: boom" });
     assert.equal(reads, 3);
     assert.deepEqual(reader.listDirs(""), ["a"]);
+  });
+
+  it("lists a directory's regular files, in the checkout, at a commit and in memory", () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-files-"));
+    mkdirSync(join(root, "src/sub"), { recursive: true });
+    writeFileSync(join(root, "src/b.csproj"), "<Project/>");
+    writeFileSync(join(root, "src/a.sln"), "x");
+    symlinkSync(join(root, "src/a.sln"), join(root, "src/linked.sln"));
+    assert.deepEqual(checkoutReader(root).listFiles("src"), ["a.sln", "b.csproj"], "no directory, no link");
+    assert.deepEqual(checkoutReader(root).listLinks("src"), ["linked.sln"]);
+    // At a commit, a link is listed as one and refused when read, not read as its target's path.
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x");
+    const linked = commitReader(root, git("rev-parse", "HEAD"));
+    assert.deepEqual(linked.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    // The listing is cached per directory, and a caller changing its copy doesn't change the cache.
+    linked.listLinks("src").push("extra.sln");
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    assert.equal(linked.read("src/a.sln"), "x");
+    const memoryLinks = memoryReader({ "a.sln": SYMLINK, "b.sln": "" });
+    assert.deepEqual([memoryLinks.listFiles(""), memoryLinks.listLinks("")], [["b.sln"], ["a.sln"]]);
+    assert.throws(() => memoryLinks.read("a.sln"), /symbolic link/);
+    assert.deepEqual(checkoutReader(root).listFiles("missing"), []);
+    const { root: clone, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, "dotnet") });
+    assert.deepEqual(commitReader(clone, base).listFiles("src/Acme.Core"), ["Acme.Core.csproj", "Guard.cs"]);
+    assert.deepEqual(commitReader(clone, base).listFiles("missing"), []);
+    const memory = memoryReader({ "src/b.csproj": "", "src/a.sln": "", "src/sub/c.csproj": "" });
+    assert.deepEqual(memory.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(memory.listDirs("src"), ["sub"]);
+    let lists = 0;
+    const cached = cachedReader({
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        lists++;
+        return ["x.csproj"];
+      },
+    });
+    assert.deepEqual(cached.listFiles(""), ["x.csproj"]);
+    assert.deepEqual(cached.listFiles(""), ["x.csproj"]);
+    assert.equal(lists, 1);
   });
 });
 
@@ -371,6 +424,17 @@ describe("python adapter", () => {
     ]);
   });
 
+  it("still requires a manifest where a path points, when a glob listed the directory first", () => {
+    assert.deepEqual(
+      unknownOf("python", {
+        "pyproject.toml": '[tool.uv.workspace]\nmembers = ["pkgs/*"]\n',
+        "pkgs/a/pyproject.toml": '[project]\nname = "a"\n[tool.uv.sources]\nb = { path = "../b" }\n',
+        "pkgs/b/b.py": "",
+      }),
+      ["pkgs/b: no pyproject.toml where a member or path dependency points"]
+    );
+  });
+
   it("names the tool and builds conventional commands", () => {
     const found = scan(
       "python",
@@ -448,6 +512,11 @@ describe("go adapter", () => {
     assert.deepEqual(unknown({ "go.mod": "module a\nuse ./b\n" }), [": a use directive in go.mod"]);
     assert.deepEqual(unknown({ "go.mod": "module a\nreplace b\n" }), [": a replace directive without a target"]);
     assert.deepEqual(unknown({ "go.mod": new Error("io") }), [": unreadable: io"]);
+    assert.deepEqual(
+      unknownOf("go", { "go.mod": "module a\nreplace b => ./pkg/b\n", "pkg/b/b.go": "" }, ["pkg/*"]),
+      ["pkg/b: no go.mod where a use or replace points"],
+      "a replace target the include glob listed first is still required"
+    );
     // A require is a module path and a version; a trailing comment doesn't count.
     assert.deepEqual(unknown({ "go.mod": "module a\nrequire example.com/lib\n" }), [
       ": a require directive that isn't a module path and a version",
@@ -469,6 +538,1896 @@ describe("go adapter", () => {
       found.unknown.map((item) => `${item.dir}: ${item.reason}`),
       ["libs/missing: no go.mod where a use or replace points"]
     );
+  });
+});
+
+describe("rust adapter", () => {
+  const cargo = (lines) => `${lines.join("\n")}\n`;
+
+  it("compares crate names as crates.io does, and reads target, renamed, inherited and patched dependencies", () => {
+    assert.equal(crateKey("Acme-Core"), "acme_core");
+    const found = scan("rust", {
+      "Cargo.toml": cargo([
+        "[workspace]",
+        'members = ["a", "b/*"]',
+        "[workspace.dependencies]",
+        'shared = { path = "lib/shared", package = "acme_shared" }',
+        "[patch.'https://example.com/x.git']",
+        'patched = { path = "vendor/patched" }',
+        '[replace."old:0.1.0"]',
+        'path = "vendor/old"',
+      ]),
+      "a/Cargo.toml": cargo([
+        "[package]",
+        'name = "a"',
+        "[target.'cfg(target_os = \"linux\")'.dev_dependencies]",
+        "c = { path = '../b/c' }",
+        "[dependencies.renamed]",
+        'package = "Acme-Shared"',
+        "[build-dependencies]",
+        "shared = { workspace = true }",
+        'patched = "1"',
+        'old = "0.1"',
+      ]),
+      "b/c/Cargo.toml": '[package]\nname = "c"\n',
+      "b/d/notes.txt": "",
+      "lib/shared/Cargo.toml": '[package]\nname = "acme-shared"\n',
+      "vendor/patched/Cargo.toml": '[package]\nname = "patched"\n',
+      "vendor/old/Cargo.toml": '[package]\nname = "old"\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["a>b/c", "a>lib/shared", "a>vendor/old", "a>vendor/patched"]
+    );
+    assert.deepEqual(ADAPTERS.rust.detect(memoryReader({ "Cargo.lock": "" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+  });
+
+  it("reads a root package without a workspace, its path dependencies, and exclude", () => {
+    const single = scan("rust", {
+      "Cargo.toml": '[package]\nname = "app"\n[dependencies]\nlib = { path = "lib" }\nfar = { path = "../../far" }\n',
+      "lib/Cargo.toml": '[package]\nname = "lib"\n',
+    });
+    assert.deepEqual(
+      single.components.map((item) => item.dir),
+      ["", "lib"]
+    );
+    assert.deepEqual(single.edges, [{ from: "", to: "lib" }]);
+    assert.equal(single.commands[""].test, "cargo test --manifest-path Cargo.toml");
+    const excluded = scan("rust", {
+      "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/old", "../x"]\n',
+      "crates/new/Cargo.toml": '[package]\nname = "new"\n',
+      "crates/old/Cargo.toml": "not toml",
+    });
+    assert.deepEqual(
+      excluded.components.map((item) => item.name),
+      ["new"]
+    );
+    assert.deepEqual(excluded.unknown, []);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const unknown = (root, extra = {}) => unknownOf("rust", { "Cargo.toml": root, ...extra });
+    assert.deepEqual(unknown("[package\n"), [": not TOML ci-kit can read"]);
+    assert.deepEqual(unknown('[package]\nname = "a b"\n'), [": the package name isn't a valid crate name"]);
+    assert.deepEqual(unknown('[package]\nversion = "1"\n'), [": no [package] name"], "a root package needs a name");
+    assert.deepEqual(unknown('package.version = "1"\n'), [": no [package] name"]);
+    assert.deepEqual(
+      unknown('[workspace]\n\n[workspace.package]\nversion = "1"\n'),
+      [],
+      "a virtual workspace has none"
+    );
+    // A root package with no name and a valid member: the root is unknown, the member still reads.
+    const mixed = scan("rust", {
+      "Cargo.toml": '[package]\nversion = "1"\n\n[workspace]\nmembers = ["crates/a"]\n',
+      "crates/a/Cargo.toml": '[package]\nname = "a"\n',
+    });
+    assert.deepEqual(
+      mixed.components.map((item) => `${item.dir}=${item.name}`),
+      ["crates/a=a"]
+    );
+    assert.deepEqual(
+      mixed.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      [": no [package] name"]
+    );
+    assert.deepEqual(unknown("[dependencies]\nx = { path = 1 }\n"), [": dependencies.x.path isn't a string"]);
+    assert.deepEqual(unknown('[dependencies]\nx = { package = "a b" }\n'), [
+      ": dependencies.x.package isn't a crate name",
+    ]);
+    assert.deepEqual(unknown("[patch.crates-io]\nx = { path = true }\n"), [": patch.crates-io.x.path isn't a string"]);
+    assert.deepEqual(unknown('[dependencies]\nx = """\n1\n"""\n'), [": dependencies.x isn't a value ci-kit can read"]);
+    assert.deepEqual(unknown('[workspace]\nmembers = "a"\n'), [": workspace.members isn't a list of strings"]);
+    assert.deepEqual(unknown('[workspace]\nmembers = ["a", "b/{c,d}"]\n'), [
+      ': the member pattern "b/{c,d}" isn\'t one ci-kit reads',
+      "a: no Cargo.toml where a member or path dependency points",
+    ]);
+    assert.deepEqual(
+      unknown('[workspace]\nmembers = ["a", "b", "c"]\n', {
+        "a/Cargo.toml": '[package]\nname = "a"\n[workspace]\n',
+        "b/Cargo.toml": "[dependencies]\n",
+        "c/Cargo.toml": new Error("io"),
+      }),
+      ["a: a nested [workspace], whose members ci-kit doesn't read", "b: no [package] name", "c: unreadable: io"]
+    );
+  });
+
+  it("reads [replace] keys in the name@version and source-qualified forms, and reports one it can't name", () => {
+    const found = scan("rust", {
+      "Cargo.toml": cargo([
+        "[workspace]",
+        'members = ["app"]',
+        "[replace]",
+        '"bar@0.2.0" = { path = "vendor/bar" }',
+        '"https://github.com/acme/baz.git#baz" = { path = "vendor/baz" }',
+        '"gone@1.0.0" = { path = "vendor/gone" }',
+        '[replace."registry+https://github.com/rust-lang/crates.io-index#foo@0.1.0"]',
+        'path = "vendor/foo"',
+      ]),
+      "app/Cargo.toml": cargo([
+        "[package]",
+        'name = "app"',
+        "[dependencies]",
+        'bar = "0.2"',
+        'baz = "1"',
+        'foo = "0.1"',
+      ]),
+      "vendor/bar/Cargo.toml": '[package]\nname = "bar"\n',
+      "vendor/baz/Cargo.toml": '[package]\nname = "baz"\n',
+      "vendor/foo/Cargo.toml": '[package]\nname = "foo"\n',
+    });
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["app>vendor/bar", "app>vendor/baz", "app>vendor/foo"]
+    );
+    // A path an `@` key points at must hold a package, as a `:` key's must.
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["vendor/gone: no Cargo.toml where a member or path dependency points"]
+    );
+    const reason = ": a [replace] key isn't a package ID ci-kit can read";
+    for (const key of ["https://github.com/acme/q.git", "https://github.com/acme/q.git#0.1.0", "a.b", "q@1@2"]) {
+      assert.deepEqual(
+        unknownOf("rust", { "Cargo.toml": `[replace]\n"${key}" = { path = "vendor/q" }\n` }),
+        [reason],
+        key
+      );
+    }
+  });
+
+  it("reports workspace members or exclude written as a table as unknown, not as no members", () => {
+    for (const [key, body] of [
+      ["members", "[workspace.members]\na = 1\n"],
+      ["members", "[[workspace.members]]\na = 1\n"],
+      ["members", "[workspace]\nmembers = {}\n"],
+      ["members", '[workspace]\nmembers.a = "x"\n'],
+      ["exclude", '[workspace]\nmembers = ["a"]\nexclude = { a = "b" }\n'],
+      ["exclude", "[[workspace.exclude]]\n"],
+      ["members", "[workspace]\n[workspace.members.extra]\n"],
+      ["members", "[[workspace.members.extra]]\n"],
+      ["members", "[workspace.members.a.b]\n"],
+      ["exclude", '[workspace]\nmembers = ["a"]\n[workspace.exclude.extra]\n'],
+      ["exclude", "[workspace]\n[[workspace.exclude.x]]\n"],
+    ]) {
+      assert.deepEqual(unknownOf("rust", { "Cargo.toml": body }), [`: workspace.${key} isn't a list of strings`], body);
+    }
+    // A sibling whose name only starts the same isn't one of them.
+    const sibling = scan("rust", {
+      "Cargo.toml": '[workspace]\nmembers = ["a"]\n[workspace.membersx]\n',
+      "a/Cargo.toml": '[package]\nname = "a"\n',
+    });
+    assert.deepEqual(sibling.unknown, []);
+    assert.deepEqual(
+      sibling.components.map((item) => item.name),
+      ["a"]
+    );
+  });
+
+  it("applies exclude to the workspace's members only, so a glob include and a literal one agree", () => {
+    const files = {
+      "Cargo.toml": '[workspace]\nmembers = ["apps/server"]\nexclude = ["apps/server/tools/tool"]\n',
+      "apps/server/Cargo.toml": '[package]\nname = "server"\n',
+      "apps/server/tools/tool/Cargo.toml": '[package]\nname = "tool"\n[dependencies]\nserver = { path = "../.." }\n',
+    };
+    const globbed = scan("rust", files, ["apps/server/tools/*"]);
+    assert.deepEqual(globbed, scan("rust", files, ["apps/server/tools/tool"]));
+    assert.deepEqual(
+      globbed.components.map((item) => item.name),
+      ["server", "tool"]
+    );
+    assert.deepEqual(globbed.edges, [{ from: "apps/server/tools/tool", to: "apps/server" }]);
+    // Without the include, exclude still takes it out of the members' glob.
+    const members = scan("rust", {
+      ...files,
+      "Cargo.toml": files["Cargo.toml"].replace('"apps/server"]', '"apps/server", "apps/server/tools/*"]'),
+    });
+    assert.deepEqual(
+      members.components.map((item) => item.name),
+      ["server"]
+    );
+  });
+});
+
+describe("jvm adapter", () => {
+  const pom = (artifact, body = "") =>
+    `<?xml version="1.0"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0"><artifactId>${artifact}</artifactId>${body}</project>\n`;
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("reads well-formed XML strictly", () => {
+    const { root } = readXml(
+      '﻿<?xml version="1.0"?><!-- c --><m:project xmlns:m="x" a=\'1\'><a>x &amp; &#65;&#x42; <![CDATA[<y>]]></a><b/></m:project>\n'
+    );
+    assert.equal(root.name, "project");
+    assert.equal(root.children[0].text, "x & AB <y>");
+    assert.equal(root.children[1].name, "b");
+    assert.equal(readXml('<p a="&#9;&amp;&#x10000;">&#xD;</p>').root.text, "\r");
+    assert.equal(readXml('<p a="1" b="2" m:a="3"/>').error, undefined);
+    const errors = {
+      '<!DOCTYPE p [<!ENTITY x "y">]><p/>': /DOCTYPE/,
+      "<p>&x;</p>": /entity/,
+      "<p>&amp</p>": /entity/,
+      "<p>&#0;</p>": /entity/,
+      "<p>&#1;</p>": /entity/,
+      "<p>&#xD800;</p>": /entity/,
+      "<p>&#xFFFE;</p>": /entity/,
+      '<p a="&x;"/>': /entity/,
+      "<p a='&amp'/>": /entity/,
+      "<p></q>": /doesn't close/,
+      "</p>": /doesn't close/,
+      "<p>": /isn't closed/,
+      "<p><!-- x</p>": /a comment that isn't closed/,
+      "<p><![CDATA[x</p>": /CDATA/,
+      "<?xml": /processing instruction/,
+      "x<p/>": /outside the root/,
+      "<![CDATA[x]]><p/>": /outside the root/,
+      "<p/><q/>": /more than one root/,
+      "": /no root element/,
+      "< p/>": /a tag ci-kit can't read/,
+      "<p a=1/>": /<p> tag ci-kit can't read/,
+      "<p></ p>": /closing tag/,
+      '<p a="1" a="2"/>': /a repeated a attribute/,
+      "<p a='1' b=\"2\" a='3'></p>": /a repeated a attribute/,
+      [`${"<a>".repeat(250)}${"</a>".repeat(250)}`]: /too deep/,
+    };
+    for (const [text, error] of Object.entries(errors)) {
+      assert.match(readXml(text).error, error, text);
+    }
+  });
+
+  it("tokenizes Groovy and Kotlin without comments, and marks templated strings", () => {
+    const { tokens } = tokenizeGradle('a("x\\"y") // c\n/* c */ b \'$z\' "$v" """t\n""" \'q\'');
+    assert.deepEqual(tokens, [
+      { id: "a" },
+      { p: "(" },
+      { s: 'x"y', literal: true },
+      { p: ")" },
+      { id: "b", nl: true },
+      { s: "$z", literal: true },
+      { s: "$v", literal: false },
+      { s: "t\n", literal: true },
+      { s: "q", literal: true },
+    ]);
+    // \u and the simple escapes decode; anything else, or a backslash in a triple-quoted string, isn't a literal.
+    assert.deepEqual(tokenizeGradle("\"li\\u0062\" \"\\$x\\t\" \"a\\qb\" '''a\\b'''").tokens, [
+      { s: "lib", literal: true },
+      { s: "$x\t", literal: true },
+      { s: "a\\qb", literal: false },
+      { s: "a\\b", literal: false },
+    ]);
+    // A token that starts a line is marked: after a line break, a line comment, or a block
+    // comment that holds one, but not after a block comment on one line.
+    assert.deepEqual(tokenizeGradle("a /* c */ b /* \n */ c\r\n d").tokens, [
+      { id: "a" },
+      { id: "b" },
+      { id: "c", nl: true },
+      { id: "d", nl: true },
+    ]);
+    assert.match(tokenizeGradle("/* x").error, /comment/);
+    assert.match(tokenizeGradle('"x\n"').error, /string/);
+    assert.match(tokenizeGradle('"""x').error, /string/);
+    assert.equal(accessorOf(":my-libs:core_io"), "myLibs.coreIo");
+  });
+
+  it("reads Maven modules, profile modules, parents, plugins and extensions", () => {
+    const found = scan(
+      "jvm",
+      {
+        "pom.xml": pom(
+          "root",
+          "<modules><module>a</module><module>./b/pom.xml</module></modules>" +
+            "<profiles><profile><modules><module>c</module></modules></profile></profiles>"
+        ),
+        "a/pom.xml": pom("a", "<build><plugins><plugin><artifactId>tool</artifactId></plugin></plugins></build>"),
+        "b/pom.xml": pom(
+          "b",
+          "<build><extensions><extension><artifactId>a</artifactId></extension></extensions></build>"
+        ),
+        "c/pom.xml": pom(
+          "c",
+          "<parent><artifactId>base</artifactId><relativePath>../base/pom.xml</relativePath></parent>" +
+            "<dependencies><dependency><groupId>x</groupId></dependency></dependencies>"
+        ),
+        "base/pom.xml": pom("base"),
+        "tool/pom.xml": pom(
+          "tool",
+          "<parent><artifactId>far</artifactId><relativePath>../../far</relativePath></parent>"
+        ),
+      },
+      ["tool"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => `${item.dir}=${item.name}`),
+      ["=root", "a=a", "b=b", "base=base", "c=c", "tool=tool"]
+    );
+    assert.deepEqual(edgesOf(found), ["a>tool", "b>a", "c>base"]);
+    assert.deepEqual(found.commands[""], { build: "mvn verify", test: "mvn test" });
+    assert.equal(scan("jvm", { "pom.xml": pom("r"), mvnw: "" }).commands[""].build, "./mvnw verify");
+    assert.deepEqual(ADAPTERS.jvm.detect(memoryReader({ "pom.xml": pom("r") })), {
+      detected: true,
+      tools: ["maven"],
+      evidence: ["pom.xml"],
+    });
+    // A parent at the default `..` that isn't there is fetched, not missing.
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "pom.xml": pom("r", "<modules><module>a/b</module></modules>"),
+        "a/b/pom.xml": pom("b", "<parent><artifactId>p</artifactId></parent>"),
+      }),
+      []
+    );
+  });
+
+  it("reports the Maven it can't read as unknown", () => {
+    const unknown = (root, extra = {}, include = []) => unknownOf("jvm", { "pom.xml": root, ...extra }, include);
+    assert.deepEqual(unknown("<project>"), [": not XML ci-kit can read: the <project> element isn't closed"]);
+    assert.deepEqual(unknown("<settings/>"), [": the root element isn't <project>"]);
+    assert.deepEqual(unknown(pom("${name}")), [": the artifactId isn't a literal name"]);
+    assert.deepEqual(unknown("<project/>"), [": the artifactId isn't a literal name"]);
+    for (const module of ["${dir}", "a/build.xml", "", ".", "../out"]) {
+      assert.deepEqual(
+        unknown(pom("r", `<modules><module>${module}</module></modules>`)),
+        [`: the module ${JSON.stringify(module)} isn't a directory ci-kit can read`],
+        module
+      );
+    }
+    assert.deepEqual(
+      unknown(pom("r", "<dependencies><dependency><artifactId>${x}</artifactId></dependency></dependencies>")),
+      [": a <dependency> artifactId that isn't a literal name"]
+    );
+    assert.deepEqual(unknown(pom("r", "<parent><relativePath>${p}</relativePath></parent>")), [
+      ": the parent's relativePath \"${p}\" isn't one ci-kit can read",
+    ]);
+    assert.deepEqual(
+      unknown(pom("r", "<modules><module>a</module></modules>"), {
+        "a/pom.xml": pom("a", "<parent><relativePath>../gone</relativePath></parent>"),
+      }),
+      ["gone: no pom.xml where a Maven module or parent points"]
+    );
+    assert.deepEqual(
+      unknown(pom("r", "<modules><module>a</module><module>b</module></modules>"), { "b/pom.xml": new Error("io") }, [
+        "c",
+        "x/*",
+        "bad dir",
+      ]),
+      [
+        ': the member pattern "bad dir" isn\'t one ci-kit reads',
+        "a: no pom.xml where a Maven module or parent points",
+        "b: unreadable: io",
+        "c: no pom.xml or Gradle project where the config's include points",
+      ]
+    );
+  });
+
+  it("keeps a module's missing pom unknown even when Gradle builds the directory", () => {
+    const files = {
+      "pom.xml": pom("r", "<modules><module>app</module></modules>"),
+      "settings.gradle": "include 'app', 'g'\n",
+    };
+    assert.deepEqual(unknownOf("jvm", files), ["app: no pom.xml where a Maven module or parent points"]);
+    assert.deepEqual(unknownOf("jvm", { "settings.gradle": "include 'g'\n" }, ["g"]), []);
+  });
+
+  it("selects each Maven component through its own reactor", () => {
+    const found = scan(
+      "jvm",
+      {
+        "pom.xml": pom("r", "<modules><module>a</module></modules>"),
+        "a/pom.xml": pom("a", "<modules><module>b</module></modules>"),
+        "a/b/pom.xml": pom("b"),
+        "s/pom.xml": pom("s"),
+        "n/pom.xml": pom("n", "<modules><module>m</module><module>../o</module></modules>"),
+        "n/m/pom.xml": pom("m"),
+        "o/pom.xml": pom("o"),
+      },
+      ["s", "n"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(Object.fromEntries(Object.entries(found.commands).map(([dir, item]) => [dir, item.test])), {
+      "": "mvn test",
+      a: "mvn -pl a -am test",
+      "a/b": "mvn -pl a/b -am test",
+      n: "mvn -f n/pom.xml test",
+      "n/m": "mvn -f n/pom.xml -pl m -am test",
+      o: "mvn -f n/pom.xml -pl ../o -am test",
+      s: "mvn -f s/pom.xml test",
+    });
+  });
+
+  it("activates the fewest profiles that reach a module only profiles list, within its reactor", () => {
+    const profile = (id, modules) =>
+      `<profile>${id === null ? "" : `<id>${id}</id>`}<modules>${modules.map((m) => `<module>${m}</module>`).join("")}</modules></profile>`;
+    const found = scan(
+      "jvm",
+      {
+        "pom.xml": pom(
+          "r",
+          `<modules><module>a</module></modules><profiles>${profile("x", ["p"])}${profile("y", ["p", "a"])}${profile(null, ["q"])}</profiles>`
+        ),
+        "a/pom.xml": pom("a"),
+        "p/pom.xml": pom("p", `<profiles>${profile("deep", ["d"])}</profiles>`),
+        "p/d/pom.xml": pom("d"),
+        "q/pom.xml": pom("q"),
+        // n lists o in a profile, but o's reactor is the root: n's profile isn't activated.
+        "n/pom.xml": pom("n", `<profiles>${profile("other", ["../q"])}</profiles>`),
+      },
+      ["n"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(Object.fromEntries(Object.entries(found.commands).map(([dir, item]) => [dir, item.test])), {
+      "": "mvn test",
+      a: "mvn -pl a -am test",
+      n: "mvn -f n/pom.xml test",
+      p: "mvn -pl p -am -P x test",
+      "p/d": "mvn -pl p/d -am -P deep,x test",
+      q: "mvn -pl q -am -P default test",
+    });
+    // Alternative profiles (java8, java17) that set incompatible properties: only the first is
+    // activated. A module a default path also reaches needs no profile at all.
+    const alternatives = scan("jvm", {
+      "pom.xml": pom(
+        "r",
+        `<modules><module>agg</module></modules><profiles>${profile("java8", ["m", "v"])}${profile("java17", ["v", "m"])}</profiles>`.replace(
+          /<profile><id>(java8|java17)<\/id>/g,
+          (all, id) => `${all}<properties><release>${id.slice(4)}</release></properties>`
+        )
+      ),
+      "agg/pom.xml": pom("agg", "<modules><module>../m</module></modules>"),
+      "m/pom.xml": pom("m"),
+      "v/pom.xml": pom("v"),
+    });
+    assert.deepEqual(alternatives.unknown, []);
+    assert.deepEqual(alternatives.commands.m.test, "mvn -pl m -am test");
+    assert.deepEqual(alternatives.commands.v.test, "mvn -pl v -am -P java8 test");
+    // -P applies to every pom: java8 at the root and java17 in agg would activate both at the root.
+    const nested = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${profile("java8", ["agg"])}${profile("java17", ["agg"])}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("java17", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+    });
+    assert.deepEqual(nested.unknown, []);
+    assert.equal(nested.commands.agg.test, "mvn -pl agg -am -P java8 test");
+    assert.equal(nested.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P java17 test");
+    // The same with 11 more root profiles listing agg: still java17 alone for leaf.
+    const extras = Array.from({ length: 11 }, (_, at) => profile(`e${at}`, ["agg"])).join("");
+    const many = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${profile("java8", ["agg"])}${profile("java17", ["agg"])}${extras}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("java17", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+    });
+    assert.equal(many.commands.agg.test, "mvn -pl agg -am -P java8 test");
+    assert.equal(many.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P java17 test");
+    // A chain of poms, each listing the next only in the profiles `hops` names.
+    const chainOf = (hops) => {
+      const files = {};
+      hops.forEach((ids, at) => {
+        const dir = Array.from({ length: at }, (_, i) => `c${i + 1}`).join("/");
+        files[dir ? `${dir}/pom.xml` : "pom.xml"] = pom(
+          `c${at}`,
+          `<profiles>${ids.map((id) => profile(id, [`c${at + 1}`])).join("")}</profiles>`
+        );
+      });
+      files[`${Array.from({ length: hops.length }, (_, i) => `c${i + 1}`).join("/")}/pom.xml`] = pom("leaf");
+      return scan("jvm", files);
+    };
+    const testOf = (found, depth) =>
+      found.commands[Array.from({ length: depth }, (_, i) => `c${i + 1}`).join("/")]?.test;
+    // Two ids one pom declares are never both activated: java17 and third cover these six hops.
+    const layout = [
+      ["java8", "java17"],
+      ["java8", "java17"],
+      ["java8", "third"],
+      ["java8", "third"],
+      ["java17"],
+      ["third"],
+    ];
+    const short = chainOf(layout);
+    assert.deepEqual(short.unknown, []);
+    assert.match(testOf(short, 6), / -P java17,third test$/);
+    // Where every set that reaches a module holds two ids one pom declares, it gets no command.
+    const forced = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${profile("java8", ["a"])}${profile("java17", ["c"])}</profiles>`),
+      "a/pom.xml": pom("a", `<profiles>${profile("java17", ["b"])}</profiles>`),
+      "a/b/pom.xml": pom("b"),
+      "c/pom.xml": pom("c"),
+    });
+    assert.deepEqual(forced.unknown, []);
+    assert.equal(forced.commands.a.test, "mvn -pl a -am -P java8 test");
+    assert.equal(forced.commands["a/b"], undefined);
+    assert.equal(forced.commands.c.test, "mvn -pl c -am -P java17 test");
+    // A search too long for its budget gives no command either, never a guess: the same layout
+    // with 18 more hops, each its own profile.
+    const long = chainOf([...layout, ...Array.from({ length: 18 }, (_, at) => [`p${at + 1}`])]);
+    assert.deepEqual(long.unknown, []);
+    assert.match(testOf(long, 6), / -P java17,third test$/);
+    assert.equal(testOf(long, 24), undefined);
+    // Sets a clash rejects count against the budget too: 999 root profiles list agg, and the one
+    // agg needs for leaf is the root's thousandth, so every reaching set clashes. It stops early.
+    const wide = Array.from({ length: 999 }, (_, at) => profile(`w${at}`, ["agg"])).join("");
+    const started = performance.now();
+    const clashing = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${wide}${profile("last", ["other"])}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("last", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+      "other/pom.xml": pom("other"),
+    });
+    assert.equal(clashing.commands["agg/leaf"], undefined);
+    assert.equal(clashing.commands.agg.test, "mvn -pl agg -am -P w0 test");
+    assert.ok(performance.now() - started < 2000, "the profile search stays within its budget");
+    // Only the poms in the leaf's build can clash: a standalone pom the config includes may
+    // declare both ids, and a parent in the build that declares both still rejects them.
+    const standalone = {
+      "pom.xml": pom("r", `<profiles>${profile("one", ["agg"])}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("two", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+      "other/pom.xml": pom("other", `<profiles>${profile("one", ["x"])}${profile("two", ["y"])}</profiles>`),
+      "other/x/pom.xml": pom("x"),
+      "other/y/pom.xml": pom("y"),
+    };
+    const apart = scan("jvm", standalone, ["other"]);
+    assert.deepEqual(apart.unknown, []);
+    assert.equal(apart.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P one,two test");
+    assert.equal(apart.commands["other/y"].test, "mvn -f other/pom.xml -pl y -am -P two test");
+    const parented = scan("jvm", {
+      ...standalone,
+      "agg/pom.xml": pom(
+        "agg",
+        `<parent><artifactId>other</artifactId><relativePath>../other/pom.xml</relativePath></parent><profiles>${profile("two", ["leaf"])}</profiles>`
+      ),
+    });
+    assert.equal(parented.commands["agg/leaf"], undefined);
+    assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
+      ": a profile with modules whose id isn't a literal name",
+    ]);
+  });
+
+  it("reads Gradle projects, builds, relocations, accessors, scripts and subprojects", () => {
+    const found = scan("jvm", {
+      "settings.gradle":
+        "include ':a', 'a:x', 'b:c'\ninclude(':d')\nincludeBuild('logic')\nproject(':d').projectDir = file('lib/d')\nrootProject.include\n",
+      gradlew: "",
+      "a/build.gradle":
+        "dependencies { implementation project(':b:c'); implementation project('x') }\napply from: \"$rootDir/lib/d/common.gradle\"\n",
+      "a/x/build.gradle": "",
+      "lib/d/common.gradle":
+        "dependencies { implementation project(':b') }\napply from: \"$rootDir/lib/d/common.gradle\"\n",
+      "b/c/own.gradle": "",
+      "b/build.gradle.kts": "subprojects { }\n",
+      "b/c/build.gradle.kts":
+        'dependencies { implementation(projects.d) }\napply(from = file("$projectDir/own.gradle"))\nproject()\n',
+      "lib/d/build.gradle.kts": 'evaluationDependsOn(":a")\n',
+      "logic/build.gradle.kts": "",
+      "buildSrc/src/Main.kt": "",
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => `${item.dir}=${item.name}`),
+      ["a=:a", "a/x=:a:x", "b=:b", "b/c=:b:c", "buildSrc=buildSrc", "lib/d=:d", "logic=logic"]
+    );
+    // project('x') in :a is :a:x.
+    assert.deepEqual(edgesOf(found), [
+      "a>a/x",
+      "a>b",
+      "a>b/c",
+      "a>buildSrc",
+      "a>lib/d",
+      "a>logic",
+      "a/x>buildSrc",
+      "a/x>logic",
+      "b>buildSrc",
+      "b>logic",
+      "b/c>b",
+      "b/c>buildSrc",
+      "b/c>lib/d",
+      "b/c>logic",
+      "lib/d>a",
+      "lib/d>buildSrc",
+      "lib/d>logic",
+    ]);
+    assert.deepEqual(found.commands.a, {
+      build: "./gradlew :a:build",
+      lint: "./gradlew :a:check",
+      test: "./gradlew :a:test",
+    });
+    assert.deepEqual(found.commands.logic, { build: "./gradlew -p logic build" });
+    const moved = scan("jvm", {
+      "settings.gradle":
+        "include ':a'\nproject(':a').projectDir = file('moved')\ninclude ':a:b', ':x:y'\nproject(':x').projectDir = file('m')\n",
+    });
+    assert.deepEqual(
+      moved.components.map((item) => `${item.dir}=${item.name}`),
+      ["m=:x", "moved=:a", "moved/b=:a:b", "x/y=:x:y"]
+    );
+    assert.deepEqual(ADAPTERS.jvm.detect(memoryReader({ "build.gradle": "" })).tools, ["gradle"]);
+  });
+
+  it("reads a Kotlin trailing comma in a call", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app",)\ninclude(\n    ":a",\n    ":b",\n)\n',
+      "app/build.gradle.kts": 'dependencies {\n    implementation(project(":a",))\n}\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.name),
+      [":a", ":app", ":b"]
+    );
+    assert.deepEqual(edgesOf(found), ["app>a"]);
+  });
+
+  it("reads many project(...) calls in one script in linear time", () => {
+    // Each call's closing ) is found from its argument on, not from the script's first token.
+    const deps = Array.from({ length: 40000 }, () => '    implementation(project(":lib"))').join("\n");
+    const started = performance.now();
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":lib")\n',
+      "app/build.gradle.kts": `dependencies {\n${deps}\n}\nproject(":lib") {\n}\n`,
+    });
+    assert.ok(performance.now() - started < 2000, "one scan per script, not one per call");
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
+  });
+
+  it("reads a project path's decoded spelling on another project", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":lib")\n',
+      "app/build.gradle.kts": 'evaluationDependsOn(other.project(":li\\u0062").path)\n',
+      "lib/build.gradle.kts": 'evaluationDependsOn(project(":lib").project("\\u003aapp").path)\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
+  });
+
+  it("reports a project(...) or accessor naming a project the settings don't include", () => {
+    // A settings plugin may add :parent:feature: its files belong to :parent, and the consumer's
+    // dependency on it can't be placed, so the build is unknown.
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'plugins { id("acme.projects") }\ninclude(":parent", ":consumer")\n',
+      "consumer/build.gradle.kts":
+        'dependencies {\n    implementation(project(":parent:feature"))\n    implementation(projects.parent.extra)\n}\n',
+      "build.gradle.kts": 'dependencies { implementation(project(":parent:feature")) }\n',
+    });
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.manifest}: ${item.reason}`),
+      [
+        ": build.gradle.kts: a project(...) naming :parent:feature, a project the settings don't include",
+        "consumer: consumer/build.gradle.kts: a project(...) naming :parent:feature, a project the settings don't include",
+        "consumer: consumer/build.gradle.kts: an accessor projects.parent.extra that names a project the settings don't include",
+      ]
+    );
+    // An accessor names its longest known prefix. Anything after it may be a child project a plugin
+    // adds and moves under another component: Gradle generates a getter for each child, so even
+    // projects.parent.dependencyProject may be :parent:dependency-project. Unknown.
+    const accessor = (expression) =>
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include(":parent", ":consumer")\n',
+        "consumer/build.gradle.kts": `dependencies { implementation(${expression}) }\n`,
+      });
+    assert.deepEqual(accessor("projects.parent"), []);
+    for (const expression of [
+      "projects.parent.feature",
+      "projects.parent.feature.path",
+      "projects.parent.path",
+      "projects.parent.dependencyProject",
+    ]) {
+      assert.deepEqual(
+        accessor(expression),
+        [`consumer: an accessor ${expression} that names a project the settings don't include`],
+        expression
+      );
+    }
+    assert.deepEqual(
+      scan("jvm", {
+        "settings.gradle.kts": 'include(":a")\n',
+        "a/build.gradle.kts": "dependencies { implementation(projects.gone) }\n",
+      }).unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["a: an accessor projects.gone that names no project the settings include"]
+    );
+    // Quoted paths that aren't project(...) calls, such as task paths, still only add impact.
+    assert.deepEqual(
+      scan("jvm", {
+        "settings.gradle.kts": 'include(":a", ":b")\n',
+        "a/build.gradle.kts": 'tasks.named("check") { dependsOn(":b:test") }\n',
+      }).unknown,
+      []
+    );
+  });
+
+  it("places a project(...) block on rootProject and keeps its reverse edge", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":conventions")\n',
+      "conventions/build.gradle.kts": 'rootProject.project(":app") {\n    version = "1"\n}\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>conventions", "conventions>app"]);
+  });
+
+  it("reads the root build and configure blocks as edges", () => {
+    const found = scan("jvm", {
+      "settings.gradle": "include ':app', ':lib', ':other', ':p:q:r'\n",
+      "build.gradle": "project(':app') {\n  dependencies { implementation project(':lib') }\n}\nsubprojects { }\n",
+      "other/build.gradle": "project(':app') { }\n",
+      "p/build.gradle": "subprojects { }\n",
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), [
+      "app>lib",
+      "app>other",
+      "lib>app",
+      "other>app",
+      "other>lib",
+      "p>app",
+      "p>lib",
+      "p/q>app",
+      "p/q>lib",
+      "p/q>p",
+      "p/q/r>app",
+      "p/q/r>lib",
+      "p/q/r>p",
+    ]);
+  });
+
+  it("reports the Gradle it can't read as unknown", () => {
+    const settings = (text, extra = {}) => unknownOf("jvm", { "settings.gradle.kts": text, ...extra });
+    const notRead = {
+      "include(names)": "an include whose projects aren't string literals",
+      'include("a b")': "an include whose projects aren't string literals",
+      'include("$x")': "an include whose projects aren't string literals",
+      "includeBuild(dir)": "an includeBuild whose directory isn't a string literal in the repository",
+      'includeBuild("../x")': "an includeBuild whose directory isn't a string literal in the repository",
+      'includeFlat("x")': "includeFlat, which ci-kit doesn't read",
+      'apply(from = "gradle/projects.gradle.kts")':
+        "a settings script applied from another file, which ci-kit doesn't read",
+      'rootProject.buildFileName = "x.gradle"': "buildFileName, which ci-kit doesn't read",
+      'project(":a").projectDir = File(rootDir, "x")':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("apps").resolve("a")':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("x") + "y"': 'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      // An infix call continues the expression: Gradle uses apps/a, not apps.
+      'project(":a").projectDir = file("apps") child "a"':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("apps") as File':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      // So does a cast on the next line: Kotlin allows a newline before as, and the cast may fail.
+      'project(":a").projectDir = file("apps")\n    as? SpecialFile ?: file("apps/a")':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'rootProject.children.each { it.projectDir = file("x") }':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      '"x': "not Gradle code ci-kit can read: a string that isn't closed",
+      'include ":a" + suffix': "an include whose projects aren't string literals",
+      'include(":a",,)': "an include whose projects aren't string literals",
+      'include(":a", x)': "an include whose projects aren't string literals",
+    };
+    for (const [text, reason] of Object.entries(notRead)) {
+      assert.deepEqual(settings(text), [`: ${reason}`], text);
+    }
+    assert.deepEqual(settings("", { "settings.gradle": "" }), [": both settings.gradle and settings.gradle.kts"]);
+    assert.deepEqual(settings(new Error("io")), [": unreadable: io"]);
+    assert.deepEqual(
+      settings(
+        'include(":a", ":b", ":c", ":d", ":e")\nincludeBuild("x")\nincludeBuild("y")\nincludeBuild(".")\nproject(":e").projectDir = file(".")',
+        {
+          "a/build.gradle.kts": "project(name)\n",
+          "b/build.gradle.kts": 'apply(from = "https://example.com/x.gradle")\n',
+          "c/build.gradle": 'apply from: "$buildDir/x.gradle"\n',
+          "d/build.gradle.kts": "/*",
+          "y/settings.gradle": "",
+          "y/settings.gradle.kts": "",
+        }
+      ),
+      [
+        ": a directory ci-kit can't place for :e",
+        ": an included build ci-kit can't place",
+        "a: a project(...) whose path isn't a string literal",
+        "b: an applied script whose path ci-kit can't resolve",
+        "c: an applied script whose path ci-kit can't resolve",
+        "d: not Gradle code ci-kit can read: a comment that isn't closed",
+        "x: no Gradle build where an includeBuild points",
+        "y: both settings.gradle and settings.gradle.kts",
+      ]
+    );
+    const build = (text, extra = {}) =>
+      unknownOf("jvm", { "settings.gradle": "include 'a'\n", "a/build.gradle": text, ...extra });
+    assert.deepEqual(build("apply from: 'gone.gradle'\n"), ["a: the applied script a/gone.gradle isn't there"]);
+    assert.deepEqual(build("apply from: 'x.gradle'\n", { "a/x.gradle": new Error("io") }), [
+      "a: the applied script a/x.gradle is unreadable: io",
+    ]);
+    assert.deepEqual(build("apply from: 'x.gradle'\n", { "a/x.gradle": "'" }), [
+      "a: the applied script a/x.gradle isn't Gradle code ci-kit can read: a string that isn't closed",
+    ]);
+    assert.deepEqual(build("apply from: 'x.gradle'\n", { "a/x.gradle": "project(name)\n" }), [
+      "a: the applied script a/x.gradle has a project(...) whose path isn't a string literal",
+    ]);
+    const chain = Object.fromEntries(
+      Array.from({ length: 70 }, (_, n) => [`a/s${n}.gradle`, `apply from: 's${n + 1}.gradle'\n`])
+    );
+    assert.deepEqual(build("apply from: 's0.gradle'\n", chain), ["a: more applied scripts than ci-kit reads"]);
+    // A literal that only starts the path, joined to something ci-kit can't read, resolves nothing,
+    // even when a file has the literal's name.
+    assert.deepEqual(build("apply from: 'deps-' + flavor + '.gradle'\n", { "a/deps-": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    assert.deepEqual(build("apply from: file('x.gradle') + y\n", { "a/x.gradle": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    // A name on the same line continues the expression; in apply(from = ...) only ) or , ends it.
+    assert.deepEqual(build("apply from: 'deps-' as String\n", { "a/deps-": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    for (const kts of [
+      'apply(from = "deps-" as String + flavor + ".gradle")\n',
+      'apply(from = "deps-"\n    as String)\n',
+      'apply(from = file("deps-")\n    child "x")\n',
+    ]) {
+      assert.deepEqual(
+        unknownOf("jvm", { "settings.gradle.kts": 'include("a")\n', "a/build.gradle.kts": kts, "a/deps-": "" }),
+        ["a: an applied script whose path ci-kit can't resolve"],
+        kts
+      );
+    }
+    // A statement on the next line ends the unparenthesized form.
+    assert.deepEqual(build("apply from: 'x.gradle'\nversion = '1'\n", { "a/x.gradle": "" }), []);
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include("a")\n',
+        "a/build.gradle.kts": 'apply(from = "deps-" + flavor + ".gradle")\n',
+        "a/deps-": "",
+      }),
+      ["a: an applied script whose path ci-kit can't resolve"]
+    );
+    assert.deepEqual(build("gradle.rootProject.project(':b') { }\n"), [
+      "a: a project(...) block on another project, whose target ci-kit can't place",
+    ]);
+    assert.deepEqual(build("other.project(':b'\n"), [
+      "a: a project(...) block on another project, whose target ci-kit can't place",
+    ]);
+    // On another project, project("x") is the receiver's child: ci-kit can't place it.
+    const elsewhere = "a: a project(...) on another project, whose path ci-kit can't place";
+    assert.deepEqual(build("evaluationDependsOn(parent.project('core').path)\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(path: 'core')\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(':b', y)\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(name)\n"), [elsewhere]);
+    // An absolute path is the same project from anywhere, and reads as a reference.
+    const absolute = scan("jvm", {
+      "settings.gradle": "include 'a', 'b'\n",
+      "a/build.gradle": "evaluationDependsOn(other.project(':b').path)\nx.project(path: ':b')\n",
+    });
+    assert.deepEqual(absolute.unknown, []);
+    assert.deepEqual(edgesOf(absolute), ["a>b"]);
+    // A script applied to another project, or through an apply { } block, isn't this project's.
+    const target = "a: an apply with a to target, which ci-kit doesn't place";
+    assert.deepEqual(build("apply from: 'x.gradle', to: project(':b')\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(build("apply to: project(':b'), from: 'x.gradle'\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(build("apply plugin: 'java', to: [project(':b')]\n"), [target]);
+    assert.deepEqual(build("apply from: file('x.gradle'), to: project(':b')\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include("a")\n',
+        "a/build.gradle.kts": 'apply(from = "x.gradle", to = project(":b"))\n',
+        "a/x.gradle": "",
+      }),
+      [target]
+    );
+    // Past the arguments ci-kit walks back over, a to: counts as an apply's.
+    const many = Array.from({ length: 300 }, (_, n) => n).join(", ");
+    assert.deepEqual(build(`foo(${many}, to: 1)\n`), [target]);
+    assert.deepEqual(build("apply {\n    from('x.gradle')\n}\n", { "a/x.gradle": "" }), [
+      "a: an apply { } block, which ci-kit doesn't read",
+    ]);
+    // A map may name a script, or a target, that ci-kit doesn't see: Gradle takes any map.
+    const map = "a: an apply whose arguments ci-kit doesn't read";
+    assert.deepEqual(build("apply([from: 'x.gradle', to: project(':b')])\n", { "a/x.gradle": "" }), [map]);
+    assert.deepEqual(build("def opts = [from: 'x.gradle']\napply(opts)\n", { "a/x.gradle": "" }), [map]);
+    assert.deepEqual(build("apply opts\n"), [map]);
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include("a")\n',
+        "a/build.gradle.kts": 'apply(mapOf("from" to "x.gradle"))\n',
+        "a/x.gradle": "",
+      }),
+      [map]
+    );
+    assert.deepEqual(build("apply plugin: 'java', from: 'x.gradle'\n", { "a/x.gradle": "" }), [
+      "a: an apply whose from isn't its first argument, which ci-kit doesn't read",
+    ]);
+    for (const text of ["include 'a'\napply(opts)\n", "include 'a'\napply plugin: 'x', from: 'y.gradle'\n"]) {
+      assert.deepEqual(
+        unknownOf("jvm", { "settings.gradle": text, "a/build.gradle": "" }),
+        [": a settings script applied from another file, which ci-kit doesn't read"],
+        text
+      );
+    }
+    assert.deepEqual(
+      unknownOf("jvm", { "settings.gradle": "include 'a'\napply { from 'x.gradle' }\n", "a/build.gradle": "" }),
+      [": a settings script applied from another file, which ci-kit doesn't read"]
+    );
+    // Other named to: arguments, and apply on a receiver, are read as before.
+    assert.deepEqual(
+      build(
+        "apply plugin: 'java'\napply from: 'x.gradle'\nmap(a: 1, to: 2)\ntasks { a 1, to: 2 }\nlist[0, to: 1]\njava.apply { }\n" +
+          "plugins { id 'x' version '1' apply false }\napply<JavaPlugin>()\napply(false)\napply(plugin: 'java')\n",
+        { "a/x.gradle": "" }
+      ),
+      []
+    );
+    assert.deepEqual(build('dependencies { implementation(project(":lib-" + variant)) }\n'), [
+      "a: a project(...) whose path isn't a string literal",
+    ]);
+    assert.deepEqual(build("configure(subprojects) { }\n"), [
+      "a: a configure block, whose targets ci-kit doesn't read",
+    ]);
+    assert.deepEqual(build("rootProject.allprojects { }\n"), [
+      "a: a allprojects block on another project, whose targets ci-kit doesn't read",
+    ]);
+    assert.deepEqual(build("", { "build.gradle": "project(name)\n" }), [
+      ": a project(...) whose path isn't a string literal",
+    ]);
+    // A listing that fails where buildSrc would be is unknown, not a crash.
+    const files = { "settings.gradle": "include 'a'\n", "a/build.gradle": "" };
+    const reader = memoryReader(files);
+    const failing = {
+      ...reader,
+      listDirs: (dir) => {
+        if (dir === "") throw new Error("io");
+        return reader.listDirs(dir);
+      },
+    };
+    assert.deepEqual(
+      scanAdapter("jvm", failing, { include: [] }).unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["buildSrc: unreadable: io"]
+    );
+    // One directory, two components: neither is trusted.
+    const both = scan("jvm", {
+      "pom.xml": pom("r", "<modules><module>a</module></modules>"),
+      "a/pom.xml": pom("a"),
+      "settings.gradle": "include 'a'\n",
+    });
+    assert.deepEqual(
+      both.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["a: a/pom.xml (a) claims the same directory"]
+    );
+    assert.deepEqual(
+      both.components.map((item) => item.dir),
+      [""]
+    );
+  });
+});
+
+describe("dotnet adapter", () => {
+  const csproj = (body = "") => `<Project Sdk="Microsoft.NET.Sdk">${body}</Project>\n`;
+  const item = (name, include, extra = "") => `<ItemGroup><${name} Include="${include}"${extra} /></ItemGroup>`;
+  const sln = (...projects) =>
+    [
+      "\uFEFF",
+      "Microsoft Visual Studio Solution File, Format Version 12.00",
+      ...projects.flatMap(([type, path]) => [
+        `Project("{${type}}") = "x", "${path}", "{1B4E2C6A-3D5F-4A7B-8C9D-0E1F2A3B4C51}"`,
+        "EndProject",
+      ]),
+      "Global",
+      "EndGlobal",
+    ].join("\r\n");
+  const CS = "FAE04EC0-301F-11D3-BF4B-00C04F79EFBC";
+  const FOLDER = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("reads MSBuild paths: backslashes, the project's own directory, and what leaves the repository", () => {
+    assert.deepEqual(msbuildPath("src/a", "..\\b\\b.csproj"), { path: "src/b/b.csproj" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)..\\b\\b.csproj"), { path: "src/b/b.csproj" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)/x.cs"), { path: "src/a/x.cs" });
+    assert.deepEqual(msbuildPath("src/a", "..\\shared\\**\\*.cs"), { path: "src/shared", glob: true });
+    assert.deepEqual(msbuildPath("src/a", "*.cs"), { path: "src/a", glob: true });
+    assert.deepEqual(msbuildPath("", "x.cs"), { path: "x.cs" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\x.targets"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "$(NuGetPackageRoot)x/1.0/x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "C:\\tools\\x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "/opt/x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\x.csproj"), { outside: true });
+    assert.match(msbuildPath("src/a", "$(Shared)\\x.csproj").unknown, /property/);
+    assert.match(msbuildPath("src/a", "@(Items)").unknown, /property/);
+    assert.match(msbuildPath("src/a", "%(Identity).cs").unknown, /property/);
+    assert.match(msbuildPath("src/a", "  ").unknown, /empty/);
+    // $(MSBuildProjectDirectory) has no trailing separator; $(MSBuildThisFileDirectory) has one.
+    assert.match(msbuildPath("src/App", "$(MSBuildProjectDirectory).Shared/Shared.csproj").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)"), { unknown: "an empty path" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)x.props", { thisDir: "build" }), {
+      path: "build/x.props",
+    });
+    assert.deepEqual(msbuildPath("build", "$(MSBuildProjectDirectory)\\x.cs", { projectDir: "src/a" }), {
+      path: "src/a/x.cs",
+    });
+    // %XX escapes decode after the property check; an escaped * is a character, not a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "..\\shared%2Dfiles\\Used.cs"), { path: "src/shared-files/Used.cs" });
+    assert.deepEqual(msbuildPath("", "a%3Bb.cs"), { path: "a;b.cs" });
+    assert.deepEqual(msbuildPath("", "a%2A.cs"), { path: "a*.cs" });
+    assert.deepEqual(msbuildPath("", "a%2Db.csproj", { escaped: false }), { path: "a%2Db.csproj" });
+    assert.match(msbuildPath("", "a%00.cs").unknown, /control character/);
+    // A wildcard outside the repository is still a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "/opt/*.props"), { outside: true, glob: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\*.targets"), { outside: true, glob: true });
+    // After an external prefix, only a version property may follow.
+    assert.match(msbuildPath("src/a", "$(NuGetPackageRoot)$(CustomTargets)").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props"), {
+      outside: true,
+    });
+    // So is a wildcard after an external prefix.
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\Imports\\*.props"), { outside: true, glob: true });
+  });
+
+  it("reads .sln and .slnx solutions, skipping solution folders, and refuses the rest", () => {
+    assert.deepEqual(readSolution(sln([CS, "src\\A\\A.csproj"], [FOLDER, "src"], [CS, "B.vbproj"]), "s/x.sln"), {
+      projects: ["s/src/A/A.csproj", "s/B.vbproj"],
+    });
+    assert.deepEqual(
+      readSolution(
+        '<Solution><Folder Name="/src/"><Project Path="src/A/A.csproj" /></Folder><Project Path="b\\B.fsproj"/></Solution>',
+        "x.slnx"
+      ),
+      { projects: ["src/A/A.csproj", "b/B.fsproj"] }
+    );
+    const unknowns = {
+      "x.sln": [
+        ["Project", /not a Visual Studio solution/],
+        [`Microsoft Visual Studio Solution File, Format Version 12.00\nProject("{${CS}}") = "x"`, /a Project line/],
+        [sln([CS, "web/"]), /isn't an MSBuild project file/],
+        [sln([CS, "$(Root)\\A.csproj"]), /isn't an MSBuild project file/],
+        [sln([CS, "..\\A.csproj"]), /isn't an MSBuild project file/],
+        [sln([CS, "src\\*.csproj"]), /isn't an MSBuild project file/],
+      ],
+      "x.slnx": [
+        ["<Solution>", /not XML/],
+        ["<Project/>", /isn't <Solution>/],
+        ["<Solution><Project/></Solution>", /without a Path/],
+        ['<Solution><Project Path="a.txt"/></Solution>', /isn't an MSBuild project file/],
+        ['<Solution><Project Path="a.csproj" Path="b.csproj"/></Solution>', /repeated Path/],
+      ],
+    };
+    for (const [path, cases] of Object.entries(unknowns)) {
+      for (const [text, reason] of cases) {
+        assert.match(readSolution(text, path).unknown, reason, text);
+      }
+    }
+  });
+
+  it("reads XML attributes strictly", () => {
+    const { root } = readXml(`<p a="1 &amp; 2" b='x' c:d="y"/>`);
+    assert.deepEqual({ ...root.attributes }, { a: "1 & 2", b: "x", "c:d": "y" });
+    assert.match(readXml('<p a="&bad;"/>').error, /entity/);
+    assert.match(readXml('<p a="1" a="2"/>').error, /repeated a/);
+    assert.match(readXml('<p a="<"/>').error, /tag ci-kit can't read/);
+  });
+
+  it("reads references, packages by name, PackageId or AssemblyName, imports, items and nested directories", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "App.sln": sln([CS, "src\\App\\App.csproj"], [CS, "src\\Lib\\Lib.csproj"]),
+        "src/App/App.csproj": csproj(
+          item("ProjectReference", "..\\Lib\\Lib.csproj;..\\Tool\\Tool.csproj") +
+            item("PackageReference", "MY.PKG", ' Version="1"') +
+            item("PackageReference", "Gen.Assembly") +
+            item("PackageReference", "Outside.Package") +
+            '<Import Project="$(MSBuildExtensionsPath)\\x.targets" /><Import Sdk="Microsoft.NET.Sdk" Project="Sdk.targets" />' +
+            '<Import Sdk="Microsoft.NET.Sdk" />'
+        ),
+        "src/Lib/Lib.csproj": csproj(item("Compile", "..\\Shared\\**\\*.cs")),
+        "src/Lib/Inner/Inner.csproj": csproj(),
+        "src/Shared/Shared.csproj": csproj(),
+        "src/Shared/Deep/Deep.csproj": csproj(),
+        "src/Tool/Tool.csproj": csproj("<PropertyGroup><PackageId>my.pkg</PackageId></PropertyGroup>"),
+        "src/Gen/Gen.csproj": csproj("<PropertyGroup><AssemblyName>gen.assembly</AssemblyName></PropertyGroup>"),
+        "src/Ref/Ref.csproj": csproj(
+          item("Reference", "Ref", "") +
+            '<ItemGroup><Reference Include="X"><HintPath>..\\Gen\\lib\\x.dll</HintPath></Reference></ItemGroup>'
+        ),
+        "src/Imp/Imp.csproj": csproj('<Import Project="..\\Tool\\build\\tool.targets" />' + item("None", "C:\\x.txt")),
+      },
+      ["src/Gen", "src/Ref", "src/Imp", "src/Lib/Inner", "src/Shared/*"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((component) => `${component.dir}=${component.name}`),
+      [
+        "src/App=App",
+        "src/Gen=Gen",
+        "src/Imp=Imp",
+        "src/Lib=Lib",
+        "src/Lib/Inner=Inner",
+        "src/Ref=Ref",
+        "src/Shared/Deep=Deep",
+        "src/Tool=Tool",
+      ]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "src/App>src/Gen",
+      "src/App>src/Lib",
+      "src/App>src/Tool",
+      "src/Imp>src/Tool",
+      "src/Lib>src/Lib/Inner",
+      "src/Lib>src/Shared/Deep",
+      "src/Lib/Inner>src/Lib",
+      "src/Ref>src/Gen",
+    ]);
+    assert.deepEqual(scan("dotnet", { "Root.csproj": csproj(), "a/A.csproj": csproj() }, ["a"]).edges, [
+      { from: "", to: "a" },
+      { from: "a", to: "" },
+    ]);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const cases = [
+      [{ "A.csproj": "<Project>" }, [], [": not XML ci-kit can read: the <Project> element isn't closed"]],
+      [{ "A.csproj": "<Other/>" }, [], [": the root element isn't <Project>"]],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "$(Root)\\B.csproj")) },
+        [],
+        [/ProjectReference "\$\(Root\)\\\\B.csproj"/],
+      ],
+      [{ "A.csproj": csproj(item("ProjectReference", "..\\B.csproj")) }, [], [/ProjectReference/]],
+      [{ "A.csproj": csproj(item("ProjectReference", "b\\*.csproj")) }, [], [/ProjectReference/]],
+      [{ "A.csproj": csproj(item("ProjectReference", "b\\B.txt")) }, [], [/ProjectReference/]],
+      [
+        { "A.csproj": csproj(item("PackageReference", "$(Pkg)")) },
+        [],
+        [/PackageReference "\$\(Pkg\)" holds a property/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="$(Shared)\\x.targets" />') }, [], [/Import/]],
+      [{ "a/A.csproj": csproj('<Import Project="..\\*.targets" />') }, ["a"], [/Import "\.\.\\\\\*\.targets"/]],
+      [{ "A.csproj": csproj('<Import Project="..\\outside.targets" />') }, [], []],
+      [{ "A.csproj": csproj('<Import Project="/opt/*.props" />') }, [], [/Import "\/opt\/\*\.props"/]],
+      [
+        { "A.csproj": csproj('<Import Project="$(X).props" Sdk="Microsoft.NET.Sdk" />') },
+        [],
+        [/Import "\$\(X\)\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />') }, [], []],
+      // A wildcard import is unknown outside the repository too: after an SDK property, or in an SDK.
+      [
+        { "A.csproj": csproj('<Import Project="$(MSBuildExtensionsPath)\\Imports\\*.props" />') },
+        [],
+        [/Import "\$\(MSBuildExtensionsPath\)\\\\Imports\\\\\*\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="*.targets" Sdk="Microsoft.NET.Sdk" />') }, [], [/Import "\*\.targets"/]],
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme%00$(MSBuildProjectName)</PackageId></PropertyGroup>") },
+        [],
+        [/the PackageId "Acme%00\$\(MSBuildProjectName\)" escapes a control character/],
+      ],
+      [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { "A.csproj": csproj(), "Directory.Build.props": new Error("io") },
+        [],
+        [": Directory.Build.props is unreadable: io"],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Other/>" },
+        [],
+        [/imported x.props isn't an MSBuild file/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Project>" },
+        [],
+        [/imported x.props isn't a file ci-kit can read: the <Project>/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": new Error("io") },
+        [],
+        [/imported x.props isn't a file ci-kit can read: unreadable: io/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="x.props" />'),
+          "x.props": `<Project>${item("ProjectReference", "$(X)")}</Project>`,
+        },
+        [],
+        [/^: in the imported x.props, the ProjectReference "\$\(X\)"/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="i0.props" />'),
+          ...Object.fromEntries(
+            Array.from({ length: 70 }, (_, n) => [
+              `i${n}.props`,
+              `<Project><Import Project="i${n + 1}.props" /></Project>`,
+            ])
+          ),
+        },
+        [],
+        [": more imported files than ci-kit reads"],
+      ],
+      [{ "A.csproj": csproj(item("Compile", "$(Gen)\\x.cs")) }, [], [/the item "\$\(Gen\)\\\\x.cs"/]],
+      // An alias with a property may be the name a PackageReference uses: Acme.$(Flavor) is Acme.Core.
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme.$(Flavor)</PackageId></PropertyGroup>") },
+        [],
+        [': the PackageId "Acme.$(Flavor)" holds a property ci-kit doesn\'t read'],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><AssemblyName>$(Prefix).$(MSBuildProjectName)</AssemblyName></PropertyGroup></Project>",
+        },
+        [],
+        [
+          /in the imported Directory.Build.props, the AssemblyName "\$\(Prefix\)\.\$\(MSBuildProjectName\)" holds a property/,
+        ],
+      ],
+      // A property that moves Directory.Build.targets or adds an import names a file ci-kit wouldn't read.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><DirectoryBuildTargetsPath>..\\build\\x.targets</DirectoryBuildTargetsPath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property DirectoryBuildTargetsPath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CustomAfterMicrosoftCommonTargets>x.targets</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CustomAfterMicrosoftCommonTargets chooses a file/],
+      ],
+      // MSBuild's property names ignore case, in a project and in an imported file.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><directorybuildtargetspath>..\\build\\x.targets</directorybuildtargetspath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property directorybuildtargetspath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CUSTOMAFTERMICROSOFTCOMMONTARGETS>x.targets</CUSTOMAFTERMICROSOFTCOMMONTARGETS></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CUSTOMAFTERMICROSOFTCOMMONTARGETS chooses a file/],
+      ],
+      [
+        { "A.csproj": csproj("<PropertyGroup><packageid>Acme.$(Flavor)</packageid></PropertyGroup>") },
+        [],
+        [/the packageid "Acme\.\$\(Flavor\)" holds a property/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="a.props;$(X)\\b.props" />'), "a.props": "<Project/>" },
+        [],
+        [/the Import "a\.props;\$\(X\)\\\\b\.props" isn't a path/],
+      ],
+      [
+        {
+          "A.csproj": csproj(
+            '<ItemGroup><Reference Include="x"><HintPath>$(Lib)x.dll</HintPath></Reference></ItemGroup>'
+          ),
+        },
+        [],
+        [/the item/],
+      ],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "b\\B.csproj")) },
+        [],
+        ["b: no project file where a solution or ProjectReference points"],
+      ],
+      [{ "x.sln": sln([CS, "a\\A.csproj"]) }, [], ["a: no project file where a solution or ProjectReference points"]],
+      [{ "x.sln": "nope" }, [], [": not a Visual Studio solution file"]],
+      [{ "a/A.csproj": csproj(), "a/B.csproj": csproj() }, ["a"], ["a: a/A.csproj is in the same directory"]],
+      [
+        { "a/A.csproj": csproj(), "a/B.fsproj": csproj(), "a/C.vbproj": csproj() },
+        ["a"],
+        ["a: a/A.csproj is in the same directory", "a: another project file is in the same directory"],
+      ],
+      [{ "b/readme.md": "x" }, ["b"], ["b: no project or solution file where the config's include points"]],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "we ird\\B.csproj")), "we ird/B.csproj": csproj() },
+        [],
+        ["we ird: the directory name isn't one ci-kit reads"],
+      ],
+      [{ "A.csproj": new Error("boom") }, [], [": unreadable: boom"]],
+    ];
+    for (const [files, include, expected] of cases) {
+      const got = unknownOf("dotnet", files, include);
+      assert.equal(got.length, expected.length, JSON.stringify(got));
+      expected.forEach((want, at) =>
+        typeof want === "string" ? assert.equal(got[at], want) : assert.match(got[at], want)
+      );
+    }
+    const conflict = scan("dotnet", { "a/A.csproj": csproj(), "a/B.csproj": csproj() }, ["a"]);
+    assert.deepEqual(conflict.components, [], "neither project owns the directory");
+  });
+
+  it("reads imported files and the nearest Directory.Build files in the project's context", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj('<Import Project="..\\build\\Common.props" />'),
+        "build/Build.csproj": csproj(),
+        // Items resolve from the project (app), $(MSBuildThisFileDirectory) and imports from this file.
+        "build/Common.props":
+          '<Project><ItemGroup><Compile Include="../shared/Used.cs" /><None Include="$(MSBuildThisFileDirectory)tool.json" /></ItemGroup><Import Project="More.props" /><Import Project="Missing.props" /></Project>',
+        "build/More.props":
+          '<Project><ItemGroup><ProjectReference Include="..\\lib\\Lib.csproj" /></ItemGroup><Import Project="Common.props" /></Project>',
+        "shared/Shared.csproj": csproj(),
+        "lib/Lib.csproj": csproj(),
+        // lib's nearest Directory.Build.props is its own, so the root one doesn't apply to it.
+        "lib/Directory.Build.props": "<Project/>",
+        "Directory.Build.props":
+          '<Project><ItemGroup><Analyzer Include="$(MSBuildThisFileDirectory)tools/an/An.dll" /></ItemGroup></Project>',
+        "tools/an/An.csproj": csproj(),
+      },
+      ["app", "build", "shared", "tools/an"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.dir),
+      ["app", "build", "lib", "shared", "tools/an"]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "app>build",
+      "app>lib",
+      "app>shared",
+      "app>tools/an",
+      "build>tools/an",
+      "shared>tools/an",
+    ]);
+  });
+
+  it("reads $(MSBuildProjectName) in an alias, and each file of an Import's list", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          item("PackageReference", "Acme.Lib") + '<Import Project="..\\build\\a.props;..\\build\\b.props" />'
+        ),
+        "lib/Lib.csproj": csproj(
+          "<PropertyGroup><AssemblyName>Acme.$(MSBuildProjectName)</AssemblyName></PropertyGroup>"
+        ),
+        // An alias's %XX escapes decode, as MSBuild's do: Acme%2E$(MSBuildProjectName) is Acme.Core.
+        "core/Core.csproj": csproj(
+          "<PropertyGroup><PackageId>Acme%2E$(MSBuildProjectName)</PackageId></PropertyGroup>"
+        ),
+        "web/Web.csproj": csproj(item("PackageReference", "Acme.Core")),
+        "build/a.props": "<Project/>",
+        // The second file of the list adds an item in shared: MSBuild imports both.
+        "build/b.props": '<Project><ItemGroup><Compile Include="..\\shared\\x.cs" /></ItemGroup></Project>',
+        "shared/Shared.csproj": csproj(),
+        // An escaped ; stays inside one name.
+        "tool/Tool.csproj": csproj('<Import Project="..\\one%3Bname.props" />'),
+        "one;name.props": '<Project><ItemGroup><None Include="..\\shared\\y.txt" /></ItemGroup></Project>',
+      },
+      ["app", "core", "lib", "shared", "tool", "web"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared", "web>core"]);
+  });
+
+  it("reads item, property and metadata names in any case, as MSBuild does", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          '<ItemGroup><projectreference Include="..\\lib\\Lib.csproj" /><PACKAGEREFERENCE Include="Acme.Core" />' +
+            '<compile Include="..\\shared\\x.cs" /><Reference Include="Tool"><hintpath>..\\tool\\t.dll</hintpath></Reference></ItemGroup>'
+        ),
+        "lib/Lib.csproj": csproj(),
+        "core/Core.csproj": csproj("<PropertyGroup><packageid>Acme.Core</packageid></PropertyGroup>"),
+        "shared/Shared.csproj": csproj(),
+        "tool/Tool.csproj": csproj(),
+      },
+      ["app", "core", "lib", "shared", "tool"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>core", "app>lib", "app>shared", "app>tool"]);
+  });
+
+  it("reports a solution that is gone by the time it's read", () => {
+    const listed = { ...memoryReader({}), listFiles: (dir) => (dir === "" ? ["x.sln"] : []) };
+    assert.deepEqual(
+      scanAdapter("dotnet", listed).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      ["x.sln: the solution isn't there any more"]
+    );
+  });
+
+  it("detects solutions and project files at the root, and builds dotnet commands", () => {
+    assert.deepEqual(ADAPTERS.dotnet.detect(memoryReader({ "global.json": "{}" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+    assert.deepEqual(
+      ADAPTERS.dotnet.detect(
+        memoryReader({ "b.csproj": "", "a.slnx": "", "Directory.Packages.props": "", "global.json": "{}" })
+      ),
+      { detected: true, tools: ["dotnet"], evidence: ["a.slnx", "b.csproj", "global.json", "Directory.Packages.props"] }
+    );
+    const broken = {
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.deepEqual(ADAPTERS.dotnet.detect(broken), { detected: false, tools: [], evidence: [] });
+    assert.deepEqual(
+      scanAdapter("dotnet", broken).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [".: unreadable: boom"]
+    );
+    assert.deepEqual(ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "A", manifest: "a/A.fsproj" }]), {
+      a: {
+        build: "dotnet build a/A.fsproj",
+        lint: "dotnet format a/A.fsproj --verify-no-changes",
+        test: "dotnet test a/A.fsproj",
+      },
+    });
+    // A file name that isn't one plain shell word is quoted.
+    const quoted = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "x", manifest: "a/My App's.csproj" }]);
+    assert.equal(quoted.a.build, "dotnet build 'a/My App'\\''s.csproj'");
+    // A root project file that starts with - would read as a switch: it gets ./ in front.
+    const dashed = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "-Tools", manifest: "-Tools.csproj" }]);
+    assert.deepEqual(dashed[""], {
+      build: "dotnet build ./-Tools.csproj",
+      lint: "dotnet format ./-Tools.csproj --verify-no-changes",
+      test: "dotnet test ./-Tools.csproj",
+    });
+    // One that starts with @ would read as a response file.
+    const at = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "@Tools", manifest: "@Tools.csproj" }]);
+    assert.equal(at[""].build, "dotnet build ./@Tools.csproj");
+  });
+});
+
+describe("ruby adapter", () => {
+  const spec = (name, body = "") => `Gem::Specification.new do |s|\n  s.name = "${name}"\n${body}end\n`;
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("tokenizes Ruby without evaluating it: heredocs, % literals, regular expressions, labels and symbols", () => {
+    const { tokens } = tokenizeRuby(
+      'a = <<~A + <<-\'B\'\n  x #{y}\n  A\n  raw #{z}\n  B\nx = c ? "a" : :b\ny = { path: "p", "k": 1, :s => 2 }\nz = a / b\nw = f(/re"/) % 3\n`ls`; %q(a(b)); %w[a b]; %r{x}i; %s(sym); ?c; $: << "lib"; @v; Foo::Bar\n=begin\ngem "hidden"\n=end\na.\n  b\nc\n  .d\n__END__\ngem "after"'
+    );
+    const strings = tokens.filter((token) => token.s !== undefined).map((token) => `${token.s}:${token.literal}`);
+    assert.deepEqual(strings, [
+      "  x #{y}\n:false",
+      "  raw #{z}\n:true",
+      "a:true",
+      "p:true",
+      "ls:false",
+      "a(b):true",
+      "a b:false",
+      "c:true",
+      "lib:true",
+    ]);
+    assert.deepEqual(
+      tokens
+        .filter((token) => token.key !== undefined || token.sym !== undefined)
+        .map((token) => token.key ?? `:${token.sym}`),
+      [":b", "path", "k", ":s", ":sym"]
+    );
+    assert.equal(tokens.filter((token) => token.re !== undefined).length, 2);
+    assert.ok(!tokens.some((token) => token.id === "gem"), "comments and __END__ are dropped");
+    assert.equal(tokens.filter((token) => token.nl).length, 8, "a trailing . or a leading . continues the line");
+    const errors = {
+      "foo /x/": /a \/ after a name/,
+      '"abc': /string/,
+      "'abc": /string/,
+      '"#{a': /string/,
+      "%q(abc": /% literal/,
+      "x = /abc": /regular expression/,
+      ':"abc': /symbol/,
+      "<<~X\nnope": /heredoc/,
+      "a = <<~X": /heredoc/,
+      "=begin\nx": /=begin/,
+    };
+    for (const [text, error] of Object.entries(errors)) {
+      assert.match(tokenizeRuby(text).error, error, text);
+    }
+    assert.deepEqual(tokenizeRuby("﻿a \\\nb\r\nc").tokens, [{ id: "a" }, { id: "b" }, { nl: true }, { id: "c" }]);
+    assert.deepEqual(
+      tokenizeRuby("a = <<~A, <<-B\n  gems/a\n  A\n  gems/b\n  B\n")
+        .tokens.filter((token) => token.s !== undefined)
+        .map((token) => `${JSON.stringify(token.s)}:${token.literal}`),
+      ['"  gems/a\\n":false', '"  gems/b\\n":true'],
+      "a <<~ body loses indentation ci-kit doesn't work out; every body keeps its newlines"
+    );
+    assert.deepEqual(tokenizeRuby("\"a\\\"b\\\\c\\#d\" 'e\\'f\\g'").tokens, [
+      { s: 'a"b\\c#d', literal: true },
+      { s: "e'f\\g", literal: true },
+    ]);
+  });
+
+  it("reads path gems, gemspec paths, path blocks, eval_gemfile, required files and applications", () => {
+    const found = scan(
+      "ruby",
+      {
+        Gemfile:
+          'source "https://rubygems.org"\ngem "a", path: "gems/a"\ngem("b", "~> 1", :path => "gems/b")\ngemspec path: "gems/c", name: "c"\npath "engines" do\n  gem "d"\nend\neval_gemfile "more.rb"\neval_gemfile "more.rb"\ngem "rails", github: "rails/rails"\ngem "x", require: false if true\n',
+        "more.rb": 'gem "e", path: "gems/e"\n',
+        "gems/a/a.gemspec": spec("a", '  s.add_dependency "B"\n'),
+        "gems/b/b.gemspec":
+          'require_relative "lib/b/version"\nrequire "b/extra"\nrequire "json"\nGem::Specification.new("b") { |s| s.version = B::VERSION }\n',
+        "gems/b/lib/b/version.rb": 'module B\n  VERSION = "1.0"\nend\n',
+        "gems/b/lib/b/extra.rb": "module B; end\n",
+        "gems/c/c.gemspec": spec("c", '  s.add_runtime_dependency("shared".freeze)\n'),
+        "gems/e/e.gemspec": spec("e", '  require_relative "../../shared/version"\n'),
+        "shared/version.rb": 'VERSION = "2"\n',
+        "shared/shared.gemspec": spec("shared"),
+        "engines/d/d.gemspec": spec("d"),
+        "engines/d/inner/inner.gemspec": spec("inner"),
+        "engines/group/f/f.gemspec": spec("f"),
+        "apps/web/Gemfile": 'gem "a", path: "../../gems/a"\n',
+        "apps/docs/README.md": "",
+      },
+      ["apps/*", "shared"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((component) => `${component.dir}=${component.name}`),
+      [
+        "apps/web=web",
+        "engines/d=d",
+        "engines/d/inner=inner",
+        "engines/group/f=f",
+        "gems/a=a",
+        "gems/b=b",
+        "gems/c=c",
+        "gems/e=e",
+        "shared=shared",
+      ]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "apps/web>gems/a",
+      "engines/d>engines/d/inner",
+      "engines/d/inner>engines/d",
+      "gems/a>gems/b",
+      "gems/c>shared",
+      "gems/e>shared",
+    ]);
+    assert.deepEqual(
+      scan("ruby", { "root.gemspec": spec("root"), Gemfile: 'gemspec\ngem "a", path: "a"\n', "a/a.gemspec": spec("a") })
+        .edges,
+      [
+        { from: "", to: "a" },
+        { from: "a", to: "" },
+      ]
+    );
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const cases = [
+      [{ Gemfile: "gem name\n" }, [], [/a gem whose name or version isn't a string/]],
+      [{ Gemfile: 'gem "a", version\n' }, [], [/a gem whose name or version/]],
+      [{ Gemfile: 'gem "a", path: dir\n' }, [], [/a gem path: that isn't a string/]],
+      [{ Gemfile: 'gem "a", path: "../a"\n' }, [], [/the gem path: "\.\.\/a" isn't a directory in the repository/]],
+      [{ Gemfile: 'gem "a", **opts\n' }, [], [/a gem whose name or version/]],
+      [{ Gemfile: 'gem "a", "#{k}" => "b"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", :"#{k}" => "a"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", path: <<~P\n  a\n  P\n' }, [], [/a gem path: that isn't a string/]],
+      [
+        { Gemfile: 'gem "a", path: "a"\n', "a/a.gemspec": spec("b") },
+        [],
+        [/the gem "a" points at a, whose gemspec names "b"/],
+      ],
+      [{ Gemfile: 'gem "a", path: "a"\n', "a/Gemfile": "" }, ["a"], ["a: no gemspec where a Gemfile's path points"]],
+      // The requirement comes from a component read after apps/a, by a literal include or a glob.
+      ...[["apps/a", "apps/z"], ["apps/*"]].map((include) => [
+        { "apps/a/Gemfile": "", "apps/z/Gemfile": 'gem "a", path: "../a"\n' },
+        include,
+        ["apps/a: no gemspec where a Gemfile's path points"],
+      ]),
+      [
+        {
+          Gemfile: 'gem "a", path: "a"\neval_gemfile "a/Gemfile.shared"\n',
+          "a/a.gemspec": spec("a"),
+          "a/Gemfile.shared": "",
+        },
+        [],
+        [": it reads a/Gemfile.shared, inside the component a, and a change there reaches more than that component"],
+      ],
+      [
+        { Gemfile: 'eval_gemfile "a.rb"\n', "a.rb": 'eval_gemfile "Gemfile"\n' },
+        [],
+        [/a\.rb: eval_gemfile "Gemfile" evaluates a file that is still being evaluated/],
+      ],
+      [{ Gemfile: "", ".bundle/config": new Error("boom") }, [], [": unreadable: boom"]],
+      [{ Gemfile: 'gem "a", path: "a"\n' }, [], ["a: no gemspec where a Gemfile's path points"]],
+      [{ Gemfile: 'gemspec glob: "*.gemspec"\n' }, [], [/a gemspec call/]],
+      // Bundler's glob: picks a gemspec below the path, maybe not the one ci-kit reads.
+      [
+        { Gemfile: 'gem "a", path: "a", glob: "*/*.gemspec"\n', "a/a.gemspec": spec("a") },
+        [],
+        [/a gem path: with a glob: ci-kit doesn't resolve/],
+      ],
+      // gemspec name: must name the gemspec there; a matching name reads as before.
+      [
+        { Gemfile: 'gemspec path: "libs/a", name: "other"\n', "libs/a/a.gemspec": spec("a") },
+        [],
+        [/the gem "other" points at libs\/a, whose gemspec names "a"/],
+      ],
+      [{ Gemfile: 'gemspec path: "libs/a", name: "a"\n', "libs/a/a.gemspec": spec("a") }, [], []],
+      // Bundler compares the names exactly: one that differs only in case doesn't select it.
+      [
+        { Gemfile: 'gemspec path: "libs/a", name: "A"\n', "libs/a/a.gemspec": spec("a") },
+        [],
+        [/the gem "A" points at libs\/a, whose gemspec names "a"/],
+      ],
+      [
+        { Gemfile: 'gem "A", path: "a"\n', "a/a.gemspec": spec("a") },
+        [],
+        [/the gem "A" points at a, whose gemspec names "a"/],
+      ],
+      // Bundler's default glob also looks one directory below a path: for a gemspec of the name.
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/nested/a.gemspec": spec("A") },
+        [],
+        [/gems\/a: Bundler may take the gem "a" from gems\/a\/nested\/a\.gemspec, below gems\/a/],
+      ],
+      [
+        { Gemfile: "gemspec\n", "a.gemspec": spec("a"), "sub/a.gemspec": spec("a") },
+        [],
+        [': Bundler may take the gem "a" from sub/a.gemspec, below ., which ci-kit doesn\'t read for it'],
+      ],
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/n/x.gemspec": "spec name\n" },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
+      ],
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/n/x.gemspec": SYMLINK },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
+      ],
+      // A link in the path may be a directory the glob reads through.
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/shared": SYMLINK },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/shared \(a symbolic link, which ci-kit doesn't follow\)/],
+      ],
+      // Another gem's gemspec below, or one in a dot directory, isn't a candidate.
+      [
+        {
+          Gemfile: 'gem "a", path: "gems/a"\n',
+          "gems/a/a.gemspec": spec("a"),
+          "gems/a/vendor/b.gemspec": spec("b"),
+          "gems/a/.git/a.gemspec": spec("a"),
+          "gems/a/.cache": SYMLINK,
+        },
+        [],
+        [],
+      ],
+      [{ Gemfile: 'gemspec path: "../x"\n' }, [], [/gemspec path:/]],
+      [{ Gemfile: "path dir do\nend\n" }, [], [/a path block/]],
+      [{ Gemfile: 'path "../x" do\nend\n' }, [], [/the path "\.\.\/x"/]],
+      [{ Gemfile: 'path "engines" do\nend\n' }, [], ["engines: no gemspec where a path block points"]],
+      [{ Gemfile: "eval_gemfile file\n" }, [], [/an eval_gemfile ci-kit can't read/]],
+      [{ Gemfile: 'eval_gemfile "x.rb"\n' }, [], [/no file where eval_gemfile "x\.rb" points/]],
+      [{ Gemfile: 'eval_gemfile "x.rb"\n', "x.rb": "gem name\n" }, [], [/x\.rb: a gem whose name/]],
+      [{ Gemfile: 'instance_eval File.read("x")\n' }, [], [/it calls instance_eval/]],
+      [{ Gemfile: 'send :gem, "a"\n' }, [], [/it calls send/]],
+      [{ Gemfile: 'require_relative "x"\n' }, [], [/no file where require_relative "x" points/]],
+      [{ Gemfile: 'require_relative "../x"\n' }, [], [/leaves the repository/]],
+      [{ Gemfile: "require name\n" }, [], [/a require ci-kit can't read/]],
+      // An explicit relative or absolute require is read from Ruby's working directory.
+      ...['"./shared/version"', '"../x"', '"/opt/x"', '"~/x"'].map((target) => [
+        { Gemfile: `require ${target}\n` },
+        [],
+        [`: the require ${target} names a path from Ruby's working directory`],
+      ]),
+      [{ Gemfile: 'require_relative "x"\n', "x.rb": 'gem "a"\n' }, [], [/x\.rb: it calls gem/]],
+      [{ Gemfile: 'require_relative "x"\n', "x.rb": '"abc' }, [], [/x\.rb: not Ruby ci-kit can read/]],
+      [{ Gemfile: '$LOAD_PATH.unshift "../other/lib"\n' }, [], [/a load path other than the gem's own lib/]],
+      [
+        { "a/a.gemspec": spec("a", '  $LOAD_PATH.unshift File.expand_path("../lib", __dir__)\n') },
+        ["a"],
+        [/a load path other than the gem's own lib/],
+      ],
+      [
+        { "a/a.gemspec": spec("a", '  lib = File.join(__dir__, "..", "b", "lib")\n  $: << lib\n') },
+        ["a"],
+        [/a load path other than the gem's own lib/],
+      ],
+      [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib", base)\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $: << File.join(dir)\n") }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $: << Dir.pwd\n") }, ["a"], [/a load path other/]],
+      // A relative path with no base is Ruby's working directory, which ci-kit can't know.
+      [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib")\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  $: << File.join("lib")\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  $: << "lib"\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  here = "lib"\n  $: << here\n') }, ["a"], [/a load path other/]],
+      // A variable is accepted only when its assignment is the File call and nothing more.
+      ...[
+        '  here = File.join(__dir__, "lib") + "/../../b/lib"\n  $: << here\n',
+        '  here = File.join(__dir__, "lib"), "x"\n  $: << here\n',
+        '  here = File.join(__dir__, "lib").sub("a", "b")\n  $: << here\n',
+        '  a = File.join(__dir__, "lib")\n  $: << a + a\n',
+        "  $: << :lib\n",
+      ].map((body) => [{ "a/a.gemspec": spec("a", body) }, ["a"], [/a load path other/]]),
+      [{ "a/a.gemspec": spec("a", '  dir = ENV["X"]\n  $: << dir\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  dir ||= "lib"\n  $: << dir\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $LOAD_PATH.unshift(dir)\n") }, ["a"], [/a load path other/]],
+      [{ Gemfile: "foo /x/\n" }, [], [/not Ruby ci-kit can read: a \/ after a name/]],
+      [{ Gemfile: "", "gems.rb": "" }, [], [": Gemfile is in the same directory"]],
+      [{ Gemfile: "", ".bundle/config": '---\nBUNDLE_GEMFILE: "other/Gemfile"\n' }, [], [/BUNDLE_GEMFILE/]],
+      [{ "a.gemspec": "Gem::Specification.new do |s|\nend\n" }, [], [/no gem name ci-kit can read/]],
+      [{ "a.gemspec": "Gem::Specification.new do |s|\n  s.name = NAME\nend\n" }, [], [/the gem's name isn't a string/]],
+      [{ "a.gemspec": "Gem::Specification.new(name) do |s|\nend\n" }, [], [/the gem's name isn't a string/]],
+      [{ "a.gemspec": spec("a", '  s.name = "b"\n') }, [], [/more than one gem name/]],
+      [{ "a.gemspec": spec("-a") }, [], [/isn't one RubyGems takes/]],
+      [{ "a.gemspec": spec("a", "  s.add_dependency dep\n") }, [], [/a add_dependency whose name isn't a string/]],
+      [
+        { "a.gemspec": spec("a", '  s.dependencies << Gem::Dependency.new("b")\n') },
+        [],
+        [/it calls Dependency|it calls dependencies/],
+      ],
+      [{ "a.gemspec": "Gem::Specification.load('b.gemspec')\n" }, [], [/it calls load/]],
+      [{ "a.gemspec": "x", "b.gemspec": "y" }, [], [": a.gemspec is in the same directory"]],
+      [{ "a.gemspec": new Error("boom") }, [], [/unreadable: boom/]],
+      [{ "x/README.md": "" }, ["x"], ["x: no gemspec or Gemfile where the config's include points"]],
+      [{ Gemfile: 'gem "a", path: "we ird"\n' }, [], [/isn't a directory in the repository ci-kit can read/]],
+      [{ Gemfile: SYMLINK }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { Gemfile: 'gem "a", path: "a"\n', "a/a.gemspec": SYMLINK },
+        [],
+        ["a: no gemspec where a Gemfile's path points", "a: a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [
+        { Gemfile: 'path "e" do\nend\n', "e/a/a.gemspec": SYMLINK },
+        [],
+        ["e/a: a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [{ "x/Gemfile": SYMLINK }, ["x"], ["x: a symbolic link, which ci-kit doesn't follow"]],
+    ];
+    const listedButGone = {
+      ...memoryReader({ "a/x": "" }),
+      listFiles: (dir) => (dir === "a" ? ["a.gemspec", "Gemfile"] : []),
+    };
+    assert.deepEqual(
+      scanAdapter("ruby", listedButGone, { include: ["a"] }).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [
+        "a/Gemfile: listed in its directory, but there is no file to read",
+        "a/a.gemspec: listed in its directory, but there is no file to read",
+      ]
+    );
+    // A gemspec listed below a path but gone when read is still a candidate Bundler may take.
+    const base = memoryReader({
+      Gemfile: 'gem "a", path: "gems/a"\n',
+      "gems/a/a.gemspec": spec("a"),
+      "gems/a/n/keep": "",
+    });
+    const nestedGone = {
+      ...base,
+      listFiles: (dir) => (dir === "gems/a/n" ? ["x.gemspec"] : base.listFiles(dir)),
+    };
+    assert.deepEqual(
+      scanAdapter("ruby", nestedGone, {}).unknown.map((item) => item.reason),
+      ['Bundler may take the gem "a" from gems/a/n/x.gemspec, below gems/a, which ci-kit doesn\'t read for it']
+    );
+    assert.deepEqual(
+      unknownOf(
+        "ruby",
+        {
+          "a/a.gemspec": spec(
+            "a",
+            '  lib = File.join __dir__, "lib"\n  own = File.expand_path("lib", File.dirname(__FILE__))\n  $: << lib << own\n  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib")\n'
+          ),
+        },
+        ["a"]
+      ),
+      [],
+      "the gem's own lib, however it is spelled"
+    );
+    for (const [files, include, expected] of cases) {
+      const got = unknownOf("ruby", files, include);
+      assert.equal(got.length, expected.length, `${JSON.stringify(files)} → ${JSON.stringify(got)}`);
+      expected.forEach((want, at) =>
+        typeof want === "string" ? assert.equal(got[at], want) : assert.match(got[at], want)
+      );
+    }
+    let depth = {};
+    for (let at = 0; at < 12; at++) {
+      depth[`g${at}.rb`] = `eval_gemfile "g${at + 1}.rb"\n`;
+    }
+    assert.match(unknownOf("ruby", { Gemfile: 'eval_gemfile "g0.rb"\n', ...depth })[0], /nests too deep/);
+    depth = { Gemfile: 'path "e" do\nend\n', "e/a/a.gemspec": spec("a") };
+    const broken = {
+      ...memoryReader(depth),
+      listDirs: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.match(scanAdapter("ruby", broken).unknown[0].reason, /unreadable: boom/);
+  });
+
+  it("detects Bundler at the root, and builds conventional commands", () => {
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ ".ruby-version": "3.3" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ "gems.rb": "", "a.gemspec": "", "gems.locked": "" })), {
+      detected: true,
+      tools: ["bundler"],
+      evidence: ["gems.rb", "a.gemspec", "gems.locked"],
+    });
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ Gemfile: SYMLINK })), {
+      detected: true,
+      tools: ["bundler"],
+      evidence: ["Gemfile"],
+    });
+    const broken = {
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.deepEqual(ADAPTERS.ruby.detect(broken), { detected: false, tools: [], evidence: [] });
+    assert.deepEqual(
+      scanAdapter("ruby", broken).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [".: unreadable: boom"]
+    );
+    const reader = memoryReader({ "root.gemspec": "", "a/gems.rb": "" });
+    assert.deepEqual(
+      ADAPTERS.ruby.commands(reader, [
+        { dir: "", name: "root", manifest: "root.gemspec" },
+        { dir: "a", name: "a", manifest: "a/gems.rb" },
+      ]),
+      {
+        "": { build: "gem build ./root.gemspec", lint: "bundle exec rubocop .", test: "bundle exec rake test" },
+        a: {
+          lint: "BUNDLE_GEMFILE=a/gems.rb bundle exec rubocop ./a",
+          test: "BUNDLE_GEMFILE=a/gems.rb bundle exec rake -C ./a test",
+        },
+      }
+    );
+    assert.deepEqual(
+      ADAPTERS.ruby.commands(memoryReader({ "b/Gemfile": "" }), [{ dir: "b", name: "b", manifest: "b/it's.gemspec" }]),
+      {
+        b: {
+          build: "(cd ./b && gem build './it'\\''s.gemspec')",
+          lint: "BUNDLE_GEMFILE=b/Gemfile bundle exec rubocop ./b",
+          test: "BUNDLE_GEMFILE=b/Gemfile bundle exec rake -C ./b test",
+        },
+      }
+    );
+    const proto = ADAPTERS.ruby.commands(memoryReader({}), [
+      { dir: "-x", name: "x", manifest: "-x/-x.gemspec" },
+      { dir: "__proto__", name: "p", manifest: "__proto__/p.gemspec" },
+    ]);
+    assert.deepEqual(Object.keys(proto), ["-x", "__proto__"], "a directory named __proto__ is an own key");
+    assert.equal(Object.getPrototypeOf(proto), Object.prototype);
+    assert.deepEqual(proto["-x"], {
+      build: "(cd ./-x && gem build ./-x.gemspec)",
+      lint: "bundle exec rubocop ./-x",
+      test: "bundle exec rake -C ./-x test",
+    });
   });
 });
 
@@ -570,8 +2529,8 @@ describe("the components config key", () => {
 
   it("refuses anything else", () => {
     const refuses = (value, message) => assert.throws(() => components(value), message);
-    refuses("go", /components must be a list of adapters \(go, node, python\)/);
-    refuses(["rust"], /components\[0\] isn't an adapter: use go, node, python/);
+    refuses("go", /components must be a list of adapters \(dotnet, go, jvm, node, python, ruby, rust\)/);
+    refuses(["haskell"], /components\[0\] isn't an adapter: use dotnet, go, jvm, node, python, ruby, rust/);
     refuses([["go"]], /components\[0\] must be an adapter id/);
     refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
     refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);

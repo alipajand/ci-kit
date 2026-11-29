@@ -1,0 +1,96 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "dotnet"
+    ],
+    "evidence": [
+      "Acme.sln",
+      "global.json",
+      "Directory.Build.props"
+    ]
+  },
+  "adapter": "dotnet",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "Acme.Api",
+      "dir": "src/Acme.Api",
+      "manifest": "src/Acme.Api/Acme.Api.csproj"
+    },
+    {
+      "name": "Acme.Core",
+      "dir": "src/Acme.Core",
+      "manifest": "src/Acme.Core/Acme.Core.csproj"
+    },
+    {
+      "name": "Acme.Worker",
+      "dir": "src/Acme.Worker",
+      "manifest": "src/Acme.Worker/Acme.Worker.fsproj"
+    },
+    {
+      "name": "Acme.Api.Tests",
+      "dir": "tests/Acme.Api.Tests",
+      "manifest": "tests/Acme.Api.Tests/Acme.Api.Tests.csproj"
+    },
+    {
+      "name": "Acme.Gen",
+      "dir": "tools/Acme.Gen",
+      "manifest": "tools/Acme.Gen/Acme.Gen.csproj"
+    }
+  ],
+  "edges": [
+    {
+      "from": "src/Acme.Api",
+      "to": "src/Acme.Core"
+    },
+    {
+      "from": "src/Acme.Api",
+      "to": "tools/Acme.Gen"
+    },
+    {
+      "from": "src/Acme.Worker",
+      "to": "src/Acme.Core"
+    },
+    {
+      "from": "tests/Acme.Api.Tests",
+      "to": "src/Acme.Api"
+    },
+    {
+      "from": "tests/Acme.Api.Tests",
+      "to": "src/Acme.Core"
+    },
+    {
+      "from": "tools/Acme.Gen",
+      "to": "src/Acme.Core"
+    }
+  ],
+  "commands": {
+    "src/Acme.Api": {
+      "build": "dotnet build src/Acme.Api/Acme.Api.csproj",
+      "lint": "dotnet format src/Acme.Api/Acme.Api.csproj --verify-no-changes",
+      "test": "dotnet test src/Acme.Api/Acme.Api.csproj"
+    },
+    "src/Acme.Core": {
+      "build": "dotnet build src/Acme.Core/Acme.Core.csproj",
+      "lint": "dotnet format src/Acme.Core/Acme.Core.csproj --verify-no-changes",
+      "test": "dotnet test src/Acme.Core/Acme.Core.csproj"
+    },
+    "src/Acme.Worker": {
+      "build": "dotnet build src/Acme.Worker/Acme.Worker.fsproj",
+      "lint": "dotnet format src/Acme.Worker/Acme.Worker.fsproj --verify-no-changes",
+      "test": "dotnet test src/Acme.Worker/Acme.Worker.fsproj"
+    },
+    "tests/Acme.Api.Tests": {
+      "build": "dotnet build tests/Acme.Api.Tests/Acme.Api.Tests.csproj",
+      "lint": "dotnet format tests/Acme.Api.Tests/Acme.Api.Tests.csproj --verify-no-changes",
+      "test": "dotnet test tests/Acme.Api.Tests/Acme.Api.Tests.csproj"
+    },
+    "tools/Acme.Gen": {
+      "build": "dotnet build tools/Acme.Gen/Acme.Gen.csproj",
+      "lint": "dotnet format tools/Acme.Gen/Acme.Gen.csproj --verify-no-changes",
+      "test": "dotnet test tools/Acme.Gen/Acme.Gen.csproj"
+    }
+  },
+  "unknown": []
+}

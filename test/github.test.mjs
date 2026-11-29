@@ -4,7 +4,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { api, changedFilesBetween, readFileAtCommit, runContext, setOutputs } from "../src/github.mjs";
+import {
+  api,
+  changedFilesBetween,
+  downloadAsset,
+  ghAttestationVerify,
+  readFileAtCommit,
+  runContext,
+  setOutputs,
+} from "../src/github.mjs";
 
 /** A git repository with one commit holding `files`; returns its root and commit SHA. */
 function repository(files) {
@@ -111,12 +119,29 @@ describe("github", () => {
       "/repos/a/b/pulls/1#x",
       "/repos/a b/c/pulls/1",
       "/repos/a/b/pulls/1?x=<y>",
+      "/repos/a/b/./pulls",
+      `/repos/a/b/compare/${"c".repeat(40)}...main/../../user`,
       "/repos/a/b/contents/..",
       "/repos/a/b/contents/./x",
       "/repos/a/b/contents/x?ref=..",
     ]) {
       await assert.rejects(api(bad, "t"), /unexpected API path/, bad);
     }
+  });
+
+  it("allows the three-dot compare of a commit with a branch or another commit", async () => {
+    const sha = "c".repeat(40);
+    await withFetch(
+      () => Response.json({ status: "ahead" }),
+      async (requests) => {
+        assert.deepEqual(await api(`/repos/a/b/compare/${sha}...main`, "t"), { status: "ahead" });
+        assert.deepEqual(await api(`/repos/a/b/compare/${sha}...${"d".repeat(40)}`, "t"), { status: "ahead" });
+        assert.deepEqual(await api("/repos/a/b/git/ref/tags/v1.2.3", "t"), { status: "ahead" });
+        // A dotted release branch, which the release commands accept.
+        assert.deepEqual(await api(`/repos/a/b/compare/${sha}...release/1.4`, "t"), { status: "ahead" });
+        assert.equal(requests.length, 4);
+      }
+    );
   });
 
   it("allows `..` inside a file name, as the path validators do", async () => {
@@ -129,6 +154,196 @@ describe("github", () => {
         assert.match(requests[0].url, /\/contents\/config\/ci\.\.json\?ref=b{40}$/);
       }
     );
+  });
+
+  it("downloads a release asset, following one redirect only to GitHub's asset storage without the token", async () => {
+    const storage = "https://release-assets.githubusercontent.com/x?sig=1";
+    await withFetch(
+      (url) =>
+        url.startsWith("https://api.github.com/")
+          ? new Response(null, { status: 302, headers: { location: storage } })
+          : new Response("bytes"),
+      async (requests) => {
+        assert.equal((await downloadAsset("/repos/a/b/releases/assets/12", "secret")).toString(), "bytes");
+        assert.deepEqual(
+          requests.map((r) => r.url),
+          ["https://api.github.com/repos/a/b/releases/assets/12", storage]
+        );
+        assert.equal(requests[0].headers.authorization, "Bearer secret");
+        assert.equal(requests[1].headers.authorization, undefined);
+      }
+    );
+    for (const location of ["https://evil.example/x", "http://release-assets.githubusercontent.com/x", ""]) {
+      await withFetch(
+        () => new Response(null, { status: 302, headers: { location } }),
+        async (requests) => {
+          await assert.rejects(downloadAsset("/repos/a/b/releases/assets/12", "t"), /redirected somewhere/);
+          assert.equal(requests.length, 1);
+        }
+      );
+    }
+  });
+
+  it("refuses another asset path, a failed download and an oversized asset", async () => {
+    for (const bad of ["/repos/a/b/releases/assets/x", "/repos/a/b/releases/12", "/user"]) {
+      await assert.rejects(downloadAsset(bad, "t"), /unexpected release asset path/);
+    }
+    await withFetch(
+      () => new Response("no", { status: 404 }),
+      async () => {
+        await assert.rejects(downloadAsset("/repos/a/b/releases/assets/1"), (error) => error.status === 404);
+      }
+    );
+    await withFetch(
+      () => new Response("12345", { headers: { "content-length": "5" } }),
+      async () => {
+        await assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4 }), /larger than 4/);
+      }
+    );
+    await withFetch(
+      () => new Response("12345"),
+      async () => {
+        await assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4 }), /larger than 4/);
+      }
+    );
+    // A stream with no Content-Length is cut off at the cap, not buffered whole first.
+    let pulled = 0;
+    const endless = new ReadableStream({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    await withFetch(
+      () => new Response(endless),
+      async () => {
+        await assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4096 }), /larger than 4096/);
+      }
+    );
+    assert.ok(pulled <= 8, `read ${pulled} chunks`);
+    // A body that won't be read, an oversized one, an error's or a redirect's, is cancelled.
+    const cancelled = [];
+    const watched = (name, init) =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(1));
+          },
+          cancel() {
+            cancelled.push(name);
+          },
+        }),
+        init
+      );
+    await withFetch(
+      () => watched("oversized", { headers: { "content-length": "99" } }),
+      () => assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", "", { maxBytes: 4 }), /larger than 4/)
+    );
+    await withFetch(
+      () => watched("error", { status: 503 }),
+      () => assert.rejects(downloadAsset("/repos/a/b/releases/assets/1", ""), (error) => error.status === 503)
+    );
+    const storage = "https://release-assets.githubusercontent.com/x";
+    await withFetch(
+      (url) =>
+        String(url) === storage
+          ? new Response("ok")
+          : watched("redirect", { status: 302, headers: { location: storage } }),
+      async () => assert.equal(String(await downloadAsset("/repos/a/b/releases/assets/1", "")), "ok")
+    );
+    assert.deepEqual(cancelled, ["oversized", "error", "redirect"]);
+    await withFetch(
+      () => new Response(null),
+      async () => assert.equal((await downloadAsset("/repos/a/b/releases/assets/1", "")).length, 0)
+    );
+  });
+
+  describe("gh attestation verify", () => {
+    const valid = {
+      file: "/tmp/p.tgz",
+      repository: "o/r",
+      workflow: ".github/workflows/release.yml",
+      sourceRef: "refs/tags/v1.2.3",
+      sourceDigest: "c".repeat(40),
+      predicateType: "https://slsa.dev/provenance/v1",
+    };
+    const ran = (result) => {
+      const calls = [];
+      return { calls, run: (cmd, args, options) => (calls.push({ cmd, args, options }), result) };
+    };
+
+    const statement = (predicateType, predicate = {}) =>
+      JSON.stringify([{ verificationResult: { statement: { predicateType, predicate } } }]);
+    const good = { status: 0, stdout: statement("https://slsa.dev/provenance/v1", { builder: 1 }) };
+
+    it("pins the signer workflow, the tag ref, the commit and the predicate, and denies self-hosted runners", () => {
+      const { calls, run } = ran(good);
+      assert.deepEqual(ghAttestationVerify({ ...valid, run }), { status: "pass", predicates: [{ builder: 1 }] });
+      assert.equal(calls[0].cmd, "gh");
+      assert.deepEqual(calls[0].args, [
+        "attestation",
+        "verify",
+        "/tmp/p.tgz",
+        "--repo",
+        "o/r",
+        "--signer-workflow",
+        "o/r/.github/workflows/release.yml",
+        "--source-ref",
+        "refs/tags/v1.2.3",
+        "--source-digest",
+        "c".repeat(40),
+        "--predicate-type",
+        "https://slsa.dev/provenance/v1",
+        "--deny-self-hosted-runners",
+        "--format",
+        "json",
+      ]);
+      assert.equal(calls[0].options.env.GH_PROMPT_DISABLED, "1");
+    });
+
+    it("verifies an attached bundle instead of GitHub's copy when given one", () => {
+      const { calls, run } = ran(good);
+      assert.equal(ghAttestationVerify({ ...valid, bundle: "/tmp/b.sigstore.json", run }).status, "pass");
+      assert.deepEqual(calls[0].args.slice(-4), ["--bundle", "/tmp/b.sigstore.json", "--format", "json"]);
+      assert.throws(() => ghAttestationVerify({ ...valid, bundle: "b.json", run }), /refusing/);
+    });
+
+    it("is not verified when gh's answer can't be read or names another predicate", () => {
+      for (const stdout of ["", "not json", "[]", "{}", statement("https://cyclonedx.org/bom")]) {
+        assert.deepEqual(ghAttestationVerify({ ...valid, ...ran({ status: 0, stdout }) }), {
+          status: "unknown",
+          why: "gh's answer can't be read",
+        });
+      }
+    });
+
+    it("is not verified without gh or GitHub, and fails a rejection", () => {
+      const missing = Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+      assert.deepEqual(ghAttestationVerify({ ...valid, ...ran({ error: missing }) }), {
+        status: "unknown",
+        why: "gh isn't installed",
+      });
+      assert.equal(ghAttestationVerify({ ...valid, ...ran({ error: new Error("x") }) }).why, "gh couldn't run");
+      for (const stderr of ["To get started with GitHub CLI, please run:  gh auth login", "HTTP 403: rate limit"]) {
+        assert.equal(ghAttestationVerify({ ...valid, ...ran({ status: 1, stderr }) }).status, "unknown", stderr);
+      }
+      assert.deepEqual(ghAttestationVerify({ ...valid, ...ran({ status: 1, stderr: "no attestations found" }) }), {
+        status: "fail",
+      });
+    });
+
+    it("refuses anything but a repository, a SHA, a release tag ref, a workflow file, a known predicate and a path", () => {
+      for (const bad of [
+        { repository: "o/r/x" },
+        { sourceDigest: "HEAD" },
+        { sourceRef: "refs/heads/main" },
+        { workflow: "release.sh" },
+        { predicateType: "https://example.com/any" },
+        { file: "relative.tgz" },
+      ]) {
+        assert.throws(() => ghAttestationVerify({ ...valid, ...bad, run: () => assert.fail("ran gh") }), /refusing/);
+      }
+    });
   });
 
   it("throws, rather than reporting no file, when the commit's tree can't be read", async () => {
