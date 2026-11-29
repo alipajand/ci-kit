@@ -558,6 +558,14 @@ function scriptPath(tokens, i, dir) {
   return /^[a-z][a-z0-9+.-]*:/i.test(value) ? null : resolveRel(base, value);
 }
 
+/** The index of the first `)` after `from`, or -1: a scan from `from`, not from the start. */
+function closeAfter(tokens, from) {
+  for (let n = from + 1; n < tokens.length; n++) {
+    if (isP(tokens[n], ")")) return n;
+  }
+  return -1;
+}
+
 /**
  * What one Gradle script references, read in the context of the project at `dir` (`projectPath`,
  * "" for the root): `{ unknown }` or `{ paths, accessors, scripts, configuresBelow, configures }`.
@@ -573,7 +581,7 @@ function scanScript(tokens, text, dir, projectPath) {
     // rootProject.project(":x") is project(":x") from the root; another qualifier ci-kit can't place.
     const fromRoot = isId(tokens[i - 2], "rootProject") && bare(tokens, i - 2);
     if (isId(token, "project") && isP(tokens[i + 1], "(") && !bare(tokens, i) && !fromRoot) {
-      const close = tokens.findIndex((item, n) => n > i && isP(item, ")"));
+      const close = closeAfter(tokens, i + 1);
       if (close === -1 || isP(tokens[close + 1], "{")) {
         return { unknown: "a project(...) block on another project, whose target ci-kit can't place" };
       }
@@ -593,7 +601,7 @@ function scanScript(tokens, text, dir, projectPath) {
       const target = arg.s.startsWith(":") ? arg.s : `${fromRoot ? "" : projectPath}:${arg.s}`;
       paths.add(target);
       // project(":x") { ... } configures :x from here.
-      const close = tokens.findIndex((item, n) => n > at && isP(item, ")"));
+      const close = closeAfter(tokens, at);
       if (isP(tokens[close + 1], "{")) {
         configures.add(target);
       }

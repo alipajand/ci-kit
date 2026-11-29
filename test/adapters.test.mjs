@@ -1114,6 +1114,19 @@ describe("jvm adapter", () => {
     assert.deepEqual(edgesOf(found), ["app>a"]);
   });
 
+  it("reads many project(...) calls in one script in linear time", () => {
+    // Each call's closing ) is found from its argument on, not from the script's first token.
+    const deps = Array.from({ length: 40000 }, () => '    implementation(project(":lib"))').join("\n");
+    const started = performance.now();
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":lib")\n',
+      "app/build.gradle.kts": `dependencies {\n${deps}\n}\nproject(":lib") {\n}\n`,
+    });
+    assert.ok(performance.now() - started < 2000, "one scan per script, not one per call");
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
+  });
+
   it("places a project(...) block on rootProject and keeps its reverse edge", () => {
     const found = scan("jvm", {
       "settings.gradle.kts": 'include(":app", ":conventions")\n',
@@ -1233,6 +1246,9 @@ describe("jvm adapter", () => {
       ["a: an applied script whose path ci-kit can't resolve"]
     );
     assert.deepEqual(build("gradle.rootProject.project(':b') { }\n"), [
+      "a: a project(...) block on another project, whose target ci-kit can't place",
+    ]);
+    assert.deepEqual(build("other.project(':b'\n"), [
       "a: a project(...) block on another project, whose target ci-kit can't place",
     ]);
     assert.deepEqual(build('dependencies { implementation(project(":lib-" + variant)) }\n'), [
