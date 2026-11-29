@@ -6,9 +6,17 @@ inputs:
     description: Path of the ci-kit config, relative to the workspace.
     required: false
     default: .github/ci-kit.json
+  config-source:
+    description: >-
+      Where the config comes from. workspace (the default) reads the checkout. base reads it from
+      a pull request's base commit, so the pull request can't edit the policy that plans and
+      judges it; other events read the checkout. Give plan and result the same value.
+    required: false
+    default: workspace
   token:
     description: >-
-      Token for the merge-conflict lookup. Needs pull-requests: read.
+      Token for the merge-conflict lookup, and for reading the base's config when the clone
+      lacks the base commit. Needs pull-requests: read and contents: read.
     required: false
     default: ${{ github.token }}
 outputs:

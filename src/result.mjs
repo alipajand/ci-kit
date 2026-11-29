@@ -136,3 +136,44 @@ export function verifyResults(config, needs, context) {
   }
   return { ok, lines };
 }
+
+/**
+ * The judge without a trusted config (`config-source: base` and the base has none yet, as on the
+ * adoption pull request): every job in `needs` must have succeeded, and a draft fails. No
+ * configuration can be stricter, so the head's config doesn't matter.
+ *
+ * @param {Record<string, { result?: string }>} needs
+ * @param {{ event: string, draft: boolean }} context
+ * @param {string} why the line that explains why there is no trusted config
+ * @returns {{ ok: boolean, lines: string[] }}
+ */
+export function verifyAllSucceeded(needs, context, why) {
+  if (!needs || typeof needs !== "object" || Array.isArray(needs)) {
+    return { ok: false, lines: ["FAIL the job results (needs) are missing or not an object."] };
+  }
+  const lines = [why, "Every job in needs had to succeed."];
+  let ok = true;
+  const jobs = Object.keys(needs);
+  if (jobs.length === 0) {
+    ok = false;
+    lines.push("FAIL no job results: the result job needs no jobs.");
+  }
+  for (const job of jobs) {
+    const result = needs[job]?.result ?? "missing";
+    if (result !== "success") {
+      ok = false;
+    }
+    lines.push(`${result === "success" ? "ok  " : "FAIL"} ${job}: ${result} (required, no trusted config)`);
+    // Whichever job planned, a draft or conflict plan fails, as it does with a config.
+    const mode = needs[job]?.outputs?.mode;
+    if (mode === "draft" || mode === "conflict") {
+      ok = false;
+      lines.push(`FAIL ${job} planned \`${mode}\`: the pull request can't merge as it is.`);
+    }
+  }
+  if (context.event === "pull_request" && context.draft) {
+    ok = false;
+    lines.push("FAIL draft: CI runs once the pull request is marked ready for review.");
+  }
+  return { ok, lines };
+}

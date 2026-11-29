@@ -58,7 +58,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 
 ## Adopting ci-kit
 
-This is the quick start: five steps from nothing to one required check.
+This is the quick start: six steps from nothing to one required check.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
 2. Pin every `alipajand/ci-kit/*@…` reference to a release commit SHA, keeping the tag as a comment (`@<sha> # v1.0.0`). Dependabot's `github-actions` ecosystem then proposes upgrades.
@@ -66,9 +66,11 @@ This is the quick start: five steps from nothing to one required check.
    - the plan job exposes `mode` and one output per planned job: `<job>: ${{ fromJSON(steps.plan.outputs.jobs)['<job>'] }}`;
    - a planned job `needs` the plan job and runs `if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false') }}`. This is fail-open: a failed or skipped plan runs the job;
    - an always-run job skips only on a Markdown-only plan: `needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown'`;
-   - the result job runs `if: always()`, `needs` every other job, and passes `needs: ${{ toJSON(needs) }}` to `ci-kit/result`.
+   - the result job runs `if: always()`, `needs` every other job, and passes `needs: ${{ toJSON(needs) }}` to `ci-kit/result`;
+   - the plan and result steps both set `config-source: base`, so a pull request is planned and judged by the config on its base branch ([Trusted config](#trusted-config)).
 4. Run `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` (or the `lint` action) until it's clean.
 5. In branch protection or a ruleset, make **CI result** the only required check of each protected branch. Remove the job-level required checks, because a skipped job counts as passing.
+6. Protect the policy files: list `.github/` (the workflows and `ci-kit.json`) and the agent instruction files in CODEOWNERS, and turn on **Require review from Code Owners**. `config-source: base` keeps a pull request from editing its config, but the workflow file itself still comes from the pull request.
 
 ### Versions
 
@@ -105,6 +107,18 @@ gh release verify v1.3.2 --repo alipajand/ci-kit
 | `manual`          | `false`                    | `{ "event": "workflow_dispatch", "jobs": [release jobs], "pinnedSha": true }`: a manual entry point that runs some release jobs. With `pinnedSha`, the run fails unless its checkout matches the `sha` input given to `ci-kit/result`.                                                                                                            |
 | `lint.ignore`     | `{}`                       | Rule → workflow globs where that rule is off.                                                                                                                                                                                                                                                                                                     |
 
+### Trusted config
+
+On a `pull_request` run, the checkout is the pull request's own merge commit. With the default `config-source: workspace`, the plan and the judge read `.github/ci-kit.json` from it, so a pull request can narrow a job's paths or add its own files to `noImpact`, and CI result then passes without that job. Set `config-source: base` on both `ci-kit/plan` and `ci-kit/result` to read the config from the pull request's base commit (`pull_request.base.sha`) instead:
+
+- A pull request that changes the config is planned and judged by the base's copy. The plan logs a notice, and the change applies once it's merged.
+- The base commit is read with git when the clone has it, and otherwise through the contents API, which needs `contents: read` (the default `token` input has it).
+- If the base has no config yet (the pull request that adopts ci-kit), the plan runs every job and CI result requires every job in `needs` to succeed, release jobs included, since nothing trusted says which branches are full. Adopt ci-kit with a pull request into the default branch, where the release jobs run anyway, and let other branches pick the config up from there.
+- Anything else that goes wrong (no base SHA in the event, an unreadable or invalid base config, an API error) fails the plan, so every job runs, and fails CI result.
+- Every other event (`push`, `merge_group`, `workflow_dispatch`) reads the checkout, which is already the branch it runs for.
+
+`ci-kit lint` fails (`config-source`) when the plan and result steps read from different sources. `workspace` stays the default in 1.x so upgrading changes nothing; the template uses `base`.
+
 Globs are anchored at the repository root: `*` stays within one path segment, `**` crosses segments, `?` matches one character, and a trailing `/` means everything below.
 
 ## What CI result requires
@@ -115,6 +129,8 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.
 - **Any other job in `needs`**: success.
 - A `draft` or `conflict` plan always fails.
+- **No trusted config** (`config-source: base` and the base has none): every job in `needs` must succeed, and a draft or a `draft`/`conflict` plan fails.
+- With `config-source: base`, a base config that can't be read or parsed fails the result.
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
@@ -137,6 +153,8 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
 `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+
+`plan` and `result` take `--config-source workspace|base` (the `config-source` input).
 
 ## Developing
 

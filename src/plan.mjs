@@ -67,17 +67,31 @@ export function isMarkdownOnly(config, changedFiles) {
  * @param {object} config normalised configuration
  * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
  *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
- *   labels?: string[] }} input
+ *   labels?: string[], untrusted?: string }} input
+ *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
+ *   reason why, and the plan is then `full` whatever the change.
  * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
  */
 export function planJobs(config, input) {
-  const { event, baseRef = "", draft = false, conflict = false, changedFiles, workspaces = [], labels = [] } = input;
+  const {
+    event,
+    baseRef = "",
+    draft = false,
+    conflict = false,
+    changedFiles,
+    workspaces = [],
+    labels = [],
+    untrusted = "",
+  } = input;
   const pullRequest = event === "pull_request";
   if (pullRequest && draft) {
     return { mode: "draft", reason: "draft pull request", jobs: allJobs(config, false) };
   }
   if (pullRequest && conflict) {
     return { mode: "conflict", reason: "merge conflict", jobs: allJobs(config, false) };
+  }
+  if (untrusted) {
+    return { mode: "full", reason: untrusted, jobs: allJobs(config, true) };
   }
   const label = pullRequest ? fullLabelOf(config, labels) : "";
   if (label) {

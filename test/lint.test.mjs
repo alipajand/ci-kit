@@ -175,6 +175,49 @@ describe("plan wiring", () => {
     );
   });
 
+  it("requires the plan and result steps to read the config from the same source", () => {
+    assert.match(
+      broken("          config-source: base\n          needs:", "          needs:").join(),
+      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
+    );
+    assert.match(
+      broken(
+        "          config-source: base\n          needs:",
+        "          config-source: workspace\n          needs:"
+      ).join(),
+      /config-source: .*from `base` and the result step from `workspace`/
+    );
+    assert.match(
+      broken(
+        "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+        ""
+      ).join(),
+      /config-source: The plan step reads the config from `workspace` and the result step from `base`/
+    );
+    const quoted = broken(
+      "          config-source: base\n          needs:",
+      '          config-source: "base" # quoted\n          needs:'
+    );
+    assert.deepEqual(quoted, []);
+    // The runner trims an input, so a padded value reads as the same source.
+    const padded = broken(
+      "          config-source: base\n          needs:",
+      '          config-source: " base "\n          needs:'
+    );
+    assert.deepEqual(padded, []);
+  });
+
+  it("reads config-source from ci-kit's plan step, not a local action whose path ends in plan", () => {
+    const local = broken(
+      "      - name: Plan the jobs\n",
+      "      - name: Our own planning\n        uses: ./tools/plan\n\n      - name: Plan the jobs\n"
+    );
+    assert.deepEqual(
+      local.filter((f) => f.startsWith("config-source:")),
+      []
+    );
+  });
+
   it("requires every configured job to exist", () => {
     const config = normalizeConfig({
       ...JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8")),

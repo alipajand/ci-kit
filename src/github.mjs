@@ -81,7 +81,7 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * request.
  */
 export async function api(path, token = process.env.GITHUB_TOKEN) {
-  if (!API_PATH.test(path) || path.includes("..")) {
+  if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
@@ -97,7 +97,9 @@ export async function api(path, token = process.env.GITHUB_TOKEN) {
     },
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} for ${path.split("?")[0]}`);
+    const error = new Error(`HTTP ${response.status} for ${path.split("?")[0]}`);
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -195,4 +197,61 @@ export function readBlobAtCommit(root, sha, path) {
     throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
   }
   return blob.stdout;
+}
+
+/**
+ * The text of `path` at commit `sha`, or null when the commit has no such file. Reads from git
+ * when the commit is in the clone (a full plan checkout), otherwise from the contents API with
+ * the run's token (a shallow result job). Anything that isn't a clear answer throws, so a caller
+ * can't mistake an error for "no file". `sha` must be a full commit SHA and `path` a plain
+ * repository path (`repositoryPath` in config.mjs): both reach git's command line and a URL.
+ */
+export async function readFileAtCommit({ root, sha, path, repository, token }) {
+  if (!COMMIT_SHA.test(sha ?? "")) {
+    throw new Error("refusing a commit that isn't a full SHA");
+  }
+  if (!/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(path ?? "") || path.split("/").some((s) => /^\.\.?$/.test(s))) {
+    throw new Error("refusing an unexpected repository path");
+  }
+  const git = (...args) => gitRead(root, args);
+  if (git("cat-file", "-e", `${sha}^{commit}`).status === 0) {
+    // Absent only when the tree lookup succeeds and lists nothing: a missing tree or blob object
+    // is an error, not "no file".
+    const entry = git("ls-tree", "-z", "--full-tree", sha, "--", path);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't read the tree of ${sha.slice(0, 9)}`);
+    }
+    if (entry.stdout === "") {
+      return null;
+    }
+    const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
+    if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+      throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+    }
+    const blob = git("cat-file", "blob", oid);
+    if (blob.status !== 0) {
+      throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+    }
+    return { text: blob.stdout, via: "git" };
+  }
+  if (!repository) {
+    throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone, and there is no repository to ask the API`);
+  }
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  let body;
+  try {
+    body = await api(`/repos/${repository}/contents/${encoded}?ref=${sha}`, token);
+  } catch (error) {
+    if (error.status !== 404) {
+      throw error;
+    }
+    // The contents API answers 404 for a missing file and for a commit it can't see alike: only
+    // a commit it does see makes the 404 mean "no file". Any error here throws.
+    await api(`/repos/${repository}/commits/${sha}`, token);
+    return null;
+  }
+  if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
+    throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
+  }
+  return { text: Buffer.from(body.content, "base64").toString("utf8"), via: "api" };
 }

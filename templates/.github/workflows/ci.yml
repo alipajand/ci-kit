@@ -49,6 +49,10 @@ jobs:
       - name: Plan the jobs
         id: plan
         uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        with:
+          # Read .github/ci-kit.json from the pull request's base commit, so a pull request can't
+          # edit the policy that plans it. CI result must use the same source.
+          config-source: base
 
   # Always-run: lint, typecheck, build and the repository's own guards. Skipped on a draft and on a
   # Markdown-only plan; runs whenever the plan failed.
@@ -223,7 +227,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # The judge reads the config; nothing else of the checkout runs.
+      # On a pull request the judge reads the config from the base commit (through the API with
+      # contents: read, since this clone is shallow). The checkout is for every other event, which
+      # reads the config of the commit it runs on. Nothing else of the checkout runs.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -233,4 +239,5 @@ jobs:
       - name: Check every job against the plan
         uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
         with:
+          config-source: base
           needs: ${{ toJSON(needs) }}
