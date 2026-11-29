@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FIXTURE } from "./helpers.mjs";
+import { SYSTEM_ENV } from "./platform.mjs";
 
 const CLI = join(import.meta.dirname, "../bin/ci-kit.mjs");
 
@@ -63,6 +64,7 @@ export function run(command, root, { payload, env = {}, args = [] }) {
     encoding: "utf8",
     env: {
       PATH: process.env.PATH,
+      ...SYSTEM_ENV,
       GITHUB_EVENT_PATH: eventPath,
       GITHUB_OUTPUT: join(out, "output"),
       GITHUB_STEP_SUMMARY: join(out, "summary"),

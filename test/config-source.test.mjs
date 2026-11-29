@@ -81,6 +81,20 @@ describe("config source", () => {
     assert.equal((await resolveConfig({ ...args, root: join(tmpdir(), "ci-kit-missing-checkout") })).changed, false);
   });
 
+  it("notices no change when only the line endings differ (a core.autocrlf checkout)", async () => {
+    // Regression: Windows checks the config out with CRLF while the base commit holds LF, so
+    // every pull request got the notice that it changes the config.
+    const base = FIXTURE_TEXT.replace(/\r\n/g, "\n");
+    const readAt = async () => ({ text: base, via: "git" });
+    const args = { configPath: ".github/ci-kit.json", source: "base", event: "pull_request", payload: pr(), readAt };
+    const crlf = await resolveConfig({ ...args, root: checkout(base.replace(/\n/g, "\r\n")) });
+    assert.equal(crlf.changed, false);
+    assert.equal(crlf.digest, (await resolveConfig({ ...args, root: checkout(base) })).digest);
+    const edited = base.replace(/\n/g, "\r\n").replace('"fullBranches": ["main"]', '"fullBranches": []');
+    assert.notEqual(edited, base.replace(/\n/g, "\r\n"));
+    assert.equal((await resolveConfig({ ...args, root: checkout(edited) })).changed, true);
+  });
+
   it("reports a change when the pull request deletes the config from its checkout", async () => {
     const readAt = async () => ({ text: FIXTURE_TEXT, via: "git" });
     const root = mkdtempSync(join(tmpdir(), "ci-kit-deleted-"));

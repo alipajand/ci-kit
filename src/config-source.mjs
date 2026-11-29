@@ -27,6 +27,10 @@ export const CONFIG_SOURCES = ["workspace", "base"];
 
 const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
 
+// A checkout with core.autocrlf (Windows) holds the config with CRLF, the commit with LF: the
+// same config, so line endings alone don't make the notice that the pull request changes it.
+const lf = (text) => text.replace(/\r\n/g, "\n");
+
 /**
  * @param {{ root: string, configPath: string, source?: string, event: string, payload: object,
  *   repository?: string, token?: string, readAt?: typeof readFileAtCommit }} input
@@ -99,7 +103,7 @@ function changedFromBase(root, path, baseText) {
     // No config in the checkout: the change deletes it, or there is no checkout at all (a result
     // job that doesn't check out), which has nothing to compare.
   }
-  return head === null ? revParse(root, "HEAD") !== "" : head !== baseText;
+  return head === null ? revParse(root, "HEAD") !== "" : lf(head) !== lf(baseText);
 }
 
 /**
