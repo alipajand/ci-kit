@@ -659,10 +659,9 @@ describe("properties: output encoders", () => {
     fc.assert(
       fc.property(fc.dictionary(name, text, { maxKeys: 5 }), (outputs) => {
         const entries = Object.entries(outputs);
-        assert.deepEqual(parseOutputFile(outputFileText(outputs)), entries);
-        // A Windows runner also ends a line at CR LF: only a value's own trailing CR is lost.
-        const windows = entries.map(([key, value]) => [key, /[\r\n]/.test(value) ? value.replace(/\r$/, "") : value]);
-        assert.deepEqual(parseOutputFile(outputFileText(outputs), { windows: true }), windows);
+        assert.deepEqual(parseOutputFile(outputFileText(outputs, { windows: false })), entries);
+        // A Windows runner also ends a line at CR LF; the text written for it reads back exactly too.
+        assert.deepEqual(parseOutputFile(outputFileText(outputs, { windows: true }), { windows: true }), entries);
       }),
       RUNS
     );

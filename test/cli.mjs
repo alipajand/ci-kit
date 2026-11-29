@@ -72,8 +72,8 @@ export function run(command, root, { payload, env = {}, args = [] }) {
       ...env,
     },
   });
-  // Read as the runner reads it (test/runner.mjs), heredocs included.
-  const outputs = outputsOf(readFileSync(join(out, "output"), "utf8"));
+  // Read as this platform's runner reads it (test/runner.mjs), heredocs included.
+  const outputs = outputsOf(readFileSync(join(out, "output"), "utf8"), { windows: process.platform === "win32" });
   const summary = existsSync(join(out, "summary")) ? readFileSync(join(out, "summary"), "utf8") : "";
   return { status: result.status, stdout: result.stdout, outputs, summary };
 }

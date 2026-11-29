@@ -93,19 +93,23 @@ const OUTPUT_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 /**
  * `outputs` as `$GITHUB_OUTPUT` text: `name=value` per line, or for a value with a CR or LF a
  * heredoc (`name<<delimiter`) whose delimiter is random and not in the value. The runner reads the
- * value between the delimiter lines byte for byte. (A Windows runner also ends a line at CR LF, so
- * there a CR that ends the value is read as part of the line break before the delimiter.)
+ * value between the delimiter lines byte for byte. A Windows runner also ends a line at CR LF, so
+ * there each line ends with CR LF: a CR that ends the value stays the value's, not the line break's.
  */
-export function outputFileText(outputs, { delimiter = () => `ghadelimiter_${randomUUID()}` } = {}) {
+export function outputFileText(
+  outputs,
+  { delimiter = () => `ghadelimiter_${randomUUID()}`, windows = process.platform === "win32" } = {}
+) {
+  const eol = windows ? "\r\n" : "\n";
   const entries = Object.entries(outputs).map(([name, value]) => {
     if (!OUTPUT_NAME.test(name)) throw new Error(`not an output name: ${JSON.stringify(name)}`);
     const text = String(value);
     if (!/[\r\n]/.test(text)) return `${name}=${text}`;
     let marker = delimiter();
     while (text.includes(marker)) marker = delimiter();
-    return `${name}<<${marker}\n${text}\n${marker}`;
+    return `${name}<<${marker}${eol}${text}${eol}${marker}`;
   });
-  return entries.length === 0 ? "" : `${entries.join("\n")}\n`;
+  return entries.length === 0 ? "" : `${entries.join(eol)}${eol}`;
 }
 
 const MARKDOWN_SPECIAL = /[\\`*_{}[\]()#+\-.!|~<>&]/g;

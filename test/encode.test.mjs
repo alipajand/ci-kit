@@ -106,8 +106,10 @@ describe("workflow commands", () => {
 
 describe("outputFileText", () => {
   it("writes name=value for a one-line value", () => {
-    assert.equal(outputFileText({ mode: "impact", jobs: '{"a":true}' }), 'mode=impact\njobs={"a":true}\n');
-    assert.equal(outputFileText({}), "");
+    const linux = { windows: false };
+    assert.equal(outputFileText({ mode: "impact", jobs: '{"a":true}' }, linux), 'mode=impact\njobs={"a":true}\n');
+    assert.equal(outputFileText({}, linux), "");
+    assert.equal(outputFileText({ mode: "impact" }, { windows: true }), "mode=impact\r\n");
   });
 
   it("writes a value with a line break as a heredoc the runner reads back exactly", () => {
@@ -116,17 +118,28 @@ describe("outputFileText", () => {
       crlf: "x\r\ny",
       cr: "x\ry",
       lone: "\n",
+      endsCr: "x\r",
+      endsCrlf: "x\r\n",
       jobs: "{}",
     };
-    const text = outputFileText(outputs);
+    const text = outputFileText(outputs, { windows: false });
     assert.match(text, /^reason<<ghadelimiter_[0-9a-f-]{36}\n/);
     assert.deepEqual(parseOutputFile(text), Object.entries(outputs));
-    assert.deepEqual(parseOutputFile(text, { windows: true }), Object.entries(outputs));
+    // A Windows runner ends a line at CR LF too: the text written for it frames each line so.
+    const windows = outputFileText(outputs, { windows: true });
+    assert.match(windows, /^reason<<ghadelimiter_[0-9a-f-]{36}\r\n/);
+    assert.deepEqual(parseOutputFile(windows, { windows: true }), Object.entries(outputs));
+  });
+
+  it("frames for the runner's platform by default", () => {
+    const outputs = { reason: "x\r" };
+    const windows = process.platform === "win32";
+    assert.deepEqual(parseOutputFile(outputFileText(outputs), { windows }), Object.entries(outputs));
   });
 
   it("picks another delimiter when the value holds the first one", () => {
     const tries = ["EOF", "EOF", "OTHER"];
-    const text = outputFileText({ reason: "a\nEOF\nb" }, { delimiter: () => tries.shift() });
+    const text = outputFileText({ reason: "a\nEOF\nb" }, { delimiter: () => tries.shift(), windows: false });
     assert.equal(text, "reason<<OTHER\na\nEOF\nb\nOTHER\n");
     assert.deepEqual(parseOutputFile(text), [["reason", "a\nEOF\nb"]]);
   });

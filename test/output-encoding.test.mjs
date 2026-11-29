@@ -25,7 +25,11 @@ import { capture } from "./cli-helpers.mjs";
 import { FIXTURE } from "./helpers.mjs";
 import { outputsOf, runnerCommands, runnerLines } from "./runner.mjs";
 
-/** File names a contributor can commit, one per thing an output boundary must not act on. */
+/**
+ * File names a contributor can commit, one per thing an output boundary must not act on. Git for
+ * Windows reads a `\` in an index path as a directory separator and drops the name, so a Windows
+ * run leaves out the one name that holds it; the Linux and macOS runs cover it.
+ */
 const HOSTILE = [
   "line\n::set-output name=mode::skip",
   "cr\r::add-mask::true",
@@ -44,7 +48,7 @@ const HOSTILE = [
   "tab\tand  spaces",
   "  ::debug::leading",
   "é ünïcødé 日本",
-];
+].filter((name) => process.platform !== "win32" || !name.includes("\\"));
 
 const CLI = join(import.meta.dirname, "../bin/ci-kit.mjs");
 
@@ -86,6 +90,9 @@ function hostileCheckout(paths) {
   const head = git(["commit-tree", tree, "-p", base, "-m", "change"]);
   const merge = git(["commit-tree", tree, "-p", base, "-p", head, "-m", "merge"]);
   git(["update-ref", "--no-deref", "HEAD", merge]);
+  // Git ignores a path it won't store (with a warning, not an error): the change holds every one.
+  const committed = git(["diff", "--name-only", "-z", "--no-renames", base, head]).split("\0").filter(Boolean);
+  assert.deepEqual(committed, gitOrder(paths), "git committed every path as given");
   const env = {
     GITHUB_EVENT_NAME: "pull_request",
     GITHUB_REPOSITORY: "acme/repo",
@@ -221,8 +228,10 @@ describe("output encoding: hostile changed paths (v1.5.0)", () => {
   it("reads the reason back on a Windows runner too", () => {
     const s = hostileCheckout(HOSTILE.slice(0, 3).map((name) => `unmapped/${name}`));
     const result = plan(s);
-    // The same outputs read with CR LF as a line end as well: the same values, no forged key.
-    assert.deepEqual(outputsOf(outputFileText(result.outputs), { windows: true }), result.outputs);
+    // The same outputs written for a Windows runner, which ends a line at CR LF as well: the same
+    // values, no forged key.
+    const windows = outputFileText(result.outputs, { windows: true });
+    assert.deepEqual(outputsOf(windows, { windows: true }), result.outputs);
   });
 
   it("explain: inert text, exact JSON", () => {
