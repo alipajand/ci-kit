@@ -4,7 +4,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
-## 1.4.1
+## 1.4.1 (2026-11-29)
 
 A security release ([GHSA-65r6-pc6f-g83v](https://github.com/alipajand/ci-kit/security/advisories/GHSA-65r6-pc6f-g83v)). It changes nothing but the protected verifier.
 
