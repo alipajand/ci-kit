@@ -1,0 +1,97 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".terraform",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 6,
+    "bytesRead": 0,
+    "entries": 10,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "docker",
+      "confidence": "inferred",
+      "tools": [
+        "compose",
+        "docker"
+      ],
+      "components": 4
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "docker",
+      "dir": "services/api",
+      "manifest": "services/api/Dockerfile",
+      "name": null,
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "docker",
+      "dir": "services/worker",
+      "manifest": "services/worker/worker.Dockerfile",
+      "name": null,
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "docker",
+      "dir": "web",
+      "manifest": "web/Dockerfile",
+      "name": null,
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "docker",
+      "dir": "web",
+      "manifest": "web/Dockerfile.dev",
+      "name": null,
+      "confidence": "inferred",
+      "commands": {}
+    }
+  ],
+  "workspaces": [],
+  "lockfiles": [],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

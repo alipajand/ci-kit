@@ -1,0 +1,17 @@
+PATH
+  remote: gems/acme-core
+  specs:
+    acme-core (0.1.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  acme-core!
+
+BUNDLED WITH
+   2.5.0

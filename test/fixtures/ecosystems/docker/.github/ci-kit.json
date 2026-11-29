@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "docker", "include": ["jobs/*"] }],
+  "jobs": {
+    "build-api": { "workspaces": ["api"] },
+    "build-base": { "workspaces": ["base"] },
+    "build-web": { "workspaces": ["web"] },
+    "build-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}
