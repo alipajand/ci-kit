@@ -6,6 +6,12 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 - ROADMAP.md is the phased roadmap for the 1.x line, linked to issues #13 to #34. New docs/ASSESSMENT.md records the v1.3.0 baseline, the findings and the gaps.
 
+## 1.3.1 (2026-11-28)
+
+A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.1 release commit SHA. Nothing else changes: no input, output or configuration key is added or removed.
+
+- Security ([GHSA-22rh-jppg-7h4h](https://github.com/alipajand/ci-kit/security/advisories/GHSA-22rh-jppg-7h4h)): on a pull request the plan reads the workspace graph at the comparison base too, with git, instead of only from the pull request's own `package.json` files. In each graph a changed file belongs to its longest-matching workspace, and the plan uses the owners and dependents from both, so a pull request's manifests can only add to a change's impact. Before, renaming a workspace's package, or adding a manifest inside another workspace when the `workspaces` patterns nest, could move a change away from the jobs that select its workspace by name. A base commit the clone doesn't hold, or a manifest that doesn't parse, fails the plan, so every job runs.
+
 ## 1.3.0 (2026-11-27)
 
 - An opt-in `exactPlan` setting requires the result judge to see a successful, usable plan and exactly the planned job outcomes. The default keeps the all-jobs fallback.
