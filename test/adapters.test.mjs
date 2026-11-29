@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   ADAPTERS,
   ADAPTER_IDS,
   ADAPTER_VERSION,
+  SYMLINK,
   checkoutReader,
   commitReader,
   memoryReader,
@@ -15,8 +17,10 @@ import {
   readComponentsAtCommit,
   scanAdapter,
 } from "../src/adapters/index.mjs";
+import { msbuildPath, readSolution } from "../src/adapters/dotnet.mjs";
 import { readGoDirectives } from "../src/adapters/go.mjs";
-import { accessorOf, readXml, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
 import { crateKey } from "../src/adapters/rust.mjs";
@@ -125,6 +129,52 @@ describe("adapter readers", () => {
     assert.deepEqual(tryRead(reader, "bad"), { error: "unreadable: boom" });
     assert.equal(reads, 3);
     assert.deepEqual(reader.listDirs(""), ["a"]);
+  });
+
+  it("lists a directory's regular files, in the checkout, at a commit and in memory", () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-files-"));
+    mkdirSync(join(root, "src/sub"), { recursive: true });
+    writeFileSync(join(root, "src/b.csproj"), "<Project/>");
+    writeFileSync(join(root, "src/a.sln"), "x");
+    symlinkSync(join(root, "src/a.sln"), join(root, "src/linked.sln"));
+    assert.deepEqual(checkoutReader(root).listFiles("src"), ["a.sln", "b.csproj"], "no directory, no link");
+    assert.deepEqual(checkoutReader(root).listLinks("src"), ["linked.sln"]);
+    // At a commit, a link is listed as one and refused when read, not read as its target's path.
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x");
+    const linked = commitReader(root, git("rev-parse", "HEAD"));
+    assert.deepEqual(linked.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    // The listing is cached per directory, and a caller changing its copy doesn't change the cache.
+    linked.listLinks("src").push("extra.sln");
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    assert.equal(linked.read("src/a.sln"), "x");
+    const memoryLinks = memoryReader({ "a.sln": SYMLINK, "b.sln": "" });
+    assert.deepEqual([memoryLinks.listFiles(""), memoryLinks.listLinks("")], [["b.sln"], ["a.sln"]]);
+    assert.throws(() => memoryLinks.read("a.sln"), /symbolic link/);
+    assert.deepEqual(checkoutReader(root).listFiles("missing"), []);
+    const { root: clone, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, "dotnet") });
+    assert.deepEqual(commitReader(clone, base).listFiles("src/Acme.Core"), ["Acme.Core.csproj", "Guard.cs"]);
+    assert.deepEqual(commitReader(clone, base).listFiles("missing"), []);
+    const memory = memoryReader({ "src/b.csproj": "", "src/a.sln": "", "src/sub/c.csproj": "" });
+    assert.deepEqual(memory.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(memory.listDirs("src"), ["sub"]);
+    let lists = 0;
+    const cached = cachedReader({
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        lists++;
+        return ["x.csproj"];
+      },
+    });
+    assert.deepEqual(cached.listFiles(""), ["x.csproj"]);
+    assert.deepEqual(cached.listFiles(""), ["x.csproj"]);
+    assert.equal(lists, 1);
   });
 });
 
@@ -737,8 +787,8 @@ describe("jvm adapter", () => {
       "< p/>": /a tag ci-kit can't read/,
       "<p a=1/>": /<p> tag ci-kit can't read/,
       "<p></ p>": /closing tag/,
-      '<p a="1" a="2"/>': /a <p> tag with an attribute twice/,
-      "<p a='1' b=\"2\" a='3'></p>": /a <p> tag with an attribute twice/,
+      '<p a="1" a="2"/>': /a repeated a attribute/,
+      "<p a='1' b=\"2\" a='3'></p>": /a repeated a attribute/,
       [`${"<a>".repeat(250)}${"</a>".repeat(250)}`]: /too deep/,
     };
     for (const [text, error] of Object.entries(errors)) {
@@ -1166,17 +1216,21 @@ describe("jvm adapter", () => {
         "consumer: consumer/build.gradle.kts: an accessor projects.parent.extra that names a project the settings don't include",
       ]
     );
-    // An accessor names its longest known prefix, which one member of the dependency may follow.
-    // Anything else after the prefix may be a project a plugin adds and moves: unknown.
+    // An accessor names its longest known prefix. Anything after it may be a child project a plugin
+    // adds and moves under another component: Gradle generates a getter for each child, so even
+    // projects.parent.dependencyProject may be :parent:dependency-project. Unknown.
     const accessor = (expression) =>
       unknownOf("jvm", {
         "settings.gradle.kts": 'include(":parent", ":consumer")\n',
         "consumer/build.gradle.kts": `dependencies { implementation(${expression}) }\n`,
       });
-    for (const expression of ["projects.parent", "projects.parent.path", "projects.parent.dependencyProject"]) {
-      assert.deepEqual(accessor(expression), [], expression);
-    }
-    for (const expression of ["projects.parent.feature", "projects.parent.feature.path", "projects.parent.path.name"]) {
+    assert.deepEqual(accessor("projects.parent"), []);
+    for (const expression of [
+      "projects.parent.feature",
+      "projects.parent.feature.path",
+      "projects.parent.path",
+      "projects.parent.dependencyProject",
+    ]) {
       assert.deepEqual(
         accessor(expression),
         [`consumer: an accessor ${expression} that names a project the settings don't include`],
@@ -1461,6 +1515,495 @@ describe("jvm adapter", () => {
   });
 });
 
+describe("dotnet adapter", () => {
+  const csproj = (body = "") => `<Project Sdk="Microsoft.NET.Sdk">${body}</Project>\n`;
+  const item = (name, include, extra = "") => `<ItemGroup><${name} Include="${include}"${extra} /></ItemGroup>`;
+  const sln = (...projects) =>
+    [
+      "\uFEFF",
+      "Microsoft Visual Studio Solution File, Format Version 12.00",
+      ...projects.flatMap(([type, path]) => [
+        `Project("{${type}}") = "x", "${path}", "{1B4E2C6A-3D5F-4A7B-8C9D-0E1F2A3B4C51}"`,
+        "EndProject",
+      ]),
+      "Global",
+      "EndGlobal",
+    ].join("\r\n");
+  const CS = "FAE04EC0-301F-11D3-BF4B-00C04F79EFBC";
+  const FOLDER = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("reads MSBuild paths: backslashes, the project's own directory, and what leaves the repository", () => {
+    assert.deepEqual(msbuildPath("src/a", "..\\b\\b.csproj"), { path: "src/b/b.csproj" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)..\\b\\b.csproj"), { path: "src/b/b.csproj" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)/x.cs"), { path: "src/a/x.cs" });
+    assert.deepEqual(msbuildPath("src/a", "..\\shared\\**\\*.cs"), { path: "src/shared", glob: true });
+    assert.deepEqual(msbuildPath("src/a", "*.cs"), { path: "src/a", glob: true });
+    assert.deepEqual(msbuildPath("", "x.cs"), { path: "x.cs" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\x.targets"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "$(NuGetPackageRoot)x/1.0/x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "C:\\tools\\x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "/opt/x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\x.csproj"), { outside: true });
+    assert.match(msbuildPath("src/a", "$(Shared)\\x.csproj").unknown, /property/);
+    assert.match(msbuildPath("src/a", "@(Items)").unknown, /property/);
+    assert.match(msbuildPath("src/a", "%(Identity).cs").unknown, /property/);
+    assert.match(msbuildPath("src/a", "  ").unknown, /empty/);
+    // $(MSBuildProjectDirectory) has no trailing separator; $(MSBuildThisFileDirectory) has one.
+    assert.match(msbuildPath("src/App", "$(MSBuildProjectDirectory).Shared/Shared.csproj").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)"), { unknown: "an empty path" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)x.props", { thisDir: "build" }), {
+      path: "build/x.props",
+    });
+    assert.deepEqual(msbuildPath("build", "$(MSBuildProjectDirectory)\\x.cs", { projectDir: "src/a" }), {
+      path: "src/a/x.cs",
+    });
+    // %XX escapes decode after the property check; an escaped * is a character, not a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "..\\shared%2Dfiles\\Used.cs"), { path: "src/shared-files/Used.cs" });
+    assert.deepEqual(msbuildPath("", "a%3Bb.cs"), { path: "a;b.cs" });
+    assert.deepEqual(msbuildPath("", "a%2A.cs"), { path: "a*.cs" });
+    assert.deepEqual(msbuildPath("", "a%2Db.csproj", { escaped: false }), { path: "a%2Db.csproj" });
+    assert.match(msbuildPath("", "a%00.cs").unknown, /control character/);
+    // A wildcard outside the repository is still a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "/opt/*.props"), { outside: true, glob: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\*.targets"), { outside: true, glob: true });
+    // After an external prefix, only a version property may follow.
+    assert.match(msbuildPath("src/a", "$(NuGetPackageRoot)$(CustomTargets)").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props"), {
+      outside: true,
+    });
+    // So is a wildcard after an external prefix.
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\Imports\\*.props"), { outside: true, glob: true });
+  });
+
+  it("reads .sln and .slnx solutions, skipping solution folders, and refuses the rest", () => {
+    assert.deepEqual(readSolution(sln([CS, "src\\A\\A.csproj"], [FOLDER, "src"], [CS, "B.vbproj"]), "s/x.sln"), {
+      projects: ["s/src/A/A.csproj", "s/B.vbproj"],
+    });
+    assert.deepEqual(
+      readSolution(
+        '<Solution><Folder Name="/src/"><Project Path="src/A/A.csproj" /></Folder><Project Path="b\\B.fsproj"/></Solution>',
+        "x.slnx"
+      ),
+      { projects: ["src/A/A.csproj", "b/B.fsproj"] }
+    );
+    const unknowns = {
+      "x.sln": [
+        ["Project", /not a Visual Studio solution/],
+        [`Microsoft Visual Studio Solution File, Format Version 12.00\nProject("{${CS}}") = "x"`, /a Project line/],
+        [sln([CS, "web/"]), /isn't an MSBuild project file/],
+        [sln([CS, "$(Root)\\A.csproj"]), /isn't an MSBuild project file/],
+        [sln([CS, "..\\A.csproj"]), /isn't an MSBuild project file/],
+        [sln([CS, "src\\*.csproj"]), /isn't an MSBuild project file/],
+      ],
+      "x.slnx": [
+        ["<Solution>", /not XML/],
+        ["<Project/>", /isn't <Solution>/],
+        ["<Solution><Project/></Solution>", /without a Path/],
+        ['<Solution><Project Path="a.txt"/></Solution>', /isn't an MSBuild project file/],
+        ['<Solution><Project Path="a.csproj" Path="b.csproj"/></Solution>', /repeated Path/],
+      ],
+    };
+    for (const [path, cases] of Object.entries(unknowns)) {
+      for (const [text, reason] of cases) {
+        assert.match(readSolution(text, path).unknown, reason, text);
+      }
+    }
+  });
+
+  it("reads XML attributes strictly", () => {
+    const { root } = readXml(`<p a="1 &amp; 2" b='x' c:d="y"/>`);
+    assert.deepEqual({ ...root.attributes }, { a: "1 & 2", b: "x", "c:d": "y" });
+    assert.match(readXml('<p a="&bad;"/>').error, /entity/);
+    assert.match(readXml('<p a="1" a="2"/>').error, /repeated a/);
+    assert.match(readXml('<p a="<"/>').error, /tag ci-kit can't read/);
+  });
+
+  it("reads references, packages by name, PackageId or AssemblyName, imports, items and nested directories", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "App.sln": sln([CS, "src\\App\\App.csproj"], [CS, "src\\Lib\\Lib.csproj"]),
+        "src/App/App.csproj": csproj(
+          item("ProjectReference", "..\\Lib\\Lib.csproj;..\\Tool\\Tool.csproj") +
+            item("PackageReference", "MY.PKG", ' Version="1"') +
+            item("PackageReference", "Gen.Assembly") +
+            item("PackageReference", "Outside.Package") +
+            '<Import Project="$(MSBuildExtensionsPath)\\x.targets" /><Import Sdk="Microsoft.NET.Sdk" Project="Sdk.targets" />' +
+            '<Import Sdk="Microsoft.NET.Sdk" />'
+        ),
+        "src/Lib/Lib.csproj": csproj(item("Compile", "..\\Shared\\**\\*.cs")),
+        "src/Lib/Inner/Inner.csproj": csproj(),
+        "src/Shared/Shared.csproj": csproj(),
+        "src/Shared/Deep/Deep.csproj": csproj(),
+        "src/Tool/Tool.csproj": csproj("<PropertyGroup><PackageId>my.pkg</PackageId></PropertyGroup>"),
+        "src/Gen/Gen.csproj": csproj("<PropertyGroup><AssemblyName>gen.assembly</AssemblyName></PropertyGroup>"),
+        "src/Ref/Ref.csproj": csproj(
+          item("Reference", "Ref", "") +
+            '<ItemGroup><Reference Include="X"><HintPath>..\\Gen\\lib\\x.dll</HintPath></Reference></ItemGroup>'
+        ),
+        "src/Imp/Imp.csproj": csproj('<Import Project="..\\Tool\\build\\tool.targets" />' + item("None", "C:\\x.txt")),
+      },
+      ["src/Gen", "src/Ref", "src/Imp", "src/Lib/Inner", "src/Shared/*"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((component) => `${component.dir}=${component.name}`),
+      [
+        "src/App=App",
+        "src/Gen=Gen",
+        "src/Imp=Imp",
+        "src/Lib=Lib",
+        "src/Lib/Inner=Inner",
+        "src/Ref=Ref",
+        "src/Shared/Deep=Deep",
+        "src/Tool=Tool",
+      ]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "src/App>src/Gen",
+      "src/App>src/Lib",
+      "src/App>src/Tool",
+      "src/Imp>src/Tool",
+      "src/Lib>src/Lib/Inner",
+      "src/Lib>src/Shared/Deep",
+      "src/Lib/Inner>src/Lib",
+      "src/Ref>src/Gen",
+    ]);
+    assert.deepEqual(scan("dotnet", { "Root.csproj": csproj(), "a/A.csproj": csproj() }, ["a"]).edges, [
+      { from: "", to: "a" },
+      { from: "a", to: "" },
+    ]);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const cases = [
+      [{ "A.csproj": "<Project>" }, [], [": not XML ci-kit can read: the <Project> element isn't closed"]],
+      [{ "A.csproj": "<Other/>" }, [], [": the root element isn't <Project>"]],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "$(Root)\\B.csproj")) },
+        [],
+        [/ProjectReference "\$\(Root\)\\\\B.csproj"/],
+      ],
+      [{ "A.csproj": csproj(item("ProjectReference", "..\\B.csproj")) }, [], [/ProjectReference/]],
+      [{ "A.csproj": csproj(item("ProjectReference", "b\\*.csproj")) }, [], [/ProjectReference/]],
+      [{ "A.csproj": csproj(item("ProjectReference", "b\\B.txt")) }, [], [/ProjectReference/]],
+      [
+        { "A.csproj": csproj(item("PackageReference", "$(Pkg)")) },
+        [],
+        [/PackageReference "\$\(Pkg\)" holds a property/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="$(Shared)\\x.targets" />') }, [], [/Import/]],
+      [{ "a/A.csproj": csproj('<Import Project="..\\*.targets" />') }, ["a"], [/Import "\.\.\\\\\*\.targets"/]],
+      [{ "A.csproj": csproj('<Import Project="..\\outside.targets" />') }, [], []],
+      [{ "A.csproj": csproj('<Import Project="/opt/*.props" />') }, [], [/Import "\/opt\/\*\.props"/]],
+      [
+        { "A.csproj": csproj('<Import Project="$(X).props" Sdk="Microsoft.NET.Sdk" />') },
+        [],
+        [/Import "\$\(X\)\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />') }, [], []],
+      // A wildcard import is unknown outside the repository too: after an SDK property, or in an SDK.
+      [
+        { "A.csproj": csproj('<Import Project="$(MSBuildExtensionsPath)\\Imports\\*.props" />') },
+        [],
+        [/Import "\$\(MSBuildExtensionsPath\)\\\\Imports\\\\\*\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="*.targets" Sdk="Microsoft.NET.Sdk" />') }, [], [/Import "\*\.targets"/]],
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme%00$(MSBuildProjectName)</PackageId></PropertyGroup>") },
+        [],
+        [/the PackageId "Acme%00\$\(MSBuildProjectName\)" escapes a control character/],
+      ],
+      [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { "A.csproj": csproj(), "Directory.Build.props": new Error("io") },
+        [],
+        [": Directory.Build.props is unreadable: io"],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Other/>" },
+        [],
+        [/imported x.props isn't an MSBuild file/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Project>" },
+        [],
+        [/imported x.props isn't a file ci-kit can read: the <Project>/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": new Error("io") },
+        [],
+        [/imported x.props isn't a file ci-kit can read: unreadable: io/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="x.props" />'),
+          "x.props": `<Project>${item("ProjectReference", "$(X)")}</Project>`,
+        },
+        [],
+        [/^: in the imported x.props, the ProjectReference "\$\(X\)"/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="i0.props" />'),
+          ...Object.fromEntries(
+            Array.from({ length: 70 }, (_, n) => [
+              `i${n}.props`,
+              `<Project><Import Project="i${n + 1}.props" /></Project>`,
+            ])
+          ),
+        },
+        [],
+        [": more imported files than ci-kit reads"],
+      ],
+      [{ "A.csproj": csproj(item("Compile", "$(Gen)\\x.cs")) }, [], [/the item "\$\(Gen\)\\\\x.cs"/]],
+      // An alias with a property may be the name a PackageReference uses: Acme.$(Flavor) is Acme.Core.
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme.$(Flavor)</PackageId></PropertyGroup>") },
+        [],
+        [': the PackageId "Acme.$(Flavor)" holds a property ci-kit doesn\'t read'],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><AssemblyName>$(Prefix).$(MSBuildProjectName)</AssemblyName></PropertyGroup></Project>",
+        },
+        [],
+        [
+          /in the imported Directory.Build.props, the AssemblyName "\$\(Prefix\)\.\$\(MSBuildProjectName\)" holds a property/,
+        ],
+      ],
+      // A property that moves Directory.Build.targets or adds an import names a file ci-kit wouldn't read.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><DirectoryBuildTargetsPath>..\\build\\x.targets</DirectoryBuildTargetsPath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property DirectoryBuildTargetsPath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CustomAfterMicrosoftCommonTargets>x.targets</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CustomAfterMicrosoftCommonTargets chooses a file/],
+      ],
+      // MSBuild's property names ignore case, in a project and in an imported file.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><directorybuildtargetspath>..\\build\\x.targets</directorybuildtargetspath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property directorybuildtargetspath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CUSTOMAFTERMICROSOFTCOMMONTARGETS>x.targets</CUSTOMAFTERMICROSOFTCOMMONTARGETS></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CUSTOMAFTERMICROSOFTCOMMONTARGETS chooses a file/],
+      ],
+      [
+        { "A.csproj": csproj("<PropertyGroup><packageid>Acme.$(Flavor)</packageid></PropertyGroup>") },
+        [],
+        [/the packageid "Acme\.\$\(Flavor\)" holds a property/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="a.props;$(X)\\b.props" />'), "a.props": "<Project/>" },
+        [],
+        [/the Import "a\.props;\$\(X\)\\\\b\.props" isn't a path/],
+      ],
+      [
+        {
+          "A.csproj": csproj(
+            '<ItemGroup><Reference Include="x"><HintPath>$(Lib)x.dll</HintPath></Reference></ItemGroup>'
+          ),
+        },
+        [],
+        [/the item/],
+      ],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "b\\B.csproj")) },
+        [],
+        ["b: no project file where a solution or ProjectReference points"],
+      ],
+      [{ "x.sln": sln([CS, "a\\A.csproj"]) }, [], ["a: no project file where a solution or ProjectReference points"]],
+      [{ "x.sln": "nope" }, [], [": not a Visual Studio solution file"]],
+      [{ "a/A.csproj": csproj(), "a/B.csproj": csproj() }, ["a"], ["a: a/A.csproj is in the same directory"]],
+      [
+        { "a/A.csproj": csproj(), "a/B.fsproj": csproj(), "a/C.vbproj": csproj() },
+        ["a"],
+        ["a: a/A.csproj is in the same directory", "a: another project file is in the same directory"],
+      ],
+      [{ "b/readme.md": "x" }, ["b"], ["b: no project or solution file where the config's include points"]],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "we ird\\B.csproj")), "we ird/B.csproj": csproj() },
+        [],
+        ["we ird: the directory name isn't one ci-kit reads"],
+      ],
+      [{ "A.csproj": new Error("boom") }, [], [": unreadable: boom"]],
+    ];
+    for (const [files, include, expected] of cases) {
+      const got = unknownOf("dotnet", files, include);
+      assert.equal(got.length, expected.length, JSON.stringify(got));
+      expected.forEach((want, at) =>
+        typeof want === "string" ? assert.equal(got[at], want) : assert.match(got[at], want)
+      );
+    }
+    const conflict = scan("dotnet", { "a/A.csproj": csproj(), "a/B.csproj": csproj() }, ["a"]);
+    assert.deepEqual(conflict.components, [], "neither project owns the directory");
+  });
+
+  it("reads imported files and the nearest Directory.Build files in the project's context", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj('<Import Project="..\\build\\Common.props" />'),
+        "build/Build.csproj": csproj(),
+        // Items resolve from the project (app), $(MSBuildThisFileDirectory) and imports from this file.
+        "build/Common.props":
+          '<Project><ItemGroup><Compile Include="../shared/Used.cs" /><None Include="$(MSBuildThisFileDirectory)tool.json" /></ItemGroup><Import Project="More.props" /><Import Project="Missing.props" /></Project>',
+        "build/More.props":
+          '<Project><ItemGroup><ProjectReference Include="..\\lib\\Lib.csproj" /></ItemGroup><Import Project="Common.props" /></Project>',
+        "shared/Shared.csproj": csproj(),
+        "lib/Lib.csproj": csproj(),
+        // lib's nearest Directory.Build.props is its own, so the root one doesn't apply to it.
+        "lib/Directory.Build.props": "<Project/>",
+        "Directory.Build.props":
+          '<Project><ItemGroup><Analyzer Include="$(MSBuildThisFileDirectory)tools/an/An.dll" /></ItemGroup></Project>',
+        "tools/an/An.csproj": csproj(),
+      },
+      ["app", "build", "shared", "tools/an"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.dir),
+      ["app", "build", "lib", "shared", "tools/an"]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "app>build",
+      "app>lib",
+      "app>shared",
+      "app>tools/an",
+      "build>tools/an",
+      "shared>tools/an",
+    ]);
+  });
+
+  it("reads $(MSBuildProjectName) in an alias, and each file of an Import's list", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          item("PackageReference", "Acme.Lib") + '<Import Project="..\\build\\a.props;..\\build\\b.props" />'
+        ),
+        "lib/Lib.csproj": csproj(
+          "<PropertyGroup><AssemblyName>Acme.$(MSBuildProjectName)</AssemblyName></PropertyGroup>"
+        ),
+        // An alias's %XX escapes decode, as MSBuild's do: Acme%2E$(MSBuildProjectName) is Acme.Core.
+        "core/Core.csproj": csproj(
+          "<PropertyGroup><PackageId>Acme%2E$(MSBuildProjectName)</PackageId></PropertyGroup>"
+        ),
+        "web/Web.csproj": csproj(item("PackageReference", "Acme.Core")),
+        "build/a.props": "<Project/>",
+        // The second file of the list adds an item in shared: MSBuild imports both.
+        "build/b.props": '<Project><ItemGroup><Compile Include="..\\shared\\x.cs" /></ItemGroup></Project>',
+        "shared/Shared.csproj": csproj(),
+        // An escaped ; stays inside one name.
+        "tool/Tool.csproj": csproj('<Import Project="..\\one%3Bname.props" />'),
+        "one;name.props": '<Project><ItemGroup><None Include="..\\shared\\y.txt" /></ItemGroup></Project>',
+      },
+      ["app", "core", "lib", "shared", "tool", "web"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared", "web>core"]);
+  });
+
+  it("reads item, property and metadata names in any case, as MSBuild does", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          '<ItemGroup><projectreference Include="..\\lib\\Lib.csproj" /><PACKAGEREFERENCE Include="Acme.Core" />' +
+            '<compile Include="..\\shared\\x.cs" /><Reference Include="Tool"><hintpath>..\\tool\\t.dll</hintpath></Reference></ItemGroup>'
+        ),
+        "lib/Lib.csproj": csproj(),
+        "core/Core.csproj": csproj("<PropertyGroup><packageid>Acme.Core</packageid></PropertyGroup>"),
+        "shared/Shared.csproj": csproj(),
+        "tool/Tool.csproj": csproj(),
+      },
+      ["app", "core", "lib", "shared", "tool"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>core", "app>lib", "app>shared", "app>tool"]);
+  });
+
+  it("reports a solution that is gone by the time it's read", () => {
+    const listed = { ...memoryReader({}), listFiles: (dir) => (dir === "" ? ["x.sln"] : []) };
+    assert.deepEqual(
+      scanAdapter("dotnet", listed).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      ["x.sln: the solution isn't there any more"]
+    );
+  });
+
+  it("detects solutions and project files at the root, and builds dotnet commands", () => {
+    assert.deepEqual(ADAPTERS.dotnet.detect(memoryReader({ "global.json": "{}" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+    assert.deepEqual(
+      ADAPTERS.dotnet.detect(
+        memoryReader({ "b.csproj": "", "a.slnx": "", "Directory.Packages.props": "", "global.json": "{}" })
+      ),
+      { detected: true, tools: ["dotnet"], evidence: ["a.slnx", "b.csproj", "global.json", "Directory.Packages.props"] }
+    );
+    const broken = {
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.deepEqual(ADAPTERS.dotnet.detect(broken), { detected: false, tools: [], evidence: [] });
+    assert.deepEqual(
+      scanAdapter("dotnet", broken).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [".: unreadable: boom"]
+    );
+    assert.deepEqual(ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "A", manifest: "a/A.fsproj" }]), {
+      a: {
+        build: "dotnet build a/A.fsproj",
+        lint: "dotnet format a/A.fsproj --verify-no-changes",
+        test: "dotnet test a/A.fsproj",
+      },
+    });
+    // A file name that isn't one plain shell word is quoted.
+    const quoted = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "x", manifest: "a/My App's.csproj" }]);
+    assert.equal(quoted.a.build, "dotnet build 'a/My App'\\''s.csproj'");
+    // A root project file that starts with - would read as a switch: it gets ./ in front.
+    const dashed = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "-Tools", manifest: "-Tools.csproj" }]);
+    assert.deepEqual(dashed[""], {
+      build: "dotnet build ./-Tools.csproj",
+      lint: "dotnet format ./-Tools.csproj --verify-no-changes",
+      test: "dotnet test ./-Tools.csproj",
+    });
+    // One that starts with @ would read as a response file.
+    const at = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "@Tools", manifest: "@Tools.csproj" }]);
+    assert.equal(at[""].build, "dotnet build ./@Tools.csproj");
+  });
+});
+
 describe("component graphs in the plan", () => {
   const config = normalizeConfig({
     components: ["python"],
@@ -1559,8 +2102,8 @@ describe("the components config key", () => {
 
   it("refuses anything else", () => {
     const refuses = (value, message) => assert.throws(() => components(value), message);
-    refuses("go", /components must be a list of adapters \(go, jvm, node, python, rust\)/);
-    refuses(["ruby"], /components\[0\] isn't an adapter: use go, jvm, node, python, rust/);
+    refuses("go", /components must be a list of adapters \(dotnet, go, jvm, node, python, rust\)/);
+    refuses(["ruby"], /components\[0\] isn't an adapter: use dotnet, go, jvm, node, python, rust/);
     refuses([["go"]], /components\[0\] must be an adapter id/);
     refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
     refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);

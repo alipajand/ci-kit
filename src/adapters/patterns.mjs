@@ -15,7 +15,7 @@ import { posix } from "node:path";
 export const ADAPTER_VERSION = "adapter/v1";
 
 /** The adapters a config's `components` key can select. */
-export const ADAPTER_IDS = Object.freeze(["go", "jvm", "node", "python", "rust"]);
+export const ADAPTER_IDS = Object.freeze(["dotnet", "go", "jvm", "node", "python", "rust"]);
 
 /** How many directories one `**` may visit before the adapter gives up and reports unknown. */
 export const MAX_RECURSIVE_DIRS = 1000;
