@@ -1,6 +1,6 @@
 /**
  * The ci-kit actions a repository's workflows pin: `uses: <owner>/<name>/<action>@<ref>` lines,
- * read line by line so a rewrite (`ci-kit upgrade`) changes only the ref and its comment and keeps
+ * read line by line so a rewrite (`ci-kit upgrade`, `repin`) changes only the ref and its comment and keeps
  * everything else on the line, indentation, quotes and line ending included.
  */
 
@@ -52,3 +52,29 @@ export function findPins(text, matches) {
 
 /** Whether an `<owner>/<name>` is ci-kit, under any owner (a fork included). */
 export const isCiKitRepository = (_owner, name) => name.toLowerCase() === "ci-kit";
+
+/**
+ * `text` with the pins at `lines` (1-based) moved to `sha`, each comment set to `# <tag>`: a
+ * leading version (`# v1.2.3`, `# vX.Y.Z: replace with a release commit SHA`) is replaced, any
+ * other comment kept after the tag. Every other byte stays.
+ */
+export function repin(text, lines, { sha, tag }) {
+  const wanted = new Set(lines);
+  return text
+    .split("\n")
+    .map((raw, index) => {
+      if (!wanted.has(index + 1)) return raw;
+      const cr = raw.endsWith("\r") ? "\r" : "";
+      const line = cr ? raw.slice(0, -1) : raw;
+      const uses = USES.exec(line);
+      const action = uses && ACTION_REF.exec(uses[3]);
+      if (!action) return raw;
+      const rest = (uses[6] ?? "")
+        .replace(/^#\s*/, "")
+        .replace(/^v?(?:\d+\.\d+\.\d+[\w.+-]*|X\.Y\.Z)(?::\s*replace with a release commit SHA)?\s*/, "")
+        .trim();
+      const comment = `# ${tag}${rest ? ` ${rest}` : ""}`;
+      return `${uses[1]}${uses[2]}${action[1]}/${action[2]}${action[3]}@${sha}${uses[4]}${uses[5] || " "}${comment}${cr}`;
+    })
+    .join("\n");
+}

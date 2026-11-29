@@ -5,9 +5,7 @@
 // `UPDATE_GOLDEN=1 node --test test/cli-conventions.test.mjs` rewrites the golden files.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
@@ -30,94 +28,7 @@ import { runValidate, validateConfigText, validatorPointer } from "../src/valida
 import { pr, pullRequestCheckout } from "./cli.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
-const ROOT = join(import.meta.dirname, "..");
-const CLI = join(ROOT, "bin/ci-kit.mjs");
-const GOLDEN = join(import.meta.dirname, "fixtures/cli");
-const temp = () => mkdtempSync(join(tmpdir(), "ci-kit-conv-"));
-
-/** Runs the CLI: { status, stdout, stderr }. */
-function cli(args, { cwd = ROOT, env = {} } = {}) {
-  const result = spawnSync(process.execPath, [CLI, ...args], {
-    cwd,
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, ...env },
-  });
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-}
-
-/** A command's runner with its output captured: { code, out, err, json }. */
-async function capture(run, options) {
-  const out = [];
-  const err = [];
-  const code = await run({ ...options, out: (line) => out.push(line), err: (line) => err.push(line) });
-  const text = out.join("\n");
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = undefined;
-  }
-  return { code, out: text, err: err.join("\n"), json };
-}
-
-/** `schema` with every object closed: a golden may not carry a property the schema doesn't name. */
-function closed(schema) {
-  if (Array.isArray(schema)) return schema.map(closed);
-  if (!schema || typeof schema !== "object") return schema;
-  const copy = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, closed(value)]));
-  if (copy.properties && copy.additionalProperties === undefined && !schema.anyOf) {
-    copy.additionalProperties = false;
-  }
-  return copy;
-}
-
-/** The --json documents of `command` hold to its schema, closed: nothing undocumented. */
-function assertContract(command, document) {
-  const schema = loadSchema(schemaOf(command));
-  assert.equal(document.version, contractOf(command));
-  assert.deepEqual(validate(document, schema), [], `${command} against its schema`);
-  // anyOf branches only add requirements, so the closed check reads the top-level properties.
-  const names = new Set(Object.keys(schema.properties));
-  for (const key of Object.keys(document)) assert.ok(names.has(key), `${command}: ${key} isn't in the schema`);
-  const strict = closed({ ...schema, anyOf: undefined });
-  delete strict.anyOf;
-  assert.deepEqual(validate(document, strict), [], `${command} against its closed schema`);
-}
-
-/** Compares `value` with test/fixtures/cli/<name>.json (UPDATE_GOLDEN=1 rewrites it). */
-function assertGolden(name, value) {
-  const path = join(GOLDEN, `${name}.json`);
-  const text = `${JSON.stringify(value, null, 2)}\n`;
-  if (process.env.UPDATE_GOLDEN) {
-    mkdirSync(GOLDEN, { recursive: true });
-    writeFileSync(path, text);
-  }
-  assert.equal(text, readFileSync(path, "utf8"));
-}
-
-/** A git repository holding `files`, with one commit. */
-function gitRepository(files) {
-  const root = temp();
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(join(root, path, ".."), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  const env = {
-    ...process.env,
-    GIT_AUTHOR_NAME: "t",
-    GIT_AUTHOR_EMAIL: "t@example.com",
-    GIT_COMMITTER_NAME: "t",
-    GIT_COMMITTER_EMAIL: "t@example.com",
-  };
-  for (const key of Object.keys(env))
-    if (key.startsWith("GIT_") && !/^GIT_(AUTHOR|COMMITTER)_/.test(key)) delete env[key];
-  const git = (...args) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" });
-  git("init", "-q", "-b", "main");
-  git("config", "commit.gpgsign", "false");
-  git("add", ".");
-  git("commit", "-qm", "init");
-  return root;
-}
+import { assertContract, assertGolden, capture, cli, gitRepository, temp } from "./cli-helpers.mjs";
 
 const STARTER = Object.fromEntries(INIT_FILES.map((path) => [path, templateText(path)]));
 
@@ -246,7 +157,7 @@ describe("the commands that came before keep their arguments and behaviour", () 
     assert.equal(result.status, 2);
     assert.match(
       result.stderr,
-      /^usage: ci-kit lint\|plan\|result\|merge-conflict\|settings\|verify\|discover\|init\|validate\|doctor\|explain\|release check\|release verify\|release verify-upgrade /
+      /^usage: ci-kit lint\|plan\|result\|merge-conflict\|settings\|verify\|discover\|init\|validate\|doctor\|explain\|migrate\|upgrade\|release check\|release verify\|release verify-upgrade /
     );
   });
 

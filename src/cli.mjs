@@ -46,6 +46,8 @@ export const CONVENTION_COMMANDS = [
   { name: "validate", writes: false, summary: "check the config against its schema and the validator" },
   { name: "doctor", writes: false, summary: "check the environment, the wiring and the pins" },
   { name: "explain", writes: false, summary: "say why each planned job runs or is skipped for a change" },
+  { name: "migrate", writes: true, summary: "rewrite the config as a newer config version" },
+  { name: "upgrade", writes: true, summary: "move the ci-kit pins to a release, after verifying it" },
 ];
 
 /**

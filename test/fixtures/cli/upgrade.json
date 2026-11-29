@@ -1,0 +1,100 @@
+{
+  "version": "ci-kit.upgrade/v1",
+  "dryRun": true,
+  "tag": "v1.4.0",
+  "repository": "o/ci-kit",
+  "commit": "cccccccccccccccccccccccccccccccccccccccc",
+  "ok": true,
+  "checks": [
+    {
+      "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "results": [
+        {
+          "id": "to-release",
+          "title": "the new pin is the commit of a release tag",
+          "status": "pass",
+          "detail": "cccccccccccc is v1.4.0"
+        },
+        {
+          "id": "from-release",
+          "title": "the old pin is the commit of a release tag",
+          "status": "note",
+          "detail": "bbbbbbbbbbbb is v1.3.0"
+        },
+        {
+          "id": "ancestry",
+          "title": "the new pin descends from the old one",
+          "status": "pass",
+          "detail": "cccccccccccc is 3 commit(s) ahead of bbbbbbbbbbbb"
+        },
+        {
+          "id": "tag-signed",
+          "title": "the tag exists, annotated, and is signed by an expected key",
+          "status": "pass",
+          "detail": "v1.4.0 → cccccccccccc, GitHub-verified, signed by 63DFB662BD99D9B0D42497BFC64162BF1DC9041E"
+        },
+        {
+          "id": "tag-commit",
+          "title": "the tag's commit is on the release branch",
+          "status": "pass",
+          "detail": "cccccccccccc is on main"
+        },
+        {
+          "id": "release-immutable",
+          "title": "the release is published and immutable",
+          "status": "pass",
+          "detail": "published, immutable"
+        },
+        {
+          "id": "release-workflow",
+          "title": "release.yml published it from the tag",
+          "status": "pass",
+          "detail": "run 8 of .github/workflows/release.yml succeeded for v1.4.0"
+        },
+        {
+          "id": "assets",
+          "title": "every asset matches SHA256SUMS",
+          "status": "pass",
+          "detail": "2 listed asset(s) downloaded and hashed: r-1.4.0.tgz, r-1.4.0.cdx.json"
+        },
+        {
+          "id": "sbom",
+          "title": "the published SBOM matches the tarball and the lockfile",
+          "status": "pass",
+          "detail": "names the package, 0 component(s), matches the lockfile and the tarball"
+        },
+        {
+          "id": "attestation",
+          "title": "the tarball's provenance verifies against release.yml at the tag",
+          "status": "pass",
+          "detail": "gh attestation verify, the attached r-1.4.0.tgz.sigstore.json: .github/workflows/release.yml at refs/tags/v1.4.0, commit cccccccccccc"
+        },
+        {
+          "id": "sbom-attestation",
+          "title": "the tarball's SBOM attestation verifies",
+          "status": "pass",
+          "detail": "gh attestation verify, the attached r-1.4.0.tgz.sbom.sigstore.json: .github/workflows/release.yml at refs/tags/v1.4.0, commit cccccccccccc, the attested SBOM is the attached one"
+        }
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "action": "overwrite",
+      "diff": "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1,9 +1,9 @@\n jobs:\n   changes:\n     steps:\n-      - uses: o/ci-kit/plan@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb # v1.3.0\n+      - uses: o/ci-kit/plan@cccccccccccccccccccccccccccccccccccccccc # v1.4.0\n   ci-result:\n     steps:\n-      - uses: \"o/ci-kit/result@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"  # v1.3.0 the judge\n+      - uses: \"o/ci-kit/result@cccccccccccccccccccccccccccccccccccccccc\"  # v1.4.0 the judge\n       - uses: fork/ci-kit/lint@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v1.2.0\n       - uses: actions/checkout@0123456789012345678901234567890123456789 # v4\n",
+      "written": false
+    }
+  ],
+  "other": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "line": 8,
+      "repository": "fork/ci-kit"
+    }
+  ],
+  "notes": [
+    "dry run: 2 pin(s) in 1 workflow(s) would move to v1.4.0; nothing was written",
+    "1 pin(s) of another repository left alone"
+  ]
+}

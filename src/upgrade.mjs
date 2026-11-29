@@ -1,0 +1,284 @@
+/**
+ * `ci-kit upgrade --to vX.Y.Z`: moves the workflows' ci-kit pins to that release's commit, only
+ * after verifying the release (#21, #32). There is no option to skip the verification.
+ *
+ * 1. The pins: every `uses: <owner>/<name>/<action>@<ref>` of the ci-kit repository in
+ *    .github/workflows. `--repository` names which; without it, the one repository the pins name.
+ *    Pins of another repository are listed and left alone.
+ * 2. The tag: GitHub's ref for `--to`, an annotated tag, and the commit it points at.
+ * 3. The verification, read-only, through src/release-verify.mjs:
+ *    - from each old pin that is a release commit: `upgradeVerify` (the new commit is the tag's,
+ *      a newer release, a descendant of the old pin, and the release passes `releaseVerify`,
+ *      with the signers the old pin's .github/release-signers names, or `--signers`);
+ *    - when no old pin can vouch for the release (only the all-zero template placeholder, or a
+ *      ref that isn't a SHA): `releaseVerify` with `--signers`, which is then required.
+ *    `releaseVerify` checks the tag's signature and commit, the release (published, immutable,
+ *    from release.yml at the tag), every asset's SHA-256 against SHA256SUMS and the release's
+ *    own digests, the SBOM, and the provenance and SBOM attestations (`gh attestation verify`).
+ * 4. The write, only when every check passed: each pin's SHA and its `# vX.Y.Z` comment, nothing
+ *    else on the line. A check that failed exits 1, one that couldn't run exits 4, and neither
+ *    writes anything. `--dry-run` runs the verification and shows the diff without writing.
+ *
+ * Network: GET requests through src/github.mjs (`api`, `downloadAsset`, `readFileAtCommit`) and
+ * `gh attestation verify`, with GITHUB_TOKEN when it's set. The token is never printed.
+ */
+
+import { resolve } from "node:path";
+import {
+  EXIT,
+  STDIO,
+  applyWrites,
+  contractOf,
+  jsonText,
+  parseArgs,
+  planWrite,
+  printable,
+  readTarget,
+  usageText,
+} from "./cli.mjs";
+import { ZERO_SHA, findPins, isCiKitRepository, repin, workflowFiles } from "./pins.mjs";
+import { SIGNERS_PATH, isReleaseTag, loadSigners, renderReport, verdictOf } from "./release.mjs";
+import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
+
+export const UPGRADE_USAGE = usageText(
+  "ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--root <dir>] [--dry-run] [--json]"
+);
+
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const FULL_SHA = /^[0-9a-f]{40}$/;
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/** The commit annotated tag `tag` of `repository` points at: `{ commit }` or `{ status, detail }`. */
+async function tagCommit(get, repository, tag) {
+  const failed = (error) =>
+    error?.status === 404
+      ? { status: "fail", detail: `${tag} isn't a tag of ${repository} (or isn't visible to the token)` }
+      : { status: "unknown", detail: `couldn't read ${tag}: ${error?.status ? `HTTP ${error.status}` : "no answer"}` };
+  let ref;
+  try {
+    ref = await get(`/repos/${repository}/git/ref/tags/${tag}`);
+  } catch (error) {
+    return failed(error);
+  }
+  if (ref?.object?.type !== "tag" || !FULL_SHA.test(ref.object.sha ?? "")) {
+    return { status: "fail", detail: `${tag} is a lightweight tag, which can't be signed` };
+  }
+  let object;
+  try {
+    object = await get(`/repos/${repository}/git/tags/${ref.object.sha}`);
+  } catch (error) {
+    return failed(error);
+  }
+  return object?.object?.type === "commit" && FULL_SHA.test(object.object.sha ?? "")
+    ? { commit: object.object.sha }
+    : { status: "fail", detail: `${tag} doesn't point at a commit` };
+}
+
+/**
+ * `deps` (the remote reads, src/release-verify.mjs's `remoteDeps` shape) and `env` stand in for
+ * the real ones in tests.
+ */
+export async function runUpgrade({
+  argv = [],
+  root: cwd = process.cwd(),
+  out = STDIO.out,
+  err = STDIO.err,
+  env = process.env,
+  deps,
+} = {}) {
+  const { options, error } = parseArgs(argv, {
+    values: ["root", "to", "repository", "branch", "signers"],
+    flags: ["dry-run", "json"],
+  });
+  const usage = (message) => {
+    err(`ci-kit upgrade: ${message}`);
+    err(UPGRADE_USAGE);
+    return EXIT.usage;
+  };
+  if (error) return usage(error);
+  if (!isReleaseTag(options.to)) return usage("--to must be a release tag, vX.Y.Z");
+  if (options.repository !== undefined && !REPOSITORY.test(options.repository)) {
+    return usage("--repository must be <owner>/<name>");
+  }
+  if (options.branch !== undefined && !/^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}$/.test(options.branch)) {
+    return usage("--branch isn't a plain branch name");
+  }
+  const tag = options.to;
+  const branch = options.branch ?? "main";
+  const dryRun = options["dry-run"] === true;
+  const root = options.root === undefined ? cwd : resolve(cwd, options.root);
+  const document = { version: contractOf("upgrade"), dryRun, tag, repository: null, commit: null };
+
+  const finish = (code, fields, lines = []) => {
+    if (options.json) {
+      out(jsonText({ ...document, ok: code === EXIT.ok, ...fields }));
+    } else {
+      for (const line of lines) out(printable(line));
+      if (fields.error) err(`ci-kit upgrade: ${printable(fields.error)}`);
+      for (const note of fields.notes ?? []) out(`note: ${printable(note)}`);
+    }
+    return code;
+  };
+  const stop = (code, message, fields = {}) =>
+    finish(code, { checks: [], files: [], other: [], notes: [], ...fields, error: printable(message) });
+
+  // 1. The pins.
+  let texts;
+  try {
+    texts = new Map(workflowFiles(root).map((path) => [path, readTarget(root, path)]));
+  } catch (problem) {
+    return stop(EXIT.environment, `the workflows can't be read (${problem.code ?? "error"})`);
+  }
+  const pins = [...texts].flatMap(([path, text]) => findPins(text, isCiKitRepository).map((pin) => ({ ...pin, path })));
+  const named = [...new Set(pins.map((pin) => pin.repository.toLowerCase()))];
+  if (options.repository === undefined && named.length > 1) {
+    return usage(`the workflows pin ci-kit from ${named.length} repositories: pass --repository <owner>/<name>`);
+  }
+  const repository =
+    options.repository ?? pins.find((pin) => same(pin.repository, named[0] ?? ""))?.repository ?? undefined;
+  if (repository === undefined) {
+    return finish(EXIT.ok, {
+      checks: [],
+      files: [],
+      other: [],
+      notes: ["no workflow pins a ci-kit action: nothing to upgrade"],
+    });
+  }
+  document.repository = repository;
+  const targets = pins.filter((pin) => same(pin.repository, repository));
+  const other = pins
+    .filter((pin) => !same(pin.repository, repository))
+    .map(({ path, line, repository: name }) => ({ path, line, repository: name }));
+
+  if (targets.length === 0) {
+    return finish(EXIT.ok, {
+      checks: [],
+      files: [],
+      other,
+      notes: [`no workflow pins ${repository}: nothing to upgrade`],
+    });
+  }
+
+  let signers;
+  if (options.signers !== undefined) {
+    try {
+      signers = loadSigners(root, options.signers);
+    } catch (problem) {
+      return stop(EXIT.config, `the --signers file can't be used (${printable(problem.message).slice(0, 200)})`, {
+        other,
+      });
+    }
+  }
+  const remote = deps ?? remoteDeps({ token: env.GITHUB_TOKEN, root });
+
+  // 2. The tag.
+  const resolved = await tagCommit(remote.get, repository, tag);
+  if (!resolved.commit) {
+    const results = [
+      { id: "to-tag", title: "the tag names a commit", status: resolved.status, detail: resolved.detail },
+    ];
+    return finish(
+      resolved.status === "fail" ? EXIT.findings : EXIT.environment,
+      { checks: [{ from: null, results }], files: [], other, notes: ["nothing was written"] },
+      renderReport({ heading: `ci-kit upgrade to ${tag} of ${repository}`, results }).lines
+    );
+  }
+  const commit = resolved.commit;
+  document.commit = commit;
+  const pending = targets.filter((pin) => pin.sha !== commit);
+  if (pending.length === 0) {
+    return finish(EXIT.ok, {
+      checks: [],
+      files: [],
+      other,
+      notes: [`every ${repository} pin is already ${commit.slice(0, 12)} (${tag}): nothing to verify or write`],
+    });
+  }
+
+  // 3. The verification.
+  const vouching = [...new Set(pending.filter((pin) => pin.sha && pin.sha !== ZERO_SHA).map((pin) => pin.sha))].sort();
+  const unvouched = pending.filter((pin) => !pin.sha || pin.sha === ZERO_SHA);
+  if (unvouched.length > 0 && signers === undefined) {
+    const first = unvouched[0];
+    return stop(
+      EXIT.environment,
+      `${unvouched.length} pin(s) (${first.path}:${first.line}) aren't a release commit that could name the expected signers: pass --signers <file>`,
+      { checks: [], other }
+    );
+  }
+  const checks = [];
+  for (const from of vouching) {
+    const upgraded = await upgradeVerify({
+      repository,
+      from,
+      to: commit,
+      branch,
+      signers,
+      signersPath: SIGNERS_PATH,
+      deps: remote,
+    });
+    const results = [...upgraded.results];
+    if (upgraded.tag !== undefined && upgraded.tag !== tag) {
+      results.push({
+        id: "to-tag",
+        title: "the verified release is the one asked for",
+        status: "fail",
+        detail: `${commit.slice(0, 12)} verified as ${upgraded.tag}, not ${tag}`,
+      });
+    }
+    checks.push({ from, results });
+  }
+  if (vouching.length === 0) {
+    const verified = await releaseVerify({ repository, tag, branch, signers, expectCommit: commit, deps: remote });
+    checks.push({ from: null, results: verified.results });
+  }
+  const all = checks.flatMap((check) => check.results);
+  const { failed, unknown } = verdictOf(all);
+  const report = checks.flatMap(({ from, results }) =>
+    renderReport({
+      heading: `ci-kit upgrade ${from ? from.slice(0, 12) : "(no release pin)"} → ${tag} (${commit.slice(0, 12)}) of ${repository}`,
+      results,
+    }).lines.concat([""])
+  );
+  if (failed > 0 || unknown > 0) {
+    return finish(
+      failed > 0 ? EXIT.findings : EXIT.environment,
+      {
+        checks,
+        files: [],
+        other,
+        notes: [
+          failed > 0
+            ? `${failed} check(s) failed: nothing was written`
+            : `${unknown} check(s) couldn't be verified: nothing was written`,
+        ],
+      },
+      report
+    );
+  }
+
+  // 4. The write.
+  let files;
+  try {
+    const plans = [...texts]
+      .map(([path, text]) => {
+        const lines = pending.filter((pin) => pin.path === path).map((pin) => pin.line);
+        return lines.length === 0
+          ? null
+          : planWrite(root, path, repin(text, lines, { sha: commit, tag }), { replace: true });
+      })
+      .filter(Boolean);
+    files = applyWrites(root, plans, { dryRun });
+  } catch (problem) {
+    return stop(EXIT.environment, problem.message, { checks, other });
+  }
+  const moved = `${pending.length} pin(s) in ${files.length} workflow(s)`;
+  const notes = [
+    dryRun ? `dry run: ${moved} would move to ${tag}; nothing was written` : `${moved} moved to ${tag}`,
+    ...(other.length > 0 ? [`${other.length} pin(s) of another repository left alone`] : []),
+  ];
+  return finish(EXIT.ok, { checks, files, other, notes }, [
+    ...report,
+    ...files.flatMap((file) => [`${file.written ? "wrote" : "would write"} ${file.path}`, file.diff.trimEnd()]),
+  ]);
+}

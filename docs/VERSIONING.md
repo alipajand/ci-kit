@@ -52,7 +52,7 @@ When a config version 2 exists, it comes with:
 
 1. its schema, `schema/ci-kit.config.v2.json`, published next to version 1's;
 2. a release that reads both versions, so you can upgrade ci-kit first and the config second;
-3. a migration step in `ci-kit migrate` ([#21](https://github.com/alipajand/ci-kit/issues/21)), which rewrites a version 1 config as version 2, shows the diff with `--dry-run`, and writes nothing when the result wouldn't validate;
+3. a migration step in `ci-kit migrate` (`MIGRATIONS` in `src/migrate.mjs`), which rewrites a version 1 config as version 2, shows the diff with `--dry-run`, and writes nothing when the result wouldn't validate;
 4. a CHANGELOG entry that says what changed in meaning, not only in shape.
 
 A version is dropped only in a major release, and only after at least one minor release that read both it and its successor. The legacy reading (no `version` key) is version 1: it goes when version 1 goes, not before.
@@ -63,4 +63,4 @@ A key or input that is going away keeps working and warns first. It warns for at
 
 ## The CLI
 
-The commands that came before the onboarding conventions (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their arguments, output and exit codes; the `release` commands use 3 for `not verified`. The onboarding commands (`init`, `validate`, `doctor`, `explain`) follow the conventions in the README's [Onboarding commands](../README.md#onboarding-commands): a new option or a new document property is additive, and changing an exit code's meaning or a property's meaning needs a new contract version.
+The commands that came before the onboarding conventions (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their arguments, output and exit codes; the `release` commands use 3 for `not verified`. The onboarding commands (`init`, `validate`, `doctor`, `explain`, `migrate`, `upgrade`) follow the conventions in the README's [Onboarding commands](../README.md#onboarding-commands): a new option or a new document property is additive, and changing an exit code's meaning or a property's meaning needs a new contract version.

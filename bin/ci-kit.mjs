@@ -24,6 +24,10 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
+ *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
+ *   ci-kit upgrade --to vX.Y.Z [--repository <owner/name>] [--branch <name>] [--signers <file>]
+ *                  [--root <dir>] [--dry-run] [--json]   (GITHUB_TOKEN optional, gh; writes only
+ *                                                         after the release verifies)
  *          (the convention commands, src/cli.mjs: strict arguments, a contract id on --json,
  *           exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
@@ -48,10 +52,12 @@ import { runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 import { runInit } from "../src/init.mjs";
+import { runMigrate } from "../src/migrate.mjs";
+import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|validate|doctor|explain|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|validate|doctor|explain|migrate|upgrade|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -71,7 +77,14 @@ function arg(args, name, fallback = "") {
 }
 
 /** The commands that follow src/cli.mjs's conventions. Each parses its own arguments. */
-const CONVENTION_COMMANDS = { init: runInit, validate: runValidate, doctor: runDoctor, explain: runExplain };
+const CONVENTION_COMMANDS = {
+  init: runInit,
+  validate: runValidate,
+  doctor: runDoctor,
+  explain: runExplain,
+  migrate: runMigrate,
+  upgrade: runUpgrade,
+};
 
 /** A convention command; an error it didn't expect is an environment or I/O error (exit 4). */
 async function runConvention(command, args) {
