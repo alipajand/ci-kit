@@ -184,7 +184,10 @@ function shapeProblem(e) {
   }
   if (
     e.changes !== null &&
-    (!isObject(e.changes) || !Number.isSafeInteger(e.changes.count) || !DIGEST.test(e.changes.digest ?? ""))
+    (!isObject(e.changes) ||
+      !Number.isSafeInteger(e.changes.count) ||
+      !isString(e.changes.digest) ||
+      !DIGEST.test(e.changes.digest))
   ) {
     return "the evidence's changes are malformed";
   }

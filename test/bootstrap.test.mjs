@@ -6,10 +6,11 @@
  */
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { workflowPathOf } from "../src/commands.mjs";
+import { bootstrapInventory, workflowPathOf } from "../src/commands.mjs";
 import { verifyAllSucceeded } from "../src/result.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
 import { FIXTURE } from "./helpers.mjs";
@@ -65,6 +66,80 @@ describe("bootstrap inventory", () => {
     assert.ok(
       verdict.lines.includes("FAIL e2e: missing (ci-kit.json in the checkout names it, this workflow doesn't need it)")
     );
+  });
+
+  it("doesn't count a job the results only inherit (constructor)", () => {
+    const trusted = { where: "ci.yml at base", jobs: ["build", "constructor"] };
+    const inherited = verifyAllSucceeded(ok(["build"]), PR, "no config", { trusted });
+    assert.equal(inherited.ok, false);
+    assert.ok(inherited.lines.includes("FAIL constructor: missing (ci.yml at base needs it, this workflow doesn't)"));
+    const declared = { where: "ci-kit.json in the checkout", jobs: ["build", "toString"] };
+    assert.equal(verifyAllSucceeded(ok(["build"]), PR, "no config", { declared }).ok, false);
+  });
+
+  describe("bootstrapInventory", () => {
+    const env = { GITHUB_WORKFLOW_REF: "o/r/.github/workflows/ci.yml@refs/pull/7/merge", GITHUB_JOB: "result" };
+    const inventory = (root, text) =>
+      bootstrapInventory({
+        root,
+        configPath: ".github/ci-kit.json",
+        source: { sha: "b".repeat(40) },
+        env,
+        repository: "o/r",
+        token: "",
+        readAt: async () => ({ text }),
+      });
+    const checkout = (config) => {
+      const root = mkdtempSync(join(tmpdir(), "ci-kit-inventory-"));
+      if (config !== undefined) {
+        mkdirSync(join(root, ".github"));
+        writeFileSync(join(root, ".github/ci-kit.json"), config);
+      }
+      return root;
+    };
+
+    it("reads the base's needs for a block-style job, with or without a checkout config", async () => {
+      const root = checkout();
+      try {
+        const { declared, trusted } = await inventory(root, BASE_WORKFLOW);
+        assert.equal(declared, null);
+        assert.deepEqual(trusted.jobs, ["build", "test-api"]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("fails on a checkout config that is there but invalid, rather than dropping its jobs", async () => {
+      const config = JSON.parse(readFileSync(join(FIXTURE, ".github/ci-kit.json"), "utf8"));
+      const root = checkout(JSON.stringify({ ...config, unknownKey: true }));
+      try {
+        await assert.rejects(inventory(root, BASE_WORKFLOW), /unknownKey/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it("has no trusted inventory for a job it can't read as block YAML", async () => {
+      const root = checkout();
+      const gate = BASE_WORKFLOW.replace(
+        '  result:\n    if: always()\n    needs: [build, test-api]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n',
+        '  gate: &gate\n    if: always()\n    needs: [build, test-api]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n  result: *gate\n'
+      );
+      assert.notEqual(gate, BASE_WORKFLOW);
+      try {
+        for (const [text, why] of [
+          [gate, /job `result` is `\*gate`, not a block mapping/],
+          [BASE_WORKFLOW.replace("    if: always()\n    needs:", "    <<: *defaults\n    needs:"), /merge key/],
+          [BASE_WORKFLOW.replace("needs: [build, test-api]", "needs: [build, *api]"), /use an alias/],
+        ]) {
+          const { trusted, untrusted } = await inventory(root, text);
+          assert.equal(trusted, null);
+          assert.match(untrusted, why);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   it("reads the workflow path only from a plain GITHUB_WORKFLOW_REF of this repository", () => {
