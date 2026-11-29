@@ -27,12 +27,10 @@ import {
   runContext,
   setOutputs,
   summary,
-  workflowPassedOn,
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
-import { findRemerge } from "./remerge.mjs";
 import {
   CHECKS,
   RELEASE_USAGE,
@@ -148,7 +146,7 @@ function pullRequestRange(root, payload) {
 
 /**
  * The plan for this run under `config`: the comparison, the changed files, the workspaces, the
- * conflict and re-merge lookups, and `planJobs`. Shared by the plan and by the judge when it
+ * conflict lookup and `planJobs`. Shared by the plan and by the judge when it
  * recomputes the plan (`plan-evidence: recompute`), so both run the same code on the same inputs.
  * `checkConflict: false` skips the merge-conflict lookup (the judge fails a conflict anyway).
  */
@@ -172,7 +170,6 @@ export async function computePlan({
   }
 
   let changedFiles = null;
-  let remerge = null;
   let compared = null;
   let workspaces = readWorkspaces(root, config.workspaces);
   if (context.event === "pull_request") {
@@ -183,25 +180,6 @@ export async function computePlan({
       // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
       // pull request's manifests can only add to the change's impact.
       workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
-    }
-    if (config.remerge && range.prHead && range.base) {
-      const found = await findRemerge({
-        root,
-        head: range.prHead,
-        baseTip: range.base,
-        passed: (sha) =>
-          workflowPassedOn({
-            repository: context.repository,
-            workflow: config.remerge.workflow,
-            sha,
-            token,
-          }),
-      });
-      if (found.previous) {
-        remerge = found;
-      } else {
-        say(`Not a re-merge of a tested head: ${found.why}.`);
-      }
     }
   } else if (context.event === "push") {
     compared = { base: context.before, head: context.after };
@@ -215,7 +193,7 @@ export async function computePlan({
     conflict,
     changedFiles,
     workspaces,
-    remerge,
+    labels: context.labels,
     untrusted,
   });
   return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
@@ -240,6 +218,13 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
   if (source.origin === "base" && source.changed) {
     log(
       `::notice::This pull request changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
+    );
+  }
+  if (config.remerge) {
+    // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
+    // is accepted and ignored, and every pull request is planned from its own diff.
+    log(
+      '::warning::"remerge" is disabled since ci-kit 1.3.2 (GHSA-6w26-j475-gv7x): every merge candidate is planned from its own changes. Remove the key from the ci-kit config.'
     );
   }
   const { plan, changedFiles, compared, checkout } = await computePlan({

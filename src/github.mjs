@@ -39,6 +39,11 @@ export function runContext(env = process.env, payload = eventPayload()) {
     baseRef: event === "pull_request" ? (pull?.base?.ref ?? env.GITHUB_BASE_REF ?? "") : (env.GITHUB_REF_NAME ?? ""),
     draft: event === "pull_request" && pull?.draft === true,
     prNumber: Number.isSafeInteger(pull?.number) && pull.number > 0 ? pull.number : null,
+    // The pull request's labels when the event fired: a run triggered by labeling sees the label.
+    labels:
+      event === "pull_request" && Array.isArray(pull?.labels)
+        ? pull.labels.map((label) => label?.name).filter((name) => typeof name === "string")
+        : [],
     before: payload.before ?? "",
     after: payload.after ?? "",
     repository: REPOSITORY.test(env.GITHUB_REPOSITORY ?? "") ? env.GITHUB_REPOSITORY : "",
@@ -221,18 +226,6 @@ export function ghAttestationVerify({
     return { status: "unknown", why: "gh couldn't reach GitHub or isn't signed in" };
   }
   return { status: "fail" };
-}
-
-/** Whether a run of `workflow` (a file name) succeeded on `sha`. */
-export async function workflowPassedOn({ repository, workflow, sha, token }) {
-  if (!repository || !/^[0-9a-f]{40,64}$/.test(sha)) {
-    return false;
-  }
-  const body = await api(
-    `/repos/${repository}/actions/workflows/${encodeURIComponent(workflow)}/runs?head_sha=${sha}&status=success&per_page=1`,
-    token
-  );
-  return Number(body.total_count) > 0;
 }
 
 /**
