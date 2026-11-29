@@ -1,132 +1,28 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runRelease } from "../src/commands.mjs";
-import { gzipSync } from "node:zlib";
 import { compareVersions, releaseVerify, upgradeVerify, VERIFY_CHECKS } from "../src/release-verify.mjs";
+import {
+  SIGNATURE,
+  OWNER,
+  OTHER,
+  REPO,
+  TAG,
+  TAG_OBJECT,
+  COMMIT,
+  OLD,
+  sha256,
+  tarball,
+  MANIFEST,
+  SBOM,
+  attested,
+  world,
+  status,
+} from "./release-world.mjs";
 
-// The signature of ci-kit's v1.3.1 tag (public), so the fake tag is "signed by" the owner's key.
-const SIGNATURE = readFileSync(join(import.meta.dirname, "fixtures", "release", "v1.3.1.sig"), "utf8");
-const OWNER = "63DFB662BD99D9B0D42497BFC64162BF1DC9041E";
-const OTHER = "0123456789ABCDEF0123456789ABCDEF01234567";
-const REPO = "o/r";
-const TAG = "v1.4.0";
-const TAG_OBJECT = "1".repeat(40);
-const COMMIT = "c".repeat(40);
-const OLD = "b".repeat(40);
-const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-
-/** A one-file gzipped package tarball: package/package.json. */
-function tarball(manifest) {
-  const body = Buffer.from(JSON.stringify(manifest));
-  const header = Buffer.alloc(512);
-  header.write("package/package.json", 0);
-  header.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124);
-  header.write("0", 156);
-  header.write("ustar\0", 257);
-  const pad = Buffer.alloc((512 - (body.length % 512)) % 512);
-  return gzipSync(Buffer.concat([header, body, pad, Buffer.alloc(1024)]));
-}
-
-const MANIFEST = { name: "r", version: "1.4.0", files: ["lib/"] };
-const LOCK = { lockfileVersion: 3, packages: { "": { name: "r", version: "1.4.0" } } };
-const SBOM = {
-  bomFormat: "CycloneDX",
-  specVersion: "1.5",
-  metadata: { component: { name: "r", version: "1.4.0" } },
-  components: [],
-};
-
-/**
- * A published release as GitHub's API answers for it (the shapes of the real v1.3.1 answers),
- * with `over` replacing an answer by path: a value, or an Error with a `status`.
- */
-// What gh attestation verify answers for a good attestation: the verified statement's predicate.
-const attested = (options) => ({
-  status: "pass",
-  predicates: [options.predicateType.includes("cyclonedx") ? SBOM : {}],
-});
-
-function world({ over = {}, assets: assetOver = {}, sums, attest = attested, lock = LOCK } = {}) {
-  const files = {
-    "r-1.4.0.tgz": tarball(MANIFEST),
-    "r-1.4.0.cdx.json": Buffer.from(JSON.stringify(SBOM)),
-    "r-1.4.0.tgz.sigstore.json": Buffer.from('{"provenance":1}'),
-    "r-1.4.0.tgz.sbom.sigstore.json": Buffer.from('{"sbom":1}'),
-    ...assetOver,
-  };
-  const listed = Object.entries(files).filter(([name]) => !name.endsWith(".sigstore.json"));
-  const sumsText = sums ?? listed.map(([name, bytes]) => `${sha256(bytes)}  ${name}`).join("\n") + "\n";
-  const all = { ...files, SHA256SUMS: Buffer.from(sumsText) };
-  const ids = Object.keys(all);
-  const release = {
-    tag_name: TAG,
-    draft: false,
-    prerelease: false,
-    immutable: true,
-    assets: ids.map((name, index) => ({
-      id: index + 1,
-      name,
-      digest: `sha256:${sha256(all[name])}`,
-    })),
-  };
-  const answers = {
-    [`/repos/${REPO}/git/ref/tags/${TAG}`]: { ref: `refs/tags/${TAG}`, object: { type: "tag", sha: TAG_OBJECT } },
-    [`/repos/${REPO}/git/tags/${TAG_OBJECT}`]: {
-      tag: TAG,
-      object: { type: "commit", sha: COMMIT },
-      verification: { verified: true, reason: "valid", signature: SIGNATURE },
-    },
-    [`/repos/${REPO}/compare/${COMMIT}...main`]: { status: "identical" },
-    [`/repos/${REPO}/releases/tags/${TAG}`]: release,
-    [`/repos/${REPO}/actions/workflows/release.yml/runs?event=push&head_sha=${COMMIT}&per_page=20`]: {
-      workflow_runs: [
-        { id: 7, head_branch: "v1.3.9", path: ".github/workflows/release.yml", conclusion: "success" },
-        { id: 8, head_branch: TAG, path: ".github/workflows/release.yml", conclusion: "success" },
-      ],
-    },
-    [`/repos/${REPO}/tags?per_page=100&page=1`]: [
-      { name: TAG, commit: { sha: COMMIT } },
-      { name: "v1.3.0", commit: { sha: OLD } },
-      { name: "latest", commit: { sha: COMMIT } },
-    ],
-    [`/repos/${REPO}/compare/${OLD}...${COMMIT}`]: { status: "ahead", ahead_by: 3 },
-    ...over,
-  };
-  const calls = { get: [], download: [], attest: [], readAt: [] };
-  const deps = {
-    get: async (path) => {
-      calls.get.push(path);
-      const answer = answers[path];
-      if (answer instanceof Error) throw answer;
-      if (answer === undefined) throw Object.assign(new Error("HTTP 404"), { status: 404 });
-      return structuredClone(answer);
-    },
-    download: async (path) => {
-      calls.download.push(path);
-      const id = Number(path.split("/").at(-1));
-      const answer = over[`asset:${ids[id - 1]}`];
-      if (answer instanceof Error) throw answer;
-      return answer ?? all[ids[id - 1]];
-    },
-    attest: (options) => {
-      calls.attest.push(options);
-      return attest(options);
-    },
-    readAt: async (request) => {
-      calls.readAt.push(request);
-      if (request.path === "package-lock.json") return lock === null ? null : { text: JSON.stringify(lock) };
-      if (request.path === ".github/release-signers" && request.sha === OLD) return { text: `${OWNER}\n` };
-      return null;
-    },
-  };
-  return { deps, calls, release };
-}
-
-const status = (status, detail = "x") => Object.assign(new Error(detail), { status });
 const byId = ({ results }) => Object.fromEntries(results.map((r) => [r.id, r]));
 const verify = (options = {}, input = {}) => {
   const { deps, calls } = world(input);

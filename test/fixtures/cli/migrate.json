@@ -1,0 +1,31 @@
+{
+  "legacy": {
+    "version": "ci-kit.migrate/v1",
+    "config": ".github/ci-kit.json",
+    "dryRun": false,
+    "ok": true,
+    "from": 1,
+    "to": 1,
+    "legacy": true,
+    "steps": [],
+    "files": [],
+    "notes": [
+      ".github/ci-kit.json is already version 1: nothing to migrate",
+      ".github/ci-kit.json has no version key (legacy version 1): add \"version\": 1 once ci-kit validate shows no warnings"
+    ]
+  },
+  "versioned": {
+    "version": "ci-kit.migrate/v1",
+    "config": ".github/ci-kit.json",
+    "dryRun": false,
+    "ok": true,
+    "from": 1,
+    "to": 1,
+    "legacy": false,
+    "steps": [],
+    "files": [],
+    "notes": [
+      ".github/ci-kit.json is already version 1: nothing to migrate"
+    ]
+  }
+}

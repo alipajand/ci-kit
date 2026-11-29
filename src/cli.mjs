@@ -58,6 +58,8 @@ export const CONVENTION_COMMANDS = [
   { name: "validate", writes: false, summary: "check the config against its schema and the validator" },
   { name: "doctor", writes: false, summary: "check the environment, the wiring and the pins" },
   { name: "explain", writes: false, summary: "say why each planned job runs or is skipped for a change" },
+  { name: "migrate", writes: true, summary: "rewrite the config as a newer config version" },
+  { name: "upgrade", writes: true, summary: "move the ci-kit pins to a release, after verifying it" },
 ];
 
 /**
@@ -245,36 +247,60 @@ export function readTarget(root, path) {
 /**
  * What writing `content` to `path` would do: `create` (absent), `unchanged` (already those
  * bytes), `overwrite` (different, and `replace` allows it) or `kept` (different, not replaced).
- * The diff is shown for every change, written or not.
+ * The diff is shown for every change, written or not. `expect` is the text the caller read
+ * earlier (null for absent): when the file no longer holds it, this throws `ECHANGED` rather than
+ * plan over a change made since. The plan keeps the text it was made against, so applyWrites can
+ * check it again.
  */
-export function planWrite(root, path, content, { replace = false } = {}) {
+export function planWrite(root, path, content, { replace = false, expect } = {}) {
   const current = readTarget(root, path);
-  if (current === content) return { path, action: "unchanged", diff: "", content };
+  if (expect !== undefined && current !== expect) throw changedError(path);
+  if (current === content) return { path, action: "unchanged", diff: "", content, before: current };
   const diff = unifiedDiff(path, current, content);
-  if (current === null) return { path, action: "create", diff, content };
-  return { path, action: replace ? "overwrite" : "kept", diff, content };
+  if (current === null) return { path, action: "create", diff, content, before: current };
+  return { path, action: replace ? "overwrite" : "kept", diff, content, before: current };
 }
 
+/** The error for a file that changed after it was read: `code` ECHANGED, `path` the file. */
+const changedError = (path) =>
+  Object.assign(new Error(`${path} changed after ci-kit read it; run the command again`), { code: "ECHANGED", path });
+
 /**
- * Carries out planned writes: each `create` or `overwrite` is written whole, unless `dryRun`. The
- * content goes to a temporary file first. An `overwrite` renames it over the file; a `create`
- * links it into place, which fails rather than replace a file that appeared since the plan. Returns
- * the plans with `written` set, without their content. On a failure the error's `files` holds the
- * plans carried out before it, the failing one too when its file was already in place (only the
- * temporary file's removal failed), so a caller can say what was written. `remove` deletes a
- * temporary file (a test replaces it).
+ * Carries out planned writes: each `create` or `overwrite` is written whole, unless `dryRun`.
+ * Before writing anything it reads every target again, and throws `ECHANGED` (nothing written)
+ * when one no longer holds the text its plan was made against. Each file is checked once more
+ * right before it is replaced. The content goes to a temporary file first. An `overwrite` renames
+ * it over the file; a `create` links it into place, which fails rather than replace a file that
+ * appeared since the plan. Returns the plans with `written` set, without their content. On a
+ * failure the error's `files` holds the plans carried out before it, the failing one too when its
+ * file was already in place (only the temporary file's removal failed), so a caller can say what
+ * was written.
+ *
+ * What's left: between the last check and the rename another process can still write the file,
+ * and that write is lost. A plain file system has no compare-and-swap; the window is the time
+ * one rename takes.
+ *
+ * `remove` deletes a temporary file, and `written(path)` runs after each file is in place (tests
+ * replace them).
  */
-export function applyWrites(root, plans, { dryRun = false, remove = rmSync } = {}) {
+export function applyWrites(root, plans, { dryRun = false, remove = rmSync, written = () => {} } = {}) {
+  const writes = (plan) => !dryRun && (plan.action === "create" || plan.action === "overwrite");
+  for (const plan of plans) {
+    if (writes(plan) && "before" in plan && readTarget(root, plan.path) !== plan.before) {
+      throw Object.assign(changedError(plan.path), { files: [] });
+    }
+  }
   const done = [];
-  for (const { content, ...plan } of plans) {
-    const write = !dryRun && (plan.action === "create" || plan.action === "overwrite");
+  for (const { content, before, ...plan } of plans) {
+    const write = writes(plan);
     if (write) {
       try {
-        commit(root, plan, content, remove);
+        commit(root, plan, content, before, remove);
       } catch (error) {
         if (error.published) done.push({ ...plan, written: true });
         throw Object.assign(error, { files: done });
       }
+      written(plan.path);
     }
     done.push({ ...plan, written: write });
   }
@@ -286,7 +312,7 @@ export function applyWrites(root, plans, { dryRun = false, remove = rmSync } = {
  * call created it: one that was already there (EEXIST) isn't ours to delete. An error thrown after
  * the file is in place carries `published: true`.
  */
-function commit(root, plan, content, remove) {
+function commit(root, plan, content, before, remove) {
   const target = writeTarget(root, plan.path);
   mkdirSync(dirname(target), { recursive: true });
   writeTarget(root, plan.path);
@@ -298,6 +324,8 @@ function commit(root, plan, content, remove) {
     } finally {
       closeSync(handle);
     }
+    // The last check, as late as it can be: the file still holds what the plan was made against.
+    if (before !== undefined && readTarget(root, plan.path) !== before) throw changedError(plan.path);
     if (plan.action === "create") {
       linkSync(temporary, target);
     } else {
@@ -305,7 +333,13 @@ function commit(root, plan, content, remove) {
       return;
     }
   } catch (error) {
-    remove(temporary, { force: true });
+    // The failure is what the caller must hear about: a temporary file that can't be removed
+    // too doesn't replace it.
+    try {
+      remove(temporary, { force: true });
+    } catch {
+      // Left behind; the name says what it is.
+    }
     throw error;
   }
   try {

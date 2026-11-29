@@ -96,7 +96,7 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
     );
   } else if (zero.length > 0) {
     results.pins = fail(
-      `${plural(zero.length, "ci-kit action")} pinned to the all-zero placeholder: pin them to a release's commit SHA (docs/guides/adopting.md)`
+      `${plural(zero.length, "ci-kit action")} pinned to the all-zero placeholder: ci-kit upgrade --to vX.Y.Z --signers <file>`
     );
   } else if (commits.size > 1) {
     results.pins = warn(`ci-kit actions pinned at ${commits.size} different commits: pin them all to one release`);
