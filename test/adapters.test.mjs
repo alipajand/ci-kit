@@ -673,6 +673,39 @@ describe("jvm adapter", () => {
     });
   });
 
+  it("activates the profiles that list a module only they list, within its reactor", () => {
+    const profile = (id, modules) =>
+      `<profile>${id === null ? "" : `<id>${id}</id>`}<modules>${modules.map((m) => `<module>${m}</module>`).join("")}</modules></profile>`;
+    const found = scan(
+      "jvm",
+      {
+        "pom.xml": pom(
+          "r",
+          `<modules><module>a</module></modules><profiles>${profile("x", ["p"])}${profile("y", ["p", "a"])}${profile(null, ["q"])}</profiles>`
+        ),
+        "a/pom.xml": pom("a"),
+        "p/pom.xml": pom("p", `<profiles>${profile("deep", ["d"])}</profiles>`),
+        "p/d/pom.xml": pom("d"),
+        "q/pom.xml": pom("q"),
+        // n lists o in a profile, but o's reactor is the root: n's profile isn't activated.
+        "n/pom.xml": pom("n", `<profiles>${profile("other", ["../q"])}</profiles>`),
+      },
+      ["n"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(Object.fromEntries(Object.entries(found.commands).map(([dir, item]) => [dir, item.test])), {
+      "": "mvn test",
+      a: "mvn -pl a -am test",
+      n: "mvn -f n/pom.xml test",
+      p: "mvn -pl p -am -P x,y test",
+      "p/d": "mvn -pl p/d -am -P deep,x,y test",
+      q: "mvn -pl q -am -P default test",
+    });
+    assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
+      ": a profile with modules whose id isn't a literal name",
+    ]);
+  });
+
   it("reads Gradle projects, builds, relocations, accessors, scripts and subprojects", () => {
     const found = scan("jvm", {
       "settings.gradle":

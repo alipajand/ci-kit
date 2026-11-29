@@ -201,8 +201,9 @@ const REFERENCES = new Set(["dependency", "plugin", "extension", "parent"]);
 
 /**
  * `<dir>/pom.xml` as `{ absent }`, `{ unknown }` or `{ pom }`: its artifactId, its module
- * directories (profiles included), its local parent (`{ dir, required }` or null) and the
- * artifactIds it references.
+ * directories (profiles included), the profiles that list each module only a profile lists
+ * (`profiles`, dir → ids), its local parent (`{ dir, required }` or null) and the artifactIds it
+ * references.
  */
 function readPom(reader, dir) {
   const got = tryRead(reader, joinPath(dir, "pom.xml"));
@@ -230,16 +231,34 @@ function readPom(reader, dir) {
       ? undefined
       : resolveRel(from, value.replace(/(?:^|\/)pom\.xml$/, "") || ".");
   const modules = [];
+  const profiles = new Map();
+  // The default modules first (id null), then each profile's: a profile's id is how a command
+  // activates it, so one that lists modules needs a literal id.
   const lists = [
-    child(project, "modules"),
-    ...childrenOf(child(project, "profiles"), "profile").map((p) => child(p, "modules")),
+    { profile: false, id: null, list: child(project, "modules") },
+    ...childrenOf(child(project, "profiles"), "profile").map((p) => ({
+      profile: true,
+      // Maven names a profile without an id "default".
+      id: textOf(child(p, "id")) ?? "default",
+      list: child(p, "modules"),
+    })),
   ];
-  for (const module of lists.flatMap((list) => childrenOf(list, "module"))) {
-    const target = directory(dir, textOf(module));
-    if (target === undefined || target === null || target === dir) {
-      return { unknown: `the module ${JSON.stringify(textOf(module))} isn't a directory ci-kit can read` };
+  for (const { profile, id, list } of lists) {
+    const listed = childrenOf(list, "module");
+    if (listed.length > 0 && profile && !ARTIFACT.test(id)) {
+      return { unknown: "a profile with modules whose id isn't a literal name" };
     }
-    modules.push(target);
+    for (const module of listed) {
+      const target = directory(dir, textOf(module));
+      if (target === undefined || target === null || target === dir) {
+        return { unknown: `the module ${JSON.stringify(textOf(module))} isn't a directory ci-kit can read` };
+      }
+      // A default module needs no profile; one only profiles list needs one of them.
+      if (profile && (!modules.includes(target) || profiles.has(target))) {
+        profiles.set(target, [...(profiles.get(target) ?? []), id]);
+      }
+      modules.push(target);
+    }
   }
   const uses = new Set();
   for (const reference of descendants(project, REFERENCES)) {
@@ -264,7 +283,7 @@ function readPom(reader, dir) {
     // A parent outside the repository is fetched; Maven falls back to fetching a missing one.
     parent = target === null || target === dir ? null : { dir: target, required: relative !== undefined };
   }
-  return { pom: { name, modules, parent, uses } };
+  return { pom: { name, modules, profiles, parent, uses } };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -880,20 +899,28 @@ function relativeTo(from, to) {
 
 /**
  * Each Maven component's reactor: the top pom that reaches it through `<modules>`, the root pom
- * when it does, or the component itself when no pom lists it.
+ * when it does, or the component itself when no pom lists it; and the profiles a command
+ * activates to reach it (`profiles`, dir → sorted ids): every profile that lists a pom on the way
+ * up and isn't in its default modules. Activating one more than needed only builds more.
  */
 function reactorsOf(reader, found) {
   const maven = new Set(found.filter((item) => kindOf(item) === MAVEN).map((item) => item.dir));
-  // module dir → the poms that list it, in a fixed order.
+  // module dir → the poms that list it, in a fixed order, and the profiles they need.
   const listedBy = new Map();
+  const needs = new Map();
+  const modulesOf = new Map();
   for (const dir of [...maven].sort(compare)) {
-    for (const module of readPom(reader, dir).pom.modules) {
+    const { modules, profiles } = readPom(reader, dir).pom;
+    for (const module of new Set(modules)) {
       if (maven.has(module)) {
+        modulesOf.set(dir, [...(modulesOf.get(dir) ?? []), module]);
         listedBy.set(module, [...(listedBy.get(module) ?? []), dir]);
+        needs.set(module, [...(needs.get(module) ?? []), { parent: dir, ids: profiles.get(module) ?? [] }]);
       }
     }
   }
   const reactors = new Map();
+  const activate = new Map();
   for (const dir of maven) {
     // Breadth first up the aggregators; the root pom wins, else the first top one.
     const seen = new Set([dir]);
@@ -909,15 +936,26 @@ function reactorsOf(reader, found) {
         queue.push(item);
       }
     }
-    reactors.set(dir, seen.has("") && maven.has("") ? "" : (top ?? dir));
+    const reactor = seen.has("") && maven.has("") ? "" : (top ?? dir);
+    reactors.set(dir, reactor);
+    // Only the poms in the reactor's own tree: a profile Maven can't find in it is an error.
+    const tree = new Set([reactor]);
+    for (const item of tree) {
+      (modulesOf.get(item) ?? []).forEach((module) => tree.add(module));
+    }
+    const ids = [...seen]
+      .flatMap((item) => needs.get(item) ?? [])
+      .filter((need) => tree.has(need.parent))
+      .flatMap((need) => need.ids);
+    activate.set(dir, [...new Set(ids)].sort(compare));
   }
-  return reactors;
+  return { reactors, profiles: activate };
 }
 
 function commands(reader, found) {
   const gradle = tryRead(reader, "gradlew").absent ? "gradle" : "./gradlew";
   const mvn = tryRead(reader, "mvnw").absent ? "mvn" : "./mvnw";
-  const reactors = reactorsOf(reader, found);
+  const { reactors, profiles } = reactorsOf(reader, found);
   const out = {};
   for (const component of found) {
     const kind = kindOf(component);
@@ -933,7 +971,9 @@ function commands(reader, found) {
           : reactor === component.dir
             ? ` -f ${joinPath(component.dir, "pom.xml")}`
             : ` -f ${joinPath(reactor, "pom.xml")} -pl ${relativeTo(reactor, component.dir)} -am`;
-      out[component.dir] = { build: `${mvn}${select} verify`, test: `${mvn}${select} test` };
+      const ids = profiles.get(component.dir);
+      const flags = `${select}${ids.length > 0 ? ` -P ${ids.join(",")}` : ""}`;
+      out[component.dir] = { build: `${mvn}${flags} verify`, test: `${mvn}${flags} test` };
     } else if (kind === GRADLE) {
       out[component.dir] = {
         build: `${gradle} ${component.name}:build`,
