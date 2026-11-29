@@ -4,13 +4,13 @@ How ci-kit reaches its users. From v1.4.0, ci-kit is meant to ship through two m
 
 ## Channels
 
-| Channel                           | Status               | How a consumer uses it                                                                                                                              |
-| --------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.3.2` (also `result`, `merge-conflict`, `lint`)                                                              |
-| CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                      |
-| Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation |
-| npm: `@alipajand/ci-kit`          | Prepared for v1.4.0  | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                        |
-| GitHub Marketplace                | Prepared for v1.4.0  | the listing repository's action, `command: plan` and so on                                                                                          |
+| Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
+| --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.3.2` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
+| CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
+| Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
+| npm: `@alipajand/ci-kit`          | Prepared for v1.4.0  | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
+| GitHub Marketplace                | Prepared for v1.4.0  | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
 
 The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](../README.md#install-and-verify) section has the commands that check each channel.
 
@@ -53,7 +53,7 @@ The `ci-kit` command is the only supported interface of the npm package. ci-kit 
 
 The `npm` job in [release.yml](../.github/workflows/release.yml) runs after the release job, and only when the repository variable `NPM_PUBLISH` is `true`. Until the owner sets it, a tag push releases on GitHub exactly as before. The job:
 
-1. downloads the release's tarball and `SHA256SUMS` from the release that was just published, and checks the checksum;
+1. downloads the release's tarball, its SBOM and `SHA256SUMS` from the release that was just published, and checks every checksum;
 2. verifies the SLSA provenance attestation (`gh attestation verify`, signed by `release.yml` at `refs/tags/<tag>`);
 3. checks the packed `package.json`: the name is `@alipajand/ci-kit`, the version matches the tag, the package isn't private, `publishConfig` is intact, and there are no runtime dependencies;
 4. runs `npm publish <tarball> --access public --provenance` with [trusted publishing](https://docs.npmjs.com/trusted-publishers): the job's OIDC token (`id-token: write`) authenticates the publish.
