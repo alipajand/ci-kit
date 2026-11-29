@@ -39,6 +39,38 @@ const base = { jobs: { test: { paths: ["src/**"] } } };
 // these and the validator rejects them, with or without a version.
 const VALIDATOR_ONLY = /is in both|only one job may claim|isn't in release\.jobs/;
 
+const GENERATED_BASE = { version: 1, jobs: { test: { paths: ["src/**"] } } };
+
+/**
+ * Whether the schema and the validator agree on a generated versioned config. A validator-only
+ * rule can stop the validator before it reaches a key the schema also rejects: both reject, which
+ * is agreement, but only if the schema has a reason of its own. So the top-level keys the schema
+ * flags go back to the base config's values (or are removed), and the rest must still agree. A
+ * validator-only rejection with nothing else wrong must pass the schema.
+ */
+function agrees(config) {
+  const message = validatorError(config);
+  const errors = schemaErrors(config);
+  if (!message || !VALIDATOR_ONLY.test(message)) {
+    return (errors.length === 0) === (message === null);
+  }
+  if (errors.length === 0) {
+    return true;
+  }
+  const flagged = new Set(errors.map(({ pointer }) => pointer.split("/")[1]).filter(Boolean));
+  if (flagged.size === 0) {
+    return false;
+  }
+  const reduced = { ...config };
+  for (const key of flagged) {
+    delete reduced[key];
+    if (Object.hasOwn(GENERATED_BASE, key)) {
+      reduced[key] = GENERATED_BASE[key];
+    }
+  }
+  return agrees(reduced);
+}
+
 describe("schemas", () => {
   it("use only keywords the test checker knows", () => {
     for (const name of ["ci-kit.config.v1.json", "ci-kit.plan-jobs.v1.json"]) {
@@ -232,6 +264,17 @@ describe("config schema", () => {
 
   // Generated values at each key of a versioned config: the schema and the validator agree,
   // except for the rules only the validator can check.
+  it("counts a config both reject as agreement when the validator stops at a validator-only rule", () => {
+    // The validator reports the second "*" job before it reaches lint; the schema rejects lint.
+    const both = { version: 1, jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] } }, lint: "off" };
+    assert.match(validatorError(both), /only one job may claim/);
+    assert.notDeepEqual(schemaErrors(both), []);
+    assert.equal(agrees(both), true);
+    // With lint restored, only the validator-only rule is left, and the schema must accept it.
+    assert.equal(agrees({ ...both, lint: {} }), true);
+    assert.deepEqual(schemaErrors({ ...both, lint: {} }), []);
+  });
+
   it("agrees with the validator on generated configs", () => {
     const leaf = fc.oneof(
       fc.constantFrom(null, true, false, 0, 1, "", "x", "src/**", "ci.yml", "a/ci.yml", "../x", "*", "test", "e2e"),
@@ -259,16 +302,11 @@ describe("config schema", () => {
     const key = fc.constantFrom(...CONFIG_KEYS);
     fc.assert(
       fc.property(fc.array(fc.tuple(key, value), { maxLength: 3 }), (entries) => {
-        const config = { version: 1, jobs: { test: { paths: ["src/**"] } } };
+        const config = structuredClone(GENERATED_BASE);
         for (const [name, entry] of entries) {
           config[name] = entry;
         }
-        const message = validatorError(config);
-        const schemaValid = schemaErrors(config).length === 0;
-        if (message && VALIDATOR_ONLY.test(message)) {
-          return schemaValid;
-        }
-        return schemaValid === (message === null);
+        return agrees(config);
       }),
       RUNS
     );
