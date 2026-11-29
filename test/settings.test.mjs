@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { resultCheckName, runSettings } from "../src/commands.mjs";
 import { normalizeConfig } from "../src/config.mjs";
-import { readSettings } from "../src/github.mjs";
-import { assessSettings, ownersFor } from "../src/settings.mjs";
+import { escapeData, escapeProperty, readSettings } from "../src/github.mjs";
+import { assessSettings, assignableOwners, ownersFor } from "../src/settings.mjs";
 import { FIXTURE } from "./helpers.mjs";
 
 const REPO = "/repos/o/r";
@@ -59,6 +59,7 @@ const GOOD = {
   [`${REPO}/branches/main/protection`]: httpError(404, "Branch not protected"),
   [`${REPO}/rulesets/1`]: { id: 1, bypass_actors: [] },
   [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n"),
+  [`${REPO}/codeowners/errors`]: { errors: [] },
   [`${REPO}/collaborators`]: [{ login: "a" }, { login: "b" }],
 };
 
@@ -125,9 +126,14 @@ describe("settings", () => {
       [`${REPO}/rules/branches/main`]: httpError(403),
       [`${REPO}/branches/main/protection`]: httpError(403),
       [`${REPO}/contents/.github/CODEOWNERS`]: httpError(403),
+      [`${REPO}/contents/.github/ci-kit.json`]: httpError(403),
       [`${REPO}/collaborators`]: httpError(403),
     });
-    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+    const files = [".github/ci-kit.json"];
+    const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get, files }), {
+      ...EXPECT,
+      files: { ".github/ci-kit.json": "{}" },
+    });
     assert.equal(report.compliant, false);
     assert.equal(report.failed, 0);
     for (const finding of report.findings) {
@@ -232,9 +238,15 @@ describe("settings", () => {
 
     const output = [];
     const out = (line) => output.push(line);
-    const good = fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n") });
+    const branchCopies = {
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(readFileSync(join(root, ".github/ci-kit.json"), "utf8")),
+      [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(
+        readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")
+      ),
+    };
+    const good = fakeApi({ ...GOOD, ...branchCopies, [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n") });
     assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: good.get, out }), 0);
-    const bad = fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: file(".github/ @ci\n") });
+    const bad = fakeApi({ ...GOOD, ...branchCopies, [`${REPO}/contents/.github/CODEOWNERS`]: file(".github/ @ci\n") });
     assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: bad.get, out }), 1);
     assert.equal(await runSettings({ root, repository: "nope", branch: "main", get: good.get, out }), 2);
     assert.equal(await runSettings({ root, repository: "o/r", branch: "a b", get: good.get, out }), 2);
@@ -248,5 +260,150 @@ describe("settings", () => {
       await runSettings({ root: FIXTURE, configPath: "nope.json", repository: "o/r", branch: "main", out }),
       2
     );
+  });
+  it("requires code-owner review when any applicable pull_request rule does, in either order", async () => {
+    const off = { type: "pull_request", ruleset_id: 2, parameters: { require_code_owner_review: false } };
+    const on = GOOD_RULES.find((rule) => rule.type === "pull_request");
+    const others = GOOD_RULES.filter((rule) => rule.type !== "pull_request");
+    for (const rules of [
+      [...others, off, on],
+      [...others, on, off],
+    ]) {
+      const { get } = fakeApi({
+        ...GOOD,
+        [`${REPO}/rules/branches/main`]: rules,
+        [`${REPO}/rulesets/2`]: { id: 2, bypass_actors: [] },
+      });
+      const report = assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+      assert.equal(statusOf(report, "code-owner-review"), "pass");
+    }
+  });
+
+  it("counts only owners GitHub can assign, from GitHub's CODEOWNERS errors", async () => {
+    const unknownOwner = (line, column, source) => ({ line, column, source, kind: "Unknown owner" });
+    const text = "# owners\n* @ghost @owner\n.github/ @nobody\n";
+    assert.deepEqual(assignableOwners(text, "README.md", [unknownOwner(2, 3, "* @ghost @owner")]), {
+      line: 2,
+      owners: ["@owner"],
+      unsure: false,
+    });
+    const run = async (codeowners, errors) => {
+      const { get } = fakeApi({
+        ...GOOD,
+        [`${REPO}/contents/.github/CODEOWNERS`]: file(codeowners),
+        [`${REPO}/codeowners/errors`]: errors,
+      });
+      return assessSettings(await readSettings({ repository: "o/r", branch: "main", get }), EXPECT);
+    };
+    // Every owner of the line that covers the workflow is unknown to GitHub: no review is requested.
+    const ghost = await run("* @ghost\n", { errors: [unknownOwner(1, 3, "* @ghost")] });
+    assert.equal(statusOf(ghost, "codeowners"), "fail");
+    assert.match(
+      ghost.findings.find((f) => f.id === "codeowners").detail,
+      /can assign no owner of \.github\/workflows/
+    );
+    // One owner GitHub can assign is enough.
+    const mixed = await run("* @ghost @owner\n", { errors: [unknownOwner(1, 3, "* @ghost @owner")] });
+    assert.equal(statusOf(mixed, "codeowners"), "pass");
+    // An error that names no owner may make GitHub skip the line: not shown to pass.
+    const pattern = await run("* @owner\n", {
+      errors: [{ line: 1, column: 1, kind: "Invalid pattern", source: "* @owner" }],
+    });
+    assert.equal(statusOf(pattern, "codeowners"), "unknown");
+    // An error on a line no policy file uses doesn't matter.
+    const elsewhere = await run("src/ @ghost\n* @owner\n", { errors: [unknownOwner(1, 6, "src/ @ghost")] });
+    assert.equal(statusOf(elsewhere, "codeowners"), "pass");
+    // Without GitHub's answer, assignability is unknown.
+    assert.equal(statusOf(await run("* @owner\n", httpError(403)), "codeowners"), "unknown");
+    assert.equal(statusOf(await run("* @owner\n", { odd: true }), "codeowners"), "unknown");
+  });
+
+  it("requires every root agent file to have an owner, and the checkout to match the branch", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    const config = '{"jobs":{"test":{"paths":["src/**"]}}}\n';
+    const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
+    writeFileSync(join(root, ".github/ci-kit.json"), config);
+    writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
+    const output = [];
+    const out = (line) => output.push(line);
+    const copies = (workflowText) => ({
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(config),
+      [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(workflowText),
+    });
+    // No AGENTS.md in the checkout, and CODEOWNERS covers only .github/: a pull request could add one.
+    const partial = fakeApi({
+      ...GOOD,
+      ...copies(workflow),
+      [`${REPO}/contents/.github/CODEOWNERS`]: file(".github/ @ci\n"),
+    });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: partial.get, out }), 1);
+    assert.match(
+      output.join("\n"),
+      /FAIL codeowners: .*gives no owner to AGENTS\.md, AGENT\.md, CLAUDE\.md, GEMINI\.md$/m
+    );
+    // The branch's workflow differs from the checkout's.
+    output.length = 0;
+    const other = fakeApi({ ...GOOD, ...copies(workflow.replace("CI result", "Other")) });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: other.get, out }), 1);
+    assert.match(output.join("\n"), /FAIL checkout: the checkout's \.github\/workflows\/ci\.yml differ from main's/);
+    // The branch has no config: it isn't the branch the checkout holds.
+    output.length = 0;
+    const missing = fakeApi({ ...GOOD, [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(workflow) });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: missing.get, out }), 1);
+    assert.match(output.join("\n"), /FAIL checkout: the checkout's \.github\/ci-kit\.json differ/);
+    // A copy the token can't read, and a branch name with a /, are unknown.
+    output.length = 0;
+    const denied = fakeApi({
+      ...GOOD,
+      ...copies(workflow),
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: httpError(403),
+    });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get: denied.get, out }), 1);
+    assert.match(output.join("\n"), /\?{4} checkout: couldn't read main's copies to compare \(HTTP 403\)/);
+    const slash = await readSettings({
+      repository: "o/r",
+      branch: "release/1",
+      get: fakeApi(GOOD).get,
+      files: [".github/ci-kit.json"],
+    });
+    assert.match(slash.branchFiles.unknown, /branch name with a \//);
+    const dir = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      get: fakeApi({ ...GOOD, [`${REPO}/contents/x.json?ref=main`]: { type: "dir" } }).get,
+      files: ["x.json"],
+    });
+    assert.match(dir.branchFiles.unknown, /x\.json isn't a file/);
+  });
+
+  it("asks for --check when the result job's name is an expression", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(join(root, ".github/ci-kit.json"), '{"jobs":{"test":{"paths":["src/**"]}}}\n');
+    writeFileSync(
+      join(root, ".github/workflows/ci.yml"),
+      "on: pull_request\njobs:\n  result:\n    name: ${{ github.workflow }} result\n    runs-on: ubuntu-latest\n"
+    );
+    assert.equal(resultCheckName(root, normalizeConfig(JOBS)), null);
+    const output = [];
+    const out = (line) => output.push(line);
+    const { get, asked } = fakeApi(GOOD);
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get, out }), 2);
+    assert.match(output.join("\n"), /the result job's name is an expression; pass --check/);
+    assert.deepEqual(asked, [], "nothing is read without a check name");
+  });
+
+  it("keeps a config error on one line, so it can't add a workflow command", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github"), { recursive: true });
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ "x\n::add-mask::y": 1, jobs: {} }));
+    const output = [];
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", out: (line) => output.push(line) }), 2);
+    assert.equal(output.length, 1);
+    assert.doesNotMatch(output[0], /\n/);
+    assert.match(output[0], /^::error::.*x%0A::add-mask::y/);
+    assert.equal(escapeData("50%\r\n"), "50%25%0D%0A");
+    assert.equal(escapeProperty("a:b,c\nd"), "a%3Ab%2Cc%0Ad");
   });
 });

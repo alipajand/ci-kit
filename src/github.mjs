@@ -66,6 +66,15 @@ export function setOutputs(outputs) {
   }
 }
 
+/**
+ * A workflow command's message, escaped as the runner unescapes it: a CR or LF in an error or a
+ * path can't start a line of its own, and so can't be read as another workflow command.
+ */
+export const escapeData = (text) => String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+
+/** A workflow command's property value (`file=`, `title=`), escaped as the runner expects. */
+export const escapeProperty = (text) => escapeData(text).replace(/:/g, "%3A").replace(/,/g, "%2C");
+
 /** Appends Markdown to the job summary, when there is one. */
 export function summary(markdown) {
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -319,7 +328,7 @@ export const isPlainBranch = (name) => BRANCH.test(name ?? "") && !name.split("/
  * with `token`. Read-only GETs. Each answer is `{ value }`, or `{ unknown: why }` when the token
  * couldn't read it; nothing is guessed. `get` is the API call, for tests.
  */
-export async function readSettings({ repository, branch, token, get = api }) {
+export async function readSettings({ repository, branch, token, get = api, files = [] }) {
   if (!REPOSITORY.test(repository ?? "")) {
     throw new Error("the repository must look like owner/name");
   }
@@ -382,6 +391,37 @@ export async function readSettings({ repository, branch, token, get = api }) {
     codeowners = { unknown: "CODEOWNERS is read from the default branch only for a branch name with a /" };
   }
 
+  // GitHub's own check of CODEOWNERS: an owner that doesn't exist or can't write is reported here,
+  // and GitHub assigns no review to them.
+  let codeownersErrors = { unknown: "no CODEOWNERS to check" };
+  if (codeowners.value) {
+    codeownersErrors = await read(`${repo}/codeowners/errors?ref=${branch}`);
+    if (codeownersErrors.value && !Array.isArray(codeownersErrors.value.errors)) {
+      codeownersErrors = { unknown: "an unexpected answer" };
+    }
+  }
+
+  // The branch's copies of `files`, to compare with the checkout's: null for a file it doesn't have.
+  let branchFiles = { value: {} };
+  for (const path of files) {
+    if (branch.includes("/") || !/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(path)) {
+      branchFiles = {
+        unknown: `can't read ${branch.includes("/") ? "a branch name with a /" : "that path"} through the API`,
+      };
+      break;
+    }
+    const found = await read(`${repo}/contents/${path}?ref=${branch}`, { absent: () => true });
+    if (found.unknown) {
+      branchFiles = found;
+      break;
+    }
+    if (found.value && (found.value.type !== "file" || found.value.encoding !== "base64")) {
+      branchFiles = { unknown: `${path} isn't a file` };
+      break;
+    }
+    branchFiles.value[path] = found.value ? Buffer.from(found.value.content, "base64").toString("utf8") : null;
+  }
+
   const collaborators = await read(`${repo}/collaborators?permission=push&affiliation=all&per_page=100`);
   const writers = collaborators.unknown
     ? collaborators
@@ -389,7 +429,7 @@ export async function readSettings({ repository, branch, token, get = api }) {
       ? { value: collaborators.value.length }
       : { unknown: "more than one page of collaborators" };
 
-  return { rules, classic, rulesets, codeowners, writers };
+  return { rules, classic, rulesets, codeowners, codeownersErrors, branchFiles, writers };
 }
 
 /** Percent-encodes every byte outside `[A-Za-z0-9_.-]`, for a query value `API_PATH` accepts. */

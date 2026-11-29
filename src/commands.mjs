@@ -21,6 +21,8 @@ import {
 import {
   api,
   changedFilesBetween,
+  escapeData,
+  escapeProperty,
   isPlainBranch,
   readFileAtCommit,
   readSettings,
@@ -158,7 +160,9 @@ export async function computePlan({
     const found = await conflictOf(context, token);
     conflict = found.conflict;
     if (!found.known) {
-      say(`::warning::Couldn't tell whether the pull request conflicts (${found.detail}); planning as usual.`);
+      say(
+        `::warning::Couldn't tell whether the pull request conflicts (${escapeData(found.detail)}); planning as usual.`
+      );
     }
   }
 
@@ -379,7 +383,7 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
         "Push the resolution, or re-run this workflow if the base branch cleared it."
     );
   } else if (!found.known) {
-    log(`::warning::Couldn't tell whether #${context.prNumber} conflicts (${found.detail}); continuing.`);
+    log(`::warning::Couldn't tell whether #${context.prNumber} conflicts (${escapeData(found.detail)}); continuing.`);
   }
   setOutputs({ conflict: String(found.conflict) });
   return found.conflict && fail ? 1 : 0;
@@ -388,7 +392,9 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
 export function runLint({ root, configPath }) {
   const findings = lintRepository(root, configPath);
   for (const f of findings) {
-    log(`::error file=${f.file}${f.line ? `,line=${f.line}` : ""},title=ci-kit ${f.rule}::${f.message}`);
+    log(
+      `::error file=${escapeProperty(f.file)}${f.line ? `,line=${f.line}` : ""},title=ci-kit ${f.rule}::${escapeData(f.message)}`
+    );
   }
   if (findings.length === 0) {
     log("ci-kit lint: no findings.");
@@ -409,7 +415,10 @@ export function runLint({ root, configPath }) {
 const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
 const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
 
-/** The name GitHub gives the result job's check: its `name:`, or its id. */
+/**
+ * The name GitHub gives the result job's check: its `name:`, or its id when it has none. A `name:`
+ * with an expression is only known at run time, so it gives null: the caller must ask for --check.
+ */
 export function resultCheckName(root, config) {
   const path = join(root, config.workflow);
   if (!existsSync(path)) {
@@ -417,7 +426,10 @@ export function resultCheckName(root, config) {
   }
   const job = readWorkflow(readFileSync(path, "utf8")).jobs.find((entry) => entry.id === config.resultJob);
   const name = job?.keys.get("name")?.inline?.replace(/^["']|["']$/g, "");
-  return name && !name.includes("${{") ? name : config.resultJob;
+  if (name?.includes("${{")) {
+    return null;
+  }
+  return name || config.resultJob;
 }
 
 /**
@@ -447,17 +459,26 @@ export async function runSettings({
   try {
     config = loadConfig(root, configPath);
   } catch (error) {
-    out(`::error::${error.message}`);
+    out(`::error::${escapeData(error.message)}`);
     return 2;
   }
   const expected = check || resultCheckName(root, config);
+  if (!expected) {
+    out("::error::ci-kit settings: the result job's name is an expression; pass --check with its check name.");
+    return 2;
+  }
   if (!CHECK_NAME.test(expected)) {
     out("::error::ci-kit settings: the required check name has unexpected characters; pass --check.");
     return 2;
   }
-  const policyPaths = [config.workflow, configPath, ...ROOT_AGENT_FILES.filter((file) => existsSync(join(root, file)))];
-  const settings = await readSettings({ repository, branch, token, get });
-  const report = assessSettings(settings, { branch, check: expected, policyPaths });
+  // Every root agent file, whether or not the checkout has it: a pull request can add one.
+  const policyPaths = [config.workflow, configPath, ...ROOT_AGENT_FILES];
+  // The report names the workflow, the config and the check from the checkout, so the checkout
+  // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
+  const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
+  const files = Object.fromEntries([configPath, config.workflow].map((path) => [path, local(path)]));
+  const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
+  const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
   const lines = report.findings.map(
     (finding) =>
