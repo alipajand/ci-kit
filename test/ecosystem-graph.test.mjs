@@ -544,6 +544,13 @@ describe("jvm components on a pull request", () => {
     );
     isFull(feature);
     assert.match(feature.outputs.reason, /:libs:feature, a project the settings don't include/);
+    // The same through a type-safe accessor: projects.libs.feature isn't projects.libs.
+    const accessed = plan(
+      { "libs/feature/src/main/kotlin/acme/Feature.kt": "package acme\n\nfun feature() = 2\n" },
+      { onBase: { "app/build.gradle.kts": APP_BUILD.replace('project(":libs:feature")', "projects.libs.feature") } }
+    );
+    isFull(accessed);
+    assert.match(accessed.outputs.reason, /projects\.libs\.feature that names a project the settings don't include/);
   });
 
   it("plans full when the pull request edits the root settings file or a root build file", () => {
