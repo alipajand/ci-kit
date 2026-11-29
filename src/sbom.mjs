@@ -1,6 +1,6 @@
 /**
- * Is a CycloneDX SBOM accurate? It must describe the package (name and version, the same as the
- * packed package.json), and its components must be exactly the runtime packages of
+ * Is a CycloneDX SBOM accurate? It must describe the package (its version, and its name or package
+ * URL, the same as the packed package.json), and its components must be exactly the runtime packages of
  * package-lock.json, which must in turn cover every dependency the packed package.json declares
  * and every package bundled in the tarball. `noRuntimeDependencies` adds the rule ci-kit holds
  * itself to: no component at all.
@@ -12,6 +12,21 @@
 const DECLARED = ["dependencies", "optionalDependencies", "bundleDependencies", "bundledDependencies"];
 
 const id = (name, version) => `${name}@${version}`;
+
+/** The package URL npm gives a package: `pkg:npm/%40scope/name@version`. */
+const purl = (name, version) =>
+  `pkg:npm/${String(name).split("/").map(encodeURIComponent).join("/")}@${encodeURIComponent(version)}`;
+
+/**
+ * Does the SBOM's root component describe the package `name@version`? The version must match, and
+ * so must the name or the package URL: npm 10 and 11 name the root component after the directory
+ * the SBOM was made in (a temporary one, in the release workflow), and only npm 12 uses the package
+ * name. The purl carries the package name in every version.
+ */
+function describes(root, name, version) {
+  if (typeof name !== "string" || typeof version !== "string" || root.version !== version) return false;
+  return root.name === name || root.purl === purl(name, version);
+}
 
 /** The runtime packages of a v2 or v3 lockfile, as `name@version`: no root, dev or link entry. */
 export function lockRuntimePackages(lock) {
@@ -48,13 +63,13 @@ export function sbomProblems({ sbom, pkg, lock, tarball, noRuntimeDependencies =
     return ["it isn't a CycloneDX document"];
   }
   const root = sbom.metadata?.component ?? {};
-  if (root.name !== pkg?.name || root.version !== pkg?.version) {
+  if (!describes(root, pkg?.name, pkg?.version)) {
     problems.push("its metadata.component doesn't name the package.json name and version");
   }
   if (tarball) {
     if (!tarball.manifest) {
       problems.push("the tarball has no package.json");
-    } else if (tarball.manifest.name !== root.name || tarball.manifest.version !== root.version) {
+    } else if (!describes(root, tarball.manifest.name, tarball.manifest.version)) {
       problems.push("its metadata.component doesn't name the tarball's package");
     }
   }

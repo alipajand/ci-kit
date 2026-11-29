@@ -57,6 +57,29 @@ describe("SBOM accuracy", () => {
     assert.match(problems({ sbom: sbom(RUNTIME), lock: {} }).join(), /packages map/);
   });
 
+  it("identifies the package by its purl when npm 10 or 11 names the root component after the directory", () => {
+    // npm 11.19.1 in a directory "fx", for the package "@sc/fixture": the name is the directory's.
+    const scoped = { name: "@sc/fixture", version: "1.0.0" };
+    const none = { packages: { "": scoped } };
+    const npm11 = { "bom-ref": "@sc/fixture@1.0.0", name: "fx", version: "1.0.0", purl: "pkg:npm/%40sc/fixture@1.0.0" };
+    const tarball = { paths: ["package.json"], manifest: scoped };
+    assert.deepEqual(sbomProblems({ sbom: sbom([], npm11), pkg: scoped, lock: none, tarball }), []);
+    const plain = { name: "tmp-1", version: "1.0.0", purl: "pkg:npm/p@1.0.0" };
+    assert.deepEqual(sbomProblems({ sbom: sbom(RUNTIME, plain), pkg, lock }), []);
+    // The purl of another package, or of another version, still fails; so does a bom-ref alone.
+    for (const component of [
+      { ...npm11, purl: "pkg:npm/%40sc/other@1.0.0" },
+      { ...npm11, purl: "pkg:npm/%40sc/fixture@1.0.1" },
+      { ...npm11, version: "1.0.1" },
+      { name: "fx", version: "1.0.0", "bom-ref": "@sc/fixture@1.0.0" },
+    ]) {
+      const problems = sbomProblems({ sbom: sbom([], component), pkg: scoped, lock: none, tarball }).join();
+      assert.match(problems, /doesn't name the package\.json name and version/);
+      assert.match(problems, /tarball's package/);
+    }
+    assert.match(sbomProblems({ sbom: sbom([], npm11), pkg: {}, lock: none }).join(), /metadata\.component/);
+  });
+
   it("fails a declared or bundled dependency the SBOM leaves out, and a tarball of another package", () => {
     const empty = { packages: { "": {} } };
     assert.match(sbomProblems({ sbom: sbom([]), pkg, lock: empty }).join(), /lacks 1 declared dependenc/);
