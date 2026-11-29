@@ -312,6 +312,8 @@ function ciKitStep(wf, job, name) {
   if (!job) {
     return null;
   }
+  // ci-kit's own action (`<owner>/ci-kit/<name>@<ref>`, or `$/<name>`, `./<name>` in ci-kit
+  // itself), not a local `./tools/plan`.
   for (const { line, ref } of usesLines(wf.lines)) {
     const fields = line > job.start && line < job.end && isCiKit(ref, name) ? stepFields(wf.lines, line) : null;
     if (fields?.get("uses")?.line === line) {
