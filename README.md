@@ -379,7 +379,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 `init`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` run outside Actions and share one set of conventions ([`src/cli.mjs`](src/cli.mjs)):
 
-- Arguments are strict: an unknown, repeated or valueless option is a usage error, printed to stderr.
+- Arguments are strict: an unknown or valueless option is a usage error, printed to stderr, and so is an option given twice, except one the synopsis marks `...` (`explain`'s `--label`), which repeats.
 - `--json` prints one document and nothing else. Its `version` is the command's contract id, `ci-kit.<command>/v1`, and `schema/ci-kit.<command>.v1.json` describes it ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cli-contracts) lists them). Additive changes keep `v1`; read it ignoring properties you don't know.
 - Exit codes: `0` ok, `1` findings or a failed check, `2` usage error, `3` configuration error, `4` environment or I/O error (a file that can't be read, a commit git can't resolve, a check that couldn't run). The commands that came before keep their own codes: for the `release` commands, `3` still means `not verified`.
 - A command that writes takes `--dry-run`, which writes nothing and exits as the real run would. Writes are idempotent, stay inside the root, never go through a symbolic link, and replace a file that exists with other content only with an explicit flag, after printing its diff.

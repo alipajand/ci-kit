@@ -4,8 +4,9 @@
  * `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their own arguments, output
  * and exit codes.
  *
- * - Arguments are strict: an unknown, repeated or valueless option is a usage error (exit 2), so a
- *   typo can't quietly change what a command does.
+ * - Arguments are strict: an unknown or valueless option is a usage error (exit 2), and so is one
+ *   given twice unless the command declares it a list (`explain --label`, `...` in its synopsis),
+ *   so a typo can't quietly change what a command does.
  * - `--json` prints one document whose `version` is the command's contract id
  *   (`ci-kit.<command>/v1`), described by `schema/ci-kit.<command>.v1.json`. Nothing else goes to
  *   stdout; usage errors go to stderr.
