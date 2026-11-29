@@ -915,10 +915,12 @@ function readGemfile(reader, path, depth = 0, seen = new Set(), active = new Set
       if (reason !== null) {
         return { unknown: reason };
       }
-      if (options.has("name")) {
-        // Bundler selects the gemspec with this name: it must be the one ci-kit reads there.
-        gemfile.pathGems.push({ dir: gemfile.points[gemfile.points.length - 1], name: nameKey(optionString("name")) });
-      }
+      // Bundler selects the gemspec with the name given, or the one there: it must be the one
+      // ci-kit reads, and no other below it.
+      gemfile.pathGems.push({
+        dir: gemfile.points[gemfile.points.length - 1],
+        name: options.has("name") ? nameKey(optionString("name")) : null,
+      });
     } else if (call === "path") {
       if (positional.length !== 1 || positional[0] === null || options.has("glob")) {
         return { unknown: "a path block ci-kit can't read" };
@@ -1053,6 +1055,29 @@ function detect(reader) {
   return { detected, tools: detected ? ["bundler"] : [], evidence };
 }
 
+/**
+ * A gemspec one directory below `dir` that Bundler could take for the gem `name` in place of the
+ * one in `dir` (its default glob reads `*.gemspec` in a path and in each directory directly below
+ * it): one of that name, one whose name ci-kit can't read, or a link. Null when there is none.
+ * Throws when a directory can't be listed.
+ */
+function nestedGemspec(reader, dir, name) {
+  for (const child of reader.listDirs(dir).filter((entry) => !entry.startsWith("."))) {
+    const listed = filesIn(reader, joinPath(dir, child));
+    const link = listed.links.find((path) => GEMSPEC.test(path));
+    if (link !== undefined) {
+      return link;
+    }
+    for (const path of listed.gemspecs) {
+      const read = readGemspec(reader, path);
+      if (!read.absent && (!read.gemspec || nameKey(read.gemspec.name) === name)) {
+        return path;
+      }
+    }
+  }
+  return null;
+}
+
 /** The directories a `path` block offers: `dir`, the directories in it and those one level further, skipping dot directories. */
 function blockDirs(reader, dir) {
   const below = (parent) =>
@@ -1177,14 +1202,34 @@ function components(reader, { include = [] } = {}) {
       }
     }
   }
-  // Bundler takes a path: gem only from a gemspec of that name.
+  // Bundler takes a path: gem only from a gemspec of that name, in the directory or one below it.
   for (const gem of pathGems) {
     const at = found.get(gem.dir);
-    if (at !== undefined && GEMSPEC.test(at.manifest) && nameKey(at.name) !== gem.name) {
+    const spec = at !== undefined && GEMSPEC.test(at.manifest) ? nameKey(at.name) : null;
+    if (gem.name !== null && spec !== null && spec !== gem.name) {
       unknown.push({
         dir: gem.dir,
         manifest: gem.manifest,
         reason: `the gem ${JSON.stringify(gem.name)} points at ${gem.dir}, whose gemspec names ${JSON.stringify(at.name)}`,
+      });
+      continue;
+    }
+    const wanted = gem.name ?? spec;
+    if (wanted === null) {
+      continue;
+    }
+    let nested;
+    try {
+      nested = nestedGemspec(reader, gem.dir, wanted);
+    } catch (error) {
+      unknown.push({ dir: gem.dir, manifest: gem.manifest, reason: `unreadable: ${error.message}` });
+      continue;
+    }
+    if (nested !== null) {
+      unknown.push({
+        dir: gem.dir,
+        manifest: gem.manifest,
+        reason: `Bundler may take the gem ${JSON.stringify(wanted)} from ${nested}, below ${gem.dir || "."}, which ci-kit doesn't read for it`,
       });
     }
   }

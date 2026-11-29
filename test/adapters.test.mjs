@@ -2172,6 +2172,38 @@ describe("ruby adapter", () => {
         [/the gem "other" points at libs\/a, whose gemspec names "a"/],
       ],
       [{ Gemfile: 'gemspec path: "libs/a", name: "A"\n', "libs/a/a.gemspec": spec("a") }, [], []],
+      // Bundler's default glob also looks one directory below a path: for a gemspec of the name.
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/nested/a.gemspec": spec("A") },
+        [],
+        [/gems\/a: Bundler may take the gem "a" from gems\/a\/nested\/a\.gemspec, below gems\/a/],
+      ],
+      [
+        { Gemfile: "gemspec\n", "a.gemspec": spec("a"), "sub/a.gemspec": spec("a") },
+        [],
+        [': Bundler may take the gem "a" from sub/a.gemspec, below ., which ci-kit doesn\'t read for it'],
+      ],
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/n/x.gemspec": "spec name\n" },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
+      ],
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/n/x.gemspec": SYMLINK },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
+      ],
+      // Another gem's gemspec below, or one in a dot directory, isn't a candidate.
+      [
+        {
+          Gemfile: 'gem "a", path: "gems/a"\n',
+          "gems/a/a.gemspec": spec("a"),
+          "gems/a/vendor/b.gemspec": spec("b"),
+          "gems/a/.git/a.gemspec": spec("a"),
+        },
+        [],
+        [],
+      ],
       [{ Gemfile: 'gemspec path: "../x"\n' }, [], [/gemspec path:/]],
       [{ Gemfile: "path dir do\nend\n" }, [], [/a path block/]],
       [{ Gemfile: 'path "../x" do\nend\n' }, [], [/the path "\.\.\/x"/]],
