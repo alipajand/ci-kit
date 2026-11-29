@@ -127,15 +127,50 @@ export function imageKey(ref) {
   return bare(name);
 }
 
+/** Docker Hub's own registry spellings. */
+const HUB_HOSTS = ["docker.io", "index.docker.io", "registry-1.docker.io"];
+
 /** A reference without Docker Hub's own registry spellings or `library/`. */
 const bare = (ref) =>
   ref.replace(/^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\//i, "").replace(/^library\//i, "");
 
 /**
+ * The literal parts of a reference with variables, split where each variable stands: `$NAME`, a
+ * lone `$`, or `${...}` up to its balanced `}`, so a nested default (`${TAG:-${DEFAULT:-1}}`) is
+ * one variable. An unclosed `${` runs to the end.
+ */
+function literalParts(ref) {
+  const parts = [""];
+  for (let i = 0; i < ref.length;) {
+    if (ref[i] !== "$") {
+      parts[parts.length - 1] += ref[i++];
+      continue;
+    }
+    if (ref[i + 1] === "{") {
+      let depth = 0;
+      let at = i + 1;
+      for (; at < ref.length; at++) {
+        if (ref[at] === "{") {
+          depth++;
+        } else if (ref[at] === "}" && --depth === 0) {
+          break;
+        }
+      }
+      i = at + 1;
+    } else {
+      i += 1 + (/^[A-Za-z_][A-Za-z0-9_]*/.exec(ref.slice(i + 1))?.[0].length ?? 0);
+    }
+    parts.push("");
+  }
+  return parts;
+}
+
+/**
  * A test of image references for the image a service names: by `imageKey`, or, for a name with a
  * variable, by its literal parts, each variable standing for anything. Docker Hub's spellings are
- * one registry there too: a reference is tried without them and with `docker.io/` and
- * `docker.io/library/`, each also as `:latest` (a reference without a tag), so
+ * one registry there too: a reference is tried bare and under each Hub host, with and without
+ * `library/`, each also as `:latest` (a reference without a tag), so a variable registry
+ * (`${PREFIX:-index}.docker.io/library/app`) matches `FROM app`, and
  * `docker.io/acme/base:${TAG}` and `${REGISTRY}/acme/base` both match `FROM acme/base:1`.
  */
 function imageMatcher(name) {
@@ -143,14 +178,14 @@ function imageMatcher(name) {
     const key = imageKey(name);
     return (ref) => imageKey(ref) === key;
   }
-  const pattern = bare(name)
-    .split(/\$(?:\{[^}]*\}?|[A-Za-z_][A-Za-z0-9_]*|)/)
+  const pattern = literalParts(bare(name))
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join(".*");
   const re = new RegExp(`^${pattern}$`, "i");
   return (ref) => {
     const short = bare(ref);
-    return [short, `docker.io/${short}`, `docker.io/library/${short}`].some(
+    const paths = [short, `library/${short}`];
+    return [...paths, ...HUB_HOSTS.flatMap((host) => paths.map((path) => `${host}/${path}`))].some(
       (candidate) => re.test(candidate) || re.test(`${candidate}:latest`)
     );
   };

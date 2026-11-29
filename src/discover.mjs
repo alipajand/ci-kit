@@ -1524,7 +1524,10 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
   // repository's.
   const terraformByDir = new Map();
   for (const file of listed.filter((item) => TERRAFORM.test(item) && !item.split("/").includes(".terraform"))) {
-    terraformByDir.set(dirOf(file), [...(terraformByDir.get(dirOf(file)) ?? []), file]);
+    if (!terraformByDir.has(dirOf(file))) {
+      terraformByDir.set(dirOf(file), []);
+    }
+    terraformByDir.get(dirOf(file)).push(file);
   }
   const isTofu = (dir) => (terraformByDir.get(dir) ?? []).some((file) => /\.tofu(?:\.json)?$/.test(file));
   for (const [dir, here] of terraformByDir) {

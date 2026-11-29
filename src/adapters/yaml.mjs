@@ -144,7 +144,7 @@ function flowItems(body, line) {
 
 /**
  * A flow collection's entry, read as a block value would be: an anchor only labels it, an alias
- * or a tag is opaque, and nothing is null. A quoted `"*x"` stays a string.
+ * or a tag is opaque, and nothing, `~` or `null` is null. A quoted `"*x"` or `"null"` stays a string.
  */
 function flowScalar(text, line) {
   let value = text;
@@ -163,6 +163,9 @@ function flowScalar(text, line) {
   }
   if (value.startsWith("!")) {
     return opaque("a tag");
+  }
+  if (value === "~" || value === "null" || value === "Null" || value === "NULL") {
+    return null;
   }
   return scalar(value, line);
 }

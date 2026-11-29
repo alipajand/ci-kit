@@ -2889,6 +2889,12 @@ describe("docker adapter review fixes", () => {
       { from: "api", to: "base" },
       { from: "api", to: "lib" },
     ]);
+    const prefixed = {
+      ...compose("  app:\n    image: ${PREFIX:-index}.docker.io/library/app\n    build: app\n  api:\n    build: api\n"),
+      "app/Dockerfile": "FROM alpine\n",
+      "api/Dockerfile": "FROM app\n",
+    };
+    assert.deepEqual(scan("docker", prefixed).edges, [{ from: "api", to: "app" }], "a variable Hub host");
   });
 
   it("reads the image a cache mount is taken from, and nothing from a cache mount without one", () => {
@@ -2982,6 +2988,28 @@ describe("docker adapter review fixes", () => {
       "-x": { build: "docker build -f -x/Dockerfile ./-x" },
       ["__proto__"]: { build: "docker build -f __proto__/Dockerfile __proto__" },
     });
+  });
+
+  it("reads a nested interpolation default as one variable", () => {
+    const files = {
+      ...compose("  base:\n    image: acme/base:${TAG:-${DEFAULT_TAG:-1}}\n    build: base\n  api:\n    build: api\n"),
+      "base/Dockerfile": "FROM alpine\n",
+      "api/Dockerfile": "FROM acme/base:1\n",
+    };
+    assert.deepEqual(scan("docker", files).edges, [{ from: "api", to: "base" }]);
+  });
+
+  it("keeps the earlier image when a flow-style override sets it to null", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(readYaml("a: {image: null, b: ~, c: 'null', d: Null}\n").value)), {
+      a: { image: null, b: null, c: "null", d: null },
+    });
+    const files = {
+      "compose.yaml": "services:\n  base:\n    image: acme/base:1\n    build: base\n  api:\n    build: api\n",
+      "compose.override.yaml": "services:\n  base: {image: null}\n",
+      "base/Dockerfile": "FROM alpine\n",
+      "api/Dockerfile": "FROM acme/base:1\n",
+    };
+    assert.deepEqual(scan("docker", files).edges, [{ from: "api", to: "base" }]);
   });
 });
 
@@ -3178,6 +3206,10 @@ describe("terraform adapter review fixes", () => {
       ['locals { a = fileset("${path.module}/x", "/etc/*") }\n', /leaves its base/],
       ["locals { a = fileset(path.module, var.pattern) }\n", /isn't a string literal/],
       ['locals { a = fileset(path.module, "${var.dir}/*.json") }\n', /isn't a string literal/],
+      [
+        'locals { a = fileset(path.module, "x" == "x" ? "generated/../../shared/*.json" : "*.json") }\n',
+        /isn't a string literal/,
+      ],
     ];
     for (const [body, pattern] of cases) {
       const got = unknownOf("terraform", one(body), ["app", "shared"]);
@@ -3251,6 +3283,42 @@ describe("terraform adapter review fixes", () => {
     assert.equal(got.commands["-recursive"].lint, "terraform fmt -check ./-recursive");
     assert.equal(got.commands["-recursive"].test, "terraform -chdir=./-recursive test");
     assert.equal(got.commands.__proto__.lint, "terraform fmt -check __proto__");
+  });
+
+  it("refuses a file function whose string literal is only part of its argument", () => {
+    const files = {
+      "app/main.tf": 'locals { a = file("prod" == var.env ? "shared/prod.json" : "shared/dev.json") }\n',
+      "app/shared/main.tf": "",
+    };
+    assert.deepEqual(unknownOf("terraform", files, ["app", "app/shared"]), [
+      ": line 1: a file path that isn't a string ci-kit reads",
+    ]);
+    for (const body of ['locals { a = file("shared/prod.json") }\n', 'locals { a = templatefile("t.tpl", {}) }\n']) {
+      assert.deepEqual(unknownOf("terraform", { ...files, "app/main.tf": body }, ["app", "app/shared"]), [], body);
+    }
+  });
+
+  it("makes the root module's own files its inputs, which select its job when a job path places them", () => {
+    const files = { "main.tf": 'module "app" {\n  source = "./app"\n}\n', "versions.tf": "", "app/main.tf": "" };
+    const got = scan("terraform", files);
+    assert.deepEqual(got.inputs, [
+      { dir: "", path: "main.tf" },
+      { dir: "", path: "versions.tf" },
+    ]);
+    const config = normalizeConfig({
+      components: ["terraform"],
+      jobs: { root: { workspaces: ["."] }, lint: { paths: ["*.tf"] } },
+    });
+    const graph = readComponents(memoryReader(files), config.components);
+    const plan = planJobs(config, { event: "pull_request", changedFiles: ["main.tf"], workspaces: graph.components });
+    assert.equal(plan.mode, "impact");
+    assert.deepEqual(plan.jobs, { root: true, lint: true });
+    const unmapped = normalizeConfig({ components: ["terraform"], jobs: { root: { workspaces: ["."] } } });
+    assert.equal(
+      planJobs(unmapped, { event: "pull_request", changedFiles: ["main.tf"], workspaces: graph.components }).mode,
+      "full",
+      "an input selects its component without placing the file"
+    );
   });
 });
 

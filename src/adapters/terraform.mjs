@@ -15,7 +15,8 @@
  *   `${path.cwd}` path is also read from the repository root, where Terraform may start before a
  *   `-chdir`. A path that reaches modules nested below it, or a nested module's directory itself,
  *   depends on each of them.
- * A file directly at the repository root that a module reads is its input: no module owns it.
+ * A file directly at the repository root that a module reads is its input: no module owns it. The
+ * root module's own files are its inputs too.
  * A registry, git, HTTP or other remote `source` is outside the repository: no edge, and no claim.
  *
  * The files are read with an HCL tokenizer and never evaluated. Unknown, which plans `full`:
@@ -24,11 +25,11 @@
  * uses `\`, is an absolute path or points at a directory with no `.tf` or `.tofu` file, a JSON
  * configuration file (`.tf.json`, `.tofu.json`), a module file that is a symbolic link or can't be
  * read, a directory the reader can't list, a path read through a symbolic link, a file function
- * whose path isn't a string ci-kit can read (`file(var.x)`), a path with a template sequence
- * after its literal start (`${path.module}/${var.file}` may climb anywhere), a `fileset` pattern
- * that isn't a string literal or is absolute or has a `..` segment, `path.root` or `path.cwd`
- * outside a string, and a path read outside every module (whose files no module owns): the plan
- * then runs everything when that directory changes.
+ * whose path isn't a string ci-kit can read (`file(var.x)`, or a literal that is only part of its
+ * argument), a path with a template sequence after its literal start (`${path.module}/${var.file}`
+ * may climb anywhere), a `fileset` pattern that isn't a string literal or is absolute or has a
+ * `..` segment, `path.root` or `path.cwd` outside a string, and a path read outside every module
+ * (whose files no module owns): the plan then runs everything when that directory changes.
  */
 
 import {
@@ -470,12 +471,13 @@ function readModule(reader, dir) {
         if (tokens[i].value === "fileset") {
           // fileset(base, pattern) joins the two: a pattern can climb out of its base.
           const comma = arg?.type === "string" ? i + 3 : isPath(i + 2) ? i + 5 : -1;
-          const why = comma === -1 || tokens[comma]?.value !== "," ? null : patternProblem(tokens[comma + 1]);
+          const why =
+            comma === -1 || tokens[comma]?.value !== "," ? null : patternProblem(tokens[comma + 1], tokens[comma + 2]);
           if (why !== null) {
             unbounded.push({ manifest, line: tokens[i].line, reason: why });
           }
         }
-        if (arg?.type === "string") {
+        if (arg?.type === "string" && ends(tokens[i + 3])) {
           continue;
         }
         if (isPath(i + 2) && ends(tokens[i + 5])) {
@@ -498,6 +500,7 @@ function readModule(reader, dir) {
   return {
     manifest: manifestOf(preferred),
     tools: config.some((name) => name.endsWith(".tofu")) ? ["tofu"] : ["terraform"],
+    config,
     sources,
     strings,
     bare,
@@ -510,8 +513,9 @@ function readModule(reader, dir) {
  * Why a `fileset` pattern may match outside its base, or null: one that isn't a string literal, or
  * that is absolute or has a `..` segment.
  */
-function patternProblem(token) {
-  if (token?.type !== "string" || !token.literal) {
+function patternProblem(token, next) {
+  // The literal must be the whole argument: `"x" == var.y ? "../a" : "b"` starts with one.
+  if (token?.type !== "string" || !token.literal || (next?.value !== ")" && next?.value !== ",")) {
     return "a fileset pattern that isn't a string literal";
   }
   const text = token.parts.map((part) => part.text).join("");
@@ -741,6 +745,11 @@ function dependencies(reader, found) {
       }
     }
   };
+  // The root module's own files are at the root, which no component owns: they are its inputs, so
+  // a change to one runs its jobs even when a job path places the file.
+  for (const name of modules.get("")?.config ?? []) {
+    inputs.push({ dir: "", path: name });
+  }
   for (const [dir, module] of modules) {
     for (const { manifest, line, reason } of module.unbounded) {
       unknown.push({ dir: "", manifest, reason: `line ${line}: ${reason}` });

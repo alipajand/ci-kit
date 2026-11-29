@@ -67,6 +67,20 @@
       "to": "modules/network"
     }
   ],
+  "inputs": [
+    {
+      "dir": "",
+      "path": "main.tf"
+    },
+    {
+      "dir": "",
+      "path": "variables.tf"
+    },
+    {
+      "dir": "",
+      "path": "versions.tf"
+    }
+  ],
   "commands": {
     "": {
       "lint": "terraform fmt -check .",
