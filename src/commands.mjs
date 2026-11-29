@@ -6,7 +6,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { discoverRepository } from "./discover.mjs";
 import {
@@ -454,10 +454,20 @@ export async function runSettings({
     return 2;
   }
   let config;
+  let configFile;
+  let workflowFile;
   try {
     config = loadConfig(root, configPath);
+    configFile = repositoryPath(configPath);
   } catch (error) {
     out(`::error::${escapeData(error.message)}`);
+    return 2;
+  }
+  try {
+    // The report names it, CODEOWNERS is matched against it and the API path is built from it.
+    workflowFile = repositoryPath(config.workflow);
+  } catch {
+    out("::error::ci-kit settings: the config's workflow isn't a plain path inside the repository.");
     return 2;
   }
   const expected = check || resultCheckName(root, config);
@@ -480,17 +490,21 @@ export async function runSettings({
     }
   };
   const present = [...entries(""), ...entries(".github")].filter((path) => isAgentInstruction(path));
-  const policyPaths = [...new Set([config.workflow, configPath, ...ROOT_AGENT_FILES, ...present])];
+  const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
   const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
-  const files = Object.fromEntries([configPath, config.workflow].map((path) => [path, local(path)]));
+  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
-  const lines = report.findings.map(
-    (finding) =>
-      `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`
+  // One line each: a detail can hold a path or text from the repository, and a line break in it
+  // would start a line the runner reads as a workflow command.
+  const lines = report.findings.map((finding) =>
+    `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`.replace(
+      /[\r\n]+/g,
+      " "
+    )
   );
   const verdict = report.compliant
     ? `Compliant: every required setting of ${repository}@${branch} was read and holds.`
