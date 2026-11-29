@@ -11,6 +11,20 @@ const indentOf = (line) => line.length - line.trimStart().length;
 const isBlank = (line) => line.trim() === "" || line.trimStart().startsWith("#");
 const unquote = (key) => key.replace(/^["']|["']$/g, "");
 const stripComment = (value) => value.replace(/\s+#.*$/, "").trim();
+const KEY = /^("[^"]+"|'[^']+'|[A-Za-z_][\w.-]*):(?:\s+(.*))?$/;
+
+/**
+ * A file's lines, split at YAML 1.2's line breaks (LF, CRLF and a lone CR) after a leading byte
+ * order mark, so a CRLF file reads as its LF copy does and a lone CR can't hide a key.
+ */
+export const splitLines = (text) => text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
+
+// Characters YAML parsers disagree on: C0 and C1 controls (YAML 1.2 forbids them) and NEL, LS and
+// PS (line breaks in YAML 1.1, text in 1.2), and a byte order mark after the start.
+const STRAY = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]/;
+
+/** The first line (0-based) holding a character YAML parsers read differently, or -1. */
+export const strayLine = (lines) => lines.findIndex((line) => STRAY.test(line));
 
 /** Keys at `indent` within lines[start, end): name → { line (0-based), value }. */
 function keysAt(lines, start, end, indent) {
@@ -20,13 +34,15 @@ function keysAt(lines, start, end, indent) {
     if (isBlank(line) || indentOf(line) !== indent) {
       continue;
     }
-    const match = line.trimStart().match(/^("[^"]+"|'[^']+'|[A-Za-z_][\w.-]*):(?:\s+(.*))?$/);
+    const match = line.trimStart().match(KEY);
     if (!match) {
       continue;
     }
     const rest = [];
     let j = i + 1;
-    while (j < end && (isBlank(lines[j]) || indentOf(lines[j]) > indent)) {
+    // A list may sit at its key's own indentation (`steps:` then `- run: x` below it).
+    const compact = (line) => !match[2] && indentOf(line) === indent && /^-(?:\s|$)/.test(line.trimStart());
+    while (j < end && (isBlank(lines[j]) || indentOf(lines[j]) > indent || compact(lines[j]))) {
       rest.push(lines[j]);
       j++;
     }
@@ -89,22 +105,23 @@ export function needsList(entry) {
  *   start: number, end: number }[] }}
  */
 export function readWorkflow(text) {
-  const lines = text.split("\n");
+  const lines = splitLines(text);
   const top = keysAt(lines, 0, lines.length, 0);
-  // YAML 1.1 reads a bare `on` key as `true`; GitHub accepts both spellings.
-  const on = top.get("on") ?? top.get("true");
+  // YAML 1.1 reads a bare `on` key as `true`; GitHub accepts both spellings. Another case of
+  // either is read too, so a trigger is never missed.
+  const on = top.get("on") ?? top.get("true") ?? [...top].find(([name]) => /^(?:on|true)$/i.test(name))?.[1];
   const triggers = new Set();
   const triggerTypes = new Map();
   if (on) {
     if (on.inline.startsWith("[")) {
       for (const name of on.inline.replace(/^\[|\]$/g, "").split(",")) {
-        triggers.add(name.trim());
+        triggers.add(unquote(name.trim()));
       }
     } else if (on.inline) {
-      triggers.add(on.inline);
+      triggers.add(unquote(on.inline));
     } else {
       const indent = childIndent(lines, on.line + 1, on.end);
-      if (indent >= 0) {
+      if (indent >= 0 && !/^-(?:\s|$)/.test(on.block.trimStart())) {
         for (const [name, entry] of keysAt(lines, on.line + 1, on.end, indent)) {
           triggers.add(name);
           const inner = childIndent(lines, entry.line + 1, entry.end);
@@ -117,7 +134,7 @@ export function readWorkflow(text) {
         for (const line of on.block.split("\n")) {
           const item = line.trim();
           if (item.startsWith("- ")) {
-            triggers.add(item.slice(2).trim());
+            triggers.add(unquote(stripComment(item.slice(2))));
           }
         }
       }
@@ -143,7 +160,79 @@ export function readWorkflow(text) {
       }
     }
   }
-  return { lines, top, triggers, triggerTypes, jobs };
+  return { lines, top, on, triggers, triggerTypes, jobs };
+}
+
+/**
+ * The first line (0-based) in lines[start, end) that the reader can't take at its word as a key
+ * of the mapping at `indent`, or -1: a line less indented than the mapping, a line at its
+ * indentation that isn't a plain `key:` (`key : x`, `? key`, `<<: *x`, a flow mapping), a
+ * double-quoted key with an escape, or a key that repeats another, ignoring case. keysAt skips
+ * such a line or keeps only one of the repeats, so a key there could be one GitHub reads.
+ * `document` allows a leading `---`, as at the top of a file.
+ */
+export function unreadableKeyLine(lines, start, end, indent, document = false) {
+  const seen = new Set();
+  let first = true;
+  let listed = false; // the last key has no inline value, so a compact list may follow it
+  for (let i = start; i < end; i++) {
+    const line = lines[i];
+    if (isBlank(line)) {
+      continue;
+    }
+    if (document && first && /^---[ \t]*(?:#.*)?$/.test(line)) {
+      first = false;
+      continue;
+    }
+    first = false;
+    if (indentOf(line) > indent || (listed && indentOf(line) === indent && /^-(?:\s|$)/.test(line.trimStart()))) {
+      continue;
+    }
+    const match = indentOf(line) === indent && /^ *$/.test(line.slice(0, indent)) ? line.trimStart().match(KEY) : null;
+    if (!match || (match[1].startsWith('"') && match[1].includes("\\"))) {
+      return i;
+    }
+    const name = unquote(match[1]).toLowerCase();
+    if (seen.has(name)) {
+      return i;
+    }
+    seen.add(name);
+    listed = !match[2];
+  }
+  return -1;
+}
+
+/**
+ * The first line (0-based) of the workflow's top level, its `jobs:` mapping or a job's keys that
+ * the reader can't take at its word (unreadableKeyLine), or -1. A `jobs:` value that isn't a block
+ * mapping is unreadable at its own line.
+ */
+export function unreadableStructure(wf) {
+  const { lines } = wf;
+  const top = unreadableKeyLine(lines, 0, lines.length, 0, true);
+  if (top >= 0) {
+    return top;
+  }
+  const jobs = wf.top.get("jobs");
+  if (!jobs) {
+    return -1;
+  }
+  if (jobs.inline) {
+    return jobs.line;
+  }
+  const jobIndent = childIndent(lines, jobs.line + 1, jobs.end);
+  const within = jobIndent > 0 ? unreadableKeyLine(lines, jobs.line + 1, jobs.end, jobIndent) : -1;
+  if (within >= 0) {
+    return within;
+  }
+  for (const job of wf.jobs) {
+    const keyIndent = childIndent(lines, job.line + 1, job.end);
+    const line = keyIndent > jobIndent ? unreadableKeyLine(lines, job.line + 1, job.end, keyIndent) : -1;
+    if (line >= 0) {
+      return line;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -355,13 +444,18 @@ export function quotedScalar(raw) {
 }
 
 /**
- * A plain YAML scalar's string: its lines trimmed and folded, a space between two lines and a
- * newline for an empty one. Null when it starts with an indicator (a flow collection, an anchor,
- * a tag, an alias), or a continuation line could hold a comment, which would end the scalar.
+ * A plain YAML scalar's string, by YAML 1.2's rules: each line trimmed of spaces and tabs, a space
+ * between two lines and a newline for each empty line between them. Null when it starts with an
+ * indicator (a flow collection, an anchor, a tag, an alias, `- `, `? `, `: `), holds `: ` (which
+ * YAML reads as a mapping), or a continuation line could hold a comment, which would end it.
  */
 export function plainScalar(first, block) {
-  const lines = [first, ...(block ? block.split("\n") : [])].map((line) => line.trim());
-  if (/^[{[|>"'&*!%@`#]/.test(lines[0]) || lines.slice(1).some((line) => /(?:^|\s)#/.test(line))) {
+  const lines = [first, ...(block ? block.split("\n") : [])].map(trimWhite);
+  if (
+    /^(?:[{[\]},|>"'&*!%@`#]|[-?:](?:[ \t]|$))/.test(lines[0]) ||
+    lines.some((line) => /:(?:[ \t]|$)/.test(line)) ||
+    lines.slice(1).some((line) => /(?:^|[ \t])#/.test(line))
+  ) {
     return null;
   }
   let out = lines[0];
@@ -376,4 +470,67 @@ export function plainScalar(first, block) {
     empty = 0;
   }
   return out;
+}
+
+// YAML's white space is a space or a tab; String#trim would also take NBSP and other characters.
+const trimWhite = (line) => line.replace(/^[ \t]+|[ \t]+$/g, "");
+
+/**
+ * A block scalar's string, for the forms whose value is certain: a `|`, `|-`, `>` or `>-` header
+ * (no indentation indicator, no `+`), then one paragraph of lines indented by the same spaces. `|`
+ * keeps each line break, `>` folds each to a space, and without `-` one final line break is kept.
+ * Null for anything else: an empty line inside or before the text, a more-indented line (which `>`
+ * keeps on its own line), a tab in the indentation, a less-indented comment between lines, or
+ * trailing space lines deeper than the text, or text no deeper than its key, at column `key`.
+ * `header` is the text after the key's colon.
+ */
+export function blockScalar(lines, entry, header, key) {
+  const style = header.match(/^[ \t]+([|>])(-?)(?:[ \t]+#.*)?$/);
+  if (!style) {
+    return null;
+  }
+  const body = lines.slice(entry.line + 1, entry.end);
+  if (body.length === 0) {
+    return "";
+  }
+  const indent = body[0].match(/^( +)[^ \t]/)?.[1].length;
+  if (indent === undefined || indent <= key) {
+    return null;
+  }
+  let last = body.length;
+  while (
+    last > 0 &&
+    (new RegExp(`^ {0,${indent}}$`).test(body[last - 1]) || new RegExp(`^ {0,${indent - 1}}#`).test(body[last - 1]))
+  ) {
+    last--;
+  }
+  const text = body.slice(0, last);
+  if (!text.every((line) => new RegExp(`^ {${indent}}[^ \\t]`).test(line))) {
+    return null;
+  }
+  const value = text.map((line) => line.slice(indent)).join(style[1] === "|" ? "\n" : " ");
+  return style[2] === "-" ? value : `${value}\n`;
+}
+
+/**
+ * A scalar value's string, as GitHub reads it, or null when ci-kit can't be certain of it: a
+ * block scalar (blockScalar), a quoted string (read from the raw line, so a `#` inside quotes
+ * isn't a comment) or a plain one. A continuation line of a quoted or plain scalar must be
+ * indented with spaces past its key; a tab there, or a line at or before the key's column, is
+ * where parsers can disagree, so it is null too.
+ */
+export function scalarValue(lines, entry) {
+  const raw = lines[entry.line].slice(lines[entry.line].indexOf(":") + 1);
+  const key = indentOf(lines[entry.line].replace(/^(\s*)-\s/, "$1  "));
+  if (/^[ \t]*[|>]/.test(raw)) {
+    return blockScalar(lines, entry, raw, key);
+  }
+  const rest = entry.block ? entry.block.split("\n") : [];
+  if (rest.some((line) => /^[ \t]*\t/.test(line) || (!/^ *$/.test(line) && !new RegExp(`^ {${key + 1}}`).test(line)))) {
+    return null;
+  }
+  if (/^[ \t]*["']/.test(raw)) {
+    return quotedScalar(entry.block ? `${raw}\n${entry.block}` : raw);
+  }
+  return plainScalar(raw.replace(/[ \t]+#.*$/, ""), entry.block);
 }

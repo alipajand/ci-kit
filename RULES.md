@@ -29,7 +29,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 9. **Every job sets `timeout-minutes`.** The default is six hours. _Lint (`timeout`)._
 10. **Set `concurrency` per pull request with `cancel-in-progress`**, and per commit for pushes, so a newer push cancels an older run but one merge never cancels another's validation. _Lint (`concurrency`)._
-    A workflow triggered by `merge_group` gives each merge group its own group (its commit: `${{ github.event.pull_request.number || github.sha }}`), since GitHub keeps one pending run per group and a shared one lets a queued run cancel or replace another. Lint evaluates each `${{ }}` in the group as it would run on `merge_group` (`github.head_ref` is empty and the pull request null there; text outside `${{ }}` is literal) and fails a group that isn't unique to the run, or that it can't evaluate. _Lint (`merge-queue`)._
+    A workflow triggered by `merge_group` gives each merge group its own group (its commit: `${{ github.event.pull_request.number || github.sha }}`), since GitHub keeps one pending run per group and a shared one lets a queued run cancel or replace another. Lint evaluates each `${{ }}` in the group as it would run on `merge_group` (`github.head_ref` is empty and the pull request null there; text outside `${{ }}` is literal) and fails a group that isn't unique to the run, or that it can't evaluate or read for certain: a block scalar other than one paragraph of equally indented lines under `|`, `|-`, `>` or `>-`, a line it can't take as a key of the workflow or a job, or an `on:` that could add `merge_group` in a form it doesn't read. _Lint (`merge-queue`)._
 11. **Run only what the change needs.** Map jobs to workspaces and paths in `.github/ci-kit.json`, and skip Markdown-only pull requests. Anything unmapped runs everything.
 12. **Pin runner images** (`ubuntu-24.04`, not `ubuntu-latest`), so an image upgrade is a change you make, not one that happens to you.
 
@@ -70,6 +70,10 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 ## Merge queues
 
 32. **Plan a merge group from its own changes only with the base's config.** `mergeQueue: { "plan": "impact" }` plans a `merge_group` run from its base commit to its head, with the config read from that base commit, and only into a branch outside `fullBranches`. Without the key, or with anything ci-kit can't check, every job runs. Trigger on `merge_group` (`types: [checks_requested]`), set `config-source: base` on the plan and result steps, and require CI result in the ruleset that turns the queue on. No earlier run is reused. _Lint (`merge-queue`), ci-kit plan and result._
+
+## Workflow files
+
+33. **Keep workflow files plain text.** Use no control character but a tab, and no NEL, LS or PS: YAML 1.1 reads those three as line breaks and YAML 1.2 as text, so one parser can see a key another doesn't. LF and CRLF line endings both read the same. _Lint (`workflow-text`)._
 
 ## Silencing a rule
 

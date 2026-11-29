@@ -255,7 +255,7 @@ With a merge queue, GitHub tests each queued pull request merged onto the target
 - `fullLabels` doesn't apply: a merge group carries no labels.
 - Nothing from an earlier run counts. Every merge group is planned from its own diff, and CI result judges it as it judges a scoped pull request.
 
-`ci-kit lint` checks the wiring (`merge-queue`): a workflow triggered by `merge_group` must give each merge group its own concurrency group (lint evaluates the group's expressions as they would run on `merge_group`, and fails one that is the same for every merge group or that it can't evaluate), and a config with `mergeQueue` impact needs the trigger and `config-source: base`. The [merge queue guide](docs/guides/merge-queues.md) has a full workflow. The [protected verifier](#protected-verifier) runs only after `pull_request` runs and posts no check on a merge group, so require CI result in the ruleset that turns the merge queue on.
+`ci-kit lint` checks the wiring (`merge-queue`): a workflow triggered by `merge_group` must give each merge group its own concurrency group (lint evaluates the group's expressions as they would run on `merge_group`, and fails one that is the same for every merge group or that it can't evaluate or read for certain), and a config with `mergeQueue` impact needs the trigger and `config-source: base`. The [merge queue guide](docs/guides/merge-queues.md) has a full workflow. The [protected verifier](#protected-verifier) runs only after `pull_request` runs and posts no check on a merge group, so require CI result in the ruleset that turns the merge queue on.
 
 Globs are anchored at the repository root: `*` stays within one path segment, `**` crosses segments, `?` matches one character, and a trailing `/` means everything below.
 

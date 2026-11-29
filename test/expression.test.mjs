@@ -160,7 +160,15 @@ describe("expression evaluator", () => {
       ["${{ github.sha github.ref }}", /syntax/],
       ["${{ format(github.workflow, 'x') }}", /format string/],
       ["${{ format('{1}', 'x') }}", /placeholder/],
-      ["${{ format('{x}') }}", /placeholder/],
+      ["${{ format('{x}') }}", /a brace that isn't/],
+      // The runner's placeholder parsing is certain only for `{N}` without a leading zero.
+      ["${{ format('{00}', github.sha) }}", /a brace that isn't/],
+      ["${{ format('{ 0}', github.sha) }}", /a brace that isn't/],
+      ["${{ format('{0:x}', github.sha) }}", /a brace that isn't/],
+      // Only ASCII white space separates tokens; the runner and JavaScript differ on the rest.
+      ["${{\u00a0github.sha }}", /syntax/],
+      ["${{ github.sha\ufeff }}", /syntax/],
+      ["${{ github.sha\u2028}}", /syntax/],
       ["${{ join() }}", /wrong number/],
       ["${{ format('a').b }}", /syntax/],
     ]) {

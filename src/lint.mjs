@@ -17,10 +17,13 @@ import { matchesAny } from "./glob.mjs";
 import {
   fieldKeys,
   needsList,
-  plainScalar,
-  quotedScalar,
   readWorkflow,
   scalarOf,
+  scalarValue,
+  strayLine,
+  unreadableJob,
+  unreadableKeyLine,
+  unreadableStructure,
   stepFields,
   usesLines,
   valueOf,
@@ -43,6 +46,8 @@ export const RULES = {
   "plan-isolation": "Nothing but actions/checkout runs in the plan job before the ci-kit plan step.",
   "plan-evidence":
     "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
+  "workflow-text":
+    "The workflow has no control character, and no NEL, LS or PS, which YAML parsers read differently (a line break or text).",
   "merge-queue":
     "A workflow triggered by `merge_group` gives each merge group its own concurrency group (evaluated for `merge_group`), and `mergeQueue` planning has the trigger and `config-source: base`.",
 };
@@ -80,23 +85,6 @@ function mergeGroupContext(path) {
 }
 
 /**
- * A YAML scalar's string, as GitHub reads it: a block scalar (`|`, `>`, with chomping), a quoted
- * string (read from the raw line, so a `#` inside quotes isn't a comment) or a plain one. Null for
- * anything lint can't read as a string (a flow mapping, an undefined escape), which is a finding.
- */
-function scalarText(lines, entry) {
-  if (/^[|>][+-]?\d?$/.test(entry.inline)) {
-    const block = entry.block.split("\n").map((line) => line.trim());
-    return block.join(entry.inline.startsWith(">") ? " " : "\n");
-  }
-  const raw = lines[entry.line].slice(lines[entry.line].indexOf(":") + 1);
-  if (/^\s*["']/.test(raw)) {
-    return quotedScalar(entry.block ? `${raw}\n${entry.block}` : raw);
-  }
-  return plainScalar(entry.inline, entry.block);
-}
-
-/**
  * Why a `concurrency:` value isn't unique to each merge group, or "" when it is. The value is a
  * string (one line, a block scalar or quoted) or a mapping's `group`. Each `${{ }}` in it is
  * evaluated for a `merge_group` run; text outside one is literal, so `ci-github.sha` is the same
@@ -104,7 +92,10 @@ function scalarText(lines, entry) {
  */
 function mergeGroupProblem(lines, entry) {
   const group = entry.inline === "" ? fieldKeys(lines, entry).get("group") : entry;
-  const text = group ? scalarText(lines, group) : null;
+  if (entry.inline === "" && unreadableKeyLine(lines, entry.line + 1, entry.end, fieldIndent(lines, entry)) >= 0) {
+    return "can't be read as a mapping ci-kit takes at its word, so ci-kit can't tell it apart for each merge group";
+  }
+  const text = group ? scalarValue(lines, group) : null;
   if (text === null) {
     return "can't be read as a string, so ci-kit can't tell it apart for each merge group";
   }
@@ -113,6 +104,34 @@ function mergeGroupProblem(lines, entry) {
     return `can't be checked for a merge group (it has ${error})`;
   }
   return isUnique(value) ? "" : "is the same for every merge group, so one queued run cancels or replaces another";
+}
+
+/** The indentation of the first line under a key, or -1. */
+function fieldIndent(lines, entry) {
+  const line = lines
+    .slice(entry.line + 1, entry.end)
+    .find((text) => text.trim() !== "" && !text.trimStart().startsWith("#"));
+  return line === undefined ? -1 : line.length - line.trimStart().length;
+}
+
+/**
+ * The first line (0-based) of a workflow that doesn't read a `merge_group` trigger but may run
+ * for merge groups, or -1: a line of `on:` that names `merge_group` outside a comment, or uses an
+ * alias or a merge key, which could carry the trigger without naming it; or, with no `on:` read
+ * at all, a top-level line the reader can't take as a key, which could be the hidden `on:`.
+ */
+function unreadTrigger(wf) {
+  if (!wf.on) {
+    return unreadableKeyLine(wf.lines, 0, wf.lines.length, 0, true);
+  }
+  const code = (line) => line.replace(/(?:^|[ \t])#.*$/, "");
+  const at = wf.lines
+    .slice(wf.on.line, wf.on.end)
+    .findIndex(
+      (line) =>
+        /merge_group/i.test(code(line)) || /(?:^[ \t]*(?:-[ \t]+)?|[:,[{][ \t]*)(?:\*|<<[ \t]*:)/.test(code(line))
+    );
+  return at >= 0 ? wf.on.line + at : -1;
 }
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -134,7 +153,37 @@ export function lintWorkflow(file, text, config = null) {
   if (triggered && !wf.top.has("concurrency") && !wf.jobs.every((job) => job.keys.has("concurrency"))) {
     add("concurrency", 0, "No `concurrency:`; superseded pull request runs keep running.");
   }
+  const stray = strayLine(wf.lines);
+  if (stray >= 0) {
+    add(
+      "workflow-text",
+      stray,
+      "This line has a control character, or NEL, LS or PS, which YAML parsers read differently, so ci-kit can't read the workflow as GitHub does."
+    );
+  }
+  const unread = wf.triggers.has("merge_group") ? -1 : unreadTrigger(wf);
+  if (unread >= 0) {
+    add(
+      "merge-queue",
+      unread,
+      "ci-kit reads no `merge_group` trigger in `on:`, but this line could add one (it names `merge_group`, uses an alias, or `on:` can't be found), so the concurrency groups go unchecked for merge groups. Write `on:` as a block mapping or list."
+    );
+  }
   if (wf.triggers.has("merge_group")) {
+    const structure = unreadableStructure(wf);
+    if (structure >= 0) {
+      add(
+        "merge-queue",
+        structure,
+        "ci-kit can't read this line as a key of the workflow or a job (or it repeats one), so a concurrency group here could go unchecked for merge groups."
+      );
+    }
+    for (const job of wf.jobs) {
+      const why = unreadableJob(wf, job);
+      if (why) {
+        add("merge-queue", job.line, `ci-kit can't read its concurrency group for merge groups: ${why}.`);
+      }
+    }
     // One shared group lets a newer queued run cancel, or replace while pending, an older one:
     // GitHub keeps one pending run per group even without cancel-in-progress.
     const groups = [

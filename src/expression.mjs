@@ -57,8 +57,10 @@ function splitTemplate(text) {
 
 // Number literals: JSON's forms and short `0x` hex, whose value the runner's parser gives the same.
 // Any other number-like token (`0o10`, `.5`, `1.`, `+1`, `0X1F`, `01`) is an error, not a guess.
+// Only ASCII white space separates tokens: other white space (NBSP, a BOM) is an error, since the
+// runner's lexer and JavaScript's `\s` don't agree on it.
 const TOKEN =
-  /\s*(?:(?<string>'(?:[^']|'')*')|(?<number>0x[0-9a-fA-F]{1,7}|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.])|(?<ident>[A-Za-z_][\w-]*)|(?<op>==|!=|&&|\|\||[!().,[\]])|(?<other>\S))/gy;
+  /[\t\n\v\f\r ]*(?:(?<string>'(?:[^']|'')*')|(?<number>0x[0-9a-fA-F]{1,7}|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w.])|(?<ident>[A-Za-z_][\w-]*)|(?<op>==|!=|&&|\|\||[!().,[\]])|(?<other>[^\t\n\v\f\r ]))/gy;
 
 function tokenize(source) {
   const tokens = [];
@@ -333,14 +335,17 @@ function format(args, resolve) {
     throw new ExpressionError("`format()` with a format string ci-kit can't know");
   }
   const parts = [];
-  const pattern = /\{\{|\}\}|\{(\d+)\}|[{}]/g;
+  // `{0}` and `{12}` only: a placeholder with a leading zero, a space or a format is an error.
+  const pattern = /\{\{|\}\}|\{(0|[1-9]\d*)\}|[{}]/g;
   let at = 0;
   for (const match of first.value.matchAll(pattern)) {
     parts.push(literal(first.value.slice(at, match.index)));
     at = match.index + match[0].length;
     if (match[0] === "{{" || match[0] === "}}") {
       parts.push(literal(match[0][0]));
-    } else if (match[1] === undefined || Number(match[1]) >= rest.length) {
+    } else if (match[1] === undefined) {
+      throw new ExpressionError("`format()` with a brace that isn't `{N}`, `{{` or `}}`");
+    } else if (Number(match[1]) >= rest.length) {
       throw new ExpressionError("`format()` with a placeholder that has no argument");
     } else {
       parts.push(rest[Number(match[1])]);
