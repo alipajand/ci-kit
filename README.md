@@ -150,11 +150,11 @@ gh release verify v1.4.0 --repo alipajand/ci-kit
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 ```
 
-**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. The commands are chained with `&&`, so a failed check stops the run before the tarball is executed. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz` (up to 1.3.2, `ci-kit-<version>.tgz`):
+**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. The commands are chained with `&&`, so a failed check stops the run before the tarball is executed. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz` (up to 1.3.2, `ci-kit-<version>.tgz`), and `SHA256SUMS` also lists the SBOM, so download it too:
 
 <!-- doctest: skip network: downloads and verifies a published release -->
 ```bash
-gh release download v1.4.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS &&
+gh release download v1.4.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '*.cdx.json' --pattern SHA256SUMS &&
   sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
   gh attestation verify alipajand-ci-kit-1.4.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
   npm exec --yes --package="$PWD/alipajand-ci-kit-1.4.0.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
