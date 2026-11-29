@@ -527,6 +527,12 @@ describe("jvm components on a pull request", () => {
     assert.equal(renamed.jobs["test-legacy"], true, "the base's graph still calls legacy/service legacy-service");
   });
 
+  it("still runs test-legacy when the pull request renames the model it depends on, leaving the service alone", () => {
+    const renamed = plan({ "legacy/model/pom.xml": pom("legacy-model2") });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-legacy"], true, "on the base, legacy-service depends on legacy-model");
+  });
+
   it("plans full when the pull request edits the root settings file or a root build file", () => {
     isFull(plan({ ...CORE, "settings.gradle.kts": 'include(":app", ":libs:util-io", ":api")\n' }));
     isFull(plan({ "gradle/libs.versions.toml": '[versions]\nkotlin = "2.1.10"\n' }));

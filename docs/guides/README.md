@@ -1,0 +1,17 @@
+# Guides
+
+Task-focused guides to ci-kit. Each one's samples are executed by ci-kit's own CI (`test/docs.test.mjs`): configs are loaded, workflows are linted, plans are computed and verdicts are judged by the code in `src/`, so a guide can't drift from what ci-kit does.
+
+| Guide | For |
+| --- | --- |
+| [Adopting ci-kit](adopting.md) | A first config and workflow, in a single-package repository |
+| [Monorepos](monorepo.md) | Jobs by workspace, dependents and workspace inputs |
+| [Release jobs and manual runs](release-jobs.md) | Jobs required only into `main`, and `workflow_dispatch` with a pinned SHA |
+| [Trusted config](trusted-config.md) | Config validation, `config-source: base` and the adoption pull request |
+| [Merge queues](merge-queues.md) | `merge_group` runs |
+
+Reference material: the [README](../../README.md) (modes, config keys, what CI result requires), [RULES.md](../../RULES.md) (the workflow rules), [COMPATIBILITY.md](../COMPATIBILITY.md) (runtimes, events and interfaces, generated from the source) and [DISTRIBUTION.md](../DISTRIBUTION.md) (install channels).
+
+## Writing a sample
+
+Every fenced block in a tracked Markdown file needs a `<!-- doctest: … -->` line right above it; `test/doctest.mjs` lists the kinds. In a guide, every sample must run: `skip` is for the README's network and placeholder commands, not for guides.

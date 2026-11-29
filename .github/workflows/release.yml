@@ -87,23 +87,14 @@ jobs:
           node-version: 24
           package-manager-cache: false # no dependency cache: nothing restored can poison a build
 
+      # The same code as `ci-kit release check` before tagging (src/release.mjs), limited to the
+      # checks that hold for a pushed tag: the tag names the package.json version, the tagged commit
+      # is on main, and CHANGELOG.md has a "## <version> " section. Built-ins only, so it runs
+      # before npm ci.
       - name: Check the tag
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          version="$(node -p 'require("./package.json").version')"
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Tag $TAG doesn't match package.json version $version."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::Tag $TAG isn't on main."
-            exit 1
-          fi
-          if ! grep -q "^## $version " CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no section for $version."
-            exit 1
-          fi
+        run: node bin/ci-kit.mjs release check --tag "$TAG" --branch origin/main --only version,changelog,branch
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -124,7 +115,9 @@ jobs:
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
 
       # CycloneDX, from the lockfile, without the dev dependencies: the tarball's runtime
-      # dependencies, which must be none.
+      # dependencies, which must be none. `release check --only sbom` is the same check as before
+      # tagging and as `ci-kit release verify` on the published SBOM (src/sbom.mjs): it names this
+      # package, matches the packed package.json and the lockfile, and lists no component.
       - name: SBOM
         id: sbom
         env:
@@ -132,19 +125,7 @@ jobs:
         run: |
           sbom="${TARBALL%.tgz}.cdx.json"
           npm sbom --sbom-format cyclonedx --sbom-type application --omit dev --package-lock-only > "$sbom"
-          node -e '
-            const sbom = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-            const pkg = require("./package.json");
-            const root = sbom.metadata?.component ?? {};
-            if (sbom.bomFormat !== "CycloneDX" || root.name !== pkg.name || root.version !== pkg.version) {
-              console.error("::error::The SBOM does not describe " + pkg.name + "@" + pkg.version + ".");
-              process.exit(1);
-            }
-            if ((sbom.components ?? []).length !== 0) {
-              console.error("::error::The SBOM lists runtime dependencies. ci-kit has none.");
-              process.exit(1);
-            }
-          ' "$sbom"
+          node bin/ci-kit.mjs release check --only sbom --sbom "$sbom" --tarball "$TARBALL" --no-runtime-deps
           echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
 
       - name: Checksums

@@ -702,9 +702,24 @@ describe("rust adapter", () => {
       ["members", '[workspace]\nmembers.a = "x"\n'],
       ["exclude", '[workspace]\nmembers = ["a"]\nexclude = { a = "b" }\n'],
       ["exclude", "[[workspace.exclude]]\n"],
+      ["members", "[workspace]\n[workspace.members.extra]\n"],
+      ["members", "[[workspace.members.extra]]\n"],
+      ["members", "[workspace.members.a.b]\n"],
+      ["exclude", '[workspace]\nmembers = ["a"]\n[workspace.exclude.extra]\n'],
+      ["exclude", "[workspace]\n[[workspace.exclude.x]]\n"],
     ]) {
       assert.deepEqual(unknownOf("rust", { "Cargo.toml": body }), [`: workspace.${key} isn't a list of strings`], body);
     }
+    // A sibling whose name only starts the same isn't one of them.
+    const sibling = scan("rust", {
+      "Cargo.toml": '[workspace]\nmembers = ["a"]\n[workspace.membersx]\n',
+      "a/Cargo.toml": '[package]\nname = "a"\n',
+    });
+    assert.deepEqual(sibling.unknown, []);
+    assert.deepEqual(
+      sibling.components.map((item) => item.name),
+      ["a"]
+    );
   });
 
   it("applies exclude to the workspace's members only, so a glob include and a literal one agree", () => {
@@ -745,6 +760,7 @@ describe("jvm adapter", () => {
     assert.equal(root.children[0].text, "x & AB <y>");
     assert.equal(root.children[1].name, "b");
     assert.equal(readXml('<p a="&#9;&amp;&#x10000;">&#xD;</p>').root.text, "\r");
+    assert.equal(readXml('<p a="1" b="2" m:a="3"/>').error, undefined);
     const errors = {
       '<!DOCTYPE p [<!ENTITY x "y">]><p/>': /DOCTYPE/,
       "<p>&x;</p>": /entity/,
@@ -768,6 +784,8 @@ describe("jvm adapter", () => {
       "< p/>": /a tag ci-kit can't read/,
       "<p a=1/>": /<p> tag ci-kit can't read/,
       "<p></ p>": /closing tag/,
+      '<p a="1" a="2"/>': /a repeated a attribute/,
+      "<p a='1' b=\"2\" a='3'></p>": /a repeated a attribute/,
       [`${"<a>".repeat(250)}${"</a>".repeat(250)}`]: /too deep/,
     };
     for (const [text, error] of Object.entries(errors)) {
@@ -1047,6 +1065,28 @@ describe("jvm adapter", () => {
     assert.equal(clashing.commands["agg/leaf"], undefined);
     assert.equal(clashing.commands.agg.test, "mvn -pl agg -am -P w0 test");
     assert.ok(performance.now() - started < 2000, "the profile search stays within its budget");
+    // Only the poms in the leaf's build can clash: a standalone pom the config includes may
+    // declare both ids, and a parent in the build that declares both still rejects them.
+    const standalone = {
+      "pom.xml": pom("r", `<profiles>${profile("one", ["agg"])}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("two", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+      "other/pom.xml": pom("other", `<profiles>${profile("one", ["x"])}${profile("two", ["y"])}</profiles>`),
+      "other/x/pom.xml": pom("x"),
+      "other/y/pom.xml": pom("y"),
+    };
+    const apart = scan("jvm", standalone, ["other"]);
+    assert.deepEqual(apart.unknown, []);
+    assert.equal(apart.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P one,two test");
+    assert.equal(apart.commands["other/y"].test, "mvn -f other/pom.xml -pl y -am -P two test");
+    const parented = scan("jvm", {
+      ...standalone,
+      "agg/pom.xml": pom(
+        "agg",
+        `<parent><artifactId>other</artifactId><relativePath>../other/pom.xml</relativePath></parent><profiles>${profile("two", ["leaf"])}</profiles>`
+      ),
+    });
+    assert.equal(parented.commands["agg/leaf"], undefined);
     assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
       ": a profile with modules whose id isn't a literal name",
     ]);
@@ -1108,6 +1148,41 @@ describe("jvm adapter", () => {
     assert.deepEqual(ADAPTERS.jvm.detect(memoryReader({ "build.gradle": "" })).tools, ["gradle"]);
   });
 
+  it("reads a Kotlin trailing comma in a call", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app",)\ninclude(\n    ":a",\n    ":b",\n)\n',
+      "app/build.gradle.kts": 'dependencies {\n    implementation(project(":a",))\n}\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.name),
+      [":a", ":app", ":b"]
+    );
+    assert.deepEqual(edgesOf(found), ["app>a"]);
+  });
+
+  it("reads many project(...) calls in one script in linear time", () => {
+    // Each call's closing ) is found from its argument on, not from the script's first token.
+    const deps = Array.from({ length: 40000 }, () => '    implementation(project(":lib"))').join("\n");
+    const started = performance.now();
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":lib")\n',
+      "app/build.gradle.kts": `dependencies {\n${deps}\n}\nproject(":lib") {\n}\n`,
+    });
+    assert.ok(performance.now() - started < 2000, "one scan per script, not one per call");
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
+  });
+
+  it("places a project(...) block on rootProject and keeps its reverse edge", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":conventions")\n',
+      "conventions/build.gradle.kts": 'rootProject.project(":app") {\n    version = "1"\n}\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>conventions", "conventions>app"]);
+  });
+
   it("reads the root build and configure blocks as edges", () => {
     const found = scan("jvm", {
       "settings.gradle": "include ':app', ':lib', ':other', ':p:q:r'\n",
@@ -1147,10 +1222,15 @@ describe("jvm adapter", () => {
       'rootProject.buildFileName = "x.gradle"': "buildFileName, which ci-kit doesn't read",
       'project(":a").projectDir = File(rootDir, "x")':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("apps").resolve("a")':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("x") + "y"': 'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       'rootProject.children.each { it.projectDir = file("x") }':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       '"x': "not Gradle code ci-kit can read: a string that isn't closed",
       'include ":a" + suffix': "an include whose projects aren't string literals",
+      'include(":a",,)': "an include whose projects aren't string literals",
+      'include(":a", x)': "an include whose projects aren't string literals",
     };
     for (const [text, reason] of Object.entries(notRead)) {
       assert.deepEqual(settings(text), [`: ${reason}`], text);
@@ -1196,6 +1276,28 @@ describe("jvm adapter", () => {
       Array.from({ length: 70 }, (_, n) => [`a/s${n}.gradle`, `apply from: 's${n + 1}.gradle'\n`])
     );
     assert.deepEqual(build("apply from: 's0.gradle'\n", chain), ["a: more applied scripts than ci-kit reads"]);
+    // A literal that only starts the path, joined to something ci-kit can't read, resolves nothing,
+    // even when a file has the literal's name.
+    assert.deepEqual(build("apply from: 'deps-' + flavor + '.gradle'\n", { "a/deps-": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    assert.deepEqual(build("apply from: file('x.gradle') + y\n", { "a/x.gradle": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include("a")\n',
+        "a/build.gradle.kts": 'apply(from = "deps-" + flavor + ".gradle")\n',
+        "a/deps-": "",
+      }),
+      ["a: an applied script whose path ci-kit can't resolve"]
+    );
+    assert.deepEqual(build("gradle.rootProject.project(':b') { }\n"), [
+      "a: a project(...) block on another project, whose target ci-kit can't place",
+    ]);
+    assert.deepEqual(build("other.project(':b'\n"), [
+      "a: a project(...) block on another project, whose target ci-kit can't place",
+    ]);
     assert.deepEqual(build('dependencies { implementation(project(":lib-" + variant)) }\n'), [
       "a: a project(...) whose path isn't a string literal",
     ]);
@@ -1208,6 +1310,20 @@ describe("jvm adapter", () => {
     assert.deepEqual(build("", { "build.gradle": "project(name)\n" }), [
       ": a project(...) whose path isn't a string literal",
     ]);
+    // A listing that fails where buildSrc would be is unknown, not a crash.
+    const files = { "settings.gradle": "include 'a'\n", "a/build.gradle": "" };
+    const reader = memoryReader(files);
+    const failing = {
+      ...reader,
+      listDirs: (dir) => {
+        if (dir === "") throw new Error("io");
+        return reader.listDirs(dir);
+      },
+    };
+    assert.deepEqual(
+      scanAdapter("jvm", failing, { include: [] }).unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["buildSrc: unreadable: io"]
+    );
     // One directory, two components: neither is trusted.
     const both = scan("jvm", {
       "pom.xml": pom("r", "<modules><module>a</module></modules>"),

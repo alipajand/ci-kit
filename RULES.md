@@ -7,6 +7,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 1. **Pin every action to a full commit SHA**, with the tag as a comment: `uses: actions/checkout@<40-hex sha> # v6.1.0`. Pin Docker images by `@sha256:` digest. A tag can be moved; a SHA can't. Reference this repository's own actions as `uses: $/path`: it runs the path at the running commit, needs no checkout, and can't load an action written into the workspace by an earlier step, as `./path` can. _Lint (`pinned-uses`), zizmor._
 2. **Let Dependabot propose upgrades**, with a cooldown so a freshly compromised release isn't adopted the day it ships:
 
+   <!-- doctest: skip fragment: an entry of .github/dependabot.yml's updates list -->
    ```yaml
    - package-ecosystem: github-actions
      directory: /
