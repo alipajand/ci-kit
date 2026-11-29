@@ -69,8 +69,19 @@ const FIXTURES = readdirSync(DIR)
 describe("1.x config compatibility", () => {
   it("has a fixture for the first release and for every release that added a key", () => {
     const since = new Set(FIXTURES.map((fixture) => fixture.since));
-    assert.ok(since.has("v1.0.0"));
-    assert.ok(since.has("v1.3.0"));
+    const releases = Object.keys(KEYS_SINCE);
+    releases.forEach((release, index) => {
+      const added = KEYS_SINCE[release].filter((key) => !(KEYS_SINCE[releases[index - 1]] ?? []).includes(key));
+      if (added.length === 0) return;
+      assert.ok(since.has(release), `no fixture with since ${release}, which added ${added.join(", ")}`);
+      const own = FIXTURES.filter((fixture) => fixture.since === release);
+      for (const key of added.filter((name) => name !== "$schema" && release !== "v1.0.0")) {
+        assert.ok(
+          own.some((fixture) => key in fixture.config),
+          `no ${release} fixture sets ${key}`
+        );
+      }
+    });
   });
 
   it("lists only breaks of recorded cases", () => {
