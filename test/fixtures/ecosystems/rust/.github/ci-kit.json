@@ -1,0 +1,13 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "rust", "include": ["tools/*"] }],
+  "jobs": {
+    "test-server": { "workspaces": ["server"] },
+    "test-core": { "workspaces": ["acme-core"] },
+    "test-proto": { "workspaces": ["acme-proto"] },
+    "test-util": { "workspaces": ["acme-util"] },
+    "test-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}

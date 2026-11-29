@@ -1,6 +1,6 @@
 /**
  * Threat: with the `components` key, the component graph comes from manifests the pull request
- * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work). Renaming a
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml). Renaming a
  * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
  * component, declaring a new component, or breaking a manifest could take a change away from the
  * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
 
 const ENV = { GITHUB_EVENT_NAME: "pull_request" };
@@ -29,7 +30,7 @@ function planner(ecosystem) {
   const plan = (changes, options = {}) => {
     const { root, base, head } = pullRequestCheckout(changes, { ...options, fixture });
     const result = run("plan", root, { payload: pr(base, head), env: ENV });
-    return { ...result, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
+    return { ...result, root, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
   };
   /** The fixture's config with `components` (and anything else) replaced, as JSON text. */
   const withConfig = (patch) => `${JSON.stringify({ ...config, ...patch }, null, 2)}\n`;
@@ -322,5 +323,154 @@ describe("go components on a pull request", () => {
 
   it("plans full when the pull request's go.work doesn't parse", () => {
     isFull(plan({ ...AUTH, "go.work": "go 1.22\nuse (\n" }));
+  });
+});
+
+describe("rust components on a pull request", () => {
+  const { plan, withConfig } = planner("rust");
+  const CORE = { "crates/core/src/lib.rs": "pub const VERSION: u32 = 2;\n" };
+  const UTIL = { "libs/util/src/lib.rs": "pub const VERSION: u32 = 2;\n" };
+  const SERVER = { "apps/server/src/main.rs": "fn main() { let _ = 2; }\n" };
+
+  it("plans a change by its crate and every crate that depends on it", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, {
+      "test-server": true,
+      "test-core": true,
+      "test-proto": true,
+      "test-util": false,
+      "test-rest": true,
+    });
+    const util = plan(UTIL);
+    assert.deepEqual(
+      util.jobs,
+      { "test-server": true, "test-core": false, "test-proto": false, "test-util": true, "test-rest": false },
+      "libs/util is a component through the server's renamed path dependency"
+    );
+  });
+
+  it("still runs test-util when the pull request renames the crate", () => {
+    const renamed = plan({ ...UTIL, "libs/util/Cargo.toml": '[package]\nname = "acme-util2"\nversion = "0.1.0"\n' });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-util"], true);
+    assert.equal(renamed.jobs["test-server"], true, "the server depends on libs/util on the base");
+  });
+
+  it("still runs test-core when the pull request deletes the manifest, its name, or the crate", () => {
+    isFull(plan({ ...CORE, "crates/core/Cargo.toml": null }));
+    isFull(plan({ ...CORE, "crates/core/Cargo.toml": '[package]\nversion = "0.1.0"\n' }));
+    const pointed = plan({ "crates/core": null });
+    isFull(pointed);
+    assert.match(
+      pointed.outputs.reason,
+      /crates\/core\/Cargo\.toml \(no Cargo\.toml where a member or path dependency points\)/
+    );
+    const gone = plan({
+      "crates/core": null,
+      "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\nversion = "0.1.0"\n',
+      "tools/xtask/Cargo.toml": '[package]\nname = "xtask"\nversion = "0.1.0"\n',
+    });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
+    assert.equal(gone.jobs["test-core"], true);
+    assert.equal(gone.jobs["test-proto"], true, "proto depends on core on the base");
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the edges while changing the dependency", () => {
+    const dropped = plan({
+      ...CORE,
+      ...UTIL,
+      "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\nversion = "0.1.0"\n',
+      "apps/server/Cargo.toml": '[package]\nname = "server"\nversion = "0.1.0"\n',
+      "tools/xtask/Cargo.toml": '[package]\nname = "xtask"\nversion = "0.1.0"\n',
+    });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-proto"], true, "proto depends on core on the base");
+    assert.equal(dropped.jobs["test-server"], true, "the server depends on proto and util on the base");
+  });
+
+  it("still runs the dependents' jobs when the pull request moves the workspace dependency or the patch", () => {
+    const moved = plan(
+      {
+        ...CORE,
+        "vendor/acme-vendored/src/lib.rs": "pub const VERSION: u32 = 2;\n",
+        "Cargo.toml":
+          '[workspace]\nmembers = ["crates/*", "apps/server"]\nexclude = ["crates/scratch"]\n\n[workspace.dependencies]\nacme-proto = "1"\n',
+      },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["Cargo.toml"] }) } }
+    );
+    assert.equal(moved.outputs.mode, "impact", moved.outputs.reason);
+    assert.equal(
+      moved.jobs["test-server"],
+      true,
+      "the base inherits proto from crates/proto and patches acme-vendored"
+    );
+  });
+
+  it("still runs test-server for a vendored change when the pull request drops the patch", () => {
+    const unpatched = plan(
+      {
+        "vendor/acme-vendored/src/lib.rs": "pub const VERSION: u32 = 2;\n",
+        "Cargo.toml":
+          '[workspace]\nmembers = ["crates/*", "apps/server"]\nexclude = ["crates/scratch"]\n\n[workspace.dependencies]\nacme-proto = { path = "crates/proto" }\n',
+      },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["Cargo.toml"] }) } }
+    );
+    assert.equal(unpatched.outputs.mode, "impact", unpatched.outputs.reason);
+    assert.equal(unpatched.jobs["test-server"], true, "the base patches acme-vendored, which the server uses");
+    assert.equal(unpatched.jobs["test-core"], false);
+  });
+
+  it("still runs test-server when the pull request adds a crate inside the server crate", () => {
+    const config = withConfig({ components: [{ adapter: "rust", include: ["tools/*", "apps/server/plugins/*"] }] });
+    const nested = plan(
+      {
+        "apps/server/plugins/plug/Cargo.toml": '[package]\nname = "decoy"\nversion = "0.1.0"\n',
+        "apps/server/plugins/plug/src/lib.rs": "pub const V: u32 = 2;\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "apps/server/plugins/plug/src/lib.rs": "pub const V: u32 = 1;\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-server"], true, "on the base, apps/server/plugins/plug is part of the server");
+  });
+
+  it("plans full when the pull request turns a member into a nested workspace", () => {
+    isFull(
+      plan({ ...SERVER, "apps/server/Cargo.toml": '[package]\nname = "server"\n\n[workspace]\nmembers = ["x"]\n' })
+    );
+  });
+
+  it("adds a crate's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      ...UTIL,
+      "crates/core/Cargo.toml":
+        '[package]\nname = "acme-core"\n\n[dependencies]\nacme-util = { path = "../../libs/util" }\n',
+    });
+    assert.equal(added.jobs["test-core"], true);
+    assert.equal(added.jobs["test-proto"], true, "proto depends on core, which now depends on util");
+    const head = scanAdapter("rust", checkoutReader(added.root), { include: ["tools/*"], withCommands: false });
+    assert.ok(
+      head.edges.some((edge) => edge.from === "crates/core" && edge.to === "libs/util"),
+      "the head graph has the new core -> util edge"
+    );
+  });
+
+  it("plans full for a crate only the pull request declares", () => {
+    isFull(plan({ "crates/new/Cargo.toml": '[package]\nname = "new"\n', "crates/new/src/lib.rs": "" }));
+  });
+
+  it("plans full when the base's Cargo.toml doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...CORE, "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\n' },
+      { onBase: { "crates/proto/Cargo.toml": '[package]\nname = "acme-proto"\n[dependencies\n' } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /crates\/proto\/Cargo\.toml \(not TOML ci-kit can read\)/);
+  });
+
+  it("plans full when the pull request's Cargo.toml has a dependency ci-kit can't read", () => {
+    isFull(
+      plan({ ...SERVER, "apps/server/Cargo.toml": '[package]\nname = "server"\n[dependencies]\nx = """\n1\n"""\n' })
+    );
   });
 });
