@@ -184,7 +184,7 @@ export function verifyAllSucceeded(needs, context, why, inventory = {}) {
     }
   }
   if (trusted) {
-    const missing = trusted.jobs.filter((job) => !(job in needs));
+    const missing = trusted.jobs.filter((job) => !Object.hasOwn(needs, job));
     lines.push(
       `Trusted job inventory: ${trusted.jobs.length} job${trusted.jobs.length === 1 ? "" : "s"} from ${trusted.where}.`
     );
@@ -201,7 +201,7 @@ export function verifyAllSucceeded(needs, context, why, inventory = {}) {
     }
   }
   if (declared) {
-    for (const job of declared.jobs.filter((name) => !(name in needs))) {
+    for (const job of declared.jobs.filter((name) => !Object.hasOwn(needs, name))) {
       ok = false;
       lines.push(`FAIL ${job}: missing (${declared.where} names it, this workflow doesn't need it)`);
     }
