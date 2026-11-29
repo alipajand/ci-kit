@@ -6,16 +6,32 @@
  * through the API and judges it against the base's policy. It fails any pull request that changes
  * a workflow, a local action or the config, and it fails a run that skipped a job the base's plan
  * requires, whatever the run's own plan and CI result said.
- * Limitation: the status is a commit status, and any token with `statuses: write` can post the
- * same context. Only pinning the required check to an App that only the verifier holds makes the
- * verdict the verifier's own (docs/TRUST_MODEL.md, "Protected verifier"). And the jobs run the
- * pull request's code: a weakened test passes, which only a human review catches.
+ * The verdict is a check run. After posting it, the verifier reads back the App that posted it
+ * and every check run of the same name on the head: a check of that name from another App fails
+ * it, and so does a token that isn't the expected verifier App's.
+ * Limitation: a forged check posted after the verifier's listing isn't seen by it; only the
+ * ruleset's pin of the required check to the verifier App's integration id (docs/VERIFIER_SETUP.md)
+ * keeps it from counting, and until that pin exists the check says UNPINNED. A same-repository
+ * pull request's workflow posts with GITHUB_TOKEN as github-actions, so an unpinned check can't be
+ * told from a forgery. And the jobs run the pull request's code: a weakened test passes, which
+ * only a human review catches.
  */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { verifierApi } from "../../src/github.mjs";
-import { HEAD, IMPACT_JOBS, PULL, R, REPO, changed, verify } from "../verifier-fake.mjs";
+import {
+  ACTIONS_APP,
+  HEAD,
+  IMPACT_JOBS,
+  PULL,
+  R,
+  REPO,
+  VERIFIER_APP,
+  changed,
+  checkRun,
+  verify,
+} from "../verifier-fake.mjs";
 
 describe("adversarial: protected verifier", () => {
   it("fails a pull request whose own workflow skipped a required job and passed its CI result", async () => {
@@ -28,7 +44,7 @@ describe("adversarial: protected verifier", () => {
     });
     assert.equal(code, 1);
     assert.match(text, /changes \.github\/workflows\/ci\.yml/);
-    assert.equal(posted[0].body.state, "failure");
+    assert.equal(posted[0].body.conclusion, "failure");
   });
 
   it("fails a pull request that adds a workflow of its own", async () => {
@@ -47,7 +63,32 @@ describe("adversarial: protected verifier", () => {
     assert.match(text, /FAIL test-api: skipped \(required\)/);
   });
 
-  it("limitation: the status is posted with whatever token it's given, so the token decides whose verdict it is", async () => {
+  it("fails when the pull request's workflow already posted a check of the verifier's name", async () => {
+    // A same-repository pull request adds a step that posts "ci-kit verify" = success with
+    // GITHUB_TOKEN, as github-actions, before the verifier runs.
+    const forged = { ...checkRun(1, ACTIONS_APP), output: { title: "pass" } };
+    const { code, text, patched } = await verify(
+      { appId: VERIFIER_APP, otherChecks: [forged] },
+      { appId: String(VERIFIER_APP) }
+    );
+    assert.equal(code, 1);
+    assert.match(
+      text,
+      new RegExp(`come from App ${ACTIONS_APP}: a check of this name must come from the verifier only`)
+    );
+    assert.equal(patched[0].body.conclusion, "failure");
+  });
+
+  it("fails a replayed event that names an earlier attempt of the run", async () => {
+    const { code, text } = await verify(
+      {},
+      { payload: { workflow_run: { id: 9001, run_attempt: 0, head_sha: HEAD } } }
+    );
+    assert.equal(code, 1);
+    assert.match(text, /stale event/);
+  });
+
+  it("limitation: the check is posted with whatever token it's given, so the token decides whose verdict it is", async () => {
     const realFetch = globalThis.fetch;
     const seen = [];
     globalThis.fetch = async (url, init) => {
@@ -55,9 +96,9 @@ describe("adversarial: protected verifier", () => {
       return new Response("{}", { status: 201 });
     };
     try {
-      await verifierApi({ repository: REPO, token: "app-installation-token" }).status(HEAD, {
-        state: "success",
-        context: "ci-kit verify",
+      await verifierApi({ repository: REPO, token: "app-installation-token" }).createCheck(HEAD, {
+        name: "ci-kit verify",
+        conclusion: "success",
       });
     } finally {
       globalThis.fetch = realFetch;
@@ -65,10 +106,16 @@ describe("adversarial: protected verifier", () => {
     assert.deepEqual(seen, ["Bearer app-installation-token"]);
   });
 
+  it("limitation: without a pinned App the check passes but says it is UNPINNED", async () => {
+    const { code, posted } = await verify();
+    assert.equal(code, 0);
+    assert.match(posted[0].body.output.title, /^UNPINNED: /);
+  });
+
   it("limitation: a change to test code alone passes when its jobs pass; only review catches a weakened test", async () => {
     const { code, posted } = await verify({ files: [changed("apps/api/test/server.test.ts")] });
     assert.equal(code, 0);
-    assert.equal(posted[0].path, `${R}/statuses/${HEAD}`);
-    assert.equal(posted[0].body.state, "success");
+    assert.equal(posted[0].path, `${R}/check-runs`);
+    assert.equal(posted[0].body.conclusion, "success");
   });
 });

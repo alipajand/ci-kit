@@ -102,10 +102,26 @@ export const IMPACT_JOBS = () => [
 
 const manifest = (path) => readFileSync(join(FIXTURE, path), "utf8");
 
+/** The github-actions App, which GITHUB_TOKEN posts as; the fake's default poster. */
+export const ACTIONS_APP = 15368;
+/** A dedicated verifier App's id. */
+export const VERIFIER_APP = 424242;
+
+/** A check run as GET /commits/{sha}/check-runs lists it. */
+export const checkRun = (id, appId, name = "ci-kit verify") => ({
+  id,
+  name,
+  head_sha: HEAD,
+  status: "completed",
+  conclusion: "success",
+  app: { id: appId, slug: `app-${appId}` },
+});
+
 /**
  * A fake GitHub API for one scenario. `routes` maps a path (without the query) to an answer, a
  * function of the full path, or an Error to throw; `headRoutes` does the same for contents read at
- * the head commit, which otherwise match the base's. Every request is recorded.
+ * the head commit, which otherwise match the base's. Every request is recorded. The check runs the
+ * fake posts come from App `appId`; `otherChecks` are check runs other Apps already posted.
  */
 export function fakeGitHub({
   run = RUN,
@@ -115,12 +131,25 @@ export function fakeGitHub({
   jobs,
   routes = {},
   headRoutes = {},
+  appId = ACTIONS_APP,
+  otherChecks = [],
+  baseTip = BASE,
+  compare = { status: "ahead", ahead_by: 1, behind_by: 0, merge_base_commit: { sha: BASE } },
 } = {}) {
   const asked = [];
   const posted = [];
+  const patched = [];
   const runJobs = jobs ?? IMPACT_JOBS();
+  const ownChecks = [];
   const table = {
     [`${R}/actions/runs/${RUN_ID}`]: run,
+    [`${R}/actions/runs`]: { total_count: 1, workflow_runs: [run] },
+    [`${R}/branches/develop`]: { name: "develop", commit: { sha: baseTip } },
+    [`${R}/compare/${baseTip}...${HEAD}`]: compare,
+    [`${R}/commits/${HEAD}/check-runs`]: () => {
+      const all = [...otherChecks, ...ownChecks];
+      return { total_count: all.length, check_runs: all };
+    },
     [`${R}/pulls`]: pulls ?? [pull],
     [`${R}/pulls/7`]: pull,
     [`${R}/pulls/7/files`]: (path) => page(path, files),
@@ -151,9 +180,22 @@ export function fakeGitHub({
   };
   const post = async (path, body) => {
     posted.push({ path, body });
-    return { id: 1, state: body.state, context: body.context };
+    if (routes.post instanceof Error) {
+      throw routes.post;
+    }
+    const created = { id: 5000 + posted.length, ...checkRun(5000 + posted.length, appId, body.name), ...body };
+    created.app = { id: appId, slug: `app-${appId}` };
+    ownChecks.push(created);
+    return routes.post === "no-id" ? { app: created.app } : structuredClone(created);
   };
-  return { get, post, asked, posted };
+  const patch = async (path, body) => {
+    patched.push({ path, body });
+    if (routes.patch instanceof Error) {
+      throw routes.patch;
+    }
+    return { id: Number(path.split("/").at(-1)), ...body };
+  };
+  return { get, post, patch, asked, posted, patched };
 }
 
 /** The `page`th 100 of `items`, as `per_page=100&page=N` asks. */
@@ -167,10 +209,11 @@ export async function verify(scenario = {}, extra = {}) {
   const lines = [];
   const code = await runVerify({
     token: "t",
-    payload: { workflow_run: { id: RUN_ID, head_sha: HEAD } },
+    payload: { workflow_run: structuredClone(scenario.run ?? RUN) },
     env: { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "555", GITHUB_SERVER_URL: "https://github.com" },
     get: gh.get,
     post: gh.post,
+    patch: gh.patch,
     conflictAttempts: 1,
     conflictIntervalMs: 0,
     out: (line) => lines.push(line),

@@ -16,7 +16,7 @@ It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies
 | `ci-kit/result` | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check. |
 | `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed. |
 | `ci-kit/lint` | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
-| `ci-kit/verify` | The protected verifier. Runs after CI from the default branch, judges the run against the base's policy through the API, and posts the `ci-kit verify` commit status. |
+| `ci-kit/verify` | The protected verifier. Runs after CI from the default branch, judges the run against the base's policy through the API, and posts the `ci-kit verify` check run. Not independently trusted until set up as [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) describes. |
 
 ## Why actions, not a reusable workflow
 
@@ -54,7 +54,7 @@ This is the quick start: six steps from nothing to one required check, and a sev
 4. Run `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` (or the `lint` action) until it's clean.
 5. In branch protection or a ruleset, make **CI result** the only required check of each protected branch. Remove the job-level required checks, because a skipped job counts as passing.
 6. Protect the policy files: list `.github/` (the workflows and `ci-kit.json`) and the agent instruction files in CODEOWNERS, and turn on **Require review from Code Owners**. `config-source: base` keeps a pull request from editing its config, but the workflow file itself still comes from the pull request.
-7. Add the [protected verifier](#protected-verifier): copy [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml), pin it, and make **ci-kit verify** a required check, next to or in place of CI result. A solo maintainer who can't require a second reviewer can lean on it instead of step 6, but it isn't a review ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#solo-maintainers)).
+7. Add the [protected verifier](#protected-verifier): follow [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) to create its own GitHub App and environments, copy [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml) and pin it. Only after an end-to-end test, make **ci-kit verify** a required check pinned to that App, next to or in place of CI result. A solo maintainer who can't require a second reviewer can lean on it instead of step 6, but it isn't a review ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#solo-maintainers)).
 
 ### Versions
 
@@ -133,19 +133,39 @@ It prints one line per job (`ok`, `FAIL`) and a summary table.
 
 ## Protected verifier
 
-Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a step the pull request can edit. The protected verifier, [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml), runs after each CI run on `workflow_run` (`types: [completed]`), from the default branch's copy of the file, and checks out nothing. The `verify` action reads the run, its jobs, the pull request, its changed files, the base commit's config, workflow and workspace manifests, and the head's workspace manifests (as data) through the API, recomputes the plan from the base's policy with both workspace graphs merged as the plan merges them, judges the run's job results the way CI result does, and posts the **ci-kit verify** commit status on the pull request's head.
+> **Not independently trusted yet.** Until the required check is pinned to the verifier's own GitHub App and the policy-change procedure is in place ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md)), anyone whose workflow can post a check of the same name can forge its verdict. ci-kit's own repository doesn't require it yet.
+
+Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a step the pull request can edit. The protected verifier, [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml), runs after each CI run on `workflow_run` (`types: [completed]`), from the default branch's copy of the file, and checks out nothing. The `verify` action reads everything through the API with a token from the verifier's App: the run and its jobs, the pull request and its changed files, the base branch's tip with its config, workflow and workspace manifests, and the head's workspace manifests (as data). It then:
+
+- **checks the run's identity.** The run id, `pull_request` event, workflow path and ref, head commit, head repository and branch must all be the pull request's, and the event's copy of the run must match the API's (another attempt is a stale event). The head must contain the base branch's current tip, so the run tested what would merge now. A fork's pull request is found by its owner and branch;
+- **takes the job inventory.** Every job of the base's workflow, and every leg of each matrix, must be in the run exactly once, and the run must have no job the workflow doesn't define;
+- **recomputes the plan** from the base's policy, with both workspace graphs merged as the plan merges them, and judges the run's job results the way CI result does;
+- **posts the ci-kit verify check run** on the head, then reads back which App posted it and every check of that name on the head.
 
 It fails, and so blocks the merge, when:
 
-- the run isn't a completed `pull_request` run of the planned workflow, or the pull request's head has moved on since (a stale run), or the run can't be tied to exactly one open pull request, a fork's included;
+- the run isn't a completed `pull_request` run of the planned workflow, its identity doesn't match the pull request's, the pull request's head has moved on (a stale run), the event names another attempt (a stale event), or the run can't be tied to exactly one open pull request;
+- the head doesn't contain the base branch's tip: update the branch and run CI again;
 - the base has no `.github/ci-kit.json` (a bootstrap: there is no trusted policy);
-- the pull request changes a workflow, a local action, an `action.yml` or the config: that run executed the pull request's own policy, which needs a human review. It also fails when the API can't list every changed file (it stops at 3000), since such a change couldn't be ruled out;
-- a job the recomputed plan requires didn't succeed, the result job or the run didn't succeed, or a job of the run can't be mapped to a job of the base's workflow (an unknown name, a shared name, or a `name:` with an expression);
-- anything can't be read or decided, an API error included. The failure is posted as the status.
+- the pull request changes a workflow, a local action, an `action.yml` or the config: that run executed the pull request's own policy. Only the audited approval passes it ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md#changing-the-policy)). It also fails when the API can't list every changed file (it stops at 3000), since such a change couldn't be ruled out;
+- the inventory doesn't match: a missing job or matrix leg, an extra or duplicated one, a matrix whose legs can't be counted from the workflow (`include`, `exclude`, an expression), a job that calls a reusable workflow, or a `name:` with an expression;
+- a job the recomputed plan requires didn't succeed, or the result job or the run didn't;
+- another App posted a check of the same name on the head, or the token isn't the App the `app-id` input names. The verifier then corrects its own check to a failure;
+- anything can't be read or decided, an API error included. The failure is posted as the check.
 
-It never plans `remerge` (it has no clone), so with remerge on, a re-merge's skipped jobs fail it: turn remerge off where it's required. The job needs `actions: read`, `contents: read`, `pull-requests: read` and `statuses: write`, and nothing at the top of the workflow.
+Without `app-id`, or with `github.token`, the check's title starts with `UNPINNED` and says it isn't independently trusted. It never plans `remerge` (it has no clone), so with remerge on, a re-merge's skipped jobs fail it: turn remerge off where it's required.
 
-Any token with `statuses: write` can post the same status, a workflow a pull request adds included. To keep the verdict the verifier's own, pass a GitHub App installation token as the action's `token` and pin the required check to that App; docs/TRUST_MODEL.md, "Protected verifier", has the details and what a passing status does and doesn't guarantee. It is not a substitute for independent human review.
+A label in a `fullLabels` setting ([#52](https://github.com/alipajand/ci-kit/issues/52)) requires the full job set. A verifier release that doesn't know the setting fails closed on it.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `token` | `github.token` | The verifier App's installation token: `checks: write`, `actions: read`, `contents: read`, `pull-requests: read` |
+| `app-id` | empty | The verifier App's id. Empty leaves the check UNPINNED |
+| `check-name` | `ci-kit verify` | The check run's name |
+| `approve-policy`, `head-sha` | empty | A policy-change approval of that pull request at that head, from a `workflow_dispatch` on the default branch in the `ci-kit-policy-approval` environment |
+| `config` | `.github/ci-kit.json` | Read from the base branch's tip |
+
+docs/TRUST_MODEL.md, "Protected verifier", has what a passing check does and doesn't guarantee. It is not a substitute for independent human review.
 
 ## Settings check
 
@@ -187,7 +207,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
-`settings` is described in [Settings check](#settings-check). `verify [--run-id <id>] [--context <name>] [--no-status]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-status` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 

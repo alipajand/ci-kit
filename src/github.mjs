@@ -78,7 +78,9 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * request.
  */
 async function request(method, path, token, body) {
-  if (!API_PATH.test(path) || path.includes("..")) {
+  // `..` is refused anywhere but in a compare of two full commit SHAs (`/compare/<sha>...<sha>`).
+  const unrolled = path.replace(/\/compare\/[0-9a-f]{40,64}\.\.\.[0-9a-f]{40,64}(?=\?|$)/, "/compare/x");
+  if (!API_PATH.test(path) || unrolled.includes("..")) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
@@ -115,6 +117,9 @@ export const api = (path, token = process.env.GITHUB_TOKEN) => request("GET", pa
 
 /** A POST against the REST API with the run's token (see `request`). */
 export const apiPost = (path, body, token = process.env.GITHUB_TOKEN) => request("POST", path, token, body);
+
+/** A PATCH against the REST API with the run's token (see `request`). */
+export const apiPatch = (path, body, token = process.env.GITHUB_TOKEN) => request("PATCH", path, token, body);
 
 /** Whether a run of `workflow` (a file name) succeeded on `sha`. */
 export async function workflowPassedOn({ repository, workflow, sha, token }) {
@@ -416,18 +421,36 @@ export async function listPages(path, { token, get = api, key = "", maxPages = 3
   return { items, complete: false, total };
 }
 
-const STATUS_STATES = ["success", "failure", "error", "pending"];
-const STATUS_CONTEXT = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+const CHECK_CONCLUSIONS = ["success", "failure"];
+const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+const BRANCH_NAME = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
 const POSITIVE = (value) => Number.isSafeInteger(value) && value > 0;
+
+/** A check run's body: a completed run with a title, a summary and the details. */
+function checkBody({ conclusion, title, summary, text, detailsUrl }) {
+  if (!CHECK_CONCLUSIONS.includes(conclusion)) {
+    throw new Error("refusing an unexpected check conclusion");
+  }
+  return {
+    status: "completed",
+    conclusion,
+    output: {
+      title: String(title ?? "").slice(0, 200),
+      summary: String(summary ?? "").slice(0, 2000),
+      text: String(text ?? "").slice(0, 60000),
+    },
+    ...(detailsUrl ? { details_url: detailsUrl } : {}),
+  };
+}
 
 /**
  * The API calls the protected verifier (verify.mjs) makes, bound to one repository and token.
  * Every identifier is checked before it reaches a path: run and pull request numbers are positive
- * integers, commits full SHAs, repository paths plain, and a branch name is percent-encoded into
- * the query. `get` and `post` are the API calls, for tests. All reads are GETs; the only write is
- * the commit status.
+ * integers, commits full SHAs, repository paths and branches plain, and a branch name is
+ * percent-encoded into a query. `get`, `post` and `patch` are the API calls, for tests. The only
+ * writes are the verifier's own check run (POST, then PATCH to correct it).
  */
-export function verifierApi({ repository, token, get = api, post = apiPost }) {
+export function verifierApi({ repository, token, get = api, post = apiPost, patch = apiPatch }) {
   if (!REPOSITORY.test(repository ?? "")) {
     throw new Error("the repository must look like owner/name");
   }
@@ -444,6 +467,12 @@ export function verifierApi({ repository, token, get = api, post = apiPost }) {
     }
     return sha;
   };
+  const checkName = (name) => {
+    if (!CHECK_NAME.test(name ?? "")) {
+      throw new Error("refusing an unexpected check name");
+    }
+    return name;
+  };
   return {
     /** GET /actions/runs/{id}: the workflow run. */
     run: (id) => get(`${repo}/actions/runs/${number(id, "run id")}`, token),
@@ -454,6 +483,14 @@ export function verifierApi({ repository, token, get = api, post = apiPost }) {
         get,
         key: "jobs",
         maxPages: 10,
+      }),
+    /** The completed pull_request runs of any workflow on head commit `sha`, newest first. */
+    runsForHead: (sha) =>
+      listPages(`${repo}/actions/runs?event=pull_request&status=completed&head_sha=${commit(sha)}`, {
+        token,
+        get,
+        key: "workflow_runs",
+        maxPages: 3,
       }),
     /** The open pull requests whose head is `owner:branch` (a fork's owner for a fork). */
     pullsForHead: (owner, branch) => {
@@ -470,6 +507,15 @@ export function verifierApi({ repository, token, get = api, post = apiPost }) {
     pull: (n) => get(`${repo}/pulls/${number(n, "pull request number")}`, token),
     /** The pull request's changed files; the API lists at most 3000. */
     files: (n) => listPages(`${repo}/pulls/${number(n, "pull request number")}/files`, { token, get, maxPages: 30 }),
+    /** GET /branches/{branch}: the branch, and the commit at its tip. */
+    branch: (name) => {
+      if (!BRANCH_NAME.test(name ?? "") || name.split("/").some((part) => /^\.\.?$/.test(part))) {
+        throw new Error("refusing an unexpected branch name");
+      }
+      return get(`${repo}/branches/${name}`, token);
+    },
+    /** GET /compare/{base}...{head}: how `head` relates to `base` (`ahead`, `identical`, …). */
+    compare: (base, head) => get(`${repo}/compare/${commit(base)}...${commit(head)}?per_page=1`, token),
     /** The text of `path` at `sha`, or null when there is no such file. */
     file: (sha, path) => readFileViaApi({ sha, path, repository, token, get }),
     /** The entries of directory `path` ("" for the root) at `sha`, or null when it doesn't exist. */
@@ -491,21 +537,21 @@ export function verifierApi({ repository, token, get = api, post = apiPost }) {
         throw error;
       }
     },
-    /** POST /statuses/{sha}: the verifier's commit status. */
-    status: (sha, { state, context, description, targetUrl }) => {
-      if (!STATUS_STATES.includes(state) || !STATUS_CONTEXT.test(context ?? "")) {
-        throw new Error("refusing an unexpected commit status");
-      }
-      return post(
-        `${repo}/statuses/${commit(sha)}`,
+    /** Every check run named `name` on `sha`, from any App and of every attempt. */
+    checks: (sha, name) =>
+      listPages(
+        `${repo}/commits/${commit(sha)}/check-runs?check_name=${encodeQueryValue(checkName(name))}&filter=all`,
         {
-          state,
-          context,
-          description: String(description ?? "").slice(0, 140),
-          ...(targetUrl ? { target_url: targetUrl } : {}),
-        },
-        token
-      );
-    },
+          token,
+          get,
+          key: "check_runs",
+          maxPages: 3,
+        }
+      ),
+    /** POST /check-runs: the verifier's verdict on `sha`, as a completed check run. */
+    createCheck: (sha, { name, ...rest }) =>
+      post(`${repo}/check-runs`, { name: checkName(name), head_sha: commit(sha), ...checkBody(rest) }, token),
+    /** PATCH /check-runs/{id}: corrects the verifier's own check run. */
+    updateCheck: (id, fields) => patch(`${repo}/check-runs/${number(id, "check run id")}`, checkBody(fields), token),
   };
 }

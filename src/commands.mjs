@@ -37,7 +37,7 @@ import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
-import { DEFAULT_STATUS_CONTEXT, printable, verifyRun } from "./verify.mjs";
+import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
 import { needsList, readWorkflow } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
@@ -508,22 +508,63 @@ export function runUrl(env = process.env, repository = "") {
   return `${server.origin}${server.pathname.replace(/\/$/, "")}/${repository}/actions/runs/${id}`;
 }
 
+/** The github-actions App: every `GITHUB_TOKEN` posts as it, so its check runs prove nothing. */
+export const GITHUB_ACTIONS_APP_ID = 15368;
+
+const ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
+const ID = /^[1-9][0-9]{0,15}$/;
+
+/** The verdict as a check run's title, summary and text. */
+function checkOutput(result, { unpinned, approval, problems = [] }) {
+  const ok = result.ok && problems.length === 0;
+  const why = problems[0] ?? result.summary;
+  const title = `${unpinned ? "UNPINNED: " : ""}${ok ? "pass" : "fail"}: ${printable(why, 150)}`;
+  const notes = [
+    unpinned
+      ? "**Not independently trusted.** This check wasn't posted by a pinned verifier App, so any workflow with " +
+        "the same token could post one of this name. See docs/VERIFIER_SETUP.md."
+      : "Posted by the verifier App. It is trusted only as far as the ruleset pins the required check to this App " +
+        "(docs/VERIFIER_SETUP.md).",
+    ...(approval ? [`Policy-change approval dispatched by ${approval.actor}, through the protected environment.`] : []),
+    ...problems.map((problem) => `FAIL ${problem}`),
+  ];
+  return {
+    conclusion: ok ? "success" : "failure",
+    title,
+    summary: notes.join("\n\n"),
+    text: ["```", ...result.lines, ...problems.map((problem) => `FAIL ${problem}`), "```"].join("\n"),
+  };
+}
+
 /**
  * The protected verifier (verify.mjs): judges the completed pull request run this `workflow_run`
- * event names (or `runId`), from the base's policy, and posts the verdict as the `statusContext`
- * commit status on the run's head. Any error is a failure, posted as one when the head is known.
- * `status: false` only prints (a local dry run). `get` and `post` are the API calls, for tests.
+ * event names (or `runId`), from the base's policy, and posts the verdict as the `checkName` check
+ * run on the run's head. Any error is a failure, posted as one when the head is known.
+ *
+ * After posting, it reads back the App that posted the check and every check run of the same name
+ * on the head: an App other than `appId`, or a check of that name from any other App, fails the
+ * check (it is updated to a failure), since the required check can't be told from a forgery.
+ * Without `appId`, or when the App is github-actions, the check says it is UNPINNED and not
+ * independently trusted.
+ *
+ * `approve` (a pull request number) with `headSha` is the policy-change approval: run from a
+ * `workflow_dispatch` on the default branch, in a protected environment whose reviewers approve
+ * it. `check: false` only prints (a local dry run). `get`, `post` and `patch` are the API calls.
  */
 export async function runVerify({
   configPath = DEFAULT_CONFIG_PATH,
   token,
   payload,
   runId,
-  statusContext = DEFAULT_STATUS_CONTEXT,
-  status = true,
+  checkName = DEFAULT_CHECK_NAME,
+  appId = "",
+  approve = "",
+  headSha = "",
+  check = true,
   env = process.env,
   get,
   post,
+  patch,
   conflictAttempts,
   conflictIntervalMs,
   out = log,
@@ -533,46 +574,151 @@ export async function runVerify({
     out("::error::ci-kit verify needs GITHUB_REPOSITORY (owner/name).");
     return 2;
   }
-  if (!CHECK_NAME.test(statusContext ?? "")) {
-    out("::error::ci-kit verify: the status context has unexpected characters.");
+  if (!CHECK_NAME.test(checkName ?? "")) {
+    out("::error::ci-kit verify: the check name has unexpected characters.");
     return 2;
   }
-  const given = String(runId ?? "");
-  const id = given === "" ? payload?.workflow_run?.id : /^[1-9][0-9]{0,15}$/.test(given) ? Number(given) : NaN;
-  if (!Number.isSafeInteger(id) || id <= 0) {
-    out("::error::ci-kit verify needs a workflow_run event, or --run-id <id>.");
+  const pinned = String(appId ?? "");
+  if (pinned !== "" && !ID.test(pinned)) {
+    out("::error::ci-kit verify: app-id isn't a positive integer.");
     return 2;
   }
-  const api = verifierApi({ repository, token, get, post });
+  const expectedApp = pinned === "" ? 0 : Number(pinned);
+  if (expectedApp === GITHUB_ACTIONS_APP_ID) {
+    out(
+      "::error::ci-kit verify: app-id is github-actions, which every GITHUB_TOKEN posts as; use the verifier's own App."
+    );
+    return 2;
+  }
+  let approval = null;
+  let id = 0;
+  if (String(approve ?? "") !== "") {
+    const actor = env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR || "";
+    if (!ID.test(String(approve)) || !/^[0-9a-f]{40,64}$/.test(headSha ?? "")) {
+      out("::error::ci-kit verify: an approval needs a pull request number and the full head SHA it approves.");
+      return 2;
+    }
+    if (!ACTOR.test(actor)) {
+      out("::error::ci-kit verify: an approval needs the dispatching actor (GITHUB_TRIGGERING_ACTOR).");
+      return 2;
+    }
+    if (check) {
+      const defaultBranch = payload?.repository?.default_branch ?? "";
+      if (
+        env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+        !defaultBranch ||
+        env.GITHUB_REF !== `refs/heads/${defaultBranch}`
+      ) {
+        out(
+          "::error::ci-kit verify: a policy-change approval runs only from a workflow_dispatch on the default branch."
+        );
+        return 2;
+      }
+    }
+    approval = { number: Number(approve), headSha, actor };
+  } else {
+    const given = String(runId ?? "");
+    id = given === "" ? payload?.workflow_run?.id : ID.test(given) ? Number(given) : NaN;
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      out("::error::ci-kit verify needs a workflow_run event, or --run-id <id>.");
+      return 2;
+    }
+  }
+  const eventRun = !approval && payload?.workflow_run?.id === id ? payload.workflow_run : null;
+  const api = verifierApi({ repository, token, get, post, patch });
   let result;
   try {
-    result = await verifyRun({ api, repository, runId: id, configPath, conflictAttempts, conflictIntervalMs });
+    result = await verifyRun({
+      api,
+      repository,
+      runId: id,
+      eventRun,
+      approval,
+      configPath,
+      conflictAttempts,
+      conflictIntervalMs,
+    });
   } catch (error) {
     const why = `couldn't verify the run (${printable(error instanceof Error ? error.message : String(error), 160)})`;
-    const head = payload?.workflow_run?.head_sha;
+    const head = approval ? approval.headSha : payload?.workflow_run?.head_sha;
     result = { ok: false, lines: [`FAIL ${why}`], sha: /^[0-9a-f]{40,64}$/.test(head ?? "") ? head : "", summary: why };
   }
-  const lines = result.lines.map((line) => printable(line, 400));
-  for (const line of lines) {
+  result = { ...result, lines: result.lines.map((line) => printable(line, 400)) };
+  for (const line of result.lines) {
     out(line);
   }
+  let ok = result.ok;
   let posted = "";
-  if (status && result.sha) {
-    await api.status(result.sha, {
-      state: result.ok ? "success" : "failure",
-      context: statusContext,
-      description: printable(result.summary, 140),
-      targetUrl: runUrl(env, repository),
-    });
-    posted = `Status: ${statusContext} = ${result.ok ? "success" : "failure"} on ${result.sha}.`;
+  if (check && result.sha) {
+    const detailsUrl = runUrl(env, repository);
+    let created;
+    try {
+      created = await api.createCheck(result.sha, {
+        name: checkName,
+        detailsUrl,
+        ...checkOutput(result, { unpinned: expectedApp === 0, approval }),
+      });
+    } catch (error) {
+      out(`::error::ci-kit verify: couldn't post the check run (${printable(error.message, 160)}).`);
+      return 1;
+    }
+    const checkId = created?.id;
+    const ownApp = Number.isSafeInteger(created?.app?.id) ? created.app.id : 0;
+    const problems = [];
+    if (expectedApp !== 0 && ownApp !== expectedApp) {
+      problems.push(
+        `the check was posted as App ${ownApp || "unknown"}, not the verifier App ${expectedApp}: the token isn't the verifier's`
+      );
+    }
+    try {
+      const listed = await api.checks(result.sha, checkName);
+      const foreign = listed.items.filter((entry) => !ownApp || entry?.app?.id !== ownApp);
+      if (!listed.complete) {
+        problems.push(`the API didn't list every check run named ${checkName} on the head`);
+      }
+      if (foreign.length > 0) {
+        const apps = [
+          ...new Set(foreign.map((entry) => (Number.isSafeInteger(entry?.app?.id) ? entry.app.id : "unknown"))),
+        ];
+        problems.push(
+          `${foreign.length} other check run(s) named ${checkName} on the head come from App ${apps.slice(0, 5).join(", ")}: ` +
+            "a check of this name must come from the verifier only, so this is ambiguous"
+        );
+      }
+    } catch (error) {
+      problems.push(`couldn't list the check runs named ${checkName} (${printable(error.message, 120)})`);
+    }
+    const unpinned = expectedApp === 0 || ownApp === GITHUB_ACTIONS_APP_ID;
+    if (problems.length > 0) {
+      ok = false;
+      for (const problem of problems) {
+        out(`FAIL ${printable(problem, 400)}`);
+      }
+      if (!Number.isSafeInteger(checkId) || checkId <= 0) {
+        out("::error::ci-kit verify: the API didn't return the check run's id, so it can't be corrected.");
+        return 1;
+      }
+      try {
+        await api.updateCheck(checkId, {
+          detailsUrl,
+          ...checkOutput({ ...result, ok: false }, { unpinned, approval, problems }),
+        });
+      } catch (error) {
+        out(`::error::ci-kit verify: couldn't correct the check run to a failure (${printable(error.message, 160)}).`);
+        return 1;
+      }
+    }
+    posted =
+      `Check: ${checkName} = ${ok ? "success" : "failure"} on ${result.sha}` +
+      (unpinned ? " (UNPINNED: not independently trusted)." : ` (App ${ownApp}).`);
     out(posted);
-  } else if (status) {
-    out("::error::ci-kit verify: no head commit to post the status on.");
+  } else if (check) {
+    out("::error::ci-kit verify: no head commit to post the check on.");
   }
   summary(
-    [`### ci-kit verify: ${result.ok ? "pass" : "fail"}`, "", "```", ...lines, ...(posted ? [posted] : []), "```"].join(
+    [`### ci-kit verify: ${ok ? "pass" : "fail"}`, "", "```", ...result.lines, ...(posted ? [posted] : []), "```"].join(
       "\n"
     )
   );
-  return result.ok ? 0 : 1;
+  return ok ? 0 : 1;
 }

@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { runUrl, runVerify } from "../src/commands.mjs";
+import { GITHUB_ACTIONS_APP_ID, runUrl, runVerify } from "../src/commands.mjs";
 import { api, encodeQueryValue, listPages, verifierApi } from "../src/github.mjs";
-import { jobNames, mapRunJobs, policyChanges, policyPatterns, printable } from "../src/verify.mjs";
+import {
+  fullLabelRequested,
+  jobNames,
+  mapRunJobs,
+  matrixLegs,
+  policyChanges,
+  policyPatterns,
+  printable,
+} from "../src/verify.mjs";
 import { readWorkflow } from "../src/workflow.mjs";
 import {
+  ACTIONS_APP,
   BASE,
   HEAD,
   IMPACT_JOBS,
@@ -16,8 +25,10 @@ import {
   RUN_ID,
   TEMPLATE,
   TEMPLATE_CONFIG,
+  VERIFIER_APP,
   VERIFY_TEMPLATE,
   changed,
+  checkRun,
   dir,
   fakeGitHub,
   file,
@@ -34,18 +45,25 @@ describe("protected verifier", () => {
     assert.match(text, /ok {3}test-api: success \(required\)/);
     assert.match(text, /ok {3}test-web: skipped \(not needed\)/);
     assert.match(text, /ok {3}result: success \(the workflow's own verdict\)/);
-    assert.deepEqual(posted, [
-      {
-        path: `${R}/statuses/${HEAD}`,
-        body: {
-          state: "success",
-          context: "ci-kit verify",
-          description: "Every job ran as the base's policy requires (impact)",
-          target_url: "https://github.com/o/r/actions/runs/555",
-        },
-      },
-    ]);
-    // The policy is read at the base commit only; the head is read for its workspace manifests.
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].path, `${R}/check-runs`);
+    const { output, ...body } = posted[0].body;
+    assert.deepEqual(body, {
+      name: "ci-kit verify",
+      head_sha: HEAD,
+      status: "completed",
+      conclusion: "success",
+      details_url: "https://github.com/o/r/actions/runs/555",
+    });
+    // Without a pinned App the check says it isn't independently trusted.
+    assert.equal(output.title, "UNPINNED: pass: Every job ran as the base's policy requires (impact)");
+    assert.match(output.summary, /Not independently trusted/);
+    assert.match(output.text, /ok {3}test-api: success \(required\)/);
+    assert.match(text, /UNPINNED: not independently trusted/);
+    // The base branch's tip, and the head's relation to it, come from the API.
+    assert.ok(asked.includes(`${R}/branches/develop`));
+    assert.ok(asked.includes(`${R}/compare/${BASE}...${HEAD}?per_page=1`));
+    // The policy is read at the base's tip only; the head is read for its workspace manifests.
     const contents = asked.filter((path) => path.includes("/contents"));
     const atHead = contents.filter((path) => path.endsWith(`?ref=${HEAD}`));
     assert.ok(contents.length > atHead.length && atHead.length > 0);
@@ -67,8 +85,8 @@ describe("protected verifier", () => {
     const { code, text, posted } = await verify({ jobs });
     assert.equal(code, 1);
     assert.match(text, /FAIL test-api: skipped \(required\)/);
-    assert.equal(posted[0].body.state, "failure");
-    assert.equal(posted[0].body.description, "test-api: skipped (required)");
+    assert.equal(posted[0].body.conclusion, "failure");
+    assert.equal(posted[0].body.output.title, "UNPINNED: fail: test-api: skipped (required)");
   });
 
   it("requires every job the base's plan selects, whatever the run's own plan said", async () => {
@@ -94,7 +112,7 @@ describe("protected verifier", () => {
       });
       assert.equal(code, 1);
       assert.match(text, /can't be trusted without a human review/);
-      assert.equal(posted[0].body.state, "failure");
+      assert.equal(posted[0].body.conclusion, "failure");
       assert.ok(!asked.some((p) => p.includes("/jobs")), "the run's jobs are never read");
     });
   }
@@ -139,8 +157,8 @@ describe("protected verifier", () => {
     // The list was read just before the head moved: the pull request itself is the last word.
     const fetched = await verify({ pulls: [PULL], pull: moved });
     assert.equal(fetched.code, 1);
-    assert.match(fetched.text, new RegExp(`stale run: the head of #7 is now ${NEWER}`));
-    assert.equal(fetched.posted[0].path, `${R}/statuses/${HEAD}`);
+    assert.match(fetched.text, new RegExp(`stale: the head of #7 is now ${NEWER}, not ${HEAD}`));
+    assert.equal(fetched.posted[0].body.head_sha, HEAD);
   });
 
   it("fails when two open pull requests share the head", async () => {
@@ -160,6 +178,7 @@ describe("protected verifier", () => {
   });
 
   it("fails a run that isn't completed, or isn't a pull_request run, or isn't of the planned workflow", async () => {
+    const payload = { workflow_run: structuredClone(RUN) };
     for (const [run, why] of [
       [{ ...RUN, status: "in_progress", conclusion: null }, /the run isn't completed \(in_progress\)/],
       [{ ...RUN, event: "push" }, /the run is a push run; only pull_request runs are verified/],
@@ -172,7 +191,7 @@ describe("protected verifier", () => {
       [{ ...RUN, id: 1 }, /the API returned another run/],
       [{ ...RUN, head_repository: null }, /doesn't name its head repository and branch/],
     ]) {
-      const { code, text } = await verify({ run });
+      const { code, text } = await verify({ run }, { payload });
       assert.equal(code, 1, text);
       assert.match(text, why);
     }
@@ -188,7 +207,9 @@ describe("protected verifier", () => {
     assert.equal(bootstrap.code, 1);
     assert.match(bootstrap.text, /no \.github\/ci-kit\.json on the base commit bbbbbbbbb: there is no trusted policy/);
     const odd = await verify({ pull: { ...PULL, base: { ...PULL.base, ref: "a b" } } });
-    assert.match(odd.text, /base isn't a plain branch and commit/);
+    assert.match(odd.text, /#7's base isn't a plain branch of o\/r/);
+    const elsewhere = await verify({ pull: { ...PULL, base: { ...PULL.base, repo: { full_name: "x/r" } } } });
+    assert.match(elsewhere.text, /no open pull request has this run's head/);
   });
 
   it("fails a merge conflict", async () => {
@@ -200,11 +221,15 @@ describe("protected verifier", () => {
 
   it("reads every page of the changed files and the jobs", async () => {
     const files = Array.from({ length: 150 }, (_, i) => changed(`apps/api/src/f${i}.ts`));
-    const jobs = [...IMPACT_JOBS(), ...Array.from({ length: 120 }, (_, i) => job(`Lint, typecheck, build (${i})`))];
-    // The build job is a matrix in this base.
+    const legs = Array.from({ length: 120 }, (_, i) => i);
+    const jobs = [
+      ...IMPACT_JOBS().filter((entry) => entry.name !== "Lint, typecheck, build"),
+      ...legs.map((i) => job(`Lint, typecheck, build (${i})`)),
+    ];
+    // The build job is a matrix of 120 legs in this base.
     const matrix = TEMPLATE.replace(
       "    name: Lint, typecheck, build\n",
-      "    name: Lint, typecheck, build\n    strategy:\n      matrix: { n: [1] }\n"
+      `    name: Lint, typecheck, build\n    strategy:\n      matrix: { n: [${legs.join(", ")}] }\n`
     );
     const { code, text, asked } = await verify({
       files,
@@ -238,10 +263,18 @@ describe("protected verifier", () => {
   it("fails on a job name the base's workflow doesn't define, and on a missing job", async () => {
     const extra = await verify({ jobs: [...IMPACT_JOBS(), job("Sneaky")] });
     assert.equal(extra.code, 1);
-    assert.match(extra.text, /the run has a job named "Sneaky" that the base's workflow doesn't define/);
+    assert.match(extra.text, /the run has a job named "Sneaky" that the workflow doesn't define/);
     const missing = await verify({ jobs: IMPACT_JOBS().filter((entry) => entry.name !== "Test (api)") });
     assert.equal(missing.code, 1);
     assert.match(missing.text, /FAIL test-api: missing \(required\)/);
+    assert.match(missing.text, /FAIL job "test-api" \(Test \(api\)\) is missing from the run/);
+    // A job no plan needs must still be in the run: the inventory is the workflow's, not the plan's.
+    const unneeded = await verify({ jobs: IMPACT_JOBS().filter((entry) => entry.name !== "Migrations") });
+    assert.equal(unneeded.code, 1);
+    assert.match(unneeded.text, /job "migrations" \(Migrations\) is missing from the run/);
+    const twice = await verify({ jobs: [...IMPACT_JOBS(), job("Test (api)")] });
+    assert.equal(twice.code, 1);
+    assert.match(twice.text, /the run lists job "test-api" \(Test \(api\)\) more than once/);
   });
 
   it("fails closed on a base job whose name is an expression", async () => {
@@ -271,8 +304,8 @@ describe("protected verifier", () => {
       const { code, text, posted } = await verify({ routes: { [path]: httpError(500) } });
       assert.equal(code, 1, path);
       assert.match(text, /FAIL couldn't verify the run \(HTTP 500/, path);
-      assert.equal(posted[0]?.body.state, "failure", path);
-      assert.equal(posted[0].path, `${R}/statuses/${HEAD}`);
+      assert.equal(posted[0]?.body.conclusion, "failure", path);
+      assert.equal(posted[0].body.head_sha, HEAD);
     }
   });
 
@@ -342,32 +375,24 @@ describe("protected verifier", () => {
     assert.match(huge.text, /full \(the base's workspace graph couldn't be read.*1000 entries or more/);
   });
 
-  it("fails the step when the status can't be posted", async () => {
-    const gh = fakeGitHub();
-    await assert.rejects(
-      runVerify({
-        token: "t",
-        payload: { workflow_run: { id: RUN_ID } },
-        env: { GITHUB_REPOSITORY: REPO },
-        get: gh.get,
-        post: async () => {
-          throw httpError(403);
-        },
-        conflictAttempts: 1,
-        out: () => {},
-      }),
-      /HTTP 403/
-    );
+  it("fails the step when the check can't be posted", async () => {
+    const { code, text } = await verify({ routes: { post: httpError(403) } });
+    assert.equal(code, 1);
+    assert.match(text, /couldn't post the check run \(HTTP 403/);
   });
 
-  it("only prints with status off, and refuses bad input", async () => {
-    const dry = await verify({}, { status: false });
+  it("only prints with the check off, and refuses bad input", async () => {
+    const dry = await verify({}, { check: false });
     assert.equal(dry.code, 0);
     assert.deepEqual(dry.posted, []);
     assert.equal((await verify({}, { env: {} })).code, 2);
     assert.equal((await verify({}, { payload: {} })).code, 2);
     assert.equal((await verify({}, { runId: "12abc" })).code, 2);
-    assert.equal((await verify({}, { statusContext: "bad\ncontext" })).code, 2);
+    assert.equal((await verify({}, { checkName: "bad\nname" })).code, 2);
+    assert.equal((await verify({}, { appId: "12x" })).code, 2);
+    const actions = await verify({}, { appId: String(GITHUB_ACTIONS_APP_ID) });
+    assert.equal(actions.code, 2);
+    assert.match(actions.text, /app-id is github-actions/);
     assert.equal((await verify({}, { runId: String(RUN_ID), payload: {} })).code, 0);
   });
 
@@ -383,7 +408,283 @@ describe("protected verifier", () => {
   });
 });
 
-describe("verifier job mapping", () => {
+describe("verifier run identity", () => {
+  it("fails a run whose workflow ref isn't the pull request's, and accepts the pull request's refs", async () => {
+    const evil = { ...RUN, path: ".github/workflows/ci.yml@refs/heads/evil" };
+    const bad = await verify({ run: evil });
+    assert.equal(bad.code, 1);
+    assert.match(bad.text, /the run's workflow ref refs\/heads\/evil isn't the pull request's/);
+    for (const ref of ["refs/pull/7/merge", "refs/pull/7/head", "refs/heads/feature/api"]) {
+      const good = await verify({ run: { ...RUN, path: `.github/workflows/ci.yml@${ref}` } });
+      assert.equal(good.code, 0, good.text);
+    }
+  });
+
+  it("fails a run of another head branch, head repository or repository", async () => {
+    for (const [run, why] of [
+      [{ ...RUN, head_branch: "other" }, /the run's head branch and repository aren't the pull request's/],
+      [{ ...RUN, repository: { full_name: "x/r" } }, /the run belongs to another repository/],
+    ]) {
+      const { code, text } = await verify({ run });
+      assert.equal(code, 1, text);
+      assert.match(text, why);
+    }
+  });
+
+  it("fails a run whose own record of the pull request has another head or base, or names others only", async () => {
+    const otherBase = { ...RUN, pull_requests: [{ ...RUN.pull_requests[0], base: { ref: "main", sha: BASE } }] };
+    const moved = await verify({ run: otherBase });
+    assert.equal(moved.code, 1);
+    assert.match(moved.text, /the run's record of #7 has another head or base/);
+    const others = await verify({ run: { ...RUN, pull_requests: [{ ...RUN.pull_requests[0], number: 8 }] } });
+    assert.equal(others.code, 1);
+    assert.match(others.text, /the run names other pull requests, not #7/);
+  });
+
+  it("fails a stale or replayed event: another attempt, commit or workflow than the API's run", async () => {
+    for (const change of [
+      { run_attempt: 2 },
+      { head_sha: NEWER },
+      { path: ".github/workflows/x.yml" },
+      { event: "push" },
+    ]) {
+      const { code, text } = await verify({}, { payload: { workflow_run: { ...RUN, ...change } } });
+      assert.equal(code, 1, JSON.stringify(change));
+      assert.match(text, /stale event/, JSON.stringify(change));
+    }
+  });
+
+  it("fails a head that doesn't contain the base branch's current tip", async () => {
+    const behind = await verify({
+      compare: { status: "diverged", ahead_by: 1, behind_by: 2, merge_base_commit: { sha: "9".repeat(40) } },
+    });
+    assert.equal(behind.code, 1);
+    assert.match(behind.text, new RegExp(`the head doesn't contain develop's tip ${BASE}.*update the branch`));
+    assert.equal(behind.posted[0].body.conclusion, "failure");
+    // The tip moved on since the pull request was opened: the newer tip is what counts.
+    const moved = await verify({ baseTip: NEWER, compare: { status: "ahead", merge_base_commit: { sha: NEWER } } });
+    assert.equal(moved.code, 0, moved.text);
+    assert.match(moved.text, new RegExp(`from develop at ${NEWER}`));
+    // Identical is fine; a merge base that isn't the tip isn't.
+    assert.equal((await verify({ compare: { status: "identical", merge_base_commit: { sha: BASE } } })).code, 0);
+    const odd = await verify({ compare: { status: "ahead", merge_base_commit: { sha: NEWER } } });
+    assert.equal(odd.code, 1);
+  });
+
+  it("fails when the API doesn't return the base branch's tip", async () => {
+    const { code, text } = await verify({
+      routes: { [`${R}/branches/develop`]: { name: "main", commit: { sha: BASE } } },
+    });
+    assert.equal(code, 1);
+    assert.match(text, /the API didn't return the tip of develop/);
+  });
+
+  it("handles a fork's pull request and a same-repository one alike", async () => {
+    const fork = { full_name: "fork-owner/r" };
+    const forkRun = {
+      ...RUN,
+      head_branch: "feature/api",
+      pull_requests: [],
+      head_repository: { ...fork, owner: { login: "fork-owner" } },
+    };
+    const forkPull = { ...PULL, head: { ...PULL.head, repo: fork } };
+    const forked = await verify({ run: forkRun, pull: forkPull });
+    assert.equal(forked.code, 0, forked.text);
+    assert.match(forked.text, /Pull request #7 from fork-owner\/r into develop/);
+    const same = await verify();
+    assert.equal(same.code, 0, same.text);
+    assert.match(same.text, /Pull request #7 into develop\./);
+    // A fork's run that claims the same-repository pull request doesn't match it.
+    const crossed = await verify({ run: forkRun, pulls: [PULL] });
+    assert.equal(crossed.code, 1);
+    assert.match(crossed.text, /no open pull request has this run's head/);
+    // Both fail a policy change the same way.
+    for (const scenario of [{ run: forkRun, pull: forkPull }, {}]) {
+      const { code, text } = await verify({
+        ...scenario,
+        files: [changed(".github/workflows/ci.yml")],
+      });
+      assert.equal(code, 1);
+      assert.match(text, /can't be trusted without a human review/);
+    }
+  });
+});
+
+describe("verifier check authenticity", () => {
+  it("passes a check posted by the pinned verifier App, and says which App", async () => {
+    const { code, text, posted, patched } = await verify({ appId: VERIFIER_APP }, { appId: String(VERIFIER_APP) });
+    assert.equal(code, 0, text);
+    assert.deepEqual(patched, []);
+    assert.equal(posted[0].body.output.title, "pass: Every job ran as the base's policy requires (impact)");
+    assert.match(posted[0].body.output.summary, /Posted by the verifier App/);
+    assert.match(text, new RegExp(`\\(App ${VERIFIER_APP}\\)`));
+  });
+
+  it("fails when a check of the same name comes from another App, and corrects its own to a failure", async () => {
+    const { code, text, patched } = await verify(
+      { appId: VERIFIER_APP, otherChecks: [checkRun(1, ACTIONS_APP)] },
+      { appId: String(VERIFIER_APP) }
+    );
+    assert.equal(code, 1);
+    assert.match(
+      text,
+      new RegExp(`1 other check run\\(s\\) named ci-kit verify on the head come from App ${ACTIONS_APP}`)
+    );
+    assert.equal(patched.length, 1);
+    assert.equal(patched[0].path, `${R}/check-runs/5001`);
+    assert.equal(patched[0].body.conclusion, "failure");
+    assert.match(patched[0].body.output.title, /^fail: 1 other check run/);
+  });
+
+  it("fails an unpinned check too, when another App posts the same name", async () => {
+    const { code, patched } = await verify({ otherChecks: [checkRun(1, 999)] });
+    assert.equal(code, 1);
+    assert.match(patched[0].body.output.title, /^UNPINNED: fail: .*App 999/);
+  });
+
+  it("fails when the token isn't the expected App's", async () => {
+    const { code, text, patched } = await verify({ appId: ACTIONS_APP }, { appId: String(VERIFIER_APP) });
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`posted as App ${ACTIONS_APP}, not the verifier App ${VERIFIER_APP}`));
+    assert.equal(patched[0].body.conclusion, "failure");
+  });
+
+  it("fails when the check runs can't all be listed, or the listing fails", async () => {
+    const many = { total_count: 300, check_runs: Array.from({ length: 100 }, (_, i) => checkRun(i + 1, ACTIONS_APP)) };
+    const capped = await verify({ routes: { [`${R}/commits/${HEAD}/check-runs`]: many } });
+    assert.equal(capped.code, 1);
+    assert.match(capped.text, /didn't list every check run named ci-kit verify/);
+    const broken = await verify({ routes: { [`${R}/commits/${HEAD}/check-runs`]: httpError(500) } });
+    assert.equal(broken.code, 1);
+    assert.match(broken.text, /couldn't list the check runs named ci-kit verify \(HTTP 500/);
+    assert.equal(broken.patched[0].body.conclusion, "failure");
+  });
+
+  it("fails the step when its own check can't be corrected", async () => {
+    const noId = await verify({ otherChecks: [checkRun(1, 999)], routes: { post: "no-id" } });
+    assert.equal(noId.code, 1);
+    assert.match(noId.text, /didn't return the check run's id/);
+    const noPatch = await verify({ otherChecks: [checkRun(1, 999)], routes: { patch: httpError(403) } });
+    assert.equal(noPatch.code, 1);
+    assert.match(noPatch.text, /couldn't correct the check run to a failure \(HTTP 403/);
+  });
+});
+
+describe("verifier policy-change approval", () => {
+  const policyChange = {
+    files: [changed("apps/api/src/server.ts"), changed(".github/workflows/ci.yml")],
+    pull: { ...PULL, changed_files: 2 },
+    jobs: IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" })),
+  };
+  const dispatch = {
+    payload: { repository: { default_branch: "main" }, inputs: { "pull-request": 7, "head-sha": HEAD } },
+    env: {
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_TRIGGERING_ACTOR: "maintainer",
+      GITHUB_RUN_ID: "556",
+    },
+    approve: "7",
+    headSha: HEAD,
+  };
+  const approve = (scenario = {}, extra = {}) => verify({ ...policyChange, ...scenario }, { ...dispatch, ...extra });
+
+  it("passes an approved policy change whose run ran every job, and records who dispatched it", async () => {
+    const { code, text, posted, asked } = await approve();
+    assert.equal(code, 0, text);
+    assert.match(text, /Policy-change approval of #7 at a{40}, dispatched by maintainer/);
+    assert.match(text, /Run 9001 \(attempt 1\), the newest/);
+    assert.match(text, /Plan \(recomputed\): full \(a policy change, approved at aaaaaaaaa: every job is required\)/);
+    assert.match(posted[0].body.output.summary, /dispatched by maintainer, through the protected environment/);
+    assert.match(posted[0].body.output.title, /Policy change approved, and every job of run 9001 passed/);
+    // The inventory is the head's workflow, read as data.
+    assert.ok(asked.includes(`${R}/contents/.github/workflows/ci.yml?ref=${HEAD}`));
+    assert.ok(
+      asked.some((path) => path.startsWith(`${R}/actions/runs?event=pull_request&status=completed&head_sha=${HEAD}`))
+    );
+  });
+
+  it("requires every job: an approval doesn't excuse a skipped one", async () => {
+    const { code, text } = await approve({ jobs: IMPACT_JOBS() });
+    assert.equal(code, 1);
+    assert.match(text, /FAIL test-web: skipped \(required\)/);
+  });
+
+  it("refuses to approve a pull request that changes no policy: no general bypass", async () => {
+    const { code, text } = await approve({ files: [changed("apps/api/src/server.ts")], pull: PULL });
+    assert.equal(code, 1);
+    assert.match(text, /changes no workflow, action or config: an approval only covers a policy change/);
+  });
+
+  it("fails an approval of a head that has moved on, or with no completed run", async () => {
+    const stale = await approve({}, { headSha: NEWER });
+    assert.equal(stale.code, 1);
+    assert.match(stale.text, new RegExp(`stale: the head of #7 is now ${HEAD}, not ${NEWER}`));
+    const none = await approve({ routes: { [`${R}/actions/runs`]: { total_count: 0, workflow_runs: [] } } });
+    assert.equal(none.code, 1);
+    assert.match(none.text, /no completed \.github\/workflows\/ci\.yml run on a{40}/);
+    const other = await approve({
+      routes: {
+        [`${R}/actions/runs`]: { total_count: 1, workflow_runs: [{ ...RUN, path: ".github/workflows/x.yml" }] },
+      },
+    });
+    assert.equal(other.code, 1);
+    assert.match(other.text, /no completed \.github\/workflows\/ci\.yml run/);
+    const capped = await approve({
+      routes: { [`${R}/actions/runs`]: { total_count: 300, workflow_runs: Array.from({ length: 100 }, () => RUN) } },
+    });
+    assert.equal(capped.code, 1);
+    assert.match(capped.text, /didn't list every run on this head/);
+  });
+
+  it("takes the newest completed run, and judges it", async () => {
+    const older = { ...RUN, id: RUN_ID - 1, conclusion: "failure" };
+    const { code, text } = await approve({
+      routes: { [`${R}/actions/runs`]: { total_count: 2, workflow_runs: [older, RUN] } },
+    });
+    assert.equal(code, 0, text);
+    assert.match(text, /Run 9001/);
+  });
+
+  it("takes the inventory from the head's workflow, which the run executed", async () => {
+    const added = TEMPLATE.replace("  result:\n", "  extra:\n    name: Extra\n    runs-on: x\n  result:\n");
+    const scenario = {
+      jobs: [...policyChange.jobs, job("Extra")],
+      headRoutes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", added) },
+    };
+    const { code, text } = await approve(scenario);
+    assert.equal(code, 0, text);
+    // Without the head's job in the run, the inventory fails.
+    const missing = await approve({ ...scenario, jobs: policyChange.jobs });
+    assert.equal(missing.code, 1);
+    assert.match(missing.text, /job "extra" \(Extra\) is missing from the run/);
+    // The automatic verdict on the same head still fails: the approval is the only way through.
+    const automatic = await verify({ ...policyChange, ...scenario });
+    assert.equal(automatic.code, 1);
+    assert.match(automatic.text, /can't be trusted without a human review/);
+  });
+
+  it("runs only from a workflow_dispatch on the default branch, with a plain actor and a full head SHA", async () => {
+    for (const extra of [
+      { env: { ...dispatch.env, GITHUB_EVENT_NAME: "workflow_run" } },
+      { env: { ...dispatch.env, GITHUB_REF: "refs/heads/feature" } },
+      { payload: {} },
+      { env: { ...dispatch.env, GITHUB_TRIGGERING_ACTOR: "bad actor\n" } },
+      { headSha: "abc" },
+      { approve: "7x" },
+    ]) {
+      const { code, posted } = await approve({}, extra);
+      assert.equal(code, 2, JSON.stringify(extra));
+      assert.deepEqual(posted, []);
+    }
+    // A local dry run may skip the dispatch check: it posts nothing.
+    const dry = await approve({}, { env: { GITHUB_REPOSITORY: REPO, GITHUB_ACTOR: "me" }, check: false });
+    assert.equal(dry.code, 0, dry.text);
+  });
+});
+
+describe("verifier job inventory", () => {
   const workflow = [
     "jobs:",
     "  plain:",
@@ -394,41 +695,98 @@ describe("verifier job mapping", () => {
     "    name: Matrix",
     "    strategy:",
     "      matrix: { os: [a, b] }",
-    "  called:",
-    "    uses: ./.github/workflows/reusable.yml",
     "",
   ].join("\n");
 
-  it("reads the names GitHub gives the base's jobs", () => {
-    assert.deepEqual(jobNames(workflow), [
-      { id: "plain", name: "plain", matrix: false, reusable: false },
-      { id: "named", name: "Named job", matrix: false, reusable: false },
-      { id: "matrix", name: "Matrix", matrix: true, reusable: false },
-      { id: "called", name: "called", matrix: false, reusable: true },
+  it("reads the names GitHub gives the workflow's jobs, and how many legs each matrix makes", () => {
+    assert.deepEqual(jobNames(`${workflow}  called:\n    uses: ./.github/workflows/reusable.yml\n`), [
+      { id: "plain", name: "plain", matrix: false, legs: 1, reusable: false },
+      { id: "named", name: "Named job", matrix: false, legs: 1, reusable: false },
+      { id: "matrix", name: "Matrix", matrix: true, legs: 2, reusable: false },
+      { id: "called", name: "called", matrix: false, legs: 1, reusable: true },
     ]);
   });
 
-  it("combines matrix legs and reusable workflow jobs into one result", () => {
+  it("counts matrix legs from literal axes only", () => {
+    const legs = (strategy) => jobNames(`jobs:\n  j:\n    strategy:\n${strategy}`)[0].legs;
+    assert.equal(legs("      matrix: { os: [a, b], node: [20, 22, 24] }\n"), 6);
+    assert.equal(
+      legs(
+        "      fail-fast: false\n      matrix:\n        os:\n          - a\n          - b # c\n        node: [1, 2]\n"
+      ),
+      4
+    );
+    assert.equal(legs("      matrix:\n        os: [a]\n        include:\n          - os: b\n"), null);
+    assert.equal(legs("      matrix: { os: [a], exclude: [] }\n"), null);
+    assert.equal(legs("      matrix: ${{ fromJSON(needs.plan.outputs.m) }}\n"), null);
+    assert.equal(legs("      matrix:\n        cfg:\n          - { a: 1 }\n"), null);
+    assert.equal(legs("      matrix:\n        cfg:\n          - a: 1\n"), null);
+    assert.equal(legs("      matrix:\n        os: []\n"), null);
+    assert.equal(legs("      matrix:\n        os: [[a]]\n"), null);
+    assert.equal(legs("      matrix: [a]\n"), null);
+    assert.equal(legs("      fail-fast: true\n"), null);
+    assert.equal(legs("      matrix:\n        os:\n"), null);
+    assert.equal(matrixLegs(null), null);
+    assert.equal(matrixLegs({ inline: "x", block: "" }), null);
+  });
+
+  it("maps the run's jobs, every matrix leg included, onto the workflow's", () => {
     const { needs, problems } = mapRunJobs(workflow, [
       job("plain"),
       job("Named job", "skipped"),
       job("Matrix (a)"),
       job("Matrix (b)", "failure"),
-      job("called / build"),
-      job("called / test", "skipped"),
     ]);
     assert.deepEqual(problems, []);
     assert.deepEqual(needs, {
       plain: { result: "success" },
       named: { result: "skipped" },
       matrix: { result: "failure" },
-      called: { result: "mixed" },
     });
+    // A skipped matrix job is listed once, by its name.
+    const skipped = mapRunJobs(workflow, [job("plain"), job("Named job"), job("Matrix", "skipped")]);
+    assert.deepEqual(skipped.problems, []);
+    assert.equal(skipped.needs.matrix.result, "skipped");
+    const mixed = mapRunJobs(workflow, [
+      job("plain"),
+      job("Named job"),
+      job("Matrix (a)"),
+      job("Matrix (b)", "skipped"),
+    ]);
+    assert.equal(mixed.needs.matrix.result, "mixed");
+  });
+
+  it("fails a matrix job with too few legs, a leg twice, or legs it can't count", () => {
+    const short = mapRunJobs(workflow, [job("plain"), job("Named job"), job("Matrix (a)")]);
+    assert.match(short.problems.join("\n"), /the run has 1 of job "matrix" \(Matrix\)'s 2 matrix legs/);
+    const twice = mapRunJobs(workflow, [job("plain"), job("Named job"), job("Matrix (a)"), job("Matrix (a)")]);
+    assert.match(twice.problems.join("\n"), /lists a matrix leg of job "matrix" \(Matrix\) more than once/);
+    const both = mapRunJobs(workflow, [job("plain"), job("Named job"), job("Matrix"), job("Matrix (a)")]);
+    assert.match(both.problems.join("\n"), /the run lists job "matrix" \(Matrix\) more than once/);
+    const dynamic = workflow.replace("{ os: [a, b] }", "${{ fromJSON('[1]') }}");
+    const uncounted = mapRunJobs(dynamic, [job("plain"), job("Named job"), job("Matrix (1)")]);
+    assert.match(uncounted.problems.join("\n"), /the legs of job "matrix" \(Matrix\)'s matrix can't be counted/);
+  });
+
+  it("fails a job that calls a reusable workflow, and a job the run lacks", () => {
+    const called = `${workflow}  called:\n    uses: ./.github/workflows/reusable.yml\n`;
+    const { problems } = mapRunJobs(called, [
+      job("plain"),
+      job("Named job"),
+      job("Matrix (a)"),
+      job("Matrix (b)"),
+      job("called / build"),
+    ]);
+    assert.match(problems.join("\n"), /job "called" calls a reusable workflow/);
+    assert.match(problems.join("\n"), /"called \/ build" that the workflow doesn't define/);
+    const missing = mapRunJobs(workflow, [job("plain"), job("Matrix (a)"), job("Matrix (b)")]);
+    assert.match(missing.problems.join("\n"), /job "named" \(Named job\) is missing from the run/);
   });
 
   it("reads an unfinished or timed-out job as not passing", () => {
     const { needs } = mapRunJobs(workflow, [job("plain", null, "in_progress"), job("Named job", "timed_out")]);
-    assert.deepEqual(needs, { plain: { result: "in_progress" }, named: { result: "failure" } });
+    assert.equal(needs.plain.result, "in_progress");
+    assert.equal(needs.named.result, "failure");
   });
 
   it("doesn't read a matrix-like name as a leg of a job without a matrix, nor a shared name", () => {
@@ -436,47 +794,125 @@ describe("verifier job mapping", () => {
     assert.match(mapRunJobs(shared, [job("Same")]).problems.join("\n"), /two jobs are named "Same"/);
     assert.match(mapRunJobs(workflow, [job("plain (x)")]).problems.join("\n"), /"plain \(x\)"/);
   });
+
+  it("fails a run whose base workflow has a matrix the run didn't fully run", async () => {
+    const matrix = TEMPLATE.replace(
+      "    name: Test (api)\n",
+      "    name: Test (api)\n    strategy:\n      matrix: { node: [22, 24] }\n"
+    );
+    const jobs = [...IMPACT_JOBS().filter((entry) => entry.name !== "Test (api)"), job("Test (api) (22)")];
+    const { code, text } = await verify({
+      jobs,
+      routes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", matrix) },
+    });
+    assert.equal(code, 1);
+    assert.match(text, /the run has 1 of job "test-api" \(Test \(api\)\)'s 2 matrix legs/);
+  });
+});
+
+describe("verifier full labels (#52)", () => {
+  it("names the first full label the pull request carries", () => {
+    assert.equal(fullLabelRequested({ fullLabels: ["ci:full", "release"] }, ["x", "release"]), "release");
+    assert.equal(fullLabelRequested({ fullLabels: ["ci:full"] }, ["x"]), "");
+    assert.equal(fullLabelRequested({}, ["ci:full"]), "");
+    assert.equal(fullLabelRequested(null, []), "");
+  });
+
+  it("fails closed on a base config the verifier's release doesn't know, fullLabels included", async () => {
+    const config = { ...JSON.parse(TEMPLATE_CONFIG), fullLabels: ["ci:full"] };
+    const { code, text, posted } = await verify({
+      pull: { ...PULL, labels: [{ name: "ci:full" }] },
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+    assert.equal(code, 1);
+    assert.match(text, /FAIL couldn't verify the run/);
+    assert.equal(posted[0].body.conclusion, "failure");
+  });
 });
 
 describe("verifier API calls", () => {
-  it("percent-encodes a branch into a query the API path guard accepts", async () => {
-    assert.equal(encodeQueryValue("o:feat/ä b"), "o%3Afeat%2F%C3%A4%20b");
-    const realFetch = globalThis.fetch;
-    const seen = [];
-    globalThis.fetch = async (url) => {
-      seen.push(String(url));
-      return new Response("[]", { status: 200 });
-    };
-    try {
-      await api(`${R}/pulls?state=open&head=${encodeQueryValue("o:feat/x")}`, "t");
-      await assert.rejects(api(`${R}/pulls?head=%2`, "t"), /unexpected API path/);
-      await assert.rejects(api(`${R}/pulls?head=%zz`, "t"), /unexpected API path/);
-      await assert.rejects(api(`${R}/pulls?head=a:b`, "t"), /unexpected API path/);
-    } finally {
-      globalThis.fetch = realFetch;
-    }
-    assert.deepEqual(seen, ["https://api.github.com/repos/o/r/pulls?state=open&head=o%3Afeat%2Fx"]);
-  });
-
-  it("posts a status with POST and a JSON body", async () => {
+  const withFetch = async (respond, body) => {
     const realFetch = globalThis.fetch;
     const seen = [];
     globalThis.fetch = async (url, init) => {
-      seen.push({ url: String(url), method: init.method, body: JSON.parse(init.body) });
-      return new Response("{}", { status: 201 });
+      seen.push({ url: String(url), method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+      return respond(url, init);
     };
     try {
-      await verifierApi({ repository: REPO, token: "t" }).status(HEAD, {
-        state: "failure",
-        context: "ci-kit verify",
-        description: "x".repeat(200),
-      });
+      await body();
     } finally {
       globalThis.fetch = realFetch;
     }
-    assert.equal(seen[0].method, "POST");
-    assert.equal(seen[0].url, `https://api.github.com${R}/statuses/${HEAD}`);
-    assert.equal(seen[0].body.description.length, 140);
+    return seen;
+  };
+
+  it("percent-encodes a branch into a query the API path guard accepts", async () => {
+    assert.equal(encodeQueryValue("o:feat/ä b"), "o%3Afeat%2F%C3%A4%20b");
+    const seen = await withFetch(
+      () => new Response("[]", { status: 200 }),
+      async () => {
+        await api(`${R}/pulls?state=open&head=${encodeQueryValue("o:feat/x")}`, "t");
+        await assert.rejects(api(`${R}/pulls?head=%2`, "t"), /unexpected API path/);
+        await assert.rejects(api(`${R}/pulls?head=%zz`, "t"), /unexpected API path/);
+        await assert.rejects(api(`${R}/pulls?head=a:b`, "t"), /unexpected API path/);
+      }
+    );
+    assert.deepEqual(
+      seen.map((entry) => entry.url),
+      ["https://api.github.com/repos/o/r/pulls?state=open&head=o%3Afeat%2Fx"]
+    );
+  });
+
+  it("allows the three dots of a compare of two SHAs, and no other '..'", async () => {
+    const seen = await withFetch(
+      () => new Response("{}", { status: 200 }),
+      async () => {
+        await api(`${R}/compare/${BASE}...${HEAD}?per_page=1`, "t");
+        await assert.rejects(api(`${R}/compare/main...${HEAD}`, "t"), /unexpected API path/);
+        await assert.rejects(api(`${R}/contents/a/../b`, "t"), /unexpected API path/);
+        await assert.rejects(api(`${R}/compare/${BASE}...${HEAD}/../x`, "t"), /unexpected API path/);
+      }
+    );
+    assert.equal(seen.length, 1);
+  });
+
+  it("posts a completed check run, corrects it with PATCH, and lists checks of every App", async () => {
+    const seen = await withFetch(
+      (url) =>
+        new Response(
+          String(url).includes("check-runs?") ? '{"total_count":0,"check_runs":[]}' : '{"id":1,"workflow_runs":[]}',
+          {
+            status: 201,
+          }
+        ),
+      async () => {
+        const gh = verifierApi({ repository: REPO, token: "t" });
+        await gh.createCheck(HEAD, {
+          name: "ci-kit verify",
+          conclusion: "failure",
+          title: "t".repeat(300),
+          summary: "s",
+        });
+        await gh.updateCheck(5, { conclusion: "failure", title: "x", summary: "y", detailsUrl: "https://x" });
+        await gh.checks(HEAD, "ci-kit verify");
+        await gh.branch("feature/api");
+        await gh.runsForHead(HEAD);
+      }
+    );
+    assert.deepEqual(
+      seen.map((entry) => `${entry.method} ${entry.url.replace("https://api.github.com", "")}`),
+      [
+        `POST ${R}/check-runs`,
+        `PATCH ${R}/check-runs/5`,
+        `GET ${R}/commits/${HEAD}/check-runs?check_name=ci-kit%20verify&filter=all&per_page=100&page=1`,
+        `GET ${R}/branches/feature/api`,
+        `GET ${R}/actions/runs?event=pull_request&status=completed&head_sha=${HEAD}&per_page=100&page=1`,
+      ]
+    );
+    assert.equal(seen[0].body.head_sha, HEAD);
+    assert.equal(seen[0].body.status, "completed");
+    assert.equal(seen[0].body.output.title.length, 200);
+    assert.equal(seen[1].body.details_url, "https://x");
   });
 
   it("refuses identifiers that aren't plain before any request", async () => {
@@ -484,12 +920,20 @@ describe("verifier API calls", () => {
       repository: REPO,
       get: async () => assert.fail("no request"),
       post: async () => assert.fail(),
+      patch: async () => assert.fail(),
     });
     assert.throws(() => gh.run(0), /positive integer/);
     assert.throws(() => gh.pull(-1), /positive integer/);
     assert.throws(() => gh.pullsForHead("a/b", "x"), /head owner or branch/);
-    assert.throws(() => gh.status("HEAD", { state: "success", context: "c" }), /full SHA/);
-    assert.throws(() => gh.status(HEAD, { state: "nope", context: "c" }), /unexpected commit status/);
+    assert.throws(() => gh.createCheck("HEAD", { name: "c", conclusion: "success" }), /full SHA/);
+    assert.throws(() => gh.createCheck(HEAD, { name: "c", conclusion: "neutral" }), /unexpected check conclusion/);
+    assert.throws(() => gh.createCheck(HEAD, { name: "c\n", conclusion: "success" }), /unexpected check name/);
+    assert.throws(() => gh.updateCheck(0, { conclusion: "failure" }), /positive integer/);
+    assert.throws(() => gh.checks(HEAD, "bad\nname"), /unexpected check name/);
+    assert.throws(() => gh.branch("a/../b"), /unexpected branch name/);
+    assert.throws(() => gh.branch("a b"), /unexpected branch name/);
+    assert.throws(() => gh.compare("main", HEAD), /full SHA/);
+    assert.throws(() => gh.runsForHead("x"), /full SHA/);
     await assert.rejects(gh.directory(HEAD, "../x"), /unexpected repository path/);
     await assert.rejects(gh.file(HEAD, "a/../b"), /unexpected repository path/);
     assert.throws(() => verifierApi({ repository: "nope" }), /owner\/name/);
@@ -532,33 +976,62 @@ describe("verifier API calls", () => {
 
 describe("the verifier template", () => {
   const wf = readWorkflow(VERIFY_TEMPLATE);
+  const jobOf = (id) => wf.jobs.find((entry) => entry.id === id);
+  const stepsOf = (id) => jobOf(id).keys.get("steps").block;
 
-  it("runs only on completed runs of the CI workflow, from the default branch", () => {
-    assert.deepEqual([...wf.triggers], ["workflow_run"]);
+  it("runs on completed runs of the CI workflow, and on a manual dispatch for an approval", () => {
+    assert.deepEqual([...wf.triggers].sort(), ["workflow_dispatch", "workflow_run"]);
     assert.deepEqual(wf.triggerTypes.get("workflow_run"), ["completed"]);
     const ciName = readWorkflow(TEMPLATE).top.get("name").inline;
     assert.match(VERIFY_TEMPLATE, new RegExp(`^ {4}workflows: \\[${ciName}\\]`, "m"));
+    assert.equal(
+      jobOf("verify").keys.get("if").inline,
+      "github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'"
+    );
+    assert.equal(jobOf("approve-policy").keys.get("if").inline, "github.event_name == 'workflow_dispatch'");
   });
 
-  it("grants nothing at the top and only what the verifier reads and posts to its job", () => {
+  it("grants the workflow token nothing, and keeps the App's key in protected environments", () => {
     assert.equal(wf.top.get("permissions").inline, "{}");
-    assert.equal(wf.jobs.length, 1);
-    const permissions = wf.jobs[0].keys
-      .get("permissions")
-      .block.split("\n")
-      .map((line) => line.replace(/#.*$/, "").trim())
-      .filter(Boolean)
-      .sort();
-    assert.deepEqual(permissions, ["actions: read", "contents: read", "pull-requests: read", "statuses: write"]);
+    assert.deepEqual(
+      wf.jobs.map((entry) => entry.id),
+      ["verify", "approve-policy"]
+    );
+    for (const entry of wf.jobs) {
+      assert.match(entry.keys.get("permissions").inline, /^\{\}/);
+    }
+    assert.equal(jobOf("verify").keys.get("environment").inline, "ci-kit-verify");
+    assert.equal(jobOf("approve-policy").keys.get("environment").inline, "ci-kit-policy-approval");
   });
 
-  it("checks out nothing and runs no shell, only the pinned verify action", () => {
+  it("downscopes the App token to the four permissions the verifier needs", () => {
+    for (const id of ["verify", "approve-policy"]) {
+      const permissions = stepsOf(id)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("permission-"))
+        .sort();
+      assert.deepEqual(permissions, [
+        "permission-actions: read",
+        "permission-checks: write",
+        "permission-contents: read",
+        "permission-pull-requests: read",
+      ]);
+      assert.match(stepsOf(id), /app-id: \$\{\{ vars\.CI_KIT_VERIFY_APP_ID \}\}/);
+    }
+    assert.match(stepsOf("approve-policy"), /approve-policy: \$\{\{ inputs\.pull-request \}\}/);
+    assert.match(stepsOf("approve-policy"), /head-sha: \$\{\{ inputs\.head-sha \}\}/);
+  });
+
+  it("checks out nothing and runs no shell, only pinned actions", () => {
     assert.doesNotMatch(VERIFY_TEMPLATE, /actions\/checkout/);
     assert.doesNotMatch(VERIFY_TEMPLATE, /^\s*(-\s+)?run:/m);
-    assert.doesNotMatch(VERIFY_TEMPLATE, /head_sha\s*}}[^\n]*\n?\s*ref:|ref:\s*\$\{\{/);
+    assert.doesNotMatch(VERIFY_TEMPLATE, /ref:\s*\$\{\{/);
     const uses = VERIFY_TEMPLATE.split("\n").filter((line) => /^\s*(-\s+)?uses:/.test(line));
-    assert.equal(uses.length, 1);
-    assert.match(uses[0], /uses: alipajand\/ci-kit\/verify@[0-9a-f]{40} #/);
-    assert.match(VERIFY_TEMPLATE, /if: github\.event\.workflow_run\.event == 'pull_request'/);
+    assert.equal(uses.length, 4);
+    for (const line of uses) {
+      assert.match(line, /uses: (alipajand\/ci-kit\/verify|actions\/create-github-app-token)@[0-9a-f]{40} #/);
+    }
+    assert.match(VERIFY_TEMPLATE, /NOT INDEPENDENTLY TRUSTED/);
   });
 });

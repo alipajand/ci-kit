@@ -16,8 +16,8 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
                                        computePlan, shared by the plan and the recomputing judge
         │
         ├── src/github.mjs             all I/O: event payload, run context, outputs, summary,
-        │                              the REST API client (path allowlist; POST only for
-        │                              the verifier's commit status), git
+        │                              the REST API client (path allowlist; POST and PATCH
+        │                              only for the verifier's own check run), git
         ├── src/config.mjs             loads and validates .github/ci-kit.json, fills defaults
         ├── src/config-source.mjs      which copy of the config to trust: the checkout or the base
         ├── src/plan.mjs               plan modes and job selection (pure)
@@ -41,7 +41,7 @@ The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, 
 2. **Planned jobs** run on `needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false'`, so a failed or missing plan runs them: an error leads to running more, never less.
 3. **Result job** (`ci-kit/result`) runs `if: always()` with `toJSON(needs)`. It re-checks the plan against the event, then requires every job's result to match the plan. A missing, failed, cancelled or unexpected result fails it. This is the one required check.
 4. **Lint** (`ci-kit/lint`) checks the workflow files and their wiring to the configuration statically.
-5. **Protected verifier** (`ci-kit/verify`, optional). After the run completes, a `workflow_run` workflow on the default branch reads the run, its jobs, the pull request's changed files and the base's config and workflow through the API, recomputes the plan, judges the jobs and posts the `ci-kit verify` commit status. It runs no pull request code (docs/TRUST_MODEL.md).
+5. **Protected verifier** (`ci-kit/verify`, optional). After the run completes, a `workflow_run` workflow on the default branch reads, through the API with its own App's token, the run, its jobs, the pull request, its changed files, and the base branch's tip with its config and workflow. It checks the run's identity and job inventory, recomputes the plan, judges the jobs, posts the `ci-kit verify` check run, and fails it if another App posts a check of that name. It runs no pull request code. A `workflow_dispatch` of the same workflow, in a protected environment, is the audited approval of a policy change (docs/TRUST_MODEL.md, docs/VERIFIER_SETUP.md).
 
 ## Design decisions
 

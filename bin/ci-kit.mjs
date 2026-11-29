@@ -12,7 +12,8 @@
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
  *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
- *   ci-kit verify [--config <path>] [--run-id <id>] [--context <name>] [--no-status]
+ *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
+ *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
@@ -25,7 +26,8 @@ const USAGE =
   "usage: ci-kit lint|plan|result|merge-conflict|settings|verify [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
-  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--context <name>] [--no-status]";
+  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check]";
 
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
@@ -72,8 +74,11 @@ async function main(argv) {
         token,
         payload: eventPayload(),
         runId: arg(args, "run-id", ""),
-        statusContext: arg(args, "context", "ci-kit verify"),
-        status: !args.includes("--no-status"),
+        checkName: arg(args, "check-name", "ci-kit verify"),
+        appId: arg(args, "app-id", ""),
+        approve: arg(args, "approve-policy", ""),
+        headSha: arg(args, "head-sha", ""),
+        check: !args.includes("--no-check"),
       });
     default:
       process.stderr.write(`${USAGE}\n`);

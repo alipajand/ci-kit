@@ -35,7 +35,10 @@ export function runAction(command) {
           configPath,
           token,
           payload: eventPayload(),
-          statusContext: input("context", "ci-kit verify"),
+          checkName: input("check-name", "ci-kit verify"),
+          appId: input("app-id", ""),
+          approve: input("approve-policy", ""),
+          headSha: input("head-sha", ""),
         });
       default:
         throw new Error(`unknown command ${command}`);
