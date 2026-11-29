@@ -16,7 +16,14 @@ import { join } from "node:path";
 import { resolveConfig } from "../src/config-source.mjs";
 import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
 
-const RUNS = { numRuns: 300, ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}) };
+// CI pins FC_SEED (ci.yml); the weekly properties.yml run picks a random one and prints it. A seed
+// that isn't an integer fails here rather than running with NaN, which fast-check would accept.
+function seedFromEnv(value) {
+  if (value === undefined || value === "") return {};
+  if (!/^-?[0-9]{1,10}$/.test(value)) throw new Error("FC_SEED must be an integer");
+  return { seed: Number(value) };
+}
+const RUNS = { numRuns: 300, ...seedFromEnv(process.env.FC_SEED) };
 
 // A path segment: no `/`, no glob wildcards, but every character a regular expression treats
 // specially, so escaping bugs show up.
