@@ -1,0 +1,114 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 8,
+    "bytesRead": 473,
+    "entries": 15,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "ruby",
+      "confidence": "declared",
+      "tools": [
+        "bundler"
+      ],
+      "components": 5
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "ruby",
+      "dir": ".",
+      "manifest": "Gemfile",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "ruby",
+      "dir": "apps/web",
+      "manifest": "apps/web/gems.rb",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "ruby",
+      "dir": "engines/admin",
+      "manifest": "engines/admin/acme-admin.gemspec",
+      "name": "acme-admin",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "ruby",
+      "dir": "gems/acme-cli",
+      "manifest": "gems/acme-cli/acme-cli.gemspec",
+      "name": "acme-cli",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "ruby",
+      "dir": "gems/acme-core",
+      "manifest": "gems/acme-core/acme-core.gemspec",
+      "name": "acme-core",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [],
+  "lockfiles": [
+    {
+      "path": "Gemfile.lock",
+      "ecosystem": "ruby",
+      "manager": "bundler"
+    },
+    {
+      "path": "apps/web/gems.locked",
+      "ecosystem": "ruby",
+      "manager": "bundler"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

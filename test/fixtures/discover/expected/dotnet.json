@@ -1,0 +1,143 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 10,
+    "bytesRead": 808,
+    "entries": 18,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "dotnet",
+      "confidence": "declared",
+      "tools": [
+        "dotnet",
+        "nuget"
+      ],
+      "components": 5
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "dotnet",
+      "dir": "legacy",
+      "manifest": "legacy/Acme.Legacy.vbproj",
+      "name": "Acme.Legacy",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "dotnet",
+      "dir": "src/Acme.Api",
+      "manifest": "src/Acme.Api/Acme.Api.csproj",
+      "name": "Acme.Api",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "dotnet",
+      "dir": "src/Acme.Core",
+      "manifest": "src/Acme.Core/Acme.Core.csproj",
+      "name": "Acme.Core",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "dotnet",
+      "dir": "tests/Acme.Api.Tests",
+      "manifest": "tests/Acme.Api.Tests/Acme.Api.Tests.csproj",
+      "name": "Acme.Api.Tests",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "dotnet",
+      "dir": "tools/Acme.Gen",
+      "manifest": "tools/Acme.Gen/Acme.Gen.fsproj",
+      "name": "Acme.Gen",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "dotnet",
+      "dir": ".",
+      "manifest": "Acme.sln",
+      "tool": "dotnet",
+      "toolConfidence": "declared",
+      "patterns": [
+        "src/Acme.Core/Acme.Core.csproj",
+        "src/Acme.Api/Acme.Api.csproj",
+        "tests/Acme.Api.Tests/Acme.Api.Tests.csproj"
+      ],
+      "members": [
+        "src/Acme.Api",
+        "src/Acme.Core",
+        "tests/Acme.Api.Tests"
+      ],
+      "confidence": "declared"
+    },
+    {
+      "ecosystem": "dotnet",
+      "dir": "tools",
+      "manifest": "tools/Tools.slnx",
+      "tool": "dotnet",
+      "toolConfidence": "declared",
+      "patterns": [
+        "Acme.Gen/Acme.Gen.fsproj"
+      ],
+      "members": [
+        "tools/Acme.Gen"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "src/Acme.Api/packages.lock.json",
+      "ecosystem": "dotnet",
+      "manager": "nuget"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

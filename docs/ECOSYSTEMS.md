@@ -27,7 +27,7 @@ The adapters run nothing: no package manager, no build tool and no repository co
 
 ## Compatibility matrix
 
-An ecosystem is listed here only when its acceptance fixture passes. That fixture is a repository under `test/fixtures/ecosystems/` with golden components, edges and commands (`<id>.expected.json`), read both in the checkout and at a commit. `test/ecosystem-graph.test.mjs` plans hostile pull requests against it: a rename, a deleted manifest, a dropped edge while the dependency changes, a nested manifest claiming files, an unparseable base manifest. `test/adapters.test.mjs` checks that this table matches the adapters.
+An ecosystem is listed here only when its acceptance fixture passes. That fixture is a repository under `test/fixtures/ecosystems/` with golden components, edges and commands (`<id>.expected.json`), read both in the checkout and at a commit. `test/ecosystem-graph.test.mjs` plans hostile pull requests against it: a rename, a deleted manifest, a dropped edge while the dependency changes, a nested manifest claiming files, an unparseable base manifest. `test/adapters.test.mjs` checks that this table matches the adapters. Each adapter's ecosystem also has a discovery golden: a tree under `test/fixtures/discover/trees/` that `ci-kit discover` reads, with its `ci-kit.discovery/v1` output in `test/fixtures/discover/expected/` (`dotnet`, `go`, `python`, `ruby` and `rust` by id, `jvm` as `gradle` and `maven`, `node` as `npm`, `pnpm`, `yarn` and `bun`). `test/discover.test.mjs` also checks that discovery finds every component the `dotnet` and `ruby` adapters find in their acceptance fixtures.
 
 | Adapter | Tools | Components from | Dependencies from | Commands | Acceptance fixture |
 | --- | --- | --- | --- | --- | --- |

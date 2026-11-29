@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/generators/">
+    <Project Path="Acme.Gen/Acme.Gen.fsproj" />
+  </Folder>
+</Solution>

@@ -241,15 +241,33 @@ const endsValue = (token) =>
  * Ruby source as tokens: `{ id }`, `{ key }` (a `name:` label), `{ sym }`, `{ s, literal }` (a
  * string; `literal` when it has no interpolation or escape ci-kit doesn't decode), `{ re }`,
  * `{ num }`, `{ gvar }`, `{ p }` and `{ nl }` (the end of a statement), or `{ error }`. Comments,
- * `=begin` blocks and what follows `__END__` are dropped. A heredoc is a string.
+ * `=begin` blocks and what follows `__END__` are dropped. A heredoc is a string. Strings
+ * interpolated inside strings more than `MAX_INTERPOLATION_DEPTH` deep are an error, not a stack
+ * overflow.
  */
 export function tokenizeRuby(text) {
+  try {
+    return tokenize(text);
+  } catch (error) {
+    if (error === TOO_DEEP) {
+      return { error: `strings interpolated more than ${MAX_INTERPOLATION_DEPTH} deep` };
+    }
+    throw error;
+  }
+}
+
+/** How deep `"#{"#{...}"}"` may nest: each level is a call on the stack. */
+export const MAX_INTERPOLATION_DEPTH = 64;
+const TOO_DEEP = Symbol("interpolation too deep");
+
+function tokenize(text) {
   const src = text.replace(/^﻿/, "");
   const n = src.length;
   const tokens = [];
   const heredocs = [];
   let i = 0;
   let depth = 0;
+  let interpolations = 0;
   const last = () => tokens[tokens.length - 1];
   const spaceBefore = () => i > 0 && /\s/.test(src[i - 1]);
   const startsExpression = () => !endsValue(last());
@@ -284,7 +302,12 @@ export function tokenizeRuby(text) {
       }
       if (interpolates && c === "#" && src[at + 1] === "{") {
         literal = false;
+        if (interpolations >= MAX_INTERPOLATION_DEPTH) {
+          throw TOO_DEEP;
+        }
+        interpolations++;
         const end = interpolation(at + 2);
+        interpolations--;
         if (end === null) {
           return null;
         }
@@ -783,6 +806,58 @@ function requiresOf(reader, tokens, file) {
   return { reads };
 }
 
+const UNREAD_NAME = "the gem's name isn't a string ci-kit can read";
+
+/**
+ * The gem name a gemspec gives at token `at`: `spec.name = "x"` or `Gem::Specification.new("x")`.
+ * Undefined when the token starts neither, null when it does but the name isn't a string literal.
+ */
+function gemNameAt(tokens, at) {
+  const token = tokens[at];
+  if (token.id === "name" && tokens[at - 1]?.p === "." && ASSIGNS.has(tokens[at + 1]?.p)) {
+    return tokens[at + 1].p === "=" ? stringOf(argumentsOf(tokens, at + 1)[0] ?? []) : null;
+  }
+  if (token.id === "new" && tokens[at - 1]?.p === "." && tokens[at - 2]?.id === "Specification") {
+    const first = argumentsOf(tokens, at)[0];
+    if (first !== undefined && first[0]?.id !== "do" && first[0]?.p !== "{") {
+      return stringOf(first);
+    }
+  }
+  return undefined;
+}
+
+/** `{ name }` when a gemspec gave exactly one name RubyGems takes, or `{ unknown }`. */
+function checkGemName(names) {
+  if (names.size !== 1) {
+    return { unknown: names.size === 0 ? "no gem name ci-kit can read" : "more than one gem name" };
+  }
+  const [name] = names;
+  return GEM_NAME.test(name) ? { name } : { unknown: "the gem's name isn't one RubyGems takes" };
+}
+
+/**
+ * The name a gemspec's text gives, `{ name }` or `{ unknown }`, for discovery (src/discover.mjs).
+ * It reads the name the way the adapter does and nothing else: no dependency, required file or
+ * load path, which only the adapter's graph needs.
+ */
+export function readGemspecName(text) {
+  const read = tokenizeRuby(text);
+  if (read.error) {
+    return { unknown: `not Ruby ci-kit can read: ${read.error}` };
+  }
+  const names = new Set();
+  for (let at = 0; at < read.tokens.length; at++) {
+    const named = gemNameAt(read.tokens, at);
+    if (named === null) {
+      return { unknown: UNREAD_NAME };
+    }
+    if (named !== undefined) {
+      names.add(named);
+    }
+  }
+  return checkGemName(names);
+}
+
 /**
  * A gemspec: `{ absent }`, `{ unknown }` or `{ gemspec: { name, dependencies, reads } }`, where
  * `dependencies` are the names it adds and `reads` the files it requires.
@@ -804,22 +879,12 @@ function readGemspec(reader, path) {
   const dependencies = new Set();
   for (let at = 0; at < tokens.length; at++) {
     const token = tokens[at];
-    if (token.id === "name" && tokens[at - 1]?.p === "." && ASSIGNS.has(tokens[at + 1]?.p)) {
-      const value = tokens[at + 1].p === "=" ? stringOf(argumentsOf(tokens, at + 1)[0] ?? []) : null;
-      if (value === null) {
-        return { unknown: "the gem's name isn't a string ci-kit can read" };
-      }
-      names.add(value);
+    const named = gemNameAt(tokens, at);
+    if (named === null) {
+      return { unknown: UNREAD_NAME };
     }
-    if (token.id === "new" && tokens[at - 1]?.p === "." && tokens[at - 2]?.id === "Specification") {
-      const first = argumentsOf(tokens, at)[0];
-      if (first !== undefined && first[0]?.id !== "do" && first[0]?.p !== "{") {
-        const value = stringOf(first);
-        if (value === null) {
-          return { unknown: "the gem's name isn't a string ci-kit can read" };
-        }
-        names.add(value);
-      }
+    if (named !== undefined) {
+      names.add(named);
     }
     if (DEPENDENCY_CALLS.has(token.id)) {
       const value = stringOf(argumentsOf(tokens, at)[0] ?? []);
@@ -829,13 +894,11 @@ function readGemspec(reader, path) {
       dependencies.add(nameKey(value));
     }
   }
-  if (names.size !== 1) {
-    return { unknown: names.size === 0 ? "no gem name ci-kit can read" : "more than one gem name" };
+  const checked = checkGemName(names);
+  if (checked.unknown) {
+    return checked;
   }
-  const [name] = names;
-  if (!GEM_NAME.test(name)) {
-    return { unknown: "the gem's name isn't one RubyGems takes" };
-  }
+  const { name } = checked;
   const required = requiresOf(reader, tokens, path);
   if (required.unknown) {
     return { unknown: required.unknown };
