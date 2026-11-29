@@ -7,7 +7,7 @@
  * The config's `workspaces` is discovery's suggestion when it has one (`ci-kit discover`), so a
  * repository whose root declares its JavaScript workspaces starts with them; otherwise the
  * template's. Everything else is the template as published, pins included: its ci-kit actions are
- * pinned to the all-zero placeholder, to be replaced with a release's commit SHA.
+ * pinned to the all-zero placeholder, which `ci-kit upgrade` replaces with a verified release.
  */
 
 import { readFileSync } from "node:fs";
@@ -24,8 +24,7 @@ const WORKSPACES_LINE = /^ {2}"workspaces": \[.*\],$/m;
 
 /** What to do about the placeholder pins, in init's notes and doctor's pins check. */
 export const PLACEHOLDER_NOTE =
-  "the ci-kit actions are pinned to the all-zero placeholder: pin them to a release's commit SHA, " +
-  "checked with ci-kit release verify --tag vX.Y.Z --repository alipajand/ci-kit (docs/guides/adopting.md)";
+  "the ci-kit actions are pinned to the all-zero placeholder: run ci-kit upgrade --to vX.Y.Z --signers <file>";
 
 /** The template's text for `path`. */
 export const templateText = (path) => readFileSync(join(TEMPLATES, path), "utf8");
