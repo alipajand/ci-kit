@@ -64,6 +64,7 @@ What the docs say about this setup:
 - **npm version.** Trusted publishing needs "npm CLI version 11.5.1 or later and Node version 22.14.0 or higher", and it runs only on GitHub-hosted runners. The job checks the npm version and runs on `ubuntu-24.04` with Node 24.
 - **Provenance.** With trusted publishing, provenance is generated "by default" for a public repository and package. `--provenance` and `publishConfig.provenance` say so explicitly.
 - **The `npm` environment.** It holds a required reviewer, and the trusted publisher names it.
+- **Direct publishing.** "Configurations created after Sep 03, 2026 are automatically set to allow `npm stage publish`", and direct publishing with `npm publish` is a separate choice. The job runs `npm publish`, so the trusted publisher must allow it.
 - **Same bytes everywhere.** The job publishes the attested release tarball instead of rebuilding it, so the bytes on npm are the bytes on the GitHub release.
 
 ### The first publication
@@ -90,7 +91,8 @@ Done once, before tagging v1.4.0:
    - organization or user: `alipajand`;
    - repository: `ci-kit`;
    - workflow filename: `release.yml`;
-   - environment: `npm`.
+   - environment: `npm`;
+   - allowed actions: also allow direct publishing with `npm publish`. `npm stage publish` is always allowed, and the job doesn't use it. Leave `npm dist-tag` off.
 
 **Path A: npm lets you add it before the package exists.**
 
@@ -111,7 +113,7 @@ Done once, before tagging v1.4.0:
 
    `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the docs don't say which of the two wins. If npm stops with a provenance error, nothing has been published. Retry with `NPM_CONFIG_PROVENANCE=false`, the other switch the trusted-publishing page documents.
 
-6. Add the trusted publisher as in step 3, then set `NPM_PUBLISH` to `true`. From v1.4.1 on, every release publishes through the workflow, with provenance.
+6. When v1.4.1 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push the signed `v1.4.1` tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From v1.4.1 on, every release publishes through the workflow, with provenance.
 
 After the first publication, on either path:
 
