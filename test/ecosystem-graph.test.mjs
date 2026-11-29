@@ -1,6 +1,8 @@
 /**
  * Threat: with the `components` key, the component graph comes from manifests the pull request
- * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files, .sln, .slnx and MSBuild project files, Gemfiles and gemspecs). Renaming a
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml,
+ * pom.xml and the Gradle build files, .sln, .slnx and MSBuild project files, Gemfiles and
+ * gemspecs, Compose files and Dockerfiles, and Terraform and OpenTofu files). Renaming a
  * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
  * component, declaring a new component, or breaking a manifest could take a change away from the
  * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
@@ -983,6 +985,202 @@ describe("ruby components on a pull request", () => {
     isFull(plan({ ...CORE, [ADMIN_GEMFILE]: 'instance_eval File.read("../../Gemfile.shared")\n' }));
     isFull(
       plan({ ...CORE, [ADMIN_GEMFILE]: 'Dir["../../gems/*"].each { |dir| gem File.basename(dir), path: dir }\n' })
+    );
+  });
+});
+
+describe("docker components on a pull request", () => {
+  const { plan, withConfig } = planner("docker");
+  const fixture = (path) => readFileSync(join(ECOSYSTEMS, "docker", path), "utf8");
+  const CORE = { "libs/core/core.go": "package core\n\nfunc Serve() { println(2) }\n" };
+  const BASE = { "images/base/Dockerfile": `${fixture("images/base/Dockerfile")}RUN apk add --no-cache curl\n` };
+  const API_DOCKERFILE = "services/api/Dockerfile";
+
+  it("plans a change by the images that read it, and a base image by the images built on it", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, { "build-api": true, "build-base": false, "build-web": false, "build-rest": false });
+    const ui = plan({ "libs/ui/button.js": 'export const button = () => "Button";\n' });
+    assert.equal(ui.outputs.mode, "impact", ui.outputs.reason);
+    assert.deepEqual(ui.jobs, { "build-api": false, "build-base": false, "build-web": true, "build-rest": false });
+    const base = plan(BASE);
+    assert.equal(base.outputs.mode, "impact", base.outputs.reason);
+    assert.deepEqual(base.jobs, { "build-api": true, "build-base": true, "build-web": false, "build-rest": true });
+    assert.match(base.outputs.reason, /\bmigrate\b/, "jobs/migrate is built FROM acme/base");
+    assert.match(base.outputs.reason, /\bworker\b/, "worker is built FROM docker.io/acme/base:1.2");
+  });
+
+  it("still runs build-api when the pull request renames the service", () => {
+    const renamed = plan({ ...CORE, "compose.yaml": fixture("compose.yaml").replace("  api:\n", "  api2:\n") });
+    assert.equal(renamed.status, 0, renamed.stdout);
+    assert.equal(renamed.jobs["build-api"], true, "the base's graph still calls libs/core api");
+  });
+
+  it("still runs build-api when the pull request drops the COPY or the FROM", () => {
+    const copy = plan({
+      ...CORE,
+      [API_DOCKERFILE]: fixture(API_DOCKERFILE).replace("COPY libs/core ./libs/core\n", ""),
+    });
+    assert.equal(copy.outputs.mode, "impact", copy.outputs.reason);
+    assert.equal(copy.jobs["build-api"], true, "on the base, api reads libs/core");
+    const from = plan({
+      ...BASE,
+      [API_DOCKERFILE]: fixture(API_DOCKERFILE).replace("acme/base:latest", "alpine:3.20"),
+    });
+    assert.equal(from.outputs.mode, "impact", from.outputs.reason);
+    assert.equal(from.jobs["build-api"], true, "on the base, api is built FROM acme/base");
+  });
+
+  it("plans full when the pull request deletes the Dockerfile a service builds", () => {
+    const gone = plan({ ...CORE, [API_DOCKERFILE]: null });
+    isFull(gone);
+    assert.match(gone.outputs.reason, /services\/api\/Dockerfile/);
+  });
+
+  it("still runs build-api when the pull request adds an image inside a directory api reads", () => {
+    const config = withConfig({ components: [{ adapter: "docker", include: ["jobs/*", "libs/core/*"] }] });
+    const nested = plan(
+      {
+        "libs/core/plugins/Dockerfile": "FROM alpine:3.20\nCOPY plugin.go /plugin.go\n",
+        "libs/core/plugins/plugin.go": "package plugins\n\nconst V = 2\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "libs/core/plugins/plugin.go": "package plugins\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["build-api"], true, "on the base, libs/core/plugins is part of api");
+  });
+
+  it("plans full for an image only the pull request declares, or a root build file", () => {
+    isFull(plan({ "jobs/seed/Dockerfile": "FROM alpine:3.20\nCOPY seed.sql /seed.sql\n", "jobs/seed/seed.sql": "" }));
+    isFull(plan({ ...CORE, ".dockerignore": `${fixture(".dockerignore")}libs/\n` }));
+    isFull(plan({ ...CORE, "compose.override.yaml": "services:\n  api:\n    build:\n      context: ./libs\n" }));
+  });
+
+  it("plans full when the base's Compose file doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...CORE, "compose.yaml": fixture("compose.yaml") },
+      { onBase: { "compose.yaml": "services:\n\tapi: {}\n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /compose\.yaml \(not YAML ci-kit can read/);
+  });
+
+  it("plans full when the pull request's files hold what ci-kit can't read", () => {
+    const compose = fixture("compose.yaml");
+    isFull(plan({ ...CORE, "compose.yaml": `include:\n  - infra/compose.yaml\n${compose}` }));
+    isFull(plan({ ...CORE, "compose.yaml": compose.replace("context: ./web", "context: ${WEB_DIR:-./web}") }));
+    isFull(
+      plan({
+        ...CORE,
+        "compose.yaml": compose.replace(
+          "    build: ./services/worker\n",
+          "    extends:\n      file: common.yaml\n      service: worker\n"
+        ),
+      })
+    );
+    isFull(plan({ ...CORE, [API_DOCKERFILE]: `# syntax=acme/frontend:1\n${fixture(API_DOCKERFILE)}` }));
+    isFull(
+      plan({
+        ...CORE,
+        [API_DOCKERFILE]: fixture(API_DOCKERFILE).replace("COPY libs/core", "ARG SRC=libs\nCOPY ${SRC}/core"),
+      })
+    );
+    isFull(
+      plan({
+        ...CORE,
+        [API_DOCKERFILE]: fixture(API_DOCKERFILE).replace("FROM acme/base:latest", "ARG BASE\nFROM ${BASE}"),
+      })
+    );
+  });
+});
+
+describe("terraform components on a pull request", () => {
+  const { plan, withConfig } = planner("terraform");
+  const fixture = (path) => readFileSync(join(ECOSYSTEMS, "terraform", path), "utf8");
+  const SUBNETS = {
+    "modules/subnets/main.tf": fixture("modules/subnets/main.tf").replace("count      = 2", "count      = 3"),
+  };
+  const POLICY = { "modules/policies/s3-read.json": '{ "Version": "2012-10-17", "Statement": [] }\n' };
+  const APP = "modules/app/main.tf";
+
+  it("plans a change by its module and every module that calls it or reads its files", () => {
+    const subnets = plan(SUBNETS);
+    assert.equal(subnets.outputs.mode, "impact", subnets.outputs.reason);
+    assert.deepEqual(subnets.jobs, { "plan-network": true, "plan-app": false, "plan-edge": true, "plan-rest": true });
+    const policy = plan(POLICY);
+    assert.equal(policy.outputs.mode, "impact", policy.outputs.reason);
+    assert.deepEqual(policy.jobs, { "plan-network": false, "plan-app": true, "plan-edge": false, "plan-rest": true });
+    const template = plan({ "modules/app/templates/user-data.sh.tpl": "#!/bin/sh\nexec /usr/local/bin/app\n" });
+    assert.equal(template.outputs.mode, "impact", template.outputs.reason);
+    assert.deepEqual(template.jobs, { "plan-network": false, "plan-app": true, "plan-edge": false, "plan-rest": true });
+  });
+
+  it("plans full for a change to the root module, which owns no file", () => {
+    isFull(plan({ "variables.tf": fixture("variables.tf").replace("10.0.0.0/16", "10.2.0.0/16") }));
+    isFull(plan({ ".terraform.lock.hcl": `${fixture(".terraform.lock.hcl")}\n` }));
+  });
+
+  it("still runs plan-app when the pull request drops the file() that reads the policy", () => {
+    const dropped = plan({ ...POLICY, [APP]: fixture(APP).replace(/resource "aws_iam_policy"[^]*$/, "") });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["plan-app"], true, "on the base, modules/app reads modules/policies");
+  });
+
+  it("plans full when the pull request deletes a module a source points at", () => {
+    const gone = plan({ "modules/subnets/README.md": "# subnets\n", "modules/subnets/main.tf": null });
+    isFull(gone);
+    assert.match(gone.outputs.reason, /modules\/subnets\/main\.tf \(no \.tf or \.tofu file where a module source/);
+  });
+
+  it("still runs plan-app when the pull request adds a module inside modules/app", () => {
+    const config = withConfig({
+      components: [{ adapter: "terraform", include: ["stacks/*", "modules/policies", "modules/app/*"] }],
+    });
+    const nested = plan(
+      {
+        "modules/app/templates/main.tf": 'output "tpl" {\n  value = "user-data.sh.tpl"\n}\n',
+        "modules/app/templates/user-data.sh.tpl": "#!/bin/sh\nexec /usr/local/bin/app --debug\n",
+      },
+      { onBase: { ".github/ci-kit.json": config } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["plan-app"], true, "on the base, modules/app/templates is part of modules/app");
+  });
+
+  it("plans full for a module only the pull request declares", () => {
+    isFull(plan({ "stacks/staging/main.tf": 'module "network" {\n  source = "../../modules/network"\n}\n' }));
+  });
+
+  it("plans full when the base's HCL doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...SUBNETS, "modules/network/main.tf": fixture("modules/network/main.tf") },
+      { onBase: { "modules/network/main.tf": 'resource "aws_vpc" "this" {\n' } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /modules\/network\/main\.tf \(not HCL ci-kit can read/);
+  });
+
+  it("plans full when the pull request's files hold what ci-kit can't read", () => {
+    isFull(plan({ ...SUBNETS, "main.tf": fixture("main.tf").replace('"./modules/app"', "var.app_source") }));
+    isFull(
+      plan({
+        ...POLICY,
+        [APP]: fixture(APP).replace('file("${path.module}/../policies/s3-read.json")', "file(var.policy)"),
+      })
+    );
+    isFull(plan({ ...SUBNETS, "modules/subnets/override.tf.json": '{ "locals": {} }\n' }));
+    isFull(
+      plan({
+        ...SUBNETS,
+        "modules/network/main.tf": fixture("modules/network/main.tf").replace('"../subnets"', '"../../../subnets"'),
+      })
+    );
+    isFull(
+      plan({
+        ...POLICY,
+        [APP]: fixture(APP).replace("../policies/s3-read.json", "../../scripts/policy.json"),
+        "scripts/policy.json": "{}\n",
+      })
     );
   });
 });

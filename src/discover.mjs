@@ -63,6 +63,7 @@ export const SKIPPED_DIRS = Object.freeze([
   ".pnpm-store",
   ".pytest_cache",
   ".svn",
+  ".terraform",
   ".tox",
   ".turbo",
   ".venv",
@@ -953,6 +954,11 @@ const GEMFILES = ["Gemfile", "gems.rb"];
 const PYTHON_LEGACY = new Set(["setup.py", "setup.cfg"]);
 const PYTHON_HINTS = new Set(["requirements.txt", "Pipfile"]);
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+/** A Dockerfile by its conventional names: `Dockerfile`, `Dockerfile.<x>`, `<x>.Dockerfile`. */
+const DOCKERFILE = /^(?:Dockerfile|Dockerfile\.[^/]+|[^/]+\.Dockerfile)$/;
+const COMPOSE = /^(?:docker-)?compose(?:\.override)?\.ya?ml$/;
+/** A Terraform or OpenTofu configuration file (`.tf`, `.tofu`, or either as JSON). */
+const TERRAFORM = /\.(?:tf|tofu)(?:\.json)?$/;
 const NODE_MANAGER = /^(npm|pnpm|yarn|bun)@[0-9A-Za-z.+-]+$/;
 const COMMAND_SCRIPTS = ["build", "lint", "test", "typecheck"];
 const MAX_COMMAND = 500;
@@ -1518,6 +1524,40 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
         })
       );
     }
+  }
+
+  // Docker: Dockerfiles and Compose files, by name. Neither is read: the image a Compose service
+  // builds and its context are the docker adapter's (the `components` key), so a Dockerfile is a
+  // component without a name, inferred from its presence.
+  for (const path of listed.filter((file) => DOCKERFILE.test(baseOf(file)) && !file.endsWith(".dockerignore"))) {
+    addTool("docker", "docker");
+    components.push(component({ ecosystem: "docker", dir: dirOf(path), manifest: path, confidence: "inferred" }));
+  }
+  if (listed.some((file) => COMPOSE.test(baseOf(file)))) {
+    addTool("docker", "compose");
+  }
+
+  // Terraform and OpenTofu: each directory with configuration files is a module, named by its
+  // directory. A `.terraform` directory is `terraform init`'s copy of remote modules: not this
+  // repository's.
+  const terraformByDir = new Map();
+  for (const file of listed.filter((item) => TERRAFORM.test(item) && !item.split("/").includes(".terraform"))) {
+    if (!terraformByDir.has(dirOf(file))) {
+      terraformByDir.set(dirOf(file), []);
+    }
+    terraformByDir.get(dirOf(file)).push(file);
+  }
+  const isTofu = (dir) => (terraformByDir.get(dir) ?? []).some((file) => /\.tofu(?:\.json)?$/.test(file));
+  for (const [dir, here] of terraformByDir) {
+    const tofu = isTofu(dir);
+    addTool("terraform", tofu ? "tofu" : "terraform");
+    const manifest = [inDir(dir, "main.tf"), inDir(dir, "main.tofu")].find((path) => here.includes(path)) ?? here[0];
+    components.push(component({ ecosystem: "terraform", dir, manifest, name: dir || ".", confidence: "inferred" }));
+  }
+  for (const path of named(".terraform.lock.hcl").filter((file) => !file.split("/").includes(".terraform"))) {
+    const tofu = isTofu(dirOf(path));
+    lockfiles.push({ path, ecosystem: "terraform", manager: tofu ? "tofu" : "terraform" });
+    addTool("terraform", tofu ? "tofu" : "terraform");
   }
 
   // .NET: MSBuild project files, and the solutions (`.sln`, `.slnx`) that list them.

@@ -3,12 +3,17 @@
  * dependencies between them and their conventional commands, for the config's `components` key.
  *
  * An adapter is a frozen object with:
- * - `id`: the ecosystem (`node`, `python`, `go`, `rust`, `jvm`, `dotnet`, `ruby`), and `version`: `adapter/v1`.
+ * - `id`: the ecosystem (`node`, `python`, `go`, `rust`, `jvm`, `dotnet`, `ruby`, `docker`,
+ *   `terraform`), and `version`: `adapter/v1`.
  * - `capabilities`: what it reads (`manifests`, `tools`, `members`, `dependencies`, `commands`).
  * - `detect(reader)`: `{ detected, tools, evidence }`, whether the repository root declares the
  *   ecosystem.
  * - `components(reader, { include })`: `{ components: [{ name, dir, manifest }], unknown }`.
- * - `dependencies(reader, components)`: `{ edges: [{ from, to }], unknown }`, by directory.
+ * - `dependencies(reader, components)`: `{ edges: [{ from, to }], unknown }`, by directory, and
+ *   optionally `inputs: [{ dir, path }]`, files directly at the repository root (which no
+ *   component owns) that the components at `dir` read: a change to one affects them, though it
+ *   still places no file. Several components may share a directory (a Docker image's components
+ *   under different images): an edge or an input then applies to every component at `dir`.
  * - `commands(reader, components)`: component directory → task → command line.
  *
  * Every function is pure: it reads only through the injected reader (src/adapters/reader.mjs),
@@ -24,6 +29,7 @@
  */
 
 import { mergeWorkspaces } from "../workspaces.mjs";
+import { dockerAdapter } from "./docker.mjs";
 import { dotnetAdapter } from "./dotnet.mjs";
 import { goAdapter } from "./go.mjs";
 import { jvmAdapter } from "./jvm.mjs";
@@ -32,6 +38,7 @@ import { ADAPTER_IDS, ADAPTER_VERSION } from "./patterns.mjs";
 import { pythonAdapter } from "./python.mjs";
 import { rubyAdapter } from "./ruby.mjs";
 import { rustAdapter } from "./rust.mjs";
+import { terraformAdapter } from "./terraform.mjs";
 import { cachedReader, checkoutReader, commitReader } from "./reader.mjs";
 
 export { ADAPTER_IDS, ADAPTER_VERSION };
@@ -39,6 +46,7 @@ export { SYMLINK, checkoutReader, commitReader, memoryReader } from "./reader.mj
 
 /** The adapters by id. */
 export const ADAPTERS = Object.freeze({
+  docker: dockerAdapter,
   dotnet: dotnetAdapter,
   go: goAdapter,
   jvm: jvmAdapter,
@@ -46,6 +54,7 @@ export const ADAPTERS = Object.freeze({
   python: pythonAdapter,
   ruby: rubyAdapter,
   rust: rustAdapter,
+  terraform: terraformAdapter,
 });
 
 /**
@@ -62,6 +71,7 @@ export function scanAdapter(id, reader, { include = [], withCommands = true } = 
     version: adapter.version,
     components: found.components,
     edges: edges.edges,
+    ...(edges.inputs?.length > 0 ? { inputs: edges.inputs } : {}),
     commands: withCommands ? adapter.commands(cached, found.components) : {},
     unknown: sortUnknown([...found.unknown, ...edges.unknown]),
   };
@@ -81,28 +91,38 @@ const sortUnknown = (items) => {
 /**
  * The component graph `selection` (the normalized `components` config) reads through `reader`:
  * `{ components, unknown }`, where each component is `{ ecosystem, name, dir, deps }` (the names
- * it depends on), the shape src/workspaces.mjs and src/plan.mjs use.
+ * it depends on), with `inputs` (the root files it reads) when it has any: the shape
+ * src/workspaces.mjs and src/plan.mjs use.
  */
 export function readComponents(reader, selection) {
   const components = [];
   const unknown = [];
   for (const { adapter, include } of selection) {
     const scan = scanAdapter(adapter, reader, { include, withCommands: false });
-    const nameAt = new Map(scan.components.map((component) => [component.dir, component.name]));
+    const namesAt = new Map();
+    for (const component of scan.components) {
+      namesAt.set(component.dir, [...(namesAt.get(component.dir) ?? []), component.name]);
+    }
     const depsOf = new Map();
     for (const edge of scan.edges) {
       if (!depsOf.has(edge.from)) {
         depsOf.set(edge.from, []);
       }
-      depsOf.get(edge.from).push(nameAt.get(edge.to));
+      depsOf.get(edge.from).push(...(namesAt.get(edge.to) ?? []));
+    }
+    const inputsOf = new Map();
+    for (const input of scan.inputs ?? []) {
+      inputsOf.set(input.dir, [...(inputsOf.get(input.dir) ?? []), input.path]);
     }
     for (const component of scan.components) {
       const deps = depsOf.get(component.dir) ?? [];
+      const inputs = inputsOf.get(component.dir) ?? [];
       components.push({
         ecosystem: adapter,
         name: component.name,
         dir: component.dir,
         deps: [...new Set(deps)].sort(compare),
+        ...(inputs.length > 0 ? { inputs: [...new Set(inputs)].sort(compare) } : {}),
       });
     }
     unknown.push(...scan.unknown.map((item) => ({ ecosystem: adapter, ...item })));
