@@ -38,6 +38,8 @@ src/pins.mjs                           ci-kit action pins in workflow files
         ├── src/discover.mjs           static repository discovery: a bounded scan and pure readers
         ├── src/workspaces.mjs         package workspaces and their dependents; the base-plus-head
         │                              graph merge and longest-match ownership
+        ├── src/graph.mjs              one dependency graph across ecosystems: edge kinds and
+        │                              provenance, declared and derived edges, the bounded closure
         ├── src/adapters/              ecosystem adapters (adapter/v1) for the `components` key:
         │   ├── index.mjs              the registry, scans, and the base-plus-head component graph
         │   ├── node.mjs, python.mjs,  one adapter per ecosystem: detect, components,

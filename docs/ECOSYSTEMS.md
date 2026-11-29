@@ -25,6 +25,96 @@ An entry is an adapter id, or `{ "adapter": "<id>", "include": [patterns] }`. `i
 
 The adapters run nothing: no package manager, no build tool and no repository code. They make no network request. They read through an injected reader: git at a commit, or the checkout, where they refuse symbolic links and files over 1 MiB.
 
+## One graph across ecosystems
+
+Available in 1.6.0 ([#19](https://github.com/alipajand/ci-kit/issues/19)). The plan follows one dependency graph across every adapter and the `workspaces` key (`src/graph.mjs`). Its nodes are component names, the names jobs select by, whatever ecosystem each comes from. An edge says that one name depends on another, so a change that affects the second affects the first. Each edge has a kind and a provenance: the file that declares it, and the line where ci-kit knows it.
+
+| Kind        | From                                                                                                                                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build`     | A manifest: an adapter's edge or a workspace's dependency, with the dependent's manifest as its file. Or, with `crossEcosystemEdges`, a Docker image whose build reads another ecosystem's component. |
+| `runtime`   | A declared edge that says so: the dependent runs against the other, as a Terraform module deploys an image.                                                                                           |
+| `generated` | A declared edge that says so: the dependent is generated from the other, as a client from an OpenAPI file.                                                                                            |
+| `declared`  | A declared edge that names no other kind.                                                                                                                                                             |
+
+- **Declared edges.** `workspaceDependencies` maps a name to the names it depends on where no manifest says so: a name, or `{ "on": name, "kind": kind }`. The config is the one the plan reads, so with `config-source: base` a pull request can't drop an edge from it.
+- **Derived edges.** With `crossEcosystemEdges`, a Docker image depends on every component of another ecosystem in a directory its build reads (its component's directory or one inside it), since the image packages that code. A change that affects a Go module the image builds then affects the image, even when the image doesn't read the file that changed. It is off by default, so a config without it plans as before.
+- **Uncertain, never guessed.** A declared edge resolves only to a name in the base's graph or a `workspaceInputs` name. One that names anything else, including a name only the pull request's manifests declare, makes its dependent uncertain: every change it plans affects it, and so its dependents. The reason ends with `uncertain: <name> (<why>)`. A pull request therefore can't clear an uncertainty, and with it a job, by declaring a component.
+- **A bounded closure.** The plan follows each name once, so a cycle ends, and at most 1,000 edges deep. A longer chain of dependents plans `full`.
+- **Only more, never less.** Adding an edge of any kind never removes a selected job (`test/properties.test.js`). With neither key, the closure is the one 1.5.0 followed.
+
+A spec that a client is generated from, with a workspace that depends on the client:
+
+<!-- doctest: repo -->
+```json
+{
+  "package.json": { "name": "shop", "private": true, "workspaces": ["apps/*", "packages/*"] },
+  "apps/web/package.json": { "name": "web", "dependencies": { "client": "*" } },
+  "packages/client/package.json": { "name": "client" }
+}
+```
+
+<!-- doctest: config -->
+```json
+{
+  "workspaces": ["apps/*", "packages/*"],
+  "workspaceInputs": { "api": ["api/**"] },
+  "workspaceDependencies": { "client": [{ "on": "api", "kind": "generated" }] },
+  "jobs": {
+    "test-api": { "workspaces": ["api"] },
+    "test-client": { "workspaces": ["client"] },
+    "test-web": { "workspaces": ["web"] }
+  }
+}
+```
+
+A change to the spec affects the API, the client generated from it, and the app that uses the client:
+
+<!-- doctest: plan -->
+```json
+{ "event": "pull_request", "baseRef": "feature", "changedFiles": ["api/openapi.yaml"] }
+```
+
+<!-- doctest: plan-result -->
+```json
+{
+  "mode": "impact",
+  "jobs": { "test-api": true, "test-client": true, "test-web": true },
+  "reason": "affects api, client, web"
+}
+```
+
+A declared edge to a name nothing has, here a typo, makes the client uncertain, so its jobs run for every change:
+
+<!-- doctest: config -->
+```json
+{
+  "workspaces": ["apps/*", "packages/*"],
+  "workspaceInputs": { "api": ["api/**"] },
+  "workspaceDependencies": { "client": ["apl"] },
+  "jobs": {
+    "test-api": { "workspaces": ["api"] },
+    "test-client": { "workspaces": ["client"] },
+    "test-web": { "workspaces": ["web"] }
+  }
+}
+```
+
+<!-- doctest: plan -->
+```json
+{ "event": "pull_request", "baseRef": "feature", "changedFiles": ["api/openapi.yaml"] }
+```
+
+<!-- doctest: plan-result -->
+```json
+{
+  "mode": "impact",
+  "jobs": { "test-api": true, "test-client": true, "test-web": true },
+  "reason": "affects api, client, web; uncertain: client (workspaceDependencies: \"apl\" names nothing in the base's graph)"
+}
+```
+
+The golden graph for a repository across four ecosystems (a Go library and service, the Docker image built from them, a Terraform module that runs the image, and node packages, one generated from the service's OpenAPI file) is `test/fixtures/ecosystems/mixed.graph.json`, read from `test/fixtures/ecosystems/mixed/` in the checkout and at a commit by `test/graph.test.mjs`, which also plans pull requests against it.
+
 ## Compatibility matrix
 
 An ecosystem is listed here only when its acceptance fixture passes. That fixture is a repository under `test/fixtures/ecosystems/` with golden components, edges and commands (`<id>.expected.json`), read both in the checkout and at a commit. `test/ecosystem-graph.test.mjs` plans hostile pull requests against it: a rename, a deleted manifest, a dropped edge while the dependency changes, a nested manifest claiming files, an unparseable base manifest. `test/adapters.test.mjs` checks that this table matches the adapters. Each adapter's ecosystem also has a discovery golden: a tree under `test/fixtures/discover/trees/` that `ci-kit discover` reads, with its `ci-kit.discovery/v1` output in `test/fixtures/discover/expected/` (`dotnet`, `go`, `python`, `ruby` and `rust` by id, `jvm` as `gradle` and `maven`, `node` as `npm`, `pnpm`, `yarn` and `bun`). `test/discover.test.mjs` also checks that discovery finds every component the `dotnet` and `ruby` adapters find in their acceptance fixtures.
