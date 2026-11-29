@@ -47,21 +47,38 @@ describe("npm package", () => {
     );
   });
 
-  it("has the fields a publish needs and stays private until the owner enables publishing", () => {
+  it("is @alipajand/ci-kit, public, with provenance, and installs the ci-kit command", () => {
+    assert.equal(PKG.name, "@alipajand/ci-kit");
     assert.equal(PKG.license, "MIT");
+    // npm trusted publishing and provenance need repository.url to match the repository exactly.
     assert.equal(PKG.repository.url, "git+https://github.com/alipajand/ci-kit.git");
     assert.equal(PKG.bugs.url, "https://github.com/alipajand/ci-kit/issues");
     assert.equal(PKG.homepage, "https://github.com/alipajand/ci-kit#readme");
     assert.deepEqual(PKG.bin, { "ci-kit": "bin/ci-kit.mjs" });
+    // A scoped package is private by default; access public makes the first publish public.
     assert.deepEqual(PKG.publishConfig, {
       access: "public",
       provenance: true,
       registry: "https://registry.npmjs.org/",
     });
-    // The safety latch: npm refuses to publish a private package. docs/DISTRIBUTION.md says when
-    // and how the owner removes it.
-    assert.equal(PKG.private, true);
+    assert.equal(PKG.private, undefined);
     assert.deepEqual(PKG.dependencies ?? {}, {});
+  });
+
+  it("publishes from the release workflow with OIDC, only once the owner turns it on, with no npm token", () => {
+    const release = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
+    const npmJob = release.slice(release.indexOf("\n  npm:\n"));
+    assert.ok(npmJob.length > 1, "release.yml has no npm job");
+    assert.match(npmJob, /^ {4}needs: release$/m);
+    assert.match(npmJob, /^ {4}if: vars\.NPM_PUBLISH == 'true'/m);
+    assert.match(npmJob, /^ {4}environment: npm\b/m);
+    assert.match(npmJob, /^ {6}id-token: write\b/m);
+    assert.match(npmJob, /gh attestation verify "\$tarball"/);
+    assert.match(npmJob, /npm publish "\$TARBALL" --ignore-scripts --access public --provenance/);
+    for (const workflow of ["release.yml", "ci.yml"]) {
+      const text = readFileSync(join(ROOT, ".github/workflows", workflow), "utf8");
+      assert.doesNotMatch(text, /NPM_TOKEN|NODE_AUTH_TOKEN|_authToken|registry-url/, `${workflow} names an npm token`);
+    }
   });
 
   it("exports no module entry point, so deep src/ imports stay unsupported", () => {

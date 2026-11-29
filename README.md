@@ -71,17 +71,17 @@ gh release verify v1.3.1 --repo alipajand/ci-kit
 | --- | --- |
 | The four actions, pinned to a release commit SHA | the supported way to run ci-kit in CI |
 | The CLI, run from GitHub at a pinned commit | available |
-| The release tarball (`ci-kit-<version>.tgz` on each GitHub release) | available from 1.2.1 |
-| npm | prepared, not published |
-| GitHub Marketplace | not listed |
+| The release tarball on each GitHub release | available from 1.2.1: `ci-kit-<version>.tgz`, and `alipajand-ci-kit-<version>.tgz` from 1.4.0 |
+| npm: [`@alipajand/ci-kit`](https://www.npmjs.com/package/@alipajand/ci-kit) | prepared for 1.4.0, not yet published |
+| GitHub Marketplace, through a separate listing repository | prepared for 1.4.0, not yet listed |
 
-[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) covers the npm and Marketplace plans and the steps left to the owner.
+The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
 
 **Actions.** Resolve the tag to its commit, check that the release is signed and immutable, and pin that SHA:
 
 ```bash
-gh api repos/alipajand/ci-kit/commits/v1.3.0 --jq .sha
-gh release verify v1.3.0 --repo alipajand/ci-kit
+gh api repos/alipajand/ci-kit/commits/v1.3.1 --jq .sha
+gh release verify v1.3.1 --repo alipajand/ci-kit
 ```
 
 **CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
@@ -90,20 +90,20 @@ gh release verify v1.3.0 --repo alipajand/ci-kit
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 ```
 
-**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file:
+**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz`:
 
 ```bash
-gh release download v1.3.0 --repo alipajand/ci-kit --pattern 'ci-kit-*.tgz' --pattern SHA256SUMS
+gh release download v1.3.1 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS
 sha256sum --check SHA256SUMS   # on macOS: shasum -a 256 --check SHA256SUMS
-gh attestation verify ci-kit-1.3.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml
-npm exec --yes --package=./ci-kit-1.3.0.tgz -- ci-kit lint
+gh attestation verify ci-kit-1.3.1.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml
+npm exec --yes --package="$PWD/ci-kit-1.3.1.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
 ```
 
-**npm, once published.** The registry's tarball is the release tarball, so its integrity hash and npm's provenance can both be checked. The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
+**npm, from 1.4.0.** The release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
 
 ```bash
-npx --yes ci-kit@<version> lint
-npm view ci-kit@<version> dist.integrity dist.attestations.url
+npx --yes @alipajand/ci-kit@<version> lint
+npm view @alipajand/ci-kit@<version> dist.integrity dist.attestations.url
 npm audit signatures   # in a project that installs it
 ```
 

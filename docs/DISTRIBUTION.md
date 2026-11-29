@@ -1,156 +1,177 @@
 # Distribution
 
-How ci-kit reaches its users, and what has been prepared for npm and the GitHub Marketplace. Neither of those two channels is turned on. Publishing to either is the owner's decision ([GOVERNANCE.md](../GOVERNANCE.md), [ROADMAP.md](../ROADMAP.md)), and this file lists what the owner has to do by hand first.
+How ci-kit reaches its users. From v1.4.0, ci-kit is meant to ship through two more channels: the npm package `@alipajand/ci-kit`, and a GitHub Marketplace listing from a separate, thin listing repository. Both are prepared in this repository and neither is live. Publishing the package, creating the listing repository, publishing the listing and every npm or GitHub setting are the owner's steps. They are listed below as [checklists](#owner-checklist-npm).
 
 ## Channels
 
 | Channel | Status | How a consumer uses it |
 | --- | --- | --- |
-| GitHub Actions at a pinned commit | Available | `uses: alipajand/ci-kit/plan@<sha> # v1.3.0` (also `result`, `merge-conflict`, `lint`) |
+| GitHub Actions at a pinned commit | Available | `uses: alipajand/ci-kit/plan@<sha> # v1.3.1` (also `result`, `merge-conflict`, `lint`) |
 | CLI from GitHub | Available | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` |
-| Release tarball | Available, from 1.2.1 | the `ci-kit-<version>.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation |
-| npm registry | Prepared, not published | `npx --yes ci-kit@<version> lint`, once published |
-| GitHub Marketplace | Not listed | see [GitHub Marketplace](#github-marketplace) |
+| Release tarball | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation |
+| npm: `@alipajand/ci-kit` | Prepared for v1.4.0 | `npx --yes @alipajand/ci-kit@<version> lint` |
+| GitHub Marketplace | Prepared for v1.4.0 | the listing repository's action, `command: plan` and so on |
 
-The README's [Install and verify](../README.md#install-and-verify) section has the commands that verify each channel.
+The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](../README.md#install-and-verify) section has the commands that check each channel.
+
+## Sources
+
+Checked on 2026-11-28. Where a page doesn't say something, this file says so instead of guessing.
+
+- npm: [Trusted publishing](https://docs.npmjs.com/trusted-publishers), [Creating and publishing scoped public packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages), [Generating provenance statements](https://docs.npmjs.com/generating-provenance-statements), [package.json `publishConfig`](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#publishconfig), [Package name guidelines](https://docs.npmjs.com/package-name-guidelines).
+- GitHub: [Publishing actions in GitHub Marketplace](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace), [Metadata syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax) (`branding`, composite `runs`).
 
 ## npm
 
-### Package name
+### Name
 
-On 2026-11-28 `npm view ci-kit` answered 404: no package has that name. But `cikit` exists (version 0.0.0). npm blocks new unscoped names it considers too similar to an existing package ([package name guidelines](https://docs.npmjs.com/package-name-guidelines), [threats and mitigations](https://docs.npmjs.com/threats-and-mitigations)), and a name that differs from an existing one only by punctuation (`ci-kit` and `cikit`) is the usual case it refuses. The docs give no exact rule, so the only certain test is a publish. Expect `ci-kit` to be refused.
+The package is `@alipajand/ci-kit`, and the command it installs stays `ci-kit` (`bin`).
 
-The proposed fallback is the scoped name `@alipajand/ci-kit`, which was also free on 2026-11-28. A scope has no similarity check, and it ties the package to the owner's npm account. What a rename changes:
+- `npm view @alipajand/ci-kit` answered 404 on 2026-11-28, so the name is unpublished. The scope must belong to the owner's npm account (user `alipajand`) or to an npm organization of that name. The owner confirms this on npmjs.com.
+- The unscoped `ci-kit` was also unpublished, but `cikit` exists (created 2024-03-03). npm's name guidelines ask for names "not spelled in a similar way to another package name", and its typosquatting protection blocks such names. A scoped name avoids that question.
+- From v1.4.0, the release tarball is `alipajand-ci-kit-<version>.tgz`. Releases up to v1.3.1 keep `ci-kit-<version>.tgz`.
 
-- `name` in package.json. The command stays `ci-kit`, because `bin` names it.
-- The packed file becomes `alipajand-ci-kit-<version>.tgz`. The release workflow uploads whatever `npm pack` writes, and the README's verification commands name the file.
-- Install commands become `npx --yes @alipajand/ci-kit@<version> lint`.
-
-Nothing is renamed yet. The name is the first owner decision below.
-
-### What package.json carries
+### package.json
 
 | Field | Value | Why |
 | --- | --- | --- |
-| `bin` | `ci-kit` → `bin/ci-kit.mjs` | the one supported entry point |
-| `exports` | `{ "./package.json": "./package.json" }` | no module entry point (see below) |
-| `files` | `bin/`, `src/`, the four action directories, `templates/` | the same tarball the release workflow packs and attests |
-| `repository`, `bugs`, `homepage`, `license` | GitHub URLs, `MIT` | npm trusted publishing needs `repository.url` to match the repository exactly |
-| `publishConfig` | `access: public`, `provenance: true`, `registry: https://registry.npmjs.org/` | a scoped package is private by default; provenance links each version to the workflow that published it; the registry is pinned so a user-level `.npmrc` can't redirect a publish |
-| `private` | `true` | the safety latch: npm refuses to publish a private package |
+| `name` | `@alipajand/ci-kit` | see above |
+| `bin` | `ci-kit` → `bin/ci-kit.mjs` | the package's one supported interface |
+| `exports` | `{ "./package.json": "./package.json" }` | no module entry point (see [Supported entry points](#supported-entry-points)) |
+| `files` | `bin/`, `src/`, the four action directories, `templates/` | the release tarball, unchanged |
+| `repository`, `bugs`, `homepage`, `license` | GitHub URLs, `MIT` | provenance needs "a public `repository` that matches (case-sensitive)" the publishing repository, and trusted publishing needs `repository.url` to match exactly |
+| `publishConfig` | `access: public`, `provenance: true`, `registry: https://registry.npmjs.org/` | "By default, scoped packages are published with private visibility". `access` and `registry` are documented `publishConfig` keys, and the provenance page documents `"publishConfig": { "provenance": true }`. The registry is pinned so a user-level `.npmrc` can't redirect a publish. |
+| `private` | removed | npm refuses to publish a private package, and the first publish needs the release tarball to be publishable |
 
-`test/package.test.mjs` runs `npm pack --dry-run` and asserts its file list: exactly the tracked files under `files`, plus `LICENSE`, `README.md` and `package.json`, and no tests, workflows or docs. The same test checks the fields above.
+`test/package.test.mjs` checks these fields. It also asserts `npm pack --dry-run`'s file list: exactly the tracked files under `files`, plus `LICENSE`, `README.md` and `package.json`.
 
 ### Supported entry points
 
-The CLI (`ci-kit`, and `npx ci-kit`) is the only supported interface of the npm package. ci-kit has no JavaScript API. `exports` lists only `package.json`, so `import "ci-kit"` and deep imports such as `ci-kit/src/plan.mjs` fail with `ERR_PACKAGE_PATH_NOT_EXPORTED`. `src/` is internal, and any release, a patch included, may change it. The actions aren't affected, because they import `src/` by relative path, and Node applies `exports` only to imports by package name.
+The `ci-kit` command is the only supported interface of the npm package. ci-kit has no JavaScript API. `exports` lists only `package.json`, so `import "@alipajand/ci-kit"` and deep imports such as `@alipajand/ci-kit/src/plan.mjs` fail with `ERR_PACKAGE_PATH_NOT_EXPORTED`. `src/` is internal, and any release, a patch included, may change it. The actions aren't affected, because they import `src/` by relative path, and Node applies `exports` only to imports by package name.
 
-### Publish workflow (prepared)
+### Publishing from the release workflow
 
-[docs/workflows/npm-publish.yml](workflows/npm-publish.yml) is the publish job. GitHub runs only workflows under `.github/workflows/`, so it does nothing where it is. CI lints it with actionlint and zizmor so it doesn't rot. Run by hand with a release tag (`workflow_dispatch`), it:
+The `npm` job in [release.yml](../.github/workflows/release.yml) runs after the release job, and only when the repository variable `NPM_PUBLISH` is `true`. Until the owner sets it, a tag push releases on GitHub exactly as before. The job:
 
-1. downloads the release's tarball and `SHA256SUMS`, and checks the checksum;
-2. verifies the release's SLSA provenance attestation (`gh attestation verify`, signed by `release.yml` at that tag);
-3. checks the packed `package.json`: the version matches the tag, the package is no longer private, `publishConfig` is intact, and there are no runtime dependencies;
-4. runs `npm publish <tarball>` with npm [trusted publishing](https://docs.npmjs.com/trusted-publishers). The job's OIDC token (`id-token: write`) authenticates the publish, and npm writes its own provenance statement. No npm token exists anywhere: not in a secret, and not in `.npmrc`.
+1. downloads the release's tarball and `SHA256SUMS` from the release that was just published, and checks the checksum;
+2. verifies the SLSA provenance attestation (`gh attestation verify`, signed by `release.yml` at `refs/tags/<tag>`);
+3. checks the packed `package.json`: the name is `@alipajand/ci-kit`, the version matches the tag, the package isn't private, `publishConfig` is intact, and there are no runtime dependencies;
+4. runs `npm publish <tarball> --access public --provenance` with [trusted publishing](https://docs.npmjs.com/trusted-publishers): the job's OIDC token (`id-token: write`) authenticates the publish.
 
-It publishes the attested release tarball instead of a fresh build, so the bytes on npm are the bytes on the GitHub release. The job runs in an `npm` environment, so a required reviewer approves each publish, and `dry-run` defaults to true. It needs npm 11.5.1 or later (Node 24 on the runner) and a GitHub-hosted runner.
+What the docs say about this setup:
+
+- **No token.** The docs support OIDC for "`npm publish`, `npm stage publish`, and the dist-tag operations". The workflow has no `NPM_TOKEN`, no `NODE_AUTH_TOKEN` and no `registry-url`, and `test/package.test.mjs` fails if one appears.
+- **npm version.** Trusted publishing needs "npm CLI version 11.5.1 or later and Node version 22.14.0 or higher", and it runs only on GitHub-hosted runners. The job checks the npm version and runs on `ubuntu-24.04` with Node 24.
+- **Provenance.** With trusted publishing, provenance is generated "by default" for a public repository and package. `--provenance` and `publishConfig.provenance` say so explicitly.
+- **The `npm` environment.** It holds a required reviewer, and the trusted publisher names it.
+- **Same bytes everywhere.** The job publishes the attested release tarball instead of rebuilding it, so the bytes on npm are the bytes on the GitHub release.
+
+### The first publication
+
+The docs don't settle whether the first version of a new package can be published with OIDC:
+
+- The trusted-publisher page starts from "your package settings on npmjs.com". It never says whether a package that has never been published can have a trusted publisher, and nothing on it says a first publish needs a token.
+- "A newly created trusted publisher configuration must complete its first successful publish within 2 days", and "npm does not verify your trusted publisher configuration when you save it."
+- The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
+- Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
+
+So the checklist has two paths for v1.4.0. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists. Otherwise the owner publishes v1.4.0 once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
-1. **Name.** Choose `ci-kit` or `@alipajand/ci-kit`. For the scoped name, the npm account (or organization) must own the `alipajand` scope. Rename in a pull request and update the README commands.
-2. **Roadmap.** ROADMAP.md lists npm publishing under "Not planned". Move it to "Planned" in the same pull request that enables it.
-3. **Enable in a release.** In the release pull request, delete `"private": true` from package.json, update the `private` assertion in `test/package.test.mjs`, and move `docs/workflows/npm-publish.yml` to `.github/workflows/npm-publish.yml`. The tarball of that release is the first one the workflow will accept.
-4. **Environment.** In the repository settings, create an environment named `npm` with yourself as a required reviewer, limited to the `main` branch.
-5. **Trusted publisher.** On npmjs.com, open the package's settings → Trusted Publisher → GitHub Actions: user `alipajand`, repository `ci-kit`, workflow `npm-publish.yml`, environment `npm`. npm doesn't validate the entry when you save it, and it must complete a publish within two days. npm's docs add the trusted publisher from the package's settings page. If a brand-new name can't get one before it exists, the first version needs a different path, and that is a separate owner decision. One option is a one-time manual publish of the verified release tarball with 2FA. That version would carry no npm provenance, but it would still match the release's attestation and checksum.
-6. **Lock tokens out.** Under the package's Settings → Publishing access, choose "Require two-factor authentication and disallow tokens". Trusted publishing keeps working.
-7. **Publish.** Run "Publish to npm" with the tag and `dry-run` checked, read the output, then run it again unchecked and approve the environment.
-8. **Check.** Run the npm verification commands in the README.
+Done once, before tagging v1.4.0:
+
+1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
+2. In the repository settings, create an environment named `npm`:
+   - add yourself as a required reviewer;
+   - under deployment branches and tags, allow only tags matching `v*`.
+3. Open npmjs.com → your packages, and try to add a trusted publisher for `@alipajand/ci-kit` with these values:
+   - publisher: GitHub Actions;
+   - organization or user: `alipajand`;
+   - repository: `ci-kit`;
+   - workflow filename: `release.yml`;
+   - environment: `npm`.
+
+**Path A: npm lets you add it before the package exists.**
+
+4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed `v1.4.0` tag.
+5. Approve the `npm` environment when the release workflow's "Publish to npm" job asks. If the two days pass first, delete the trusted publisher and add it again.
+
+**Path B: it needs the package to exist first.**
+
+4. Leave `NPM_PUBLISH` unset and push the signed `v1.4.0` tag. The GitHub release is created as before, and the npm job is skipped.
+5. Download and verify the tarball with the README's release-tarball commands, then publish it from that file:
+
+   ```bash
+   npm login
+   npm publish alipajand-ci-kit-1.4.0.tgz --access public --provenance=false --ignore-scripts
+   npm logout
+   ```
+
+   `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the docs don't say which of the two wins. If npm stops with a provenance error, nothing has been published. Retry with `NPM_CONFIG_PROVENANCE=false`, the other switch the trusted-publishing page documents.
+6. Add the trusted publisher as in step 3, then set `NPM_PUBLISH` to `true`. From v1.4.1 on, every release publishes through the workflow, with provenance.
+
+After the first publication, on either path:
+
+7. In the package's Settings → Publishing access, choose "Require two-factor authentication and disallow tokens", then "Update Package Settings". The docs say this setting "only affects traditional token authentication", so trusted publishing keeps working.
+8. Check the result with the README's npm verification commands.
 
 ## GitHub Marketplace
 
 ### Requirements
 
-From GitHub's [publishing docs](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace) and [metadata syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax), as of 2026-11-28:
+From [Publishing actions in GitHub Marketplace](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace) and [Metadata syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax):
 
-- The repository is public. ci-kit's is.
-- One action metadata file, `action.yml` or `action.yaml`, at the repository root. Metadata files in subdirectories (ci-kit's four actions) are allowed but aren't listed.
-- The repository should contain only the metadata file, code and files the action needs. ci-kit also has tests, docs, templates and its own workflows. Older versions of the docs flatly refused repositories with workflow files, and the current wording is softer. The release form reports problems when the listing box is ticked, so it shows whether this repository is accepted.
-- The action's `name` is unique on the Marketplace, and it matches no user, organization, category or GitHub feature name.
-- The publisher uses two-factor authentication and has accepted the GitHub Marketplace Developer Agreement.
-- A listing is made per release, from the release form ("Publish this Action to the GitHub Marketplace", a primary category and an optional second one). GitHub doesn't review it.
+- "Each repository must contain a single action metadata file (`action.yml` or `action.yaml`) at the root." Metadata files in subdirectories "will not be automatically listed".
+- Ensure "that the repository only includes the metadata file, code, and files necessary for the action." The page doesn't say whether workflow files are allowed.
+- The action must be in a public repository.
+- "The `name` in the action's metadata file must be unique." It can't match an action already on the Marketplace, a GitHub user or organization (unless that owner is the one publishing), a Marketplace category, or a GitHub feature name. A GitHub user named `ci-kit` exists, so the listing can't be called just `ci-kit`.
+- "Publishing requires you to use two-factor authentication."
+- "The 'Publish' checkbox is disabled if the account that owns the repository has not yet accepted the GitHub Marketplace Developer Agreement."
+- Listings are published per release from the release form, with a primary category and an optional second one. GitHub doesn't review them.
+- `branding.color` "Can be one of: `white`, `black`, `yellow`, `blue`, `green`, `orange`, `red`, `purple`, or `gray-dark`".
+- `branding.icon` names a Feather v4.28.0 icon, and `check-circle` is on the supported list.
 
-### Options
+### The decision: a thin listing repository (option B)
 
-**A. A root dispatcher action in this repository.** A root `action.yml` runs one JavaScript entry (`using: node24`) with a `command` input (`plan`, `result`, `merge-conflict` or `lint`) and the union of the four actions' inputs and outputs. It reuses `src/action.mjs`, and it ships in the same release as the four actions.
+This repository holds tests, docs, templates and its own workflows, so it can't meet "only includes the metadata file, code, and files necessary". It keeps its four actions where they are. A separate public repository holds just a root `action.yml`, a README and the license. That action is a composite: one step per command, each pinned to `alipajand/ci-kit/<command>@<sha>` of the same release. Inside a composite, a step can `uses:` an action pinned by SHA, and its `outputs` map through `value:`.
 
-- Existing users don't notice it: `uses: alipajand/ci-kit/plan@<sha>` resolves `plan/action.yml` by path, whatever the root holds.
-- It is one more public interface that 1.x must keep. The union of inputs and outputs is wider and vaguer than any single action.
-- The entry must validate `command` against the four names before it prints anything, because `runAction` echoes an unknown command in its error.
-- `${{ }}` stays out of the file except `default: ${{ github.token }}` (`test/actions.test.mjs` must cover the root file too). A JavaScript action needs no other expression.
-- The Marketplace may refuse this repository because of its other files.
+The template is [docs/marketplace/action.template.yml](marketplace/action.template.yml). Its name isn't `action.yml`, so nothing can `uses:` it from this repository. [test/marketplace.test.mjs](../test/marketplace.test.mjs) keeps it in step with the four actions and fails when an action gains an input or output the template lacks. The template:
 
-**B. A thin listing repository**, for example `alipajand/ci-kit-action`, holding only `action.yml`, a README and the license. It is a composite action with one step per command, each guarded by `if: inputs.command == '…'` and pinned to `alipajand/ci-kit/<command>@<sha>`.
+- has branding `color: green` and `icon: check-circle`, and is named "ci-kit change-aware CI";
+- has a `command` input (`plan`, `result`, `merge-conflict` or `lint`) and every input of the four actions, with the same defaults. `needs` is optional in the template, because only `result` needs it;
+- has every output: `mode`, `reason`, `jobs`, `evidence` and `evidence-digest` from `plan`, and `conflict` from `merge-conflict`;
+- fails closed. A first step fails on any other command, without printing it, so an unknown command can't match no step and pass.
 
-- It meets "only the files the action needs" without changing this repository.
-- Each ci-kit release needs a matching wrapper release that bumps four SHAs, and Dependabot can propose that bump.
-- A user who pins the wrapper's SHA pins ci-kit transitively.
+Limits a listing user should know:
 
-**C. Four listing repositories**, one per action. Each listing is clear, but this is four times the release work of B.
+- `ci-kit lint` recognizes the plan and result steps by their `uses:` path (`…/plan`, `…/result`). It doesn't see the wrapper, so the wiring rules (`config-source`, `plan-evidence`) don't check a workflow that uses it. The README of the listing repository says so, and points users who want those checks to the per-action paths. Teaching lint the wrapper is a follow-up.
+- The Marketplace's copy-paste snippet uses a tag. RULES.md rule 1 still asks for a commit SHA.
 
-**D. No listing.** Keep the README's pinned-SHA instructions, which work today.
-
-**Recommendation: B**, if a listing is wanted at all. A suits only if the release form accepts this repository, and it widens the 1.x surface. Either way, the Marketplace's copy-paste snippet uses a tag (`@v1.4.0`). ci-kit's README and RULES.md rule 1 still tell users to pin the commit SHA.
-
-### Branding
-
-`branding` goes in the listed `action.yml` only:
-
-```yaml
-branding:
-  icon: check-circle
-  color: green
-```
-
-- `color` is one of `white`, `black`, `yellow`, `blue`, `green`, `orange`, `red`, `purple` or `gray-dark`.
-- `icon` is a [Feather](https://feathericons.com) v4.28.0 icon name, without brand icons or `coffee`, `columns`, `divide-circle`, `divide-square`, `divide`, `frown`, `hexagon`, `key`, `meh`, `mouse-pointer`, `smile`, `tool` and `x-octagon`.
-- `check-circle` fits the one required check. `shield` and `git-pull-request` are alternatives.
-
-### Sketch for option A
-
-Not added to the repository. This is what a root `action.yml` would look like (inputs and outputs abbreviated):
-
-```yaml
-name: ci-kit
-description: Change-aware CI for GitHub Actions. Plans the jobs a change needs and fails closed at the end.
-author: alipajand
-branding:
-  icon: check-circle
-  color: green
-inputs:
-  command:
-    description: plan, result, merge-conflict or lint.
-    required: true
-  token:
-    description: Token for the GitHub API lookups. See each action's own inputs.
-    required: false
-    default: ${{ github.token }}
-  # … the union of the four actions' inputs, each documented as "used by <command>"
-outputs:
-  mode:
-    description: (plan) draft, conflict, remerge, markdown, full or impact.
-  # … the union of the four actions' outputs
-runs:
-  using: node24
-  main: action.mjs
-```
+[docs/marketplace/README.template.md](marketplace/README.template.md) is the listing repository's README.
 
 ### Owner checklist: Marketplace
 
-1. Pick an option (A to D).
-2. Turn on 2FA, and accept the GitHub Marketplace Developer Agreement for the account that owns the listing repository.
-3. Check that the action name is free: search the Marketplace for it.
-4. Add `branding` to the listed `action.yml`.
-5. Decide how a release gets the listing. `release.yml` publishes each release straight away, and published releases here are immutable. Either check that the listing box can still be ticked on a published release, or change `release.yml` to leave the release as a draft and publish it yourself from the release form.
-6. In the release form, tick "Publish this Action to the GitHub Marketplace", fix anything it reports, and choose the categories: for example Continuous integration as primary and Code quality as secondary, if the dropdown has them.
-7. Check the listing's page and its snippet, and add a line to the README pointing Marketplace users to the pinned-SHA form.
+Done once:
+
+1. Turn on 2FA, if it isn't already, and accept the GitHub Marketplace Developer Agreement for the account that will own the listing repository.
+2. Create a public repository for the listing, for example `alipajand/ci-kit-action`, with the MIT license. Keep it free of workflows, tests and anything else the action doesn't need.
+3. Search the Marketplace to confirm that "ci-kit change-aware CI" is free. If it isn't, change `name:` in the template and in `test/marketplace.test.mjs` in this repository first.
+
+For each ci-kit release from v1.4.0:
+
+4. Render the template at that release:
+
+   ```bash
+   tag=v1.4.0
+   sha="$(gh api repos/alipajand/ci-kit/commits/$tag --jq .sha)"
+   gh api -H "Accept: application/vnd.github.raw" "repos/alipajand/ci-kit/contents/docs/marketplace/action.template.yml?ref=$sha" \
+     | sed -e "s/CI_KIT_SHA/$sha/g" -e "s/CI_KIT_VERSION/$tag/g" > action.yml
+   ```
+
+   Commit `action.yml`, plus `README.md` rendered the same way from `README.template.md`, to the listing repository. Sign the commit.
+5. In the listing repository, draft a release with the same tag (`v1.4.0`):
+   - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;
+   - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;
+   - publish the release.
+6. Open the listing page and check the name, the branding and that the snippet resolves.

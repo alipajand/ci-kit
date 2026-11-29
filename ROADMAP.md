@@ -9,6 +9,7 @@ What ci-kit intends to do, and not do, through the end of 2027. Plans can change
 - **More lint rules.** Check more of [RULES.md](RULES.md) automatically, for example a job-level `permissions:` block on every job that needs write access.
 - **Configuration schema.** Publish a JSON Schema for `.github/ci-kit.json` so editors can validate it.
 - **Supply chain.** Keep every release signed with build provenance, keep the OpenSSF Scorecard and Best Practices results current, and adopt the newer GitHub Actions security features as they ship.
+- **Distribution (1.4.0).** Publish the npm package `@alipajand/ci-kit` (the `ci-kit` command) from the release workflow, with npm trusted publishing and no long-lived npm token. List ci-kit on the GitHub Marketplace through a separate, thin listing repository. The action paths stay as they are. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 - **Documentation.** Add worked examples for monorepos (workspaces and dependents) and for release jobs.
 
 ## Not planned
@@ -16,5 +17,4 @@ What ci-kit intends to do, and not do, through the end of 2027. Plans can change
 - Running or scheduling jobs. ci-kit decides which jobs a change needs and checks the results. GitHub Actions runs the jobs.
 - Other CI systems. ci-kit is for GitHub Actions only.
 - Runtime dependencies. The actions keep running on Node built-ins, with nothing to install.
-- Publishing to npm or listing on the GitHub Marketplace, until the owner decides otherwise. ci-kit ships as GitHub Actions and a CLI run from a pinned commit. [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) prepares both channels; nothing is published.
 - Weakening the fail-closed design. No option will let a missing or failed job pass CI result.

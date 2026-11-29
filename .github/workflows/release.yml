@@ -6,8 +6,12 @@ name: Release
 # then published, because published releases are immutable.
 #
 # Verify a download:
-#   gh attestation verify ci-kit-<version>.tgz --repo alipajand/ci-kit
+#   gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit
 #   gh release verify v<version> --repo alipajand/ci-kit
+#
+# The npm job then publishes that same tarball to npm as @alipajand/ci-kit, with npm trusted
+# publishing (OIDC): no npm token exists anywhere. It runs only once the owner sets the repository
+# variable NPM_PUBLISH to true, after the steps in docs/DISTRIBUTION.md.
 on:
   push:
     tags: ["v*"]
@@ -90,3 +94,81 @@ jobs:
           gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
             "$TARBALL" "$TARBALL.sigstore.json" SHA256SUMS
           gh release edit "$TAG" --draft=false --latest
+
+  npm:
+    name: Publish to npm
+    needs: release
+    if: vars.NPM_PUBLISH == 'true' # off until the owner turns it on (docs/DISTRIBUTION.md)
+    runs-on: ubuntu-24.04 # trusted publishing needs a GitHub-hosted runner
+    timeout-minutes: 10
+    environment: npm # a required reviewer approves each publish; the trusted publisher names it
+    permissions:
+      contents: read # download the release assets
+      attestations: read # verify the release's provenance attestation
+      id-token: write # npm trusted publishing, which also signs npm's provenance statement
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check the npm version
+        run: |
+          # Trusted publishing needs npm 11.5.1 or later.
+          NPM_VERSION="$(npm --version)" node <<'JS'
+          const version = process.env.NPM_VERSION;
+          const [major, minor, patch] = version.split(".").map(Number);
+          if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) {
+            console.error(`::error::npm ${version} is older than 11.5.1, which trusted publishing needs.`);
+            process.exit(1);
+          }
+          JS
+
+      # Publish the bytes the release carries, not a fresh build: check the checksum and the
+      # provenance attestation the release job signed before npm sees the file.
+      - name: Download and verify the release tarball
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          dir="$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern '*.tgz' --pattern SHA256SUMS
+          count="$(find "$dir" -maxdepth 1 -name '*.tgz' | wc -l)"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Release $TAG has $count tarballs; expected exactly one."
+            exit 1
+          fi
+          tarball="$(find "$dir" -maxdepth 1 -name '*.tgz')"
+          (cd "$dir" && sha256sum --check --strict SHA256SUMS)
+          gh attestation verify "$tarball" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$TAG"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+
+      - name: Check the packed package.json
+        env:
+          TAG: ${{ github.ref_name }}
+          TARBALL: ${{ steps.download.outputs.tarball }}
+        run: |
+          tar -xzOf "$TARBALL" package/package.json > "$RUNNER_TEMP/package.json"
+          node <<'JS'
+          const pkg = JSON.parse(require("node:fs").readFileSync(`${process.env.RUNNER_TEMP}/package.json`, "utf8"));
+          const fail = (message) => {
+            console.error(`::error::${message}`);
+            process.exit(1);
+          };
+          if (pkg.name !== "@alipajand/ci-kit") fail(`The tarball is ${pkg.name}, not @alipajand/ci-kit.`);
+          if (`v${pkg.version}` !== process.env.TAG) fail(`The tarball is ${pkg.version}, not ${process.env.TAG}.`);
+          if (pkg.private === true) fail("The packed package.json is private.");
+          if (pkg.publishConfig?.access !== "public" || pkg.publishConfig?.provenance !== true) {
+            fail("publishConfig must set access public and provenance true.");
+          }
+          if (Object.keys(pkg.dependencies ?? {}).length > 0) fail("ci-kit has no runtime dependencies.");
+          JS
+
+      - name: Publish
+        env:
+          TARBALL: ${{ steps.download.outputs.tarball }}
+        run: npm publish "$TARBALL" --ignore-scripts --access public --provenance --registry https://registry.npmjs.org/

@@ -17,7 +17,7 @@ npm run format           # format the code; CI runs npm run format:check
 node bin/ci-kit.mjs lint
 ```
 
-If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows docs/workflows`.
+If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`.
 
 ## Rules
 
