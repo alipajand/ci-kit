@@ -739,13 +739,69 @@ function relativeTo(from, to) {
   return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/") || ".";
 }
 
+const MAX_PROFILE_IDS = 12;
+
+/** Whether `dir` is in `reactor`'s tree when the profiles in the set `chosen` are active. */
+function reachesWith(modulesOf, needs, reactor, dir, chosen) {
+  const reached = new Set([reactor]);
+  for (const item of reached) {
+    for (const module of modulesOf.get(item) ?? []) {
+      const { ids } = needs.get(module).find((need) => need.parent === item);
+      if (ids.length === 0 || ids.some((id) => chosen.has(id))) {
+        reached.add(module);
+      }
+    }
+  }
+  return reached.has(dir);
+}
+
+/**
+ * The smallest set of profile ids that brings `dir` into `reactor`'s tree, the earliest declared
+ * on a tie; null when the tree declares more than MAX_PROFILE_IDS ids that list a module.
+ */
+function smallestProfiles(modulesOf, needs, reactor, dir) {
+  const declared = [];
+  const tree = new Set([reactor]);
+  for (const item of tree) {
+    for (const module of modulesOf.get(item) ?? []) {
+      tree.add(module);
+      declared.push(...needs.get(module).find((need) => need.parent === item).ids);
+    }
+  }
+  const ids = [...new Set(declared)];
+  if (ids.length > MAX_PROFILE_IDS) {
+    return null;
+  }
+  // Sets of ids by size, then in declaration order: the first that reaches `dir` wins.
+  const pick = (size, from, chosen) => {
+    if (chosen.length === size) {
+      return reachesWith(modulesOf, needs, reactor, dir, new Set(chosen)) ? chosen : null;
+    }
+    for (let at = from; at <= ids.length - (size - chosen.length); at++) {
+      const got = pick(size, at + 1, [...chosen, ids[at]]);
+      if (got) {
+        return got;
+      }
+    }
+    return null;
+  };
+  for (let size = 0; size <= ids.length; size++) {
+    const got = pick(size, 0, []);
+    if (got) {
+      return got;
+    }
+  }
+  return [];
+}
+
 /**
  * Each Maven component's reactor: the top pom that reaches it through `<modules>`, the root pom
  * when it does, or the component itself when no pom lists it; and the profiles a command
- * activates to reach it (`profiles`, dir → sorted ids). Profiles can be alternatives that change
- * properties or plugins, so it activates as few as it can: the path down from the reactor with
- * the fewest poms that list the next one only in a profile, and at each such pom the first
- * profile it declares that lists it.
+ * activates to reach it (`profiles`, dir → sorted ids). `-P` applies every id to every pom, and
+ * profiles can be alternatives that change properties or plugins, so it activates the smallest
+ * set of ids that reaches the module down from the reactor, the earliest declared on a tie. With
+ * more than MAX_PROFILE_IDS ids in the tree it takes, instead, the path with the fewest poms that
+ * list the next one only in a profile, and the first profile each declares that lists it.
  */
 function reactorsOf(reader, found) {
   const maven = new Set(found.filter((item) => kindOf(item) === MAVEN).map((item) => item.dir));
@@ -782,10 +838,11 @@ function reactorsOf(reader, found) {
     }
     const reactor = seen.has("") && maven.has("") ? "" : (top ?? dir);
     reactors.set(dir, reactor);
-    // Only the poms in the reactor's own tree: a profile Maven can't find in it is an error.
-    const tree = new Set([reactor]);
-    for (const item of tree) {
-      (modulesOf.get(item) ?? []).forEach((module) => tree.add(module));
+    // Only the poms in the reactor's own tree count: a profile Maven can't find in it is an error.
+    const exact = smallestProfiles(modulesOf, needs, reactor, dir);
+    if (exact) {
+      activate.set(dir, exact.sort(compare));
+      continue;
     }
     // 0-1 breadth first down the tree: a default module costs nothing, one only a profile lists one.
     const via = new Map([[reactor, null]]);
