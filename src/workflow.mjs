@@ -234,4 +234,5 @@ export function fieldKeys(lines, entry) {
 }
 
 /** A field's one-line value without quotes; empty for a block scalar or a missing field. */
-export const scalarOf = (entry) => (entry && !/^[|>]/.test(entry.inline) ? unquote(entry.inline) : "");
+// Trimmed as the runner trims an input.
+export const scalarOf = (entry) => (entry && !/^[|>]/.test(entry.inline) ? unquote(entry.inline).trim() : "");

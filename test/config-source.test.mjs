@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +79,38 @@ describe("config source", () => {
     const args = { configPath: ".github/ci-kit.json", source: "base", event: "pull_request", payload: pr(), readAt };
     assert.equal((await resolveConfig({ ...args, root: checkout(FIXTURE_TEXT) })).changed, false);
     assert.equal((await resolveConfig({ ...args, root: join(tmpdir(), "ci-kit-missing-checkout") })).changed, false);
+  });
+
+  it("reports a change when the pull request deletes the config from its checkout", async () => {
+    const readAt = async () => ({ text: FIXTURE_TEXT, via: "git" });
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-deleted-"));
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@e.x",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "head",
+      ],
+      { cwd: root }
+    );
+    const args = {
+      root,
+      configPath: ".github/ci-kit.json",
+      source: "base",
+      event: "pull_request",
+      payload: pr(),
+      readAt,
+    };
+    assert.equal((await resolveConfig(args)).changed, true);
   });
 
   it("bootstraps when the base has no config", async () => {
