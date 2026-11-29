@@ -1,16 +1,16 @@
 # Distribution
 
-How ci-kit reaches its users. From v1.4.0, ci-kit is meant to ship through two more channels: the npm package `@alipajand/ci-kit`, and a GitHub Marketplace listing from a separate, thin listing repository. Both are prepared in this repository and neither is live. Publishing the package, creating the listing repository, publishing the listing and every npm or GitHub setting are the owner's steps. They are listed below as [checklists](#owner-checklist-npm).
+How ci-kit reaches its users. ci-kit is meant to ship through two more channels: the npm package `@alipajand/ci-kit`, and a GitHub Marketplace listing from a separate, thin listing repository. Both are prepared in this repository and neither is live. Publishing the package, creating the listing repository, publishing the listing and every npm or GitHub setting are the owner's steps. They are listed below as [checklists](#owner-checklist-npm).
 
 ## Channels
 
 | Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
 | --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.3.2` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
+| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.4.0` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
 | CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
 | Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
-| npm: `@alipajand/ci-kit`          | Prepared for v1.4.0  | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
-| GitHub Marketplace                | Prepared for v1.4.0  | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
+| npm: `@alipajand/ci-kit`          | Not published yet    | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
+| GitHub Marketplace                | Not listed yet       | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
 
 The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](../README.md#install-and-verify) section has the commands that check each channel.
 
