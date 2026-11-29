@@ -54,7 +54,7 @@ CI result narrows that gap with two inventories:
 | The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes | Each job must be in `needs`, and so succeed |
 | The jobs the checkout's `.github/ci-kit.json` names | The pull request | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
 
-When the base has no copy of the workflow, or no job of that id, there is no trusted inventory. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
+When the base has no copy of the workflow, no job of that id, or a job ci-kit can't read as plain block YAML (a whole-job alias such as `result: *gate`, a merge key, an alias in `needs`), there is no trusted inventory. A config in the checkout that is there but doesn't load fails CI result rather than dropping the jobs it names. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
 
 ## Recompute requirements
 

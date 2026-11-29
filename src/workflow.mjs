@@ -137,12 +137,31 @@ export function readWorkflow(text) {
           line: entry.line,
           start: entry.line,
           end: entry.end,
+          inline: entry.inline,
           keys: keyIndent > jobIndent ? keysAt(lines, entry.line + 1, entry.end, keyIndent) : new Map(),
         });
       }
     }
   }
   return { lines, top, triggers, triggerTypes, jobs };
+}
+
+/**
+ * Why `job` isn't plain block YAML this reader can take at its word, or "" when it is: a job that
+ * is an alias or a flow mapping (`result: *gate`), a merge key (`<<: *defaults`), or an alias in
+ * its `needs`. Such a job reads as fewer keys or needs than it has.
+ */
+export function unreadableJob(wf, job) {
+  if (job.inline) {
+    return `job \`${job.id}\` is \`${job.inline}\`, not a block mapping`;
+  }
+  if (wf.lines.slice(job.line + 1, job.end).some((line) => /^\s*(?:-\s+)?<<\s*:/.test(line))) {
+    return `job \`${job.id}\` uses a merge key`;
+  }
+  if (/(^|[\s,[-])\*\S/.test(valueOf(job.keys.get("needs")))) {
+    return `the needs of job \`${job.id}\` use an alias`;
+  }
+  return "";
 }
 
 /** Every `uses:` line: { line (0-based), ref }. */
