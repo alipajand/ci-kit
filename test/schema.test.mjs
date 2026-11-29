@@ -87,6 +87,42 @@ describe("schemas", () => {
   });
 });
 
+// Every config under test/fixtures: a repository's .github/ci-kit.json, or a compat fixture's
+// `config`. Each one the validator accepts must validate against the schema.
+const FIXTURE_CONFIGS = readdirSync(join(ROOT, "test/fixtures"), { recursive: true })
+  .map((path) => path.split("\\").join("/"))
+  .filter((path) => path.endsWith(".github/ci-kit.json") || /^compat\/[^/]+\.json$/.test(path))
+  .sort()
+  .map((path) => {
+    const parsed = JSON.parse(readFileSync(join(ROOT, "test/fixtures", path), "utf8"));
+    return [path, path.startsWith("compat/") ? parsed.config : parsed];
+  });
+// Fixtures that are broken on purpose, for the code that reads them.
+const INVALID_FIXTURES = ["discover/trees/ambiguous/.github/ci-kit.json"];
+
+describe("test fixtures", () => {
+  it("finds the repository and compat fixtures", () => {
+    const paths = FIXTURE_CONFIGS.map(([path]) => path);
+    for (const expected of ["monorepo/.github/ci-kit.json", "compat/v1.0.0-minimal.json", ...INVALID_FIXTURES]) {
+      assert.ok(paths.includes(expected), expected);
+    }
+  });
+
+  for (const [path, config] of FIXTURE_CONFIGS) {
+    if (INVALID_FIXTURES.includes(path)) {
+      it(`${path} is rejected by both the schema and the validator`, () => {
+        assert.notDeepEqual(schemaErrors(config), []);
+        assert.notEqual(validatorError(config), null);
+      });
+    } else {
+      it(`${path} validates against the schema`, () => {
+        assert.deepEqual(schemaErrors(config), []);
+        assert.equal(validatorError(config), null);
+      });
+    }
+  }
+});
+
 describe("config schema", () => {
   it("names exactly the keys the validator accepts, with its defaults", () => {
     assert.deepEqual(Object.keys(CONFIG_SCHEMA.properties).sort(), [...CONFIG_KEYS].sort());
