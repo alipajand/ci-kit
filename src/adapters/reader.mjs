@@ -43,16 +43,23 @@ function requirePlain(path) {
 }
 
 /**
- * Throws when `path`, or a directory on the way to it, is one of the links `linksIn` lists in its
- * parent; `linksIn(dir)` returns [] for a directory that isn't there.
+ * Walks `path` from the root. Throws when `path`, or a directory on the way to it, is one of the
+ * links `linksIn` lists in its parent. With `dirsIn` (the directories a directory holds), returns
+ * false as soon as a part that should be a directory isn't one (missing, or a regular file), so
+ * nothing below it is listed: the path is absent. `isDir` makes the last part such a part too.
  */
-function refuseLinkOnPath(path, linksIn) {
+function walkPath(path, linksIn, dirsIn = null, isDir = false) {
   const segments = path === "" ? [] : path.split("/");
   for (let at = 0; at < segments.length; at++) {
-    if (linksIn(segments.slice(0, at).join("/")).includes(segments[at])) {
+    const parent = segments.slice(0, at).join("/");
+    if (linksIn(parent).includes(segments[at])) {
       throw new Error(`${path} is or passes through a symbolic link`);
     }
+    if (dirsIn && (at < segments.length - 1 || isDir) && !dirsIn(parent).includes(segments[at])) {
+      return false;
+    }
   }
+  return true;
 }
 
 /**
@@ -143,18 +150,23 @@ export function commitReader(root, sha) {
     }
     return linkCache.get(dir);
   };
+  const dirCache = new Map();
+  const dirs = (dir) => {
+    if (!dirCache.has(dir)) {
+      dirCache.set(dir, listTreeDirs(root, sha, dir).sort(compare));
+    }
+    return dirCache.get(dir);
+  };
   // git would hand back a link's target as its text, and finds no tree below a linked directory
   // (so a path deep below one would read as absent): refuse a link anywhere on the path, as the
-  // checkout reader does.
-  const checked = (path) => {
-    refuseLinkOnPath(requirePlain(path), links);
-    return path;
-  };
+  // checkout reader does. The walk lists only directories it has found, so a path through a
+  // regular file is absent, as in the checkout, and git is never asked to list a blob.
+  const found = (path, isDir) => walkPath(requirePlain(path), links, dirs, isDir);
   return {
-    read: (path) => readBlobAtCommit(root, sha, checked(path)),
-    listDirs: (dir) => listTreeDirs(root, sha, checked(dir)).sort(compare),
-    listFiles: (dir) => listTreeFiles(root, sha, checked(dir)).sort(compare),
-    listLinks: (dir) => [...links(checked(dir))],
+    read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path) : null),
+    listDirs: (dir) => (found(dir, true) ? [...dirs(dir)] : []),
+    listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
+    listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
   };
 }
 
@@ -178,7 +190,7 @@ export function memoryReader(files) {
       .map(([path]) => path.slice(prefix.length));
   };
   const checked = (path) => {
-    refuseLinkOnPath(requirePlain(path), linksIn);
+    walkPath(requirePlain(path), linksIn);
     return path;
   };
   const list = (dir, keep) => {

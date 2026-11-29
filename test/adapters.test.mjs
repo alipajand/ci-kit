@@ -156,6 +156,7 @@ describe("adapter readers", () => {
     writeFileSync(join(root, "real/sub/deep/package.json"), "{}");
     writeFileSync(join(root, "real/package.json"), "{}");
     symlinkSync("real", join(root, "link"), "dir");
+    writeFileSync(join(root, "file.json"), "{}");
     const git = (...args) =>
       execFileSync(
         "git",
@@ -178,11 +179,22 @@ describe("adapter readers", () => {
     const readers = {
       checkout: checkoutReader(root),
       commit: commitReader(root, git("rev-parse", "HEAD")),
-      memory: memoryReader({ "real/sub/deep/package.json": "{}", "real/package.json": "{}", link: SYMLINK }),
+      memory: memoryReader({
+        "real/sub/deep/package.json": "{}",
+        "real/package.json": "{}",
+        "file.json": "{}",
+        link: SYMLINK,
+      }),
     };
     for (const [name, reader] of Object.entries(readers)) {
       assert.equal(reader.read("real/sub/deep/package.json"), "{}", name);
       assert.equal(reader.read("real/missing/package.json"), null, name);
+      // A path through a regular file is absent everywhere, never an error.
+      assert.equal(reader.read("file.json/package.json"), null, name);
+      assert.equal(reader.read("file.json/x/package.json"), null, name);
+      assert.deepEqual(reader.listDirs("file.json"), [], name);
+      assert.deepEqual(reader.listDirs("file.json/x"), [], name);
+      assert.deepEqual(reader.listFiles("file.json/x"), [], name);
       assert.deepEqual(reader.listLinks(""), ["link"], name);
       for (const path of ["link", "link/package.json", "link/sub/deep/package.json"]) {
         assert.throws(() => reader.read(path), /is or passes through a symbolic link/, `${name}: ${path}`);
