@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -30,6 +31,7 @@ import {
   generateFiles,
   loadPins,
   PIN_TABLE,
+  readConfigFile,
   renderWorkflow,
   runGenerate,
 } from "../src/generate.mjs";
@@ -339,6 +341,66 @@ describe("ci-kit generate: files", () => {
     }
   );
 
+  it(
+    "reads the config it checked: a path swapped after the check is refused, not read",
+    { skip: process.platform === "win32" },
+    () => {
+      const make = () => {
+        const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-swap-"));
+        const elsewhere = mkdtempSync(join(tmpdir(), "ci-kit-generate-swap-policy-"));
+        mkdirSync(join(repo, "ci"));
+        writeFileSync(join(repo, "ci/ci-kit.json"), '{"jobs":{}}');
+        mkdirSync(join(elsewhere, "ci"));
+        writeFileSync(join(elsewhere, "ci/ci-kit.json"), '{"jobs":{"all":{"paths":["**"]}}}');
+        return { repo, elsewhere };
+      };
+      const refused = (repo, between, message) =>
+        assert.throws(
+          () => readConfigFile(repo, "ci/ci-kit.json", { between }),
+          (error) => error.exit === EXIT.environment && message.test(error.message)
+        );
+      // The file itself becomes a link: the open doesn't follow it.
+      const file = make();
+      refused(
+        file.repo,
+        () => {
+          rmSync(join(file.repo, "ci/ci-kit.json"));
+          symlinkSync(join(file.elsewhere, "ci/ci-kit.json"), join(file.repo, "ci/ci-kit.json"));
+        },
+        /own config: ci\/ci-kit\.json became a symbolic link/
+      );
+      // A directory on the way becomes a link: the second check sees it.
+      const directory = make();
+      refused(
+        directory.repo,
+        () => {
+          renameSync(join(directory.repo, "ci"), join(directory.repo, "old"));
+          symlinkSync(join(directory.elsewhere, "ci"), join(directory.repo, "ci"));
+        },
+        /own config: .*symbolic link/
+      );
+      // Another file put in its place: not the file the check saw.
+      const replaced = make();
+      refused(
+        replaced.repo,
+        () => {
+          renameSync(join(replaced.repo, "ci/ci-kit.json"), join(replaced.repo, "ci/old.json"));
+          writeFileSync(join(replaced.repo, "ci/ci-kit.json"), '{"jobs":{"all":{"paths":["**"]}}}');
+        },
+        /ci\/ci-kit\.json changed while generate read it/
+      );
+      // Removed after the check: an I/O error, not a missing config (no discovery over it).
+      const removed = make();
+      refused(
+        removed.repo,
+        () => rmSync(join(removed.repo, "ci/ci-kit.json")),
+        /can't read ci\/ci-kit\.json \(ENOENT\)/
+      );
+      // Nothing swapped: the text is read.
+      assert.equal(readConfigFile(make().repo, "ci/ci-kit.json"), '{"jobs":{}}');
+    }
+  );
+
   it("refuses to write through a symbolic link", { skip: process.platform === "win32" }, () => {
     const repo = copy(join(FIXTURES, "discover/trees/go"));
     const elsewhere = mkdtempSync(join(tmpdir(), "ci-kit-generate-elsewhere-"));
@@ -552,6 +614,27 @@ describe("ci-kit generate: the command", () => {
     const twins = run(["--root", repo]);
     assert.equal(twins.code, EXIT.config);
     assert.match(twins.err, /differ only in case/);
+    // Job ids ignore case across every group: the plan and result jobs, always-run, planned and
+    // release jobs. The validator accepts these (it checks exact repeats only); generate doesn't.
+    const crossGroup = [
+      [{ planJob: "Test", jobs: { test: { paths: ["**"] } } }, /jobs Test \(planJob\) and test \(jobs\)/],
+      [{ resultJob: "Result", alwaysRun: ["result"] }, /jobs result \(alwaysRun\) and Result \(resultJob\)/],
+      [{ jobs: { E2E: { paths: ["**"] } }, release: { jobs: ["e2e"] } }, /jobs E2E \(jobs\) and e2e \(release.jobs\)/],
+      [{ alwaysRun: ["Lint"], release: { jobs: ["lint"] } }, /jobs Lint \(alwaysRun\) and lint \(release.jobs\)/],
+      [{ planJob: "CHANGES", resultJob: "changes" }, /jobs CHANGES \(planJob\) and changes \(resultJob\)/],
+    ];
+    for (const [config, message] of crossGroup) {
+      writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify({ jobs: { t: { paths: ["**"] } }, ...config }));
+      const result = run(["--root", repo]);
+      assert.equal(result.code, EXIT.config, JSON.stringify(config));
+      assert.match(result.err, message);
+    }
+    // A reserved name is refused only for a planned job: an always-run job named Mode is no output.
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ alwaysRun: ["Mode"], jobs: { t: { paths: ["**"] } } })
+    );
+    assert.doesNotMatch(run(["--root", repo]).err, /plan job output/);
     // A name that only contains a reserved one is fine.
     writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify({ jobs: { "evidence-check": { paths: ["**"] } } }));
     assert.equal(run(["--root", repo]).code, EXIT.ok);
@@ -645,6 +728,23 @@ describe("ci-kit generate: the command", () => {
       assert.match(text, /- name: Install dependencies\n {8}run: npm ci --prefix tools\/cli\n/);
       assert.ok(!generated.notes.some((note) => note.includes("package-lock.json")), generated.notes.join("\n"));
     }
+    // A directory whose name starts with a dot is still a literal one: `tools/*` finds tools/.cli,
+    // and its test command is read, not a failing placeholder.
+    rmSync(join(repo, "tools/cli"), { recursive: true });
+    mkdirSync(join(repo, "tools/.cli"));
+    writeFileSync(
+      join(repo, "tools/.cli/package.json"),
+      JSON.stringify({ name: "cli", scripts: { test: "node --test" } })
+    );
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ workspaces: ["tools/*"], jobs: { cli: { workspaces: ["cli"] } } })
+    );
+    const dotted = generateFiles(repo);
+    const text = workflowOf(dotted).content;
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(dotted, repo)), []);
+    assert.match(text, /^ {10}npm --prefix tools\/\.cli run test$/m);
+    assert.doesNotMatch(text, /- name: .*\(not generated\)/);
   });
 
   it("keeps a module discovery finds outside the adapter's own scan in the derived config", () => {

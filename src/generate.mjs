@@ -34,7 +34,7 @@
  * `init`, it previews by default and has no flag that replaces a file.
  */
 
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ADAPTERS, ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
 import {
@@ -126,8 +126,9 @@ const safeCommand = (command) => typeof command === "string" && SAFE_COMMAND.tes
 const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 // A directory generate passes to an adapter as a literal include: plain segments, no glob
-// character, no leading `!`, no `.` or `..` segment.
-const LITERAL_DIR = /^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*(?:\/[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*)*$/;
+// character, no leading `!`, no `.` or `..` segment. A segment may start with a dot (`tools/.cli`).
+const LITERAL_SEGMENT = "(?!\\.\\.?(?:/|$))[A-Za-z0-9_.@+-]+";
+const LITERAL_DIR = new RegExp(`^${LITERAL_SEGMENT}(?:/${LITERAL_SEGMENT})*$`);
 // A config path generate writes as an action input: a plain relative path.
 const SAFE_PATH = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 
@@ -744,20 +745,35 @@ function checkSupported(config) {
       throw configError("fullBranches has a name generate won't write into a trigger or an expression");
     }
   }
-  // The runner keeps a job's outputs by name ignoring case: `Evidence` is `evidence`, and two
-  // planned jobs that differ only in case are one output.
-  const outputs = new Map(RESERVED_OUTPUTS.map((name) => [name, null]));
+  // The runner keeps a job's outputs by name ignoring case: `Evidence` is `evidence`. A planned
+  // job is a plan job output, so none may take a reserved output's name.
   for (const id of Object.keys(config.jobs)) {
-    const key = id.toLowerCase();
-    if (outputs.has(key)) {
-      const other = outputs.get(key);
+    if (RESERVED_OUTPUTS.includes(id.toLowerCase())) {
       throw configError(
-        other === null
-          ? `job ${id} has the name of a plan job output (${RESERVED_OUTPUTS.join(", ")}, in any case): rename it`
-          : `jobs ${other} and ${id} differ only in case, and a job output's name ignores case: rename one`
+        `job ${id} has the name of a plan job output (${RESERVED_OUTPUTS.join(", ")}, in any case): rename it`
       );
     }
-    outputs.set(key, id);
+  }
+  // Job ids, outputs and `needs` ignore case too: two jobs anywhere in the workflow that differ
+  // only in case are one job. The validator checks only exact repeats.
+  const ids = new Map();
+  for (const [group, names] of [
+    ["planJob", [config.planJob]],
+    ["alwaysRun", config.alwaysRun],
+    ["jobs", Object.keys(config.jobs)],
+    ["release.jobs", config.release.jobs],
+    ["resultJob", [config.resultJob]],
+  ]) {
+    for (const id of names) {
+      const key = id.toLowerCase();
+      const other = ids.get(key);
+      if (other) {
+        throw configError(
+          `jobs ${other.id} (${other.group}) and ${id} (${group}) differ only in case, and a job's id ignores case: rename one`
+        );
+      }
+      ids.set(key, { id, group });
+    }
   }
 }
 
@@ -765,27 +781,56 @@ function checkSupported(config) {
  * The config's text, or null when there is none. The config is the repository's own file: one
  * that is a symbolic link, sits below one, or isn't a regular file is refused (exit 4), never
  * read, so the workflow can't come from a policy outside the checkout.
+ *
+ * The check and the read are bound to one file: the file is opened without following a final
+ * link, the path is checked again after the open, and the opened file must be the one both checks
+ * saw (same device and inode). A path swapped in between is refused, not read. What's left: an
+ * ancestor replaced and put back between the open and the second check isn't seen; Node has no
+ * `openat` to walk the path one directory at a time. `between` runs after the first check (tests
+ * replace it).
  */
-function readConfigFile(root, path) {
-  let target;
-  let stat;
+export function readConfigFile(root, path, { between = () => {} } = {}) {
+  const unsafe = (error) => {
+    if (error instanceof GenerateError) return error;
+    if (error.code === "EUNSAFE" || error.code === "ELOOP") {
+      const message = error.code === "ELOOP" ? `${path} became a symbolic link` : error.message;
+      return new GenerateError(`generate reads only the repository's own config: ${message}`, EXIT.environment);
+    }
+    return new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
+  };
+  const check = () => {
+    const stat = lstatSync(writeTarget(root, path));
+    if (!stat.isFile()) {
+      throw new GenerateError(`${path} isn't a regular file`, EXIT.environment);
+    }
+    return stat;
+  };
+  let before;
   try {
-    target = writeTarget(root, path);
-    stat = lstatSync(target);
+    before = check();
   } catch (error) {
     if (error.code === "ENOENT") return null;
-    if (error.code === "EUNSAFE") {
-      throw new GenerateError(`generate reads only the repository's own config: ${error.message}`, EXIT.environment);
-    }
-    throw new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
+    throw unsafe(error);
   }
-  if (!stat.isFile()) {
-    throw new GenerateError(`${path} isn't a regular file`, EXIT.environment);
+  between();
+  let handle;
+  try {
+    handle = openSync(join(root, path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    throw unsafe(error);
   }
   try {
-    return readFileSync(target, "utf8");
+    const opened = fstatSync(handle);
+    const after = check();
+    const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+    if (!opened.isFile() || !same(opened, before) || !same(opened, after)) {
+      throw new GenerateError(`${path} changed while generate read it; run it again`, EXIT.environment);
+    }
+    return readFileSync(handle, "utf8");
   } catch (error) {
-    throw new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
+    throw unsafe(error);
+  } finally {
+    closeSync(handle);
   }
 }
 

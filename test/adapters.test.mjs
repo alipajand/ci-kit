@@ -592,6 +592,33 @@ describe("go adapter", () => {
     );
     assert.deepEqual(alone.commands["tools/cli"].test, "go -C tools/cli test ./...");
   });
+
+  it("decides workspace mode by the nearest go.work above a module, its use paths from its own directory", () => {
+    // Go uses the nearest go.work (cmd/go's findWorkspaceFile), not the root one: tools/go.work
+    // governs tools/cli and tools/lib, and its `use ./cli` means tools/cli.
+    const files = {
+      "go.work": "go 1.22\nuse ./app\n",
+      "app/go.mod": "module example.com/app\n",
+      "tools/go.work": "go 1.22\nuse (\n  ./cli\n  ./lib\n)\n",
+      "tools/cli/go.mod": "module example.com/cli\nrequire example.com/lib v0\n",
+      "tools/lib/go.mod": "module example.com/lib\n",
+      "tools/extra/go.mod": "module example.com/extra\n",
+      "tools/self/go.work": "go 1.22\nuse .\n",
+      "tools/self/go.mod": "module example.com/self\n",
+      "tools/bad/go.work": "use (\n",
+      "tools/bad/go.mod": "module example.com/bad\n",
+    };
+    const { commands } = scan("go", files, ["tools/cli", "tools/lib", "tools/extra", "tools/self", "tools/bad"]);
+    assert.equal(commands.app.test, "go -C app test ./...");
+    assert.equal(commands["tools/cli"].test, "go -C tools/cli test ./...");
+    assert.equal(commands["tools/lib"].build, "go -C tools/lib build ./...");
+    // tools/go.work is the nearest for tools/extra too, and doesn't use it.
+    assert.equal(commands["tools/extra"].test, "GOWORK=off go -C tools/extra test ./...");
+    // A go.work in the module's own directory is the nearest; `use .` is that directory.
+    assert.equal(commands["tools/self"].test, "go -C tools/self test ./...");
+    // A go.work ci-kit can't read leaves the command to Go, which fails rather than pass.
+    assert.equal(commands["tools/bad"].test, "go -C tools/bad test ./...");
+  });
 });
 
 describe("rust adapter", () => {
