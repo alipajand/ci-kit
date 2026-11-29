@@ -12,6 +12,7 @@ npm test                      # node --test: test/**/*.test.mjs and the property
 npm run test:coverage         # what CI runs: fails below 80% line, branch or function coverage
 npm run format                # Prettier; CI runs npm run format:check
 node bin/ci-kit.mjs lint      # ci-kit's own workflow rules, on this repository
+npm run pack:check            # the release tarball is reproducible: two packs, the same bytes
 ```
 
 CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`. Run them when you change a workflow or a template.
@@ -21,8 +22,9 @@ CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium 
 - `src/`: the logic. `plan.mjs` (modes and job selection), `result.mjs` (the fail-closed judge), `config.mjs` (`.github/ci-kit.json` validation), `lint.mjs` and `workflow.mjs` (workflow rules), `merge-conflict.mjs`, `remerge.mjs`, `workspaces.mjs`, `glob.mjs`, `github.mjs` (Actions I/O), `commands.mjs` (wires I/O to logic).
 - `plan/`, `result/`, `merge-conflict/`, `lint/`: one JavaScript action each (`action.yml` plus a two-line `index.mjs`).
 - `bin/ci-kit.mjs`: the CLI.
+- `scripts/pack-check.mjs`: the reproducible-tarball check (`npm run pack:check`), which the release workflow also runs. Not in the package.
 - `templates/.github/`: the starter config and workflow consumers copy.
-- `test/`: `node:test` suites; `test/fixtures/monorepo/` is a small workspace repository; `test/adversarial/` has one file per CI bypass vector (docs/ASSURANCE_CASE.md, "Bypass vectors").
+- `test/`: `node:test` suites; `test/fixtures/monorepo/` is a small workspace repository; `test/fixtures/compat/` holds one config per released 1.x shape with the plans that release made (`test/compat.test.mjs`); `test/adversarial/` has one file per CI bypass vector (docs/ASSURANCE_CASE.md, "Bypass vectors").
 
 ## Rules
 

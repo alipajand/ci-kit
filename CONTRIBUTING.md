@@ -19,6 +19,18 @@ node bin/ci-kit.mjs lint
 
 If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`.
 
+## Supported Node lines and compatibility
+
+CI runs the tests on every supported Node line: 22 (the `engines` floor) and 24. A change that needs a newer Node raises `engines` in a major version.
+
+The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. CI pins one (`FC_SEED` in [ci.yml](.github/workflows/ci.yml)), so a pull request never fails on a seed nobody chose. The weekly [property-test workflow](.github/workflows/properties.yml) runs a random seed on each Node line and prints it in the log and the job summary. A failing property also prints its `seed`. Replay it locally with `FC_SEED=<seed> npm test`, or start the workflow by hand with that seed.
+
+`test/compat.test.mjs` checks that every config shape a 1.x release accepted still validates and plans the same. Each file in `test/fixtures/compat/` is one release's config with the values it normalizes to and the plans that release made, recorded by running every release's own `src/`. When a release adds a config key, add a fixture for it (`since` is that release). A failure there is a breaking change to a published config, so fix the code, not the fixture. A deliberate break, such as a security fix, keeps the fixture as the record of what the release did and goes in the test's `BREAKS` table with the release that made it, and in CHANGELOG.md.
+
+## Roadmap issues and draft pull requests
+
+[ROADMAP.md](ROADMAP.md) items each have an issue with a scope, acceptance criteria and the evidence a pull request needs. Work on one starts as a draft pull request linked to its issue. The pull request body lists the commits, every check from [Setup](#setup) with its result, and the acceptance criteria that are still open. A draft runs nothing but CI result, which fails it, so mark it ready when you want CI to run. The owner decides when a pull request is ready to merge.
+
 ## Rules
 
 - No runtime dependencies: Node built-ins only.
@@ -47,7 +59,7 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNA
 
 ## Releasing
 
-Releases are the owner's call. Bump `version` in package.json and add its CHANGELOG.md section in a pull request. After it merges, push a signed `v<version>` tag on the merge commit. The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog, runs the tests, and publishes the release with the tarball, `SHA256SUMS` and a build provenance attestation.
+Releases are the owner's call. Bump `version` in package.json and add its CHANGELOG.md section in a pull request. After it merges, push a signed `v<version>` tag on the merge commit. The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog, runs the tests, checks that the tarball is reproducible (two packs and an independent rebuild job must agree), and publishes the release with the tarball, a CycloneDX SBOM, `SHA256SUMS`, a build provenance attestation and an SBOM attestation. Run `npm run pack:check` before you tag.
 
 ## Reporting a vulnerability
 
