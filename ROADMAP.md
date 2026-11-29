@@ -80,7 +80,7 @@ Recorded here so later work doesn't reopen them:
 - **Config versioning.** The config gets an explicit `version` (#16). A config without one is read as legacy v1, indefinitely.
 - **Published JSON Schemas,** one per config version, at a stable versioned path, tested against the validator (#16).
 - **2.0 makes trusted config the default.** `config-source: base` becomes the default, with an upgrade note. Generated and template workflows set it already in 1.x.
-- **Distribution.** Prepare an npm package for the CLI and a Marketplace listing for the actions (#33). Publishing stays with the owner.
+- **Distribution.** Prepare an npm package for the CLI and a Marketplace listing for the actions (#33), for 1.4.0. The package is `@alipajand/ci-kit` and installs the `ci-kit` command; the action paths don't change. The release workflow publishes it with npm trusted publishing (OIDC), with no long-lived npm token. The Marketplace listing is a separate, thin listing repository (branding `check-circle`, `green`). Publishing stays with the owner ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
 - **Dependencies.** The core stays dependency-free. An optional package (an MCP server, an ecosystem adapter that needs a parser) may take audited, pinned dependencies, isolated from the actions.
 - **AI contributions are draft-first.** Agent changes arrive as draft pull requests.
 - **AI agents never get autonomous merge, approval, release, deployment or administration capabilities.** This is enforced where the action executes (tokens, permissions, rulesets), not by instructions (#28).
@@ -93,7 +93,7 @@ These need the owner. None blocks the work above:
 - Creating the priority and phase labels and the milestones.
 - Turning on **Require review from Code Owners** for `main`, or adopting the protected verifier (#40) as the required check. Either affects how a solo maintainer merges their own pull requests.
 - Whether a pull request's ready-for-review state, merge and release happen in a given order. Agents don't mark pull requests ready, merge, tag or publish.
-- The npm package name and publishing, and the Marketplace listing.
+- Publishing the npm package and the Marketplace listing, including creating the listing repository ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) has the checklists).
 - The disposition of security reports under [SECURITY.md](SECURITY.md), and what each release note says about them.
 
 ## Not planned

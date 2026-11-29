@@ -1,21 +1,23 @@
 # Architecture
 
-ci-kit is a set of JavaScript (Node 22+) modules with no runtime dependencies. Four thin GitHub Actions and one CLI run the same commands.
+ci-kit is a set of JavaScript (Node 22+) modules with no runtime dependencies. Five thin GitHub Actions and one CLI run the same commands.
 
 ## Components
 
 ```
-plan/ result/ merge-conflict/ lint/   action.yml + index.mjs: runAction("<command>")
+plan/ result/ merge-conflict/ lint/ verify/
+                                       action.yml + index.mjs: runAction("<command>")
 bin/ci-kit.mjs                         the CLI: the same commands from argv and the environment
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
 src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings,
-                                       runReleaseCheck:
+                                       runRelease, runVerify:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
         │
         ├── src/github.mjs             all I/O: event payload, run context, outputs, summary,
-        │                              the REST API client (GET only, path allowlist), git
+        │                              the REST API client (path allowlist; POST and PATCH
+        │                              only for the verifier's own check run), git
         ├── src/config.mjs             loads and validates .github/ci-kit.json, fills defaults
         ├── src/config-source.mjs      which copy of the config to trust: the checkout or the base
         ├── src/plan.mjs               plan modes and job selection (pure)
@@ -23,6 +25,8 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/evidence.mjs           canonical plan evidence and its checks (pure)
         ├── src/lint.mjs, workflow.mjs workflow rules and a minimal workflow YAML reader (pure)
         ├── src/merge-conflict.mjs     polls the API for mergeability
+        ├── src/verify.mjs             the protected verifier: a completed run judged against
+        │                              the base's policy, through the API only
         ├── src/settings.mjs           the repository settings CI result relies on, assessed (pure)
         ├── src/workspaces.mjs         package workspaces and their dependents
         ├── src/release.mjs            release check (local readiness): package.json, CHANGELOG, read-only git
@@ -41,6 +45,7 @@ The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, 
 2. **Planned jobs** run on `needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false'`, so a failed or missing plan runs them: an error leads to running more, never less.
 3. **Result job** (`ci-kit/result`) runs `if: always()` with `toJSON(needs)`. It re-checks the plan against the event, then requires every job's result to match the plan. A missing, failed, cancelled or unexpected result fails it. This is the one required check.
 4. **Lint** (`ci-kit/lint`) checks the workflow files and their wiring to the configuration statically.
+5. **Protected verifier** (`ci-kit/verify`, optional). After the run completes, a `workflow_run` workflow on the default branch reads, through the API with its own App's token, the run, its jobs, the pull request, its changed files, and the base branch's tip with its config and workflow. It checks the run's identity and job inventory, recomputes the plan, judges the jobs, posts the `ci-kit verify` check run, and fails it if another App posts a check of that name. It runs no pull request code. A `workflow_dispatch` of the same workflow, in a protected environment, is the audited approval of a policy change (docs/TRUST_MODEL.md, docs/VERIFIER_SETUP.md).
 
 ## Design decisions
 

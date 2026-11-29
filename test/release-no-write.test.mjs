@@ -285,9 +285,17 @@ describe("ci-kit release can't write", () => {
   it("has no code path that sends anything but a GET, or starts another program", () => {
     const source = (file) => readFileSync(join(import.meta.dirname, "..", "src", file), "utf8");
     const github = source("github.mjs");
-    // Every request is a fetch without a method or a body: a GET.
-    assert.doesNotMatch(github, /\bmethod\s*:|\bbody\s*:/);
+    // github.mjs also has POST and PATCH, for the protected verifier's check run. The release
+    // commands reach neither: `api` is a GET with no body, and `downloadAsset` sends no method or body.
+    assert.match(
+      github,
+      /\nexport const api = \(path, token = process\.env\.GITHUB_TOKEN\) => request\("GET", path, token\);\n/
+    );
+    const download = github.slice(github.indexOf("export async function downloadAsset("));
+    assert.doesNotMatch(download.slice(0, download.indexOf("\n}\n")), /\bmethod\s*:|\bbody\s*:/);
     const verify = source("release-verify.mjs");
+    // So the import line below is all of github.mjs it can use: no apiPost, apiPatch or verifierApi.
+    assert.doesNotMatch(verify, /\b(apiPost|apiPatch|verifierApi)\b/);
     assert.doesNotMatch(verify, /node:(child_process|https?|http2|net|tls|dgram|dns)\b|\bfetch\(/);
     assert.match(
       verify,

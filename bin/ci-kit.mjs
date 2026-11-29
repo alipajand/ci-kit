@@ -18,18 +18,22 @@
  *   ci-kit release verify [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>] [--signers <file>]
  *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>]
  *                                                           (GITHUB_TOKEN optional, gh; read-only)
+ *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
+ *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
+ *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runRelease, runResult, runSettings } from "../src/commands.mjs";
+import { runLint, runMergeConflict, runPlan, runRelease, runResult, runSettings, runVerify } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|release check|verify|verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
-  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--tag vX.Y.Z] [--only <check,...>]";
+  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>]";
 
 /** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
@@ -80,6 +84,18 @@ async function main(argv) {
       });
     case "release":
       return runRelease({ argv: args, root: process.cwd() });
+    case "verify":
+      return runVerify({
+        configPath,
+        token,
+        payload: eventPayload(),
+        runId: arg(args, "run-id", ""),
+        checkName: arg(args, "check-name", "ci-kit verify"),
+        appId: arg(args, "app-id", ""),
+        approve: arg(args, "approve-policy", ""),
+        headSha: arg(args, "head-sha", ""),
+        check: !args.includes("--no-check"),
+      });
     default:
       process.stderr.write(`${USAGE}\n`);
       return 2;
