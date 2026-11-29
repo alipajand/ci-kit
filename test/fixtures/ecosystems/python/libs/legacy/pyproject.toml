@@ -1,0 +1,6 @@
+[tool.poetry]
+name = "legacy-lib"
+version = "0.3.0"
+
+[tool.poetry.dependencies]
+python = "^3.11"

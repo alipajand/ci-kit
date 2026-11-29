@@ -6,6 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ADAPTER_IDS, parsePattern } from "./adapters/patterns.mjs";
 import { globToRegExp } from "./glob.mjs";
 
 export const DEFAULT_CONFIG_PATH = ".github/ci-kit.json";
@@ -17,6 +18,7 @@ const DEFAULTS = {
   exactPlan: false,
   fullBranches: ["main"],
   workspaces: [],
+  components: [],
   workspaceInputs: {},
   noImpact: [],
   alwaysRun: [],
@@ -48,6 +50,45 @@ const globList = (value, where) => {
   }
   return value;
 };
+
+/**
+ * The `components` key: the ecosystem adapters to read components with, each an adapter id
+ * (`"python"`) or `{ "adapter": "python", "include": [directory patterns] }`. Normalized to
+ * `[{ adapter, include }]`, in the config's order.
+ */
+function componentList(value) {
+  if (!Array.isArray(value)) {
+    fail(`components must be a list of adapters (${ADAPTER_IDS.join(", ")})`);
+  }
+  const seen = new Set();
+  return value.map((entry, index) => {
+    const where = `components[${index}]`;
+    const item = typeof entry === "string" ? { adapter: entry } : entry;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      fail(`${where} must be an adapter id or { "adapter": id, "include": [patterns] }`);
+    }
+    for (const key of Object.keys(item)) {
+      if (key !== "adapter" && key !== "include") {
+        fail(`${where} has unknown key ${JSON.stringify(key)}`);
+      }
+    }
+    if (!ADAPTER_IDS.includes(item.adapter)) {
+      fail(`${where} isn't an adapter: use ${ADAPTER_IDS.join(", ")}`);
+    }
+    if (seen.has(item.adapter)) {
+      fail(`${where}: the ${item.adapter} adapter is listed twice`);
+    }
+    seen.add(item.adapter);
+    const include = stringList(item.include ?? [], `${where}.include`);
+    for (const pattern of include) {
+      const parsed = parsePattern(pattern);
+      if (parsed.unsupported || parsed.literal === null) {
+        fail(`${where}.include has a pattern ci-kit can't read: use <dir>, <dir>/* or <dir>/**`);
+      }
+    }
+    return { adapter: item.adapter, include };
+  });
+}
 
 /** Validates a parsed configuration and fills in the defaults. */
 export function normalizeConfig(raw) {
@@ -108,6 +149,8 @@ export function normalizeConfig(raw) {
     fail('only one job may claim the "*" workspace');
   }
   config.jobs = jobs;
+
+  config.components = componentList(config.components);
 
   if (typeof config.workspaceInputs !== "object" || Array.isArray(config.workspaceInputs)) {
     fail("workspaceInputs must be an object of workspace name → globs");

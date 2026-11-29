@@ -331,10 +331,16 @@ function tomlValue(raw) {
  * (one or many lines). Keys come back fully dotted (`workspace.members`). A key whose value is
  * anything else (a number, an inline table, a multi-line string) is listed in `unsupported`, so
  * a caller that needs it can say it couldn't read it.
+ *
+ * With `inlineTables` (the ecosystem adapters), booleans, plain numbers and one-line inline
+ * tables are read too, an inline table as dotted keys (`dep = { path = "../x" }` gives
+ * `dep.path`), and the result has `malformed`: true when a line is neither a header nor a
+ * `key = value`, so a file that isn't TOML can't read as one with nothing in it.
  */
-export function readToml(text) {
+export function readToml(text, { inlineTables = false } = {}) {
   const values = new Map();
   const unsupported = new Set();
+  let malformed = false;
   const lines = text.split(/\r?\n/);
   let table = "";
   for (let i = 0; i < lines.length; i++) {
@@ -346,11 +352,13 @@ export function readToml(text) {
     if (header) {
       const key = tomlKey(header[2]);
       table = key === null ? "\0" : header[1] ? `[[${key}]]` : key;
+      malformed ||= key === null;
       continue;
     }
     const eq = code.indexOf("=");
     const key = eq > 0 ? tomlKey(code.slice(0, eq)) : null;
     if (key === null) {
+      malformed = true;
       continue;
     }
     const full = table ? `${table}.${key}` : key;
@@ -368,6 +376,10 @@ export function readToml(text) {
     while (raw.startsWith("[") && openBrackets(raw) > 0 && i + 1 < lines.length) {
       raw += ` ${tomlCode(lines[++i]).trim()}`;
     }
+    if (inlineTables) {
+      tomlRich(raw, full, values, unsupported);
+      continue;
+    }
     const value = tomlValue(raw);
     if (value === UNSUPPORTED) {
       unsupported.add(full);
@@ -375,7 +387,94 @@ export function readToml(text) {
       values.set(full, value);
     }
   }
-  return { values, unsupported };
+  return inlineTables ? { values, unsupported, malformed } : { values, unsupported };
+}
+
+/** The index of the first `char` in `text` outside strings, or -1. */
+function indexOutside(text, char) {
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    if (quote) {
+      if (text[i] === "\\" && quote === '"') {
+        i++;
+      } else if (text[i] === quote) {
+        quote = "";
+      }
+    } else if (text[i] === '"' || text[i] === "'") {
+      quote = text[i];
+    } else if (text[i] === char) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** An inline table's body split at its top-level commas, or null when it doesn't balance. */
+function splitInline(body) {
+  const parts = [];
+  let depth = 0;
+  let quote = "";
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "[" || char === "{") {
+      depth++;
+    } else if (char === "]" || char === "}") {
+      depth--;
+    } else if (char === "," && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (depth !== 0 || quote) {
+    return null;
+  }
+  parts.push(body.slice(start));
+  return parts.map((part) => part.trim()).filter((part) => part !== "");
+}
+
+/** A value with booleans, numbers and inline tables read too (`readToml` with `inlineTables`). */
+function tomlRich(raw, key, values, unsupported) {
+  const text = raw.trim();
+  if (text === "true" || text === "false") {
+    values.set(key, text === "true");
+    return;
+  }
+  if (/^[+-]?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9]+)?$/.test(text)) {
+    values.set(key, Number(text.replace(/_/g, "")));
+    return;
+  }
+  if (text.startsWith("{")) {
+    const parts = text.endsWith("}") ? splitInline(text.slice(1, -1)) : null;
+    if (parts === null) {
+      unsupported.add(key);
+      return;
+    }
+    for (const part of parts) {
+      const eq = indexOutside(part, "=");
+      const sub = eq > 0 ? tomlKey(part.slice(0, eq)) : null;
+      if (sub === null) {
+        unsupported.add(key);
+        return;
+      }
+      tomlRich(part.slice(eq + 1), `${key}.${sub}`, values, unsupported);
+    }
+    return;
+  }
+  const value = tomlValue(text);
+  if (value === UNSUPPORTED) {
+    unsupported.add(key);
+  } else {
+    values.set(key, value);
+  }
 }
 
 /** `go.mod`: the `module` path, or null. */

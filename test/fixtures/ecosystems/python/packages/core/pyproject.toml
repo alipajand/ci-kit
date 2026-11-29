@@ -1,0 +1,10 @@
+[project]
+name = "acme-core"
+version = "0.1.0"
+dependencies = ["pydantic>=2"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

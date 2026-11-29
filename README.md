@@ -32,7 +32,7 @@ A reusable workflow renames every check to `caller / job`, which breaks required
 | `full` | A pull request into, or a push to, a branch in `fullBranches`, any other event, or a pull request with no usable comparison base. | all |
 | `remerge` | (`remerge` on) The head merges the base into an earlier head that passed this workflow, and any hand edits made during the merge select no planned job. | none. Always-run jobs still run. |
 | `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file, in any case: AGENTS.md, AGENT.md, CLAUDE.md, GEMINI.md, Copilot instructions, prompts, agents and chat modes, and `.claude/`, `.cursor/`, `.windsurf/`, `.gemini/`, `.junie/`, `.kiro/`, `.clinerules/`, `.roo/`, `.codex/`, `.amazonq/`, `.continue/`. | none, and the always-run jobs are skipped too. |
-| `full` | A changed file sits outside every workspace, job path, `noImpact` glob and `alwaysRunPaths` glob. | all |
+| `full` | A changed file sits outside every workspace, component, job path, `noImpact` glob and `alwaysRunPaths` glob, or the change reaches a component whose manifest an adapter can't read ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)). | all |
 | `impact` | Otherwise. | the jobs whose workspaces or paths the change affects |
 
 Anything ci-kit can't decide plans everything, and a plan that failed counts as "run everything". Only `impact`, `remerge` and `markdown` can skip work, and only on a ready pull request into a branch outside `fullBranches`.
@@ -77,7 +77,8 @@ gh release verify v1.3.1 --repo alipajand/ci-kit
 | `resultJob` | `result` | The job that runs `ci-kit/result`. |
 | `fullBranches` | `["main"]` | Base branches whose pull requests and pushes run every job. |
 | `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
-| `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace no other job names. |
+| `components` | `[]` | Ecosystem adapters that read components and their dependencies from the repository's manifests: `"node"`, `"python"`, `"go"`, or `{ "adapter": "<id>", "include": [dirs] }`. Jobs select components by name in `workspaces`. The plan reads the graph at the base commit and in the checkout, a component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for the changes it reaches. See [docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md) for the compatibility matrix. |
+| `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace or component is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace or component no other job names. |
 | `workspaceInputs` | `{}` | Workspace name → globs outside its directory that also affect it, such as `db/**`. |
 | `noImpact` | `[]` | Globs that select no job: docs, `.gitignore`, example env files. |
 | `alwaysRun` | `[]` | Jobs that run on every non-draft plan except `markdown`. Required by CI result. |
@@ -170,6 +171,8 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> discover [--root .] [--j
 `--json` prints a `ci-kit.discovery/v1` document with every list sorted, so the same tree gives the same output. Lockfiles, `setup.py` and `setup.cfg` are noted by name and never parsed. Each finding says how it's known: `declared` (a manifest says so) or `inferred` (a file's presence suggests it, such as a lockfile); a workspace's `toolConfidence` is `unknown` when neither `packageManager` nor a lockfile names the tool. What discovery can't be sure of goes in `unknown` with the file and the reason, and is never guessed: an invalid or oversized manifest, a workspace pattern it can't read the way the tool does, two lockfiles for different managers, a Gradle `include` that isn't a string literal, Maven modules inside a profile.
 
 `suggestion.workspaces` is a value for the config's `workspaces` key, from the root's JavaScript workspaces: their `<dir>` and `<dir>/*` patterns as they are, or the member directories they match today when a pattern is one ci-kit doesn't read (`**`, a negation). It's `null` when discovery can't tell: workspace roots below the repository root, two declarations that disagree, an unreadable manifest, or `package.json` files below the root with no workspaces declared. With a valid config, `config.workspacesMatchSuggestion` says whether the two agree.
+
+Discovery is a report. What the plan selects by comes from the config: `workspaces` for package workspaces, and `components` for the ecosystem adapters ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)).
 
 The scan is bounded: directories more than 12 levels down aren't entered, it stops after 50,000 entries, a file over 512 KiB isn't parsed and it reads at most 16 MiB in all. It never follows a symbolic link, so it can't read outside the root, and it skips `node_modules`, `.git`, `vendor`, `target`, virtual environments and build caches (`scan.skip` lists them). A limit that cuts the scan short is reported in `unknown`.
 

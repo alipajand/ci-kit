@@ -1,0 +1,504 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import {
+  ADAPTERS,
+  ADAPTER_IDS,
+  ADAPTER_VERSION,
+  checkoutReader,
+  commitReader,
+  memoryReader,
+  mergeComponentGraphs,
+  readComponents,
+  readComponentsAtCommit,
+  scanAdapter,
+} from "../src/adapters/index.mjs";
+import { readGoDirectives } from "../src/adapters/go.mjs";
+import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
+import { normalizeName } from "../src/adapters/python.mjs";
+import { cachedReader, MAX_MANIFEST_BYTES, tryRead } from "../src/adapters/reader.mjs";
+import { loadConfig, normalizeConfig } from "../src/config.mjs";
+import { readToml } from "../src/discover.mjs";
+import { planJobs, selectJobs } from "../src/plan.mjs";
+import { ownersOf } from "../src/workspaces.mjs";
+import { pullRequestCheckout } from "./cli.mjs";
+
+const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
+const golden = (id) => JSON.parse(readFileSync(join(ECOSYSTEMS, `${id}.expected.json`), "utf8"));
+const includeOf = (id) => loadConfig(join(ECOSYSTEMS, id)).components.find((item) => item.adapter === id).include;
+const scanOf = (id, reader) => ({
+  detect: ADAPTERS[id].detect(reader),
+  ...scanAdapter(id, reader, { include: includeOf(id) }),
+});
+const scan = (id, files, include = []) => scanAdapter(id, memoryReader(files), { include });
+const unknownOf = (id, files, include) => scan(id, files, include).unknown.map((item) => `${item.dir}: ${item.reason}`);
+
+describe("adapter/v1", () => {
+  it("every adapter implements the interface, frozen", () => {
+    assert.deepEqual(Object.keys(ADAPTERS).sort(), [...ADAPTER_IDS]);
+    for (const [id, adapter] of Object.entries(ADAPTERS)) {
+      assert.equal(adapter.id, id);
+      assert.equal(adapter.version, ADAPTER_VERSION);
+      assert.ok(Object.isFrozen(adapter) && Object.isFrozen(adapter.capabilities));
+      for (const fn of ["detect", "components", "dependencies", "commands"]) {
+        assert.equal(typeof adapter[fn], "function", `${id}.${fn}`);
+      }
+      for (const key of ["manifests", "tools", "members", "dependencies", "commands"]) {
+        assert.ok(Array.isArray(adapter.capabilities[key]) && adapter.capabilities[key].length > 0, `${id}.${key}`);
+      }
+      assert.deepEqual(adapter.detect(memoryReader({})), { detected: false, tools: [], evidence: [] });
+      assert.deepEqual(adapter.components(memoryReader({})), { components: [], unknown: [] });
+    }
+  });
+
+  for (const id of ADAPTER_IDS) {
+    it(`reads the ${id} fixture's golden components, edges and commands, in the checkout and at a commit`, () => {
+      const expected = golden(id);
+      assert.deepEqual(scanOf(id, checkoutReader(join(ECOSYSTEMS, id))), expected);
+      const { root, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, id) });
+      assert.deepEqual(scanOf(id, commitReader(root, base)), expected);
+      assert.ok(expected.components.length >= 4 && expected.edges.length >= 3, "a fixture worth the name");
+      assert.deepEqual(expected.unknown, []);
+    });
+  }
+});
+
+describe("adapter readers", () => {
+  it("a commit reader refuses a commit the clone doesn't hold, so the plan fails", () => {
+    const { root, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, "go") });
+    assert.throws(() => commitReader(root, "f".repeat(40)), /isn't in the clone/);
+    assert.throws(() => commitReader(root, "HEAD"), /isn't a full SHA/);
+    assert.throws(() => readComponentsAtCommit(root, "e".repeat(40), [{ adapter: "go", include: [] }]));
+    assert.equal(commitReader(root, base).read("missing/go.mod"), null);
+    assert.deepEqual(commitReader(root, base).listDirs("missing"), []);
+  });
+
+  it("a checkout reader refuses symbolic links, oversized files and non-files", () => {
+    const outside = mkdtempSync(join(tmpdir(), "ci-kit-outside-"));
+    writeFileSync(join(outside, "package.json"), '{"name":"stolen"}');
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-links-"));
+    writeFileSync(join(root, "package.json"), '{"name":"root","workspaces":["apps/*","linked"]}');
+    mkdirSync(join(root, "apps/a"), { recursive: true });
+    symlinkSync(join(outside, "package.json"), join(root, "apps/a/package.json"));
+    symlinkSync(outside, join(root, "apps/b"));
+    symlinkSync(outside, join(root, "linked"));
+    mkdirSync(join(root, "apps/c/package.json"), { recursive: true });
+    mkdirSync(join(root, "apps/d"));
+    writeFileSync(join(root, "apps/d/package.json"), " ".repeat(MAX_MANIFEST_BYTES + 1));
+    const reader = checkoutReader(root);
+    assert.deepEqual(reader.listDirs("apps"), ["a", "c", "d"], "a linked directory isn't listed");
+    assert.throws(() => reader.listDirs("apps/a/package.json"), /symbolic link/);
+    const found = scanAdapter("node", reader);
+    assert.deepEqual(
+      found.components.map((item) => item.name),
+      ["root"]
+    );
+    assert.deepEqual(
+      found.unknown.map((item) => item.dir),
+      ["apps/a", "apps/c", "apps/d", "linked"]
+    );
+    assert.match(found.unknown[0].reason, /symbolic link/);
+    assert.match(found.unknown[1].reason, /isn't a regular file/);
+    assert.match(found.unknown[2].reason, /larger than/);
+  });
+
+  it("a cached reader reads once and remembers errors, and tryRead says which", () => {
+    let reads = 0;
+    const reader = cachedReader({
+      read: (path) => {
+        reads++;
+        if (path === "bad") {
+          throw new Error("boom");
+        }
+        return path === "x" ? "text" : null;
+      },
+      listDirs: () => ["a"],
+    });
+    assert.deepEqual(tryRead(reader, "x"), { text: "text" });
+    assert.deepEqual(tryRead(reader, "x"), { text: "text" });
+    assert.deepEqual(tryRead(reader, "none"), { absent: true });
+    assert.deepEqual(tryRead(reader, "bad"), { error: "unreadable: boom" });
+    assert.deepEqual(tryRead(reader, "bad"), { error: "unreadable: boom" });
+    assert.equal(reads, 3);
+    assert.deepEqual(reader.listDirs(""), ["a"]);
+  });
+});
+
+describe("member patterns", () => {
+  it("parses directories, wildcards, a final ** and negations, and refuses the rest", () => {
+    assert.deepEqual(parsePattern("./apps/api/"), { negative: false, literal: "apps/api" });
+    assert.deepEqual(parsePattern("!old"), { negative: true, literal: "old" });
+    assert.deepEqual(parsePattern("."), { negative: false, literal: "" });
+    assert.deepEqual(parsePattern("../outside"), { negative: false, literal: null });
+    assert.deepEqual(parsePattern("libs/py-*"), { negative: false, segments: ["libs", "py-*"], prefix: "libs" });
+    assert.deepEqual(parsePattern("packages/**").segments, ["packages", "**"]);
+    for (const bad of ["a/**/b", "a/b**", "{a,b}/*", "a/?/b", "../*", "", "!", 7]) {
+      assert.ok(parsePattern(bad).unsupported, String(bad));
+    }
+    assert.equal(resolveRel("a/b", "../../.."), null);
+    assert.equal(resolveRel("a", "C:\\x"), null);
+    assert.equal(resolveRel("a/b", ".."), "a");
+  });
+
+  it("expands against a reader, skipping dot directories and node_modules", () => {
+    const reader = memoryReader({
+      "libs/py-a/x": "",
+      "libs/py-b/x": "",
+      "libs/other/x": "",
+      "libs/.hidden/x": "",
+      "deep/a/b/c/x": "",
+      "deep/node_modules/z/x": "",
+    });
+    assert.deepEqual(expandGlob(reader, ["libs", "py-*"]), ["libs/py-a", "libs/py-b"]);
+    assert.deepEqual(expandGlob(reader, ["deep", "**"]), ["deep", "deep/a", "deep/a/b", "deep/a/b/c"]);
+    const found = expandMembers(reader, ["libs/*", "!libs/other", "tools", "!tools", "../x", "a/{b}"]);
+    assert.deepEqual(found.literal, []);
+    assert.deepEqual(found.globbed, ["libs/py-a", "libs/py-b"]);
+    assert.deepEqual(
+      found.unknown.map((item) => item.dir),
+      [""],
+      "a brace pattern could name any directory, so the whole repository is unknown"
+    );
+  });
+
+  it("gives up on a ** that would visit too many directories", () => {
+    const files = {};
+    for (let i = 0; i <= MAX_RECURSIVE_DIRS; i++) {
+      files[`big/d${i}/x`] = "";
+    }
+    const found = expandMembers(memoryReader(files), ["big/**"]);
+    assert.deepEqual(found.unknown, [
+      { dir: "big", reason: `"big/**": a ** pattern matches more than ${MAX_RECURSIVE_DIRS} directories` },
+    ]);
+  });
+});
+
+describe("node adapter", () => {
+  const pkg = (value) => JSON.stringify(value);
+
+  it("reads the root workspaces field as a list or { packages }, and pnpm-workspace.yaml", () => {
+    const tree = (workspaces) => ({
+      "package.json": pkg({ workspaces }),
+      "a/package.json": pkg({ name: "a", dependencies: { b: "^1" } }),
+      "b/package.json": pkg({ name: "b" }),
+    });
+    for (const workspaces of [["a", "b"], { packages: ["*"] }]) {
+      assert.deepEqual(scan("node", tree(workspaces)).edges, [{ from: "a", to: "b" }]);
+    }
+    assert.deepEqual(unknownOf("node", tree("a")), [": workspaces isn't a list of strings (or { packages: [...] })"]);
+    assert.deepEqual(unknownOf("node", { "package.json": "{", "pnpm-workspace.yaml": "packages: *x\n" }), [
+      ": not valid JSON",
+      ": packages isn't a plain list",
+    ]);
+    assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": new Error("io") }), [": unreadable: io"]);
+  });
+
+  it("follows path protocols and workspace aliases, and refuses odd names and non-objects", () => {
+    const found = scan("node", {
+      "package.json": pkg({ workspaces: ["p/*"] }),
+      "p/a/package.json": pkg({
+        name: "a",
+        dependencies: { x: "file:../b", y: "workspace:c@*", z: "workspace:../d" },
+        devDependencies: ["not", "an", "object"],
+      }),
+      "p/b/package.json": pkg({ name: "b" }),
+      "p/c/package.json": pkg({ name: "c" }),
+      "p/d/package.json": pkg({ name: "d", dependencies: { d: "workspace:*" } }),
+      "p/e/package.json": pkg({ name: "bad\nname" }),
+      "p/f/package.json": "[1]",
+      "p/g/package.json": pkg({ version: "1" }),
+    });
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["p/a>p/b", "p/a>p/c", "p/a>p/d"]
+    );
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["p/e: name isn't a package name", "p/f: not a JSON object"]
+    );
+  });
+
+  it("names the package manager from packageManager or the lockfile, and builds its commands", () => {
+    const tree = (extra) => ({
+      "package.json": pkg({ name: "root", workspaces: ["a"], scripts: { test: "t" }, ...extra.root }),
+      "a/package.json": pkg({ name: "a", scripts: { build: "b", lint: 1 } }),
+      ...extra.files,
+    });
+    const commandsWith = (extra) => scan("node", tree(extra)).commands;
+    assert.deepEqual(commandsWith({}), { "": { test: "npm run test" }, a: { build: "npm run build --workspace a" } });
+    assert.equal(commandsWith({ root: { packageManager: "yarn@4.1.0" } }).a.build, "yarn workspace a run build");
+    assert.equal(commandsWith({ files: { "bun.lockb": "\0" } }).a.build, "bun run --filter a build");
+    assert.equal(commandsWith({ files: { "pnpm-lock.yaml": "" } }).a.build, "pnpm --filter a run build");
+    assert.deepEqual(ADAPTERS.node.detect(memoryReader(tree({ files: { "yarn.lock": "" } }))), {
+      detected: true,
+      tools: ["yarn"],
+      evidence: ["package.json"],
+    });
+  });
+});
+
+describe("python adapter", () => {
+  it("normalizes names as PEP 503 does, and reads dotted and archive dependencies", () => {
+    assert.equal(normalizeName("Zope.Interface__x"), "zope-interface-x");
+    const found = scan("python", {
+      "pyproject.toml": [
+        "[project]",
+        'name = "root"',
+        'dependencies = ["Zope.Interface>=5", "  ; nothing"]',
+        "[tool.poetry.dependencies]",
+        '"zope.interface" = { path = "zi" }',
+        'wheel = { path = "dist/w-1.0-py3-none-any.whl" }',
+        'gone = { path = "../../outside" }',
+      ].join("\n"),
+      "zi/pyproject.toml": '[project]\nname = "zope.interface"\n',
+    });
+    assert.deepEqual(found.edges, [{ from: "", to: "zi" }]);
+    assert.deepEqual(found.unknown, []);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const unknown = (pyproject, extra = {}) => unknownOf("python", { "pyproject.toml": pyproject, ...extra });
+    assert.deepEqual(unknown("[project\n"), [": not TOML ci-kit can read"]);
+    assert.deepEqual(unknown('[project]\nname = """x"""\n'), [": project.name isn't a value ci-kit can read"]);
+    assert.deepEqual(unknown('[project]\nname = "-bad-"\n'), [": the project name isn't a valid name"]);
+    assert.deepEqual(unknown('[project]\ndependencies = "x"\n'), [
+      ": project.dependencies isn't a list of requirements",
+    ]);
+    assert.deepEqual(unknown("[tool.uv.sources]\nx = { path = 1 }\n"), [": tool.uv.sources.x.path isn't a string"]);
+    assert.deepEqual(unknown('[tool.uv.workspace]\nmembers = "a"\n'), [
+      ": tool.uv.workspace.members isn't a list of strings",
+    ]);
+    assert.deepEqual(unknown('[tool.uv.workspace]\nmembers = ["a", "b/*"]\n', { "b/c/x.py": "" }), [
+      "a: no pyproject.toml where a member or path dependency points",
+    ]);
+    assert.deepEqual(unknown('[tool.uv.workspace]\nmembers = ["a"]\n', { "a/pyproject.toml": "nonsense" }), [
+      "a: not TOML ci-kit can read",
+    ]);
+  });
+
+  it("names the tool and builds conventional commands", () => {
+    const found = scan(
+      "python",
+      {
+        "pyproject.toml": '[project]\nname = "app"\ndependencies = ["pytest", "ruff"]\n',
+        "lib/pyproject.toml": '[project]\nname = "lib"\n',
+      },
+      ["lib"]
+    );
+    assert.deepEqual(found.commands, {
+      "": { build: "python -m build .", test: "python -m pytest .", lint: "ruff check ." },
+      lib: { build: "python -m build lib" },
+    });
+    const detect = (files) => ADAPTERS.python.detect(memoryReader(files)).tools;
+    assert.deepEqual(detect({ "pyproject.toml": "", "poetry.lock": "" }), ["poetry"]);
+    assert.deepEqual(detect({ "pyproject.toml": "", "uv.lock": "" }), ["uv"]);
+    assert.deepEqual(detect({ "pyproject.toml": "" }), ["pip"]);
+  });
+});
+
+describe("go adapter", () => {
+  it("reads directives, blocks, comments and quoted paths", () => {
+    assert.deepEqual(
+      readGoDirectives('module "example.com/a" // c\n\nrequire (\n\t`example.com/b` v1 // indirect\n)\n'),
+      {
+        directives: [
+          { verb: "module", args: ["example.com/a"] },
+          { verb: "require", args: ["example.com/b", "v1"] },
+        ],
+      }
+    );
+    const bad = (text) => readGoDirectives(text).unknown;
+    assert.equal(bad("require (\n"), "the require block isn't closed");
+    assert.equal(bad("frobnicate x\n"), "line 1 isn't a directive ci-kit knows");
+    assert.equal(bad(")\n"), "line 1 isn't a directive ci-kit knows");
+    assert.equal(bad("require (\n a ( b\n)\n"), "line 2 isn't a directive");
+    assert.equal(bad("module\n"), "line 1 isn't a directive");
+    assert.equal(bad('module "a\\q"\n'), "line 1 has a string Go can't read");
+  });
+
+  it("reads a root module without go.work, includes, and go.work replaces", () => {
+    const root = scan(
+      "go",
+      {
+        "go.mod":
+          "module example.com/root\n\nrequire example.com/lib v1\n\nreplace example.com/x => github.com/x/y v1\n",
+        "lib/go.mod": "module example.com/lib\n",
+        "tools/a/go.mod": "module example.com/a\n\nrequire example.com/root v0\n",
+      },
+      ["lib", "tools/*"]
+    );
+    assert.deepEqual(
+      root.components.map((item) => `${item.dir}=${item.name}`),
+      ["=example.com/root", "lib=example.com/lib", "tools/a=example.com/a"]
+    );
+    assert.deepEqual(root.edges, [
+      { from: "", to: "lib" },
+      { from: "tools/a", to: "" },
+    ]);
+    assert.deepEqual(root.commands[""].test, "go -C . test ./...");
+    const work = scan("go", {
+      "go.work": "go 1.22\nuse ./a\nuse ../outside\nreplace example.com/b => ./b\n",
+      "a/go.mod": "module example.com/a\nrequire example.com/b v0\n",
+      "b/go.mod": "module example.com/b\n",
+    });
+    assert.deepEqual(work.edges, [{ from: "a", to: "b" }]);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const unknown = (files) => unknownOf("go", files);
+    assert.deepEqual(unknown({ "go.work": "use ./a\n" }), ["a: no go.mod where a use or replace points"]);
+    assert.deepEqual(unknown({ "go.work": "module x\n" }), [": a module directive in go.work"]);
+    assert.deepEqual(unknown({ "go.work": "replace a =>\n" }), [": a replace directive without a target"]);
+    assert.deepEqual(unknown({ "go.mod": "go 1.22\n" }), [": no single valid module path"]);
+    assert.deepEqual(unknown({ "go.mod": "module a\nuse ./b\n" }), [": a use directive in go.mod"]);
+    assert.deepEqual(unknown({ "go.mod": "module a\nreplace b\n" }), [": a replace directive without a target"]);
+    assert.deepEqual(unknown({ "go.mod": new Error("io") }), [": unreadable: io"]);
+  });
+});
+
+describe("component graphs in the plan", () => {
+  const config = normalizeConfig({
+    components: ["python"],
+    jobs: { api: { workspaces: ["api"] }, lib: { workspaces: ["lib"] }, rest: { workspaces: ["*"] } },
+  });
+  const files = {
+    "pyproject.toml": '[tool.uv.workspace]\nmembers = ["*"]\n',
+    "api/pyproject.toml": '[project]\nname = "api"\ndependencies = ["lib"]\n',
+    "lib/pyproject.toml": '[project]\nname = "lib"\n',
+  };
+  const graph = (tree) => readComponents(memoryReader(tree), config.components);
+
+  it("turns adapter edges into the planner's dependency names", () => {
+    assert.deepEqual(graph(files).components, [
+      { ecosystem: "python", name: "api", dir: "api", deps: ["lib"] },
+      { ecosystem: "python", name: "lib", dir: "lib", deps: [] },
+    ]);
+  });
+
+  it("a component only the pull request declares owns files but doesn't place them", () => {
+    const head = graph({ ...files, "new/pyproject.toml": '[project]\nname = "new"\ndependencies = ["lib"]\n' });
+    const merged = mergeComponentGraphs(graph(files), head);
+    const fresh = merged.components.find((item) => item.name === "new");
+    assert.equal(fresh.placesFiles, false);
+    assert.deepEqual(ownersOf(merged.components, "new/x.py"), [fresh]);
+    const plan = planJobs(config, {
+      event: "pull_request",
+      changedFiles: ["new/x.py"],
+      workspaces: merged.components,
+      unknown: merged.unknown,
+    });
+    assert.equal(plan.mode, "full");
+    assert.match(plan.reason, /outside any mapped path: new\/x\.py/);
+    const selection = selectJobs(config, ["lib/x.py"], merged.components);
+    assert.deepEqual(selection.jobs, { api: true, lib: true, rest: true }, "new depends on lib in the head graph");
+  });
+
+  it("a root component owns no file, and ecosystems don't take files from each other", () => {
+    const workspaces = [
+      { ecosystem: "python", name: "root", dir: "", deps: [] },
+      { ecosystem: "python", name: "svc", dir: "svc", deps: [] },
+      { ecosystem: "node", name: "web", dir: "svc/web", deps: [] },
+    ];
+    assert.deepEqual(ownersOf(workspaces, "top.py"), []);
+    assert.deepEqual(
+      ownersOf(workspaces, "svc/web/a.ts").map((item) => item.name),
+      ["svc", "web"]
+    );
+  });
+
+  it("plans full for a change that reaches an unknown component, and only then", () => {
+    const broken = graph({ ...files, "lib/pyproject.toml": "[[[" });
+    assert.deepEqual(broken.unknown, [
+      { ecosystem: "python", dir: "lib", manifest: "lib/pyproject.toml", reason: "not TOML ci-kit can read" },
+    ]);
+    const input = (changedFiles) => ({ event: "pull_request", changedFiles, ...broken, workspaces: broken.components });
+    const inLib = planJobs(config, input(["lib/x.py"]));
+    assert.equal(inLib.mode, "full");
+    assert.equal(inLib.reason, "components ci-kit can't read: lib/pyproject.toml (not TOML ci-kit can read)");
+    assert.equal(planJobs(config, input(["api/x.py"])).mode, "full", "api's dependencies aren't all known");
+    const remerge = planJobs(config, {
+      ...input(["lib/x.py"]),
+      remerge: { previous: "a".repeat(40), edited: ["lib/x.py"] },
+    });
+    assert.equal(remerge.mode, "full", "a re-merge can't skip a change it can't place");
+    const elsewhere = normalizeConfig({ ...config, components: ["python"], noImpact: ["docs/**"] });
+    assert.equal(planJobs(elsewhere, input(["docs/a.txt"])).mode, "impact");
+    const odd = selectJobs(
+      config,
+      ["lib/x"],
+      [],
+      [{ ecosystem: "go", dir: "lib", manifest: "lib/\ngo.mod", reason: "r" }]
+    );
+    assert.equal(odd.unknown.length, 1);
+    assert.match(
+      planJobs(config, { event: "pull_request", changedFiles: ["lib/x"], unknown: odd.unknown }).reason,
+      /lib\/\?go\.mod/
+    );
+  });
+});
+
+describe("the components config key", () => {
+  const base = { jobs: { a: { paths: ["a/**"] } } };
+  const components = (value) => normalizeConfig({ ...base, components: value }).components;
+
+  it("defaults to none, so a config without it reads as before", () => {
+    assert.deepEqual(normalizeConfig(base).components, []);
+  });
+
+  it("takes adapter ids or { adapter, include }", () => {
+    assert.deepEqual(components(["go", { adapter: "python", include: ["tools/*", "libs/**", "one"] }]), [
+      { adapter: "go", include: [] },
+      { adapter: "python", include: ["tools/*", "libs/**", "one"] },
+    ]);
+  });
+
+  it("refuses anything else", () => {
+    const refuses = (value, message) => assert.throws(() => components(value), message);
+    refuses("go", /components must be a list of adapters \(go, node, python\)/);
+    refuses(["rust"], /components\[0\] isn't an adapter: use go, node, python/);
+    refuses([["go"]], /components\[0\] must be an adapter id/);
+    refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
+    refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);
+    refuses([{ adapter: "go", include: "x" }], /components\[0\]\.include must be a list of non-empty strings/);
+    refuses([{ adapter: "go", include: ["a/**/b"] }], /can't read: use <dir>, <dir>\/\* or <dir>\/\*\*/);
+    refuses([{ adapter: "go", include: ["../x"] }], /can't read/);
+  });
+});
+
+describe("readToml", () => {
+  it("keeps discovery's reading unless inline tables are asked for", () => {
+    const text = '[a]\nb = { c = "d", e = [ "f" ], g = { h = true } }\nn = 1_000\nx = 1.5\n';
+    assert.deepEqual([...readToml(text).unsupported].sort(), ["a.b", "a.n", "a.x"]);
+    const rich = readToml(text, { inlineTables: true });
+    assert.deepEqual(Object.fromEntries(rich.values), {
+      "a.b.c": "d",
+      "a.b.e": ["f"],
+      "a.b.g.h": true,
+      "a.n": 1000,
+      "a.x": 1.5,
+    });
+    assert.equal(rich.malformed, false);
+    for (const bad of ['a = { b = "c"', "a = { = 1 }", 'a = { b = "c }', "a = 2024-01-01"]) {
+      assert.deepEqual([...readToml(bad, { inlineTables: true }).unsupported], ["a"], bad);
+    }
+    assert.equal(readToml("[x.'y]", { inlineTables: true }).malformed, true);
+  });
+});
+
+describe("the compatibility matrix", () => {
+  it("lists an ecosystem only when its acceptance fixture exists and is tested here", () => {
+    const doc = readFileSync(join(import.meta.dirname, "../docs/ECOSYSTEMS.md"), "utf8");
+    const rows = [...doc.matchAll(/^\| `([a-z]+)` \|.*\| `test\/fixtures\/ecosystems\/([a-z]+)\/` \|$/gm)];
+    assert.deepEqual(
+      rows.map((row) => row[1]),
+      [...ADAPTER_IDS].sort(),
+      "one row per adapter, and only adapters"
+    );
+    for (const [, id, fixture] of rows) {
+      assert.equal(fixture, id);
+      assert.ok(golden(id).components.length > 0);
+    }
+  });
+});

@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": ["go"],
+  "jobs": {
+    "test-server": { "workspaces": ["example.com/acme/server"] },
+    "test-auth": { "workspaces": ["example.com/acme/auth"] },
+    "test-store": { "workspaces": ["example.com/acme/store"] },
+    "test-gen": { "workspaces": ["example.com/acme/gen"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}

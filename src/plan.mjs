@@ -5,8 +5,9 @@
  * - `draft`: a draft pull request. Selects no job; the always-run job fails on a draft instead.
  * - `conflict`: a ready pull request GitHub can't merge. Selects no job; the run fails.
  * - `full`: every planned job. A pull request into or a push to one of `fullBranches`, any push,
- *   any other event (a schedule, a manual run, a merge queue), a missing comparison base, or a
- *   changed file nothing in the configuration places.
+ *   any other event (a schedule, a manual run, a merge queue), a missing comparison base, a
+ *   changed file nothing in the configuration places, or a change that reaches a component an
+ *   ecosystem adapter couldn't read.
  * - `remerge`: the pull request's head only re-merges an earlier head that passed CI with the base
  *   branch, and the files edited by hand in that merge select no job. Selects no job.
  * - `markdown`: every changed file is Markdown no job builds (`markdownOnly`), and none is an agent
@@ -77,9 +78,11 @@ export function isMarkdownOnly(config, changedFiles) {
  * @param {object} config normalised configuration
  * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
  *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
- *   remerge?: { previous: string, edited: string[] } | null, untrusted?: string }} input
+ *   remerge?: { previous: string, edited: string[] } | null, untrusted?: string,
+ *   unknown?: { ecosystem: string, dir: string, manifest: string, reason: string }[] }} input
  *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
- *   reason why, and the plan is then `full` whatever the change.
+ *   reason why, and the plan is then `full` whatever the change. `unknown` lists the components an
+ *   ecosystem adapter couldn't read; a change that reaches one plans `full` (see `selectJobs`).
  * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
  */
 export function planJobs(config, input) {
@@ -92,6 +95,7 @@ export function planJobs(config, input) {
     workspaces = [],
     remerge = null,
     untrusted = "",
+    unknown = [],
   } = input;
   const pullRequest = event === "pull_request";
   if (pullRequest && draft) {
@@ -115,8 +119,8 @@ export function planJobs(config, input) {
   }
 
   if (remerge) {
-    const edits = selectJobs(config, remerge.edited, workspaces);
-    if (!edits.unplaced.length && Object.values(edits.jobs).every((run) => !run)) {
+    const edits = selectJobs(config, remerge.edited, workspaces, unknown);
+    if (!edits.unplaced.length && !edits.unknown.length && Object.values(edits.jobs).every((run) => !run)) {
       const edited = remerge.edited;
       return {
         mode: "remerge",
@@ -136,7 +140,14 @@ export function planJobs(config, input) {
     };
   }
 
-  const selection = selectJobs(config, changedFiles, workspaces);
+  const selection = selectJobs(config, changedFiles, workspaces, unknown);
+  if (selection.unknown.length > 0) {
+    return {
+      mode: "full",
+      reason: `components ci-kit can't read: ${list(selection.unknown.map(describeUnknown))}`,
+      jobs: allJobs(config, true),
+    };
+  }
   if (selection.unplaced.length > 0) {
     return {
       mode: "full",
@@ -147,17 +158,35 @@ export function planJobs(config, input) {
   return { mode: "impact", reason: selection.reason, jobs: selection.jobs };
 }
 
-/** The jobs `changedFiles` select, and the files nothing places. */
-export function selectJobs(config, changedFiles, workspaces = []) {
+/** Control characters (and Unicode line separators) shown as `?`. */
+const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+
+/** An unknown component, for the plan's reason. */
+const describeUnknown = (item) => printable(`${item.manifest} (${item.reason})`);
+
+/**
+ * The jobs `changedFiles` select, the files nothing places, and the unknown components the change
+ * reaches. `unknown` lists what an ecosystem adapter couldn't read (`{ ecosystem, dir, manifest,
+ * reason }`): a changed file in its directory reaches it, and so does a change that affects any
+ * component of its ecosystem, since what depends on that component isn't known. A component with
+ * `placesFiles: false` (declared only by the pull request) owns files but doesn't place them.
+ */
+export function selectJobs(config, changedFiles, workspaces = [], unknown = []) {
   const owners = new Set();
   const unplaced = [];
+  const reached = new Set();
   const inputs = Object.entries(config.workspaceInputs);
   const jobPaths = Object.values(config.jobs).flatMap((selector) => selector.paths);
   for (const path of changedFiles) {
     let placed = false;
     for (const owner of ownersOf(workspaces, path)) {
       owners.add(owner.name);
-      placed = true;
+      placed ||= owner.placesFiles !== false;
+    }
+    for (const item of unknown) {
+      if (item.dir === "" || path.startsWith(`${item.dir}/`)) {
+        reached.add(item);
+      }
     }
     for (const [name, patterns] of inputs) {
       if (matchesAny(patterns, path)) {
@@ -175,6 +204,12 @@ export function selectJobs(config, changedFiles, workspaces = []) {
     }
   }
   const affected = withDependents(workspaces, [...owners]);
+  const touched = new Set(workspaces.filter((ws) => ws.ecosystem && affected.has(ws.name)).map((ws) => ws.ecosystem));
+  for (const item of unknown) {
+    if (touched.has(item.ecosystem)) {
+      reached.add(item);
+    }
+  }
   const named = new Set(Object.values(config.jobs).flatMap((selector) => selector.workspaces.filter((n) => n !== "*")));
   const jobs = {};
   for (const [job, selector] of Object.entries(config.jobs)) {
@@ -188,6 +223,7 @@ export function selectJobs(config, changedFiles, workspaces = []) {
   return {
     jobs,
     unplaced,
+    unknown: [...reached],
     reason: names.length > 0 ? `affects ${names.join(", ")}` : "no workspace affected",
   };
 }

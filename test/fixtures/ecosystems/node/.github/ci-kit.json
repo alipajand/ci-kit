@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": ["node"],
+  "jobs": {
+    "test-api": { "workspaces": ["api"] },
+    "test-web": { "workspaces": ["web"] },
+    "test-cli": { "workspaces": ["@acme/cli"] },
+    "test-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}
