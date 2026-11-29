@@ -1166,17 +1166,21 @@ describe("jvm adapter", () => {
         "consumer: consumer/build.gradle.kts: an accessor projects.parent.extra that names a project the settings don't include",
       ]
     );
-    // An accessor names its longest known prefix, which one member of the dependency may follow.
-    // Anything else after the prefix may be a project a plugin adds and moves: unknown.
+    // An accessor names its longest known prefix. Anything after it may be a child project a plugin
+    // adds and moves under another component: Gradle generates a getter for each child, so even
+    // projects.parent.dependencyProject may be :parent:dependency-project. Unknown.
     const accessor = (expression) =>
       unknownOf("jvm", {
         "settings.gradle.kts": 'include(":parent", ":consumer")\n',
         "consumer/build.gradle.kts": `dependencies { implementation(${expression}) }\n`,
       });
-    for (const expression of ["projects.parent", "projects.parent.path", "projects.parent.dependencyProject"]) {
-      assert.deepEqual(accessor(expression), [], expression);
-    }
-    for (const expression of ["projects.parent.feature", "projects.parent.feature.path", "projects.parent.path.name"]) {
+    assert.deepEqual(accessor("projects.parent"), []);
+    for (const expression of [
+      "projects.parent.feature",
+      "projects.parent.feature.path",
+      "projects.parent.path",
+      "projects.parent.dependencyProject",
+    ]) {
       assert.deepEqual(
         accessor(expression),
         [`consumer: an accessor ${expression} that names a project the settings don't include`],

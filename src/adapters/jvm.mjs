@@ -31,9 +31,9 @@
  * included build with no manifest where it points, both the Groovy and the Kotlin form of one
  * file, and a directory two components claim. Settings plugins that add projects are not seen:
  * their files belong to no component (and plan full) or to a project above them. A `project(...)`
- * or accessor that names a project the settings don't include is unknown (an accessor may end in
- * one member of the dependency, such as `.path`), so a dependency on such a project can't drop its
- * dependents.
+ * or accessor that names a project the settings don't include is unknown (an accessor with
+ * anything after its project, even `.path`, may name a child a plugin adds), so a dependency on
+ * such a project can't drop its dependents.
  */
 
 import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
@@ -393,8 +393,6 @@ const isLiteral = (token) => token?.s !== undefined && token.literal;
 const bare = (tokens, i) => !isP(tokens[i - 1], ".");
 const PROJECT_PATH = /^:?[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*$/;
 const QUOTED_PATH = /["'](:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*)["']/g;
-/** What may follow a type-safe project accessor: a member of the dependency it returns. */
-const DEPENDENCY_MEMBERS = new Set(["dependencyProject", "path", "name", "group", "version"]);
 const ACCESSOR = /\bprojects((?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)/g;
 const ROOT_PREFIX = /^\$(?:rootDir|\{(?:project\.|rootProject\.)?rootDir\}|\{rootProject\.projectDir\})\//;
 const PROJECT_PREFIX = /^\$(?:projectDir|\{(?:project\.)?projectDir\})\//;
@@ -996,9 +994,9 @@ function dependencies(reader, found) {
       }
     }
     for (const chain of build.accessors) {
-      // `projects.libs.core.dependencyProject` names `libs.core`: the longest known prefix, followed
-      // by at most one member of the dependency. Anything else after it, such as `projects.parent.feature`,
-      // may be a project a settings plugin adds, which ci-kit can't place.
+      // An accessor names its longest known prefix. Anything after it may be a child project a
+      // settings plugin adds, which ci-kit can't place: Gradle generates a getter for each child,
+      // so even a member's name (`projects.libs.dependencyProject`, `.path`) may be one.
       const parts = chain.split(".");
       let n = parts.length;
       let to;
@@ -1008,7 +1006,7 @@ function dependencies(reader, found) {
       const rest = parts.slice(n + 1);
       if (to === undefined) {
         unplaced(build.dir, build.path, `an accessor projects.${chain} that names no project the settings include`);
-      } else if (rest.length > 1 || (rest.length === 1 && !DEPENDENCY_MEMBERS.has(rest[0]))) {
+      } else if (rest.length > 0) {
         unplaced(
           build.dir,
           build.path,
