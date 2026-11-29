@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { resultCheckName, runSettings } from "../src/commands.mjs";
 import { normalizeConfig } from "../src/config.mjs";
-import { escapeData, escapeProperty, readSettings } from "../src/github.mjs";
+import { errorText, escapeData, escapeProperty, readSettings } from "../src/github.mjs";
 import { assessSettings, assignableOwners, ownersFor } from "../src/settings.mjs";
 import { FIXTURE } from "./helpers.mjs";
 
@@ -531,19 +531,33 @@ describe("settings", () => {
       get: fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: Array(100).fill({ type: "deletion" }) }).get,
     });
     assert.equal(many.rules.unknown, "more than one page of rules");
-    const noContent = { type: "file", encoding: "base64" };
-    const settings = await readSettings({
+    for (const noContent of [
+      { type: "file", encoding: "base64" },
+      { type: "file", encoding: "base64", content: "%%%" },
+    ]) {
+      const settings = await readSettings({
+        repository: "o/r",
+        branch: "main",
+        files: ["x.json"],
+        get: fakeApi({
+          ...GOOD,
+          [`${REPO}/contents/.github/CODEOWNERS`]: noContent,
+          [`${REPO}/contents/x.json?ref=main`]: noContent,
+        }).get,
+      });
+      assert.match(settings.codeowners.unknown, /CODEOWNERS isn't a base64 file/);
+      assert.match(settings.branchFiles.unknown, /x\.json isn't a base64 file/);
+    }
+    const wrapped = Buffer.from("* @owner\n".repeat(20)).toString("base64").replace(/.{60}/g, "$&\n");
+    const lines = await readSettings({
       repository: "o/r",
       branch: "main",
-      files: ["x.json"],
       get: fakeApi({
         ...GOOD,
-        [`${REPO}/contents/.github/CODEOWNERS`]: noContent,
-        [`${REPO}/contents/x.json?ref=main`]: noContent,
+        [`${REPO}/contents/.github/CODEOWNERS`]: { type: "file", encoding: "base64", content: `${wrapped}\n` },
       }).get,
     });
-    assert.match(settings.codeowners.unknown, /CODEOWNERS isn't a base64 file/);
-    assert.match(settings.branchFiles.unknown, /x\.json isn't a base64 file/);
+    assert.match(lines.codeowners.value.text, /^\* @owner\n/, "GitHub's line-wrapped base64 still reads");
   });
 
   it("asks for --check when the result job's name is an expression", async () => {
@@ -573,6 +587,13 @@ describe("settings", () => {
     assert.doesNotMatch(output[0], /\n/);
     assert.match(output[0], /^::error::.*x%0A::add-mask::y/);
     assert.equal(escapeData("50%\r\n"), "50%25%0D%0A");
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ "a\u001b[2Jb": 1, jobs: {} }));
+    output.length = 0;
+    await runSettings({ root, repository: "o/r", branch: "main", out: (line) => output.push(line) });
+    assert.ok(!output[0].includes("\u001b"), "no terminal escape reaches the log");
+    assert.match(output[0], /a\?\[2Jb/);
+    assert.equal(errorText("a\tb\nc\u0000d\u009b"), "a\tb\nc?d?");
+    assert.equal(errorText("x".repeat(600)).length, 501, "cut at 500 characters");
     assert.equal(escapeProperty("a:b,c\nd"), "a%3Ab%2Cc%0Ad");
   });
 });
