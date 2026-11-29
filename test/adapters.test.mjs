@@ -655,9 +655,24 @@ describe("rust adapter", () => {
       ["members", '[workspace]\nmembers.a = "x"\n'],
       ["exclude", '[workspace]\nmembers = ["a"]\nexclude = { a = "b" }\n'],
       ["exclude", "[[workspace.exclude]]\n"],
+      ["members", "[workspace]\n[workspace.members.extra]\n"],
+      ["members", "[[workspace.members.extra]]\n"],
+      ["members", "[workspace.members.a.b]\n"],
+      ["exclude", '[workspace]\nmembers = ["a"]\n[workspace.exclude.extra]\n'],
+      ["exclude", "[workspace]\n[[workspace.exclude.x]]\n"],
     ]) {
       assert.deepEqual(unknownOf("rust", { "Cargo.toml": body }), [`: workspace.${key} isn't a list of strings`], body);
     }
+    // A sibling whose name only starts the same isn't one of them.
+    const sibling = scan("rust", {
+      "Cargo.toml": '[workspace]\nmembers = ["a"]\n[workspace.membersx]\n',
+      "a/Cargo.toml": '[package]\nname = "a"\n',
+    });
+    assert.deepEqual(sibling.unknown, []);
+    assert.deepEqual(
+      sibling.components.map((item) => item.name),
+      ["a"]
+    );
   });
 
   it("applies exclude to the workspace's members only, so a glob include and a literal one agree", () => {

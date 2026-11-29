@@ -4,6 +4,7 @@ ci-kit is a set of JavaScript (Node 22+) modules with no runtime dependencies. F
 
 ## Components
 
+<!-- doctest: skip diagram: the source layout -->
 ```
 plan/ result/ merge-conflict/ lint/ verify/
                                        action.yml + index.mjs: runAction("<command>")
@@ -11,11 +12,11 @@ bin/ci-kit.mjs                         the CLI: the same commands from argv and 
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
 src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings,
-                                       runVerify, runDiscover:
+                                       runRelease, runVerify, runDiscover:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
         │
-        ├── src/github.mjs             all I/O: event payload, run context, outputs, summary,
+        ├── src/github.mjs             Actions I/O: event payload, run context, outputs, summary,
         │                              the REST API client (path allowlist; POST and PATCH
         │                              only for the verifier's own check run), git
         ├── src/config.mjs             loads and validates .github/ci-kit.json, fills defaults
@@ -39,10 +40,15 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         │   ├── reader.mjs             readers: the checkout (no symbolic links), a commit (git),
         │   │                          memory (tests)
         │   └── patterns.mjs           member patterns and repository-relative paths
+        ├── src/release.mjs            release check (local readiness): package.json, CHANGELOG, read-only git
+        ├── src/release-verify.mjs     release verify and verify-upgrade: read-only API reads and gh
+        ├── src/sbom.mjs               SBOM accuracy against the tarball and the lockfile (pure)
+        ├── src/signature.mjs          who signed a tag, and git's signing key (pure)
+        ├── src/pack.mjs               npm pack and npm sbom (offline for the release check), tarball reading
         └── src/glob.mjs               path globs
 ```
 
-The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`, and the adapters over an injected reader) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
+The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`, `sbom`, `signature`, and the adapters over an injected reader) is pure: plain data in, plain data out. The modules that touch the outside world are small and validate what they read. `github.mjs` holds the API client, git reads, the Actions files and `gh attestation verify`; `merge-conflict.mjs` polls the API. The release commands' read-only boundaries sit in three more: `release.mjs` runs local git only through an allow-list (`readOnlyGit`) and reads the checkout's files; `release-verify.mjs` reaches the network only through `github.mjs` (GET requests, release asset downloads, `gh`) and writes only into its own temporary directory for gh; and `pack.mjs` runs `npm pack --ignore-scripts` in a temporary directory and `npm sbom`, both offline for the release check.
 
 ## Data flow in a workflow run
 

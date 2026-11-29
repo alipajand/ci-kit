@@ -2,6 +2,7 @@
 
 The config's `components` key lets the plan read a repository's component graph from its own manifests in more languages than JavaScript. Each ecosystem has an adapter (`src/adapters/`). It finds the components, the dependencies between them and their conventional commands. A job then selects components by name, in its `workspaces` list, the way it selects package workspaces.
 
+<!-- doctest: config -->
 ```json
 {
   "components": ["node", { "adapter": "python", "include": ["tools/*"] }, "go", "rust", "jvm"],
