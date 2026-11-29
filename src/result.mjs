@@ -144,7 +144,7 @@ export function verifyResults(config, needs, context, { planProblems: extra = []
       const results = profile.map((job) => `${job}: ${needs[job]?.result ?? "missing"}`);
       const passed = profile.filter((job) => needs[job]?.result === "success").length;
       lines.push(`Draft profile: ${passed} of ${profile.length} passed (${results.join(", ")}).`);
-      lines.push("FAIL draft: every job runs once the pull request is marked ready for review.");
+      lines.push("FAIL draft: normal CI planning resumes once the pull request is marked ready for review.");
     }
   }
   return { ok, lines };

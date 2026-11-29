@@ -173,6 +173,16 @@ function finding(rule, file, line, message) {
   return { rule, file, line: line === null ? null : line + 1, message };
 }
 
+/**
+ * An expression in one form, so a draft reference reads the same however it is written: GitHub
+ * reads `a['b']` as `a.b` and property names in any case, so brackets around a plain name become
+ * a dot and the text is lower-cased.
+ */
+const expressionForm = (text) => text.replace(/\[\s*(['"])([A-Za-z_][\w-]*)\1\s*\]/g, ".$2").toLowerCase();
+
+/** A draft reference, in an expression read through `expressionForm`. */
+const DRAFT_REF = /pull_request\.draft\b/;
+
 /** Findings for one workflow file's text. `planned` is the config when this is its workflow. */
 export function lintWorkflow(file, text, config = null) {
   const wf = readWorkflow(text);
@@ -344,7 +354,7 @@ export function lintWorkflow(file, text, config = null) {
   }
   const types = wf.triggerTypes.get("pull_request");
   const typesDoubt = [wf.onUncertain, wf.typesUncertain].find((line) => line >= 0);
-  const skipsDrafts = /pull_request\.draft/.test(text);
+  const skipsDrafts = DRAFT_REF.test(expressionForm(text));
   if (skipsDrafts && !types?.includes("ready_for_review") && typesDoubt !== undefined) {
     add(
       "draft-ready",
@@ -490,7 +500,7 @@ function lintPlanWiring(file, wf, config) {
   if (profile.length > 0) {
     const draftGuard = `(github.event.pull_request.draft != true || needs.${plan}.result == 'success')`;
     unsure("draft-profile", planJob);
-    if (planJob && /pull_request\.draft/.test(ifOf(planJob))) {
+    if (planJob && DRAFT_REF.test(expressionForm(ifOf(planJob)))) {
       add(
         "draft-profile",
         planJob.line,
@@ -504,7 +514,7 @@ function lintPlanWiring(file, wf, config) {
         continue;
       }
       unsure("draft-profile", job);
-      if (/pull_request\.draft/.test(ifOf(job).replaceAll(draftGuard, ""))) {
+      if (DRAFT_REF.test(expressionForm(ifOf(job)).replaceAll(expressionForm(draftGuard), ""))) {
         add(
           "draft-profile",
           job.line,

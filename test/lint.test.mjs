@@ -697,6 +697,9 @@ describe("lint rules", () => {
 
   it("requires ready_for_review when drafts are skipped", () => {
     assert.deepEqual(rules(GOOD.replace(", ready_for_review", "")), ["draft-ready"]);
+    const bracket = GOOD.replaceAll("pull_request.draft", 'pull_request["draft"]');
+    assert.notEqual(bracket, GOOD);
+    assert.deepEqual(rules(bracket.replace(", ready_for_review", "")), ["draft-ready"]);
   });
 
   it("honours an inline ignore with its reason", () => {
@@ -1006,6 +1009,22 @@ describe("draft-profile rule", () => {
       ""
     );
     assert.deepEqual(found(edit(NEW_GUARD("test-api"), plain)), []);
+  });
+
+  it("reads a draft reference in bracket form, or in another case, as the dot form", () => {
+    const bracket = (text) => text.replaceAll("pull_request.draft", "pull_request['draft']");
+    const plan = edit("    # Runs on a draft too", "    if: github.event['pull_request']['draft'] != true\n    # Runs");
+    assert.match(found(plan).join(), /^Plan job `changes` skips drafts/);
+    assert.match(
+      found(edit("    # Runs on a draft too", "    if: github.event.Pull_Request.Draft != true\n    # Runs")).join(),
+      /^Plan job `changes` skips drafts/
+    );
+    // The guard in bracket form is the guard: a guarded profile job is fine, an old one isn't.
+    assert.deepEqual(found(edit(NEW_GUARD("migrations"), bracket(NEW_GUARD("migrations")))), []);
+    assert.match(
+      found(edit(NEW_GUARD("migrations"), bracket(OLD_GUARD("migrations")))).join(),
+      /^Job `migrations` is in the draft profile, but its `if:` skips drafts/
+    );
   });
 
   it("is silenced by a ci-kit-ignore comment, and reports a profile job ci-kit can't read", () => {

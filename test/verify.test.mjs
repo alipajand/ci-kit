@@ -250,7 +250,7 @@ describe("protected verifier", () => {
     assert.match(text, /Plan \(recomputed\): draft \(draft pull request, draft profile: test-api, migrations\)/);
     assert.match(text, /ok {3}test-api: success \(required\)/);
     assert.match(text, /Draft profile: 2 of 2 passed \(test-api: success, migrations: success\)\./);
-    assert.match(text, /FAIL draft: every job runs once/);
+    assert.match(text, /FAIL draft: normal CI planning resumes once/);
   });
 
   it("fails a draft, a closed pull request and a base with no config", async () => {

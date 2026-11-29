@@ -173,7 +173,10 @@ describe("result", () => {
         assert.equal(result.ok, false);
         assert.match(result.text, /^ok {3}worker: success \(required\)$/m);
         assert.match(result.text, /^Draft profile: 2 of 2 passed \(worker: success, migrations: success\)\.$/m);
-        assert.match(result.text, /^FAIL draft: every job runs once the pull request is marked ready for review\.$/m);
+        assert.match(
+          result.text,
+          /^FAIL draft: normal CI planning resumes once the pull request is marked ready for review\.$/m
+        );
       });
 
       it("reports a failed, skipped or missing profile job", () => {
