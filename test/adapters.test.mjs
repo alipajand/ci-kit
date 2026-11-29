@@ -1051,7 +1051,7 @@ describe("component graphs in the plan", () => {
       ...input(["lib/x.py"]),
       remerge: { previous: "a".repeat(40), edited: ["lib/x.py"] },
     });
-    assert.equal(remerge.mode, "full", "a re-merge can't skip a change it can't place");
+    assert.equal(remerge.mode, "full", "a remerge input, ignored since 1.3.2, can't skip a change it can't place");
     const elsewhere = normalizeConfig({ ...config, components: ["python"], noImpact: ["docs/**"] });
     assert.equal(planJobs(elsewhere, input(["docs/a.txt"])).mode, "impact");
     const odd = selectJobs(
