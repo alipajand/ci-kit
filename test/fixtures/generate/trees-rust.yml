@@ -36,6 +36,7 @@ jobs:
       evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check
       test-crates-cli: ${{ fromJSON(steps.plan.outputs.jobs)['test-crates-cli'] }}
       test-crates-core: ${{ fromJSON(steps.plan.outputs.jobs)['test-crates-core'] }}
+      test-crates-old: ${{ fromJSON(steps.plan.outputs.jobs)['test-crates-old'] }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,10 +106,26 @@ jobs:
         run: |
           cargo test --manifest-path crates/core/Cargo.toml
 
+  test-crates-old:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-crates-old != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Test crates/old
+        run: |
+          cargo test --manifest-path crates/old/Cargo.toml
+
   result:
     name: CI result
     if: always()
-    needs: [changes, workflow-rules, test-crates-cli, test-crates-core]
+    needs: [changes, workflow-rules, test-crates-cli, test-crates-core, test-crates-old]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

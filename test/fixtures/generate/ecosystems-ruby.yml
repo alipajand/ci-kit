@@ -64,9 +64,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
       # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test engines/billing
         run: |
+          bundle install
           bundle exec rake -C ./engines/billing test
 
   test-core:
@@ -80,9 +86,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
       # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test gems/acme-core
         run: |
+          bundle install
           bundle exec rake -C ./gems/acme-core test
 
   test-rest:
@@ -96,13 +108,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
       # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test engines/admin
         run: |
+          BUNDLE_GEMFILE=engines/admin/Gemfile bundle install
           BUNDLE_GEMFILE=engines/admin/Gemfile bundle exec rake -C ./engines/admin test
 
       - name: Test tools/acme-lint
         run: |
+          bundle install
           bundle exec rake -C ./tools/acme-lint test
 
   test-web:
@@ -116,9 +135,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
       # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test apps/web
         run: |
+          BUNDLE_GEMFILE=apps/web/Gemfile bundle install
           BUNDLE_GEMFILE=apps/web/Gemfile bundle exec rake -C ./apps/web test
 
   result:

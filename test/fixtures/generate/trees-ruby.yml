@@ -34,6 +34,8 @@ jobs:
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check
+      test-apps-web: ${{ fromJSON(steps.plan.outputs.jobs)['test-apps-web'] }}
+      test-engines-admin: ${{ fromJSON(steps.plan.outputs.jobs)['test-engines-admin'] }}
       test-gems-acme-cli: ${{ fromJSON(steps.plan.outputs.jobs)['test-gems-acme-cli'] }}
       test-gems-acme-core: ${{ fromJSON(steps.plan.outputs.jobs)['test-gems-acme-core'] }}
     steps:
@@ -73,6 +75,50 @@ jobs:
       - name: Workflow rules
         uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
 
+  test-apps-web:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-apps-web != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
+      # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Test apps/web
+        run: |
+          BUNDLE_GEMFILE=apps/web/gems.rb bundle install
+          BUNDLE_GEMFILE=apps/web/gems.rb bundle exec rake -C ./apps/web test
+
+  test-engines-admin:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-engines-admin != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
+      # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Test engines/admin
+        run: |
+          BUNDLE_GEMFILE=engines/admin/Gemfile bundle install
+          BUNDLE_GEMFILE=engines/admin/Gemfile bundle exec rake -C ./engines/admin test
+
   test-gems-acme-cli:
     needs: changes
     if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-gems-acme-cli != 'false') }}
@@ -84,9 +130,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
       # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test gems/acme-cli
         run: |
+          bundle install
           bundle exec rake -C ./gems/acme-cli test
 
   test-gems-acme-core:
@@ -100,15 +152,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Bundler
+        # Install the bundles outside the system gems, which only root can write.
+        run: |
+          bundle config set --global path "$RUNNER_TEMP/bundle"
+
       # ruby: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test gems/acme-core
         run: |
+          bundle install
           bundle exec rake -C ./gems/acme-core test
 
   result:
     name: CI result
     if: always()
-    needs: [changes, workflow-rules, test-gems-acme-cli, test-gems-acme-core]
+    needs: [changes, workflow-rules, test-apps-web, test-engines-admin, test-gems-acme-cli, test-gems-acme-core]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

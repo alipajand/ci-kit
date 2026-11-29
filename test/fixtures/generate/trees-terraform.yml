@@ -36,6 +36,7 @@ jobs:
       evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check
       test-modules-network: ${{ fromJSON(steps.plan.outputs.jobs)['test-modules-network'] }}
       test-root: ${{ fromJSON(steps.plan.outputs.jobs)['test-root'] }}
+      test-stacks-edge: ${{ fromJSON(steps.plan.outputs.jobs)['test-stacks-edge'] }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,10 +85,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # terraform: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
       - name: Test modules/network
         run: |
-          terraform -chdir=modules/network test
+          terraform -chdir=modules/network init -backend=false -input=false && terraform -chdir=modules/network test
 
   test-root:
     needs: changes
@@ -100,15 +105,39 @@ jobs:
         with:
           persist-credentials: false
 
-      # terraform: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
       - name: Test .
         run: |
-          terraform -chdir=. test
+          terraform -chdir=. init -backend=false -input=false && terraform -chdir=. test
+
+  test-stacks-edge:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-stacks-edge != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+
+      - name: Test stacks/edge
+        run: |
+          tofu -chdir=stacks/edge init -backend=false -input=false && tofu -chdir=stacks/edge test
 
   result:
     name: CI result
     if: always()
-    needs: [changes, workflow-rules, test-modules-network, test-root]
+    needs: [changes, workflow-rules, test-modules-network, test-root, test-stacks-edge]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

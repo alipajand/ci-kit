@@ -84,32 +84,32 @@
   "commands": {
     "": {
       "lint": "terraform fmt -check .",
-      "test": "terraform -chdir=. test",
+      "test": "terraform -chdir=. init -backend=false -input=false && terraform -chdir=. test",
       "validate": "terraform -chdir=. init -backend=false -input=false && terraform -chdir=. validate"
     },
     "modules/app": {
       "lint": "terraform fmt -check modules/app",
-      "test": "terraform -chdir=modules/app test",
+      "test": "terraform -chdir=modules/app init -backend=false -input=false && terraform -chdir=modules/app test",
       "validate": "terraform -chdir=modules/app init -backend=false -input=false && terraform -chdir=modules/app validate"
     },
     "modules/network": {
       "lint": "terraform fmt -check modules/network",
-      "test": "terraform -chdir=modules/network test",
+      "test": "terraform -chdir=modules/network init -backend=false -input=false && terraform -chdir=modules/network test",
       "validate": "terraform -chdir=modules/network init -backend=false -input=false && terraform -chdir=modules/network validate"
     },
     "modules/policies": {
       "lint": "terraform fmt -check modules/policies",
-      "test": "terraform -chdir=modules/policies test",
+      "test": "terraform -chdir=modules/policies init -backend=false -input=false && terraform -chdir=modules/policies test",
       "validate": "terraform -chdir=modules/policies init -backend=false -input=false && terraform -chdir=modules/policies validate"
     },
     "modules/subnets": {
       "lint": "terraform fmt -check modules/subnets",
-      "test": "terraform -chdir=modules/subnets test",
+      "test": "terraform -chdir=modules/subnets init -backend=false -input=false && terraform -chdir=modules/subnets test",
       "validate": "terraform -chdir=modules/subnets init -backend=false -input=false && terraform -chdir=modules/subnets validate"
     },
     "stacks/edge": {
       "lint": "tofu fmt -check stacks/edge",
-      "test": "tofu -chdir=stacks/edge test",
+      "test": "tofu -chdir=stacks/edge init -backend=false -input=false && tofu -chdir=stacks/edge test",
       "validate": "tofu -chdir=stacks/edge init -backend=false -input=false && tofu -chdir=stacks/edge validate"
     }
   },

@@ -64,10 +64,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # terraform: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
       - name: Test modules/app
         run: |
-          terraform -chdir=modules/app test
+          terraform -chdir=modules/app init -backend=false -input=false && terraform -chdir=modules/app test
 
   plan-edge:
     needs: changes
@@ -80,10 +84,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # terraform: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+
       - name: Test stacks/edge
         run: |
-          tofu -chdir=stacks/edge test
+          tofu -chdir=stacks/edge init -backend=false -input=false && tofu -chdir=stacks/edge test
 
   plan-network:
     needs: changes
@@ -96,10 +104,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # terraform: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
       - name: Test modules/network
         run: |
-          terraform -chdir=modules/network test
+          terraform -chdir=modules/network init -backend=false -input=false && terraform -chdir=modules/network test
 
   plan-rest:
     needs: changes
@@ -112,18 +124,22 @@ jobs:
         with:
           persist-credentials: false
 
-      # terraform: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
       - name: Test .
         run: |
-          terraform -chdir=. test
+          terraform -chdir=. init -backend=false -input=false && terraform -chdir=. test
 
       - name: Test modules/policies
         run: |
-          terraform -chdir=modules/policies test
+          terraform -chdir=modules/policies init -backend=false -input=false && terraform -chdir=modules/policies test
 
       - name: Test modules/subnets
         run: |
-          terraform -chdir=modules/subnets test
+          terraform -chdir=modules/subnets init -backend=false -input=false && terraform -chdir=modules/subnets test
 
   result:
     name: CI result

@@ -34,9 +34,11 @@ jobs:
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check
+      test-legacy: ${{ fromJSON(steps.plan.outputs.jobs)['test-legacy'] }}
       test-src-acme-api: ${{ fromJSON(steps.plan.outputs.jobs)['test-src-acme-api'] }}
       test-src-acme-core: ${{ fromJSON(steps.plan.outputs.jobs)['test-src-acme-core'] }}
       test-tests-acme-api-tests: ${{ fromJSON(steps.plan.outputs.jobs)['test-tests-acme-api-tests'] }}
+      test-tools-acme-gen: ${{ fromJSON(steps.plan.outputs.jobs)['test-tools-acme-gen'] }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +75,22 @@ jobs:
 
       - name: Workflow rules
         uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+
+  test-legacy:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-legacy != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # dotnet: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Test legacy
+        run: |
+          dotnet test legacy/Acme.Legacy.vbproj
 
   test-src-acme-api:
     needs: changes
@@ -122,10 +140,26 @@ jobs:
         run: |
           dotnet test tests/Acme.Api.Tests/Acme.Api.Tests.csproj
 
+  test-tools-acme-gen:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-tools-acme-gen != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # dotnet: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
+      - name: Test tools/Acme.Gen
+        run: |
+          dotnet test tools/Acme.Gen/Acme.Gen.fsproj
+
   result:
     name: CI result
     if: always()
-    needs: [changes, workflow-rules, test-src-acme-api, test-src-acme-core, test-tests-acme-api-tests]
+    needs: [changes, workflow-rules, test-legacy, test-src-acme-api, test-src-acme-core, test-tests-acme-api-tests, test-tools-acme-gen]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

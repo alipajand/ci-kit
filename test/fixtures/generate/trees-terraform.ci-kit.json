@@ -3,10 +3,11 @@
   "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
-  "components": ["terraform"],
+  "components": [{ "adapter": "terraform", "include": ["stacks/edge"] }],
   "jobs": {
     "test-modules-network": { "workspaces": ["modules/network"] },
-    "test-root": { "workspaces": ["."] }
+    "test-root": { "workspaces": ["."] },
+    "test-stacks-edge": { "workspaces": ["stacks/edge"] }
   },
   "alwaysRun": ["workflow-rules"]
 }

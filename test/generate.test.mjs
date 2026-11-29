@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -183,13 +184,22 @@ describe("ci-kit generate: every generated workflow", () => {
 });
 
 describe("ci-kit generate: the pin table", () => {
-  it("pins every action by full SHA, each equal to the template's pin", () => {
+  it("pins every action by full SHA, each the template uses equal to the template's pin", () => {
     const pins = loadPins();
     assert.deepEqual(Object.keys(pins).sort(), Object.keys(pins));
     for (const [action, pin] of Object.entries(pins)) {
       assert.match(pin.sha, /^[0-9a-f]{40}$/);
-      assert.deepEqual(pin, TEMPLATE_PINS.get(action), action);
+      if (TEMPLATE_PINS.has(action)) {
+        assert.deepEqual(pin, TEMPLATE_PINS.get(action), action);
+      } else {
+        // A setup action only generated workflows use: pinned to its release tag's commit.
+        assert.match(pin.comment, /^v\d+\.\d+\.\d+$/, action);
+      }
     }
+    assert.deepEqual(
+      Object.keys(pins).filter((action) => !TEMPLATE_PINS.has(action)),
+      ["astral-sh/setup-uv", "hashicorp/setup-terraform", "opentofu/setup-opentofu"]
+    );
   });
 
   it("rejects a malformed table", () => {
@@ -465,10 +475,170 @@ describe("ci-kit generate: the command", () => {
     );
     assert.match(text, /npm run test --workspace api/);
     assert.match(text, /No component is left for the catch-all selector/);
-    // e2e is a release job: it runs on a ready pull request into a full branch.
-    assert.match(text, /github\.event\.pull_request\.draft != true/);
+    // e2e is a release job: it runs on a ready pull request into a full branch, after the
+    // always-run jobs passed. Checked on its own body, not anywhere in the workflow.
+    const e2e = text.split("\n  e2e:\n")[1].split(/\n {2}\S/)[0];
+    const condition = e2e.match(/^ {4}if: \$\{\{ (.*) \}\}$/m)?.[1] ?? "";
+    for (const part of [
+      "github.event_name == 'pull_request'",
+      "github.event.pull_request.draft != true",
+      "github.base_ref == 'main'",
+      "needs.agents.result == 'success'",
+      "needs.build.result == 'success'",
+    ]) {
+      assert.ok(condition.includes(part), `e2e: ${part}`);
+    }
+    assert.match(e2e, /^ {4}needs: \[agents, build\]$/m);
     assert.match(text, /^ {4}needs: \[changes, agents, build, migrations, test-api, test-web, e2e\]$/m);
   });
+
+  it("never renders an empty expression or trigger when there is no full branch", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-branches-"));
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "r", private: true }));
+    const config = { fullBranches: [], jobs: { t: { paths: ["**"] } }, release: { jobs: ["e2e"] } };
+    writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify(config));
+    const generated = generateFiles(repo);
+    const text = workflowOf(generated).content;
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+    assert.doesNotMatch(text, /&& \(\)|branches: \[\]|^ {2}push:/m);
+    assert.match(text.split("\n  e2e:\n")[1], /^ {4}if: \$\{\{ .* && false \}\}$/m);
+  });
+
+  it("refuses a planned job named like a plan job output", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-reserved-"));
+    mkdirSync(join(repo, ".github"));
+    for (const id of ["evidence", "mode"]) {
+      writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify({ jobs: { [id]: { paths: ["**"] } } }));
+      const result = run(["--root", repo]);
+      assert.equal(result.code, EXIT.config, id);
+      assert.match(result.err, new RegExp(`job ${id} has the name of a plan job output`));
+    }
+  });
+
+  it("passes another config path to the plan, result and lint actions", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-config-"));
+    mkdirSync(join(repo, "ci"));
+    writeFileSync(
+      join(repo, "ci/policy.json"),
+      JSON.stringify({ jobs: { t: { paths: ["**"] } }, alwaysRun: ["workflow-rules"] })
+    );
+    const result = run(["--root", repo, "--config", "ci/policy.json", "--json"]);
+    assert.equal(result.code, EXIT.ok, result.out);
+    const text = workflowOf(generateFiles(repo, { configPath: "ci/policy.json" })).content;
+    for (const action of ["plan", "result", "lint"]) {
+      const step = text.split(`uses: alipajand/ci-kit/${action}@`)[1].split(/\n\n|\n {2}\S/)[0];
+      assert.match(step, /^ {10}config: ci\/policy\.json$/m, action);
+      if (action !== "lint") assert.match(step, /^ {10}config-source: base$/m, action);
+    }
+    // The default path is the actions' default: nothing to pass.
+    assert.doesNotMatch(workflowOf(generateFiles(join(FIXTURES, "ecosystems/go"))).content, /^ {10}config: /m);
+  });
+
+  it("reads the test command of a workspace only the config names, and installs it in its own directory", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-workspace-"));
+    mkdirSync(join(repo, ".github"));
+    mkdirSync(join(repo, "tools/cli"), { recursive: true });
+    // The root manifest declares no workspaces: only the config names tools/cli.
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", private: true }));
+    writeFileSync(
+      join(repo, "tools/cli/package.json"),
+      JSON.stringify({ name: "cli", scripts: { test: "node --test" } })
+    );
+    writeFileSync(join(repo, "tools/cli/package-lock.json"), "{}");
+    for (const config of [
+      { workspaces: ["tools/*"], jobs: { cli: { workspaces: ["cli"] } } },
+      // Found twice (a config workspace and an adapter include): the known command is kept.
+      {
+        workspaces: ["tools/*"],
+        components: [{ adapter: "node", include: ["tools/cli"] }],
+        jobs: { cli: { workspaces: ["cli"] } },
+      },
+    ]) {
+      writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify(config));
+      const generated = generateFiles(repo);
+      const text = workflowOf(generated).content;
+      assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, configOf(generated, repo)), []);
+      assert.match(text, /^ {10}npm --prefix tools\/cli run test$/m);
+      assert.doesNotMatch(text, /- name: .*\(not generated\)/);
+      // Its lockfile is in its own directory, so that is where it's installed; nothing at the root.
+      assert.match(text, /- name: Install dependencies\n {8}run: npm ci --prefix tools\/cli\n/);
+      assert.ok(!generated.notes.some((note) => note.includes("package-lock.json")), generated.notes.join("\n"));
+    }
+  });
+
+  it("keeps a module discovery finds outside the adapter's own scan in the derived config", () => {
+    const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-nested-"));
+    mkdirSync(join(repo, "tools/cli"), { recursive: true });
+    writeFileSync(join(repo, "go.mod"), "module example.com/root\n\ngo 1.22\n");
+    // An independent module: no go.work names it and no replace reaches it.
+    writeFileSync(join(repo, "tools/cli/go.mod"), "module example.com/cli\n\ngo 1.22\n");
+    const generated = generateFiles(repo);
+    const config = configOf(generated, repo);
+    assert.deepEqual(config.components, [{ adapter: "go", include: ["tools/cli"] }]);
+    assert.deepEqual(Object.keys(config.jobs).sort(), ["test-root", "test-tools-cli"]);
+    assert.match(workflowOf(generated).content, /^ {10}go -C tools\/cli test \.\/\.\.\.$/m);
+    // A second run reads the config the first wrote and plans the same components.
+    const written = copy(repo);
+    assert.equal(run(["--root", written, "--write"]).code, EXIT.ok);
+    const again = run(["--root", written]);
+    assert.equal(again.code, EXIT.ok, again.err);
+    assert.match(again.out, /ci\.yml is unchanged/);
+  });
+
+  it("sets up the tools the runner image lacks, and installs a project before its tests", () => {
+    const text = (name) => readFileSync(join(GOLDEN, `${name}.yml`), "utf8");
+    const job = (name, id) =>
+      text(name)
+        .split(`\n  ${id}:\n`)[1]
+        .split(/\n {2}\S/)[0];
+    assert.match(
+      job("ecosystems-python", "test-api"),
+      /uses: astral-sh\/setup-uv@[\s\S]*enable-cache: false[\s\S]*uv run/
+    );
+    assert.match(
+      job("ecosystems-python", "test-report"),
+      /pipx install poetry==[\d.]+[\s\S]*poetry -C tools\/report install\n {10}poetry -C tools\/report run pytest/
+    );
+    assert.match(
+      job("ecosystems-ruby", "test-rest"),
+      /BUNDLE_GEMFILE=engines\/admin\/Gemfile bundle install\n[\s\S]*BUNDLE_GEMFILE=engines\/admin\/Gemfile bundle exec/
+    );
+    const terraform = text("ecosystems-terraform");
+    assert.match(terraform, /uses: hashicorp\/setup-terraform@/);
+    assert.match(terraform, /uses: opentofu\/setup-opentofu@/);
+    assert.doesNotMatch(terraform, /terraform: the runner image/);
+    for (const [, command] of terraform.matchAll(/^ {10}((?:terraform|tofu) .*)$/gm)) {
+      assert.match(command, /^(terraform|tofu) -chdir=(\S+) init -backend=false -input=false && \1 -chdir=\2 test$/);
+    }
+  });
+
+  it(
+    "reports the config it wrote when the workflow write fails",
+    {
+      skip: process.platform === "win32" || process.getuid?.() === 0,
+    },
+    () => {
+      const repo = copy(join(FIXTURES, "discover/trees/go"));
+      mkdirSync(join(repo, ".github/workflows"), { recursive: true });
+      chmodSync(join(repo, ".github/workflows"), 0o555);
+      try {
+        const result = run(["--root", repo, "--write", "--json"]);
+        assert.equal(result.code, EXIT.environment);
+        const json = JSON.parse(result.out);
+        assert.deepEqual(validate(json, SCHEMA), []);
+        assert.deepEqual(json.config, { path: ".github/ci-kit.json", source: "derived" });
+        // The config was written and the workflow wasn't: a second run writes the rest.
+        assert.deepEqual(
+          json.files.map(({ path, written }) => [path, written]),
+          [[".github/ci-kit.json", true]]
+        );
+        assert.ok(existsSync(join(repo, ".github/ci-kit.json")));
+      } finally {
+        chmodSync(join(repo, ".github/workflows"), 0o755);
+      }
+    }
+  );
 
   it("runs from the CLI", () => {
     const result = spawnSync(process.execPath, [BIN, "generate", "--root", join(FIXTURES, "ecosystems/go"), "--json"], {

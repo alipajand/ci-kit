@@ -3329,7 +3329,10 @@ describe("terraform adapter review fixes", () => {
     const got = scan("terraform", { "-recursive/main.tf": "", "__proto__/main.tf": "" }, ["-recursive", "__proto__"]);
     assert.ok(Object.hasOwn(got.commands, "__proto__"));
     assert.equal(got.commands["-recursive"].lint, "terraform fmt -check ./-recursive");
-    assert.equal(got.commands["-recursive"].test, "terraform -chdir=./-recursive test");
+    assert.equal(
+      got.commands["-recursive"].test,
+      "terraform -chdir=./-recursive init -backend=false -input=false && terraform -chdir=./-recursive test"
+    );
     assert.equal(got.commands.__proto__.lint, "terraform fmt -check __proto__");
   });
 

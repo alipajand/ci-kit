@@ -3,10 +3,11 @@
   "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
-  "components": ["node"],
+  "components": [{ "adapter": "node", "include": ["libs/legacy"] }],
   "jobs": {
     "test-apps-site": { "workspaces": ["site"] },
     "test-libs-core-util": { "workspaces": ["@pnpm/util"] },
+    "test-libs-legacy": { "workspaces": ["@pnpm/legacy"] },
     "test-root": { "workspaces": ["pnpm-root"] }
   },
   "alwaysRun": ["workflow-rules"]

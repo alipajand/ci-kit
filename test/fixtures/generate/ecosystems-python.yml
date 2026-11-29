@@ -64,6 +64,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false # no dependency cache: nothing restored can poison a build
+
       # python: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test services/api
         run: |
@@ -79,6 +84,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false # no dependency cache: nothing restored can poison a build
 
       # python: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test packages/core
@@ -96,9 +106,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Poetry
+        run: |
+          pipx install poetry==2.5.2
+
       # python: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test tools/report
         run: |
+          poetry -C tools/report install
           poetry -C tools/report run pytest
 
   test-rest:

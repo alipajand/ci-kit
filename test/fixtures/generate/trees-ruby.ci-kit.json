@@ -3,8 +3,10 @@
   "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
-  "components": ["ruby"],
+  "components": [{ "adapter": "ruby", "include": ["apps/web", "engines/admin"] }],
   "jobs": {
+    "test-apps-web": { "workspaces": ["web"] },
+    "test-engines-admin": { "workspaces": ["acme-admin"] },
     "test-gems-acme-cli": { "workspaces": ["acme-cli"] },
     "test-gems-acme-core": { "workspaces": ["acme-core"] }
   },

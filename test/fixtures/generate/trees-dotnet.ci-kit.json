@@ -3,11 +3,13 @@
   "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
-  "components": ["dotnet"],
+  "components": [{ "adapter": "dotnet", "include": ["legacy", "tools/Acme.Gen"] }],
   "jobs": {
+    "test-legacy": { "workspaces": ["Acme.Legacy"] },
     "test-src-acme-api": { "workspaces": ["Acme.Api"] },
     "test-src-acme-core": { "workspaces": ["Acme.Core"] },
-    "test-tests-acme-api-tests": { "workspaces": ["Acme.Api.Tests"] }
+    "test-tests-acme-api-tests": { "workspaces": ["Acme.Api.Tests"] },
+    "test-tools-acme-gen": { "workspaces": ["Acme.Gen"] }
   },
   "alwaysRun": ["workflow-rules"]
 }

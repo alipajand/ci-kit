@@ -40,6 +40,7 @@ import { ADAPTERS, ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/i
 import { EXIT, STDIO, applyWrites, contractOf, jsonText, parseArgs, planWrite, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "./config.mjs";
 import { discoverRepository } from "./discover.mjs";
+import { loadSchema } from "./json-schema.mjs";
 import { lintWorkflow } from "./lint.mjs";
 import { readWorkspaces } from "./workspaces.mjs";
 
@@ -53,7 +54,11 @@ export const WORKFLOW_RULES_JOB = "workflow-rules";
 
 export const PIN_TABLE = join(import.meta.dirname, "action-pins.json");
 const ZERO_SHA = "0".repeat(40);
-const CONFIG_SCHEMA = "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json";
+// The `$schema` a derived config names: the config schema's own `$id`, so the URL has one source.
+const configSchemaId = () => loadSchema("ci-kit.config.v1.json").$id;
+
+/** Job ids the plan job's outputs already use: a planned job by one of these names would collide. */
+const RESERVED_OUTPUTS = ["evidence", "mode"];
 
 /** An error with the exit code it means. */
 class GenerateError extends Error {
@@ -109,6 +114,11 @@ const safeCommand = (command) => typeof command === "string" && SAFE_COMMAND.tes
 // quote.
 const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+// A directory generate passes to an adapter as a literal include: plain segments, no glob
+// character, no leading `!`, no `.` or `..` segment.
+const LITERAL_DIR = /^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*(?:\/[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*)*$/;
+// A config path generate writes as an action input: a plain relative path.
+const SAFE_PATH = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 
 const dirLabel = (dir) => (dir === "" ? "." : dir);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -137,7 +147,6 @@ export function readInventory(root, config) {
   const reader = checkoutReader(root);
   const components = [];
   const unknown = [];
-  const node = () => scanAdapter("node", reader);
   if (config.workspaces.length > 0) {
     let workspaces;
     try {
@@ -145,7 +154,10 @@ export function readInventory(root, config) {
     } catch (error) {
       throw configError(`can't read the config's workspaces (${error.message})`);
     }
-    const commands = node().commands;
+    // A workspace only the config names (the root manifest doesn't declare it) is one the node
+    // adapter finds only when it's included, so the scan includes every workspace directory.
+    const include = workspaces.map(({ dir }) => dir).filter((dir) => dir !== "" && LITERAL_DIR.test(dir));
+    const { commands } = scanAdapter("node", reader, { include });
     for (const { name, dir } of workspaces) {
       components.push({ ecosystem: "node", name, dir, test: commands[dir]?.test ?? null });
     }
@@ -159,11 +171,16 @@ export function readInventory(root, config) {
       unknown.push({ ecosystem: adapter, count: scan.unknown.length });
     }
   }
-  const seen = new Set();
-  const unique = components.filter((component) => {
+  // A component found twice (a config workspace and an adapter include) keeps a known command.
+  const byKey = new Map();
+  for (const component of components) {
     const key = `${component.ecosystem}\0${component.dir}\0${component.name}`;
-    return seen.has(key) ? false : (seen.add(key), true);
-  });
+    const first = byKey.get(key);
+    if (!first || (first.test === null && component.test !== null)) {
+      byKey.set(key, component);
+    }
+  }
+  const unique = [...byKey.values()];
   unique.sort((a, b) => compare(a.dir, b.dir) || compare(a.ecosystem, b.ecosystem) || compare(a.name, b.name));
   return { components: unique, unknown, nodeManager: ADAPTERS.node.detect(reader).tools[0] ?? "npm" };
 }
@@ -201,10 +218,30 @@ export function deriveConfig(root, discovery) {
       `no ${DEFAULT_CONFIG_PATH}, and discovery found no ecosystem with an adapter: write the config's jobs first`
     );
   }
-  const inventory = readInventory(root, {
-    workspaces: [],
-    components: adapters.map((adapter) => ({ adapter, include: [] })),
+  // A component discovery found that an adapter's own scan doesn't (a Go module no go.work
+  // names, a package no workspace declares) is kept as that adapter's include, so the config
+  // generate writes, and every later run that reads it, plans the same components. Only an
+  // include the adapter reads as a component, and that adds nothing it can't read, is kept.
+  const reader = checkoutReader(root);
+  const components = adapters.map((adapter) => {
+    const scan = scanAdapter(adapter, reader, { withCommands: false });
+    const found = new Set(scan.components.map(({ dir }) => dir));
+    const candidates = [
+      ...new Set(
+        (discovery.components ?? [])
+          .filter(
+            ({ ecosystem, dir }) => ecosystem === adapter && dir !== "" && LITERAL_DIR.test(dir) && !found.has(dir)
+          )
+          .map(({ dir }) => dir)
+      ),
+    ].sort(compare);
+    const include = candidates.filter((dir) => {
+      const trial = scanAdapter(adapter, reader, { include: [dir], withCommands: false });
+      return trial.unknown.length <= scan.unknown.length && trial.components.some((component) => component.dir === dir);
+    });
+    return { adapter, include };
   });
+  const inventory = readInventory(root, { workspaces: [], components });
   // The inventory is sorted by directory, so a name's first component is its lowest directory.
   const taken = new Set([WORKFLOW_RULES_JOB]);
   const jobs = new Map();
@@ -217,14 +254,18 @@ export function deriveConfig(root, discovery) {
     throw configError(`no ${DEFAULT_CONFIG_PATH}, and the adapters (${adapters.join(", ")}) found no component`);
   }
   const list = (items) => `[${items.map((item) => JSON.stringify(item)).join(", ")}]`;
+  const entry = ({ adapter, include }) =>
+    include.length === 0
+      ? JSON.stringify(adapter)
+      : `{ "adapter": ${JSON.stringify(adapter)}, "include": ${list(include)} }`;
   const ids = [...jobs.keys()].sort(compare);
   return [
     "{",
-    `  "$schema": ${JSON.stringify(CONFIG_SCHEMA)},`,
+    `  "$schema": ${JSON.stringify(configSchemaId())},`,
     '  "version": 1,',
     '  "workflow": ".github/workflows/ci.yml",',
     '  "fullBranches": ["main"],',
-    `  "components": ${list(adapters)},`,
+    `  "components": [${components.map(entry).join(", ")}],`,
     '  "jobs": {',
     ...ids.map(
       (id, index) =>
@@ -273,8 +314,19 @@ const checkoutStep = (pins, fetchDepth = null) => [
   ...(fetchDepth ? [`          fetch-depth: 0 # ${fetchDepth}`] : []),
 ];
 
-/** The steps that set up and install a JavaScript toolchain for `manager`, with any notes. */
-function nodeSetup(pins, manager, root) {
+// A package the node adapter runs in its own directory, outside the root's workspaces: it has its
+// own lockfile, so it's installed there.
+const OWN_DIR = { npm: /^npm --prefix (.+) run [\w:-]+$/, pnpm: /^pnpm --dir (.+) run [\w:-]+$/ };
+const LOCKFILES = { npm: ["package-lock.json", "npm-shrinkwrap.json"], pnpm: ["pnpm-lock.yaml"] };
+const INSTALL = { npm: "npm ci", pnpm: "pnpm install --frozen-lockfile" };
+const IN_DIR = { npm: "--prefix", pnpm: "--dir" };
+
+/**
+ * The steps that set up a JavaScript toolchain for `manager` and install the dependencies of
+ * `components`, with any notes: one install at the root for the root's workspaces, and one in
+ * each directory the adapter runs a package in on its own.
+ */
+function nodeSetup(pins, manager, root, components) {
   const steps = [
     [
       "      - name: Set up Node.js",
@@ -285,19 +337,7 @@ function nodeSetup(pins, manager, root) {
     ],
   ];
   const notes = [];
-  if (manager === "npm") {
-    steps.push(["      - name: Install dependencies", "        run: npm ci"]);
-    if (!existsSync(join(root, "package-lock.json")) && !existsSync(join(root, "npm-shrinkwrap.json"))) {
-      notes.push("there is no package-lock.json at the root: npm ci fails until one is committed");
-    }
-  } else if (manager === "pnpm") {
-    steps.push([
-      "      - name: Install dependencies",
-      "        run: |",
-      "          corepack enable",
-      "          pnpm install --frozen-lockfile",
-    ]);
-  } else {
+  if (!INSTALL[manager]) {
     steps.push(
       failingStep(
         "Install dependencies (not generated)",
@@ -305,9 +345,100 @@ function nodeSetup(pins, manager, root) {
       )
     );
     notes.push(`${manager}: no reviewed install step; the generated one fails until you replace it`);
+    return { steps, notes };
   }
+  const own = new Map();
+  let atRoot = false;
+  for (const component of components) {
+    const match = component.test !== null && safeCommand(component.test) && OWN_DIR[manager].exec(component.test);
+    if (match && component.dir !== "") {
+      own.set(component.dir, match[1]);
+    } else {
+      atRoot = true;
+    }
+  }
+  const lockless = (dir) => !LOCKFILES[manager].some((file) => existsSync(join(root, dir, file)));
+  const lines = [];
+  if (atRoot) {
+    lines.push(INSTALL[manager]);
+    if (lockless("")) {
+      notes.push(`there is no ${LOCKFILES[manager][0]} at the root: ${INSTALL[manager]} fails until one is committed`);
+    }
+  }
+  for (const [dir, quoted] of [...own].sort(([a], [b]) => compare(a, b))) {
+    lines.push(`${INSTALL[manager]} ${IN_DIR[manager]} ${quoted}`);
+    if (lockless(dir)) {
+      notes.push(
+        `there is no ${LOCKFILES[manager][0]} in ${SAFE_WORD.test(dir) ? dir : "a package's directory"}: its install fails until one is committed`
+      );
+    }
+  }
+  const run = [...(manager === "pnpm" ? ["corepack enable"] : []), ...lines];
+  steps.push([
+    "      - name: Install dependencies",
+    ...(run.length === 1 ? [`        run: ${run[0]}`] : ["        run: |", ...run.map((line) => `          ${line}`)]),
+  ]);
   return { steps, notes };
 }
+
+// The tool a test command starts with, when the runner image doesn't have it: the setup step
+// generate writes before the tests. Each action is in the reviewed pin table; Poetry, which has
+// no first-party action, is installed with the image's pipx at a fixed version.
+const POETRY_VERSION = "2.5.2";
+const TOOL_SETUP = [
+  {
+    tool: /^uv /,
+    step: (pins) => [
+      "      - name: Set up uv",
+      `        uses: ${usesOf(pins, "astral-sh/setup-uv")}`,
+      "        with:",
+      "          enable-cache: false # no dependency cache: nothing restored can poison a build",
+    ],
+  },
+  {
+    tool: /^poetry /,
+    step: () => ["      - name: Set up Poetry", "        run: |", `          pipx install poetry==${POETRY_VERSION}`],
+  },
+  {
+    tool: /^(?:BUNDLE_GEMFILE=\S+ )?bundle /,
+    step: () => [
+      "      - name: Set up Bundler",
+      "        # Install the bundles outside the system gems, which only root can write.",
+      "        run: |",
+      '          bundle config set --global path "$RUNNER_TEMP/bundle"',
+    ],
+  },
+  {
+    tool: /^terraform /,
+    step: (pins) => [
+      "      - name: Set up Terraform",
+      `        uses: ${usesOf(pins, "hashicorp/setup-terraform")}`,
+      "        with:",
+      "          terraform_wrapper: false",
+    ],
+  },
+  {
+    tool: /^tofu /,
+    step: (pins) => [
+      "      - name: Set up OpenTofu",
+      `        uses: ${usesOf(pins, "opentofu/setup-opentofu")}`,
+      "        with:",
+      "          tofu_wrapper: false",
+    ],
+  },
+];
+
+// What a test command needs installed first, in its own directory: a Poetry project's
+// environment, a bundle (with the command's BUNDLE_GEMFILE).
+const PREPARE = [
+  [/^poetry -C (.+?) run /, (match) => `poetry -C ${match[1]} install`],
+  [/^((?:BUNDLE_GEMFILE=\S+ )?)bundle exec /, (match) => `${match[1]}bundle install`],
+];
+const prepareOf = (command) =>
+  PREPARE.flatMap(([pattern, line]) => {
+    const match = pattern.exec(command);
+    return match ? [line(match)] : [];
+  });
 
 /** A planned job's steps: checkout, toolchain setup, then one test step per component. */
 function plannedSteps(pins, config, inventory, root, id) {
@@ -327,11 +458,19 @@ function plannedSteps(pins, config, inventory, root, id) {
   const { components, missing } = selected(config, inventory, selector);
   const ecosystems = [...new Set(components.map((component) => component.ecosystem))].sort(compare);
   if (ecosystems.includes("node")) {
-    const setup = nodeSetup(pins, inventory.nodeManager, root);
+    const node = components.filter((component) => component.ecosystem === "node");
+    const setup = nodeSetup(pins, inventory.nodeManager, root, node);
     steps.push(...setup.steps);
     notes.push(...setup.notes.map((note) => `${id}: ${note}`));
   }
-  const others = ecosystems.filter((ecosystem) => ecosystem !== "node");
+  const runnable = components.filter((component) => component.test !== null && safeCommand(component.test));
+  for (const { tool, step } of TOOL_SETUP) {
+    if (runnable.some((component) => component.ecosystem !== "node" && tool.test(component.test))) {
+      steps.push(step(pins));
+    }
+  }
+  // Terraform and OpenTofu come from their setup steps; the others from the runner image.
+  const others = ecosystems.filter((ecosystem) => ecosystem !== "node" && ecosystem !== "terraform");
   const commandSteps = [];
   if (others.length > 0) {
     commandSteps.push(
@@ -339,17 +478,20 @@ function plannedSteps(pins, config, inventory, root, id) {
     );
   }
   const written = new Set();
+  const prepared = new Set();
   for (const component of components) {
     if (component.test !== null && safeCommand(component.test)) {
       if (written.has(component.test)) {
         continue;
       }
       written.add(component.test);
+      const before = prepareOf(component.test).filter((line) => !prepared.has(line) && safeCommand(line));
+      for (const line of before) prepared.add(line);
       steps.push([
         ...commandSteps.splice(0),
         `      - name: Test ${stepDir(component)}`,
         "        run: |",
-        `          ${component.test}`,
+        ...[...before, component.test].map((line) => `          ${line}`),
       ]);
       continue;
     }
@@ -398,6 +540,11 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     types.push("labeled", "unlabeled");
   }
   const branches = config.fullBranches;
+  if (!SAFE_PATH.test(configPath)) {
+    throw configError("the config path has a character generate won't write into an action input");
+  }
+  // The actions read .github/ci-kit.json unless told otherwise: another config is passed to each.
+  const configInput = configPath === DEFAULT_CONFIG_PATH ? [] : [`          config: ${configPath}`];
   const lines = [
     "name: CI",
     "",
@@ -411,8 +558,8 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     `    types: [${types.join(", ")}]`,
     "  merge_group:",
     "    types: [checks_requested]",
-    "  push:",
-    `    branches: [${branches.join(", ")}]`,
+    // No full branch: no push is planned in full, and an empty branch filter isn't valid.
+    ...(branches.length > 0 ? ["  push:", `    branches: [${branches.join(", ")}]`] : []),
     "",
     "permissions:",
     "  contents: read",
@@ -447,6 +594,7 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
         "          # Read the config from the pull request's base commit, so a pull request can't edit the",
         "          # policy that plans it. CI result must use the same source.",
         "          config-source: base",
+        ...configInput,
       ],
     ]),
   ];
@@ -473,7 +621,11 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
           "        if: github.event_name == 'pull_request'",
           `        uses: ${usesOf(pins, "alipajand/ci-kit/merge-conflict")}`,
         ],
-        ["      - name: Workflow rules", `        uses: ${usesOf(pins, "alipajand/ci-kit/lint")}`],
+        [
+          "      - name: Workflow rules",
+          `        uses: ${usesOf(pins, "alipajand/ci-kit/lint")}`,
+          ...(configInput.length > 0 ? ["        with:", ...configInput] : []),
+        ],
       ]);
     } else {
       job(id, header, [
@@ -502,10 +654,13 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     );
   }
 
+  // No full branch: a release job never runs (an empty `()` isn't an expression).
   const base =
-    branches.length === 1
-      ? `github.base_ref == '${branches[0]}'`
-      : `(${branches.map((branch) => `github.base_ref == '${branch}'`).join(" || ")})`;
+    branches.length === 0
+      ? "false"
+      : branches.length === 1
+        ? `github.base_ref == '${branches[0]}'`
+        : `(${branches.map((branch) => `github.base_ref == '${branch}'`).join(" || ")})`;
   for (const id of release) {
     const needs = always.length > 0 ? always : [plan];
     const succeeded = always.map((need) => ` && needs.${need}.result == 'success'`).join("");
@@ -551,6 +706,7 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
         `        uses: ${usesOf(pins, "alipajand/ci-kit/result")}`,
         "        with:",
         "          config-source: base",
+        ...configInput,
         "          needs: ${{ toJSON(needs) }}",
         "          # The plan's evidence must name this run, commit and config, and select at least what",
         "          # the judge's own plan selects. A consistency check, not proof (docs/TRUST_MODEL.md).",
@@ -575,6 +731,11 @@ function checkSupported(config) {
   for (const branch of config.fullBranches) {
     if (!SAFE_BRANCH.test(branch)) {
       throw configError("fullBranches has a name generate won't write into a trigger or an expression");
+    }
+  }
+  for (const id of RESERVED_OUTPUTS) {
+    if (Object.hasOwn(config.jobs, id)) {
+      throw configError(`job ${id} has the name of a plan job output (${RESERVED_OUTPUTS.join(", ")}): rename it`);
     }
   }
 }
@@ -671,11 +832,10 @@ export function runGenerate({ argv = [], root: cwd = process.cwd(), out = STDIO.
   const root = options.root === undefined ? cwd : resolve(cwd, options.root);
   const write = options.write === true;
   const dryRun = !write || options["dry-run"] === true;
-  const fail = (message, code, files = []) => {
+  // config is null only when generate stopped before it had one.
+  const fail = (message, code, files = [], config = null) => {
     if (options.json) {
-      out(
-        jsonText({ version: CONTRACT, ok: false, dryRun, config: null, files, notes: [], error: printable(message) })
-      );
+      out(jsonText({ version: CONTRACT, ok: false, dryRun, config, files, notes: [], error: printable(message) }));
     } else {
       for (const file of files.filter((done) => done.written)) out(`generate: created ${file.path}`);
       err(`ci-kit generate: ${printable(message)}`);
@@ -692,12 +852,15 @@ export function runGenerate({ argv = [], root: cwd = process.cwd(), out = STDIO.
     });
     plans = generated.files.map(({ path, content }) => planWrite(root, path, content));
   } catch (problem) {
-    if (problem instanceof GenerateError) return fail(problem.message, problem.exit);
-    if (problem.code === "EUNSAFE") return fail(problem.message, EXIT.environment);
-    return fail(`can't read the repository (${problem.code ?? "error"})`, EXIT.environment);
+    const config = generated?.config ?? null;
+    if (problem instanceof GenerateError) return fail(problem.message, problem.exit, [], config);
+    if (problem.code === "EUNSAFE") return fail(problem.message, EXIT.environment, [], config);
+    return fail(`can't read the repository (${problem.code ?? "error"})`, EXIT.environment, [], config);
   }
 
-  // --write writes all of the files or none: a workflow is never written without its config.
+  // A file that exists with other content blocks every write, so a workflow is never written
+  // without its config. An I/O failure part way can leave the config written (the files say
+  // which), and a second run then writes the rest.
   const kept = plans.filter((plan) => plan.action === "kept");
   const refused = write && kept.length > 0;
   let files;
@@ -705,7 +868,7 @@ export function runGenerate({ argv = [], root: cwd = process.cwd(), out = STDIO.
     files = applyWrites(root, plans, { dryRun: dryRun || refused });
   } catch (problem) {
     const detail = problem.code === "EUNSAFE" ? problem.message : `can't write the files (${problem.code ?? "error"})`;
-    return fail(detail, EXIT.environment, problem.files ?? []);
+    return fail(detail, EXIT.environment, problem.files ?? [], generated.config);
   }
   const code = refused ? EXIT.findings : EXIT.ok;
 
