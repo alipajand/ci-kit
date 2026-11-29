@@ -32,7 +32,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read # remerge: whether CI passed on an earlier head
       contents: read
       pull-requests: read # the merge-conflict check
     outputs:
@@ -229,7 +228,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read # recompute: the re-merge lookup, as the plan does it
       contents: read
     steps:
       # On a pull request the judge reads the config from the base commit; on every other event,
