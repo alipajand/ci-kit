@@ -194,6 +194,21 @@ describe("node adapter", () => {
       ": packages isn't a plain list",
     ]);
     assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": new Error("io") }), [": unreadable: io"]);
+    // A quoted or flow-mapping packages key is valid YAML ci-kit doesn't read, not an empty workspace.
+    for (const yaml of ['"packages": ["a"]\n', "'packages':\n  - a\n", "{ packages: [a] }\n", "? packages\n: [a]\n"]) {
+      assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": yaml }), [
+        ": packages is written in a form ci-kit doesn't read",
+      ]);
+    }
+    assert.deepEqual(unknownOf("node", { "pnpm-workspace.yaml": "catalog:\n  react: ^18\n" }), []);
+  });
+
+  it("reports a literal member with no package.json, but not a glob match", () => {
+    const files = { "package.json": pkg({ workspaces: ["a", "p/*"] }), "p/x/README.md": "" };
+    assert.deepEqual(unknownOf("node", files), ["a: no package.json where a workspace or the config's include names"]);
+    assert.deepEqual(unknownOf("node", { "p/x/README.md": "" }, ["missing", "p/*"]), [
+      "missing: no package.json where a workspace or the config's include names",
+    ]);
   });
 
   it("follows path protocols and workspace aliases, and refuses odd names and non-objects", () => {
@@ -232,6 +247,21 @@ describe("node adapter", () => {
     assert.equal(commandsWith({ root: { packageManager: "yarn@4.1.0" } }).a.build, "yarn workspace a run build");
     assert.equal(commandsWith({ files: { "bun.lockb": "\0" } }).a.build, "bun run --filter a build");
     assert.equal(commandsWith({ files: { "pnpm-lock.yaml": "" } }).a.build, "pnpm --filter a run build");
+    // A package only the config's include names isn't a workspace: it runs in its own directory.
+    const included = (extra) =>
+      scan(
+        "node",
+        {
+          ...tree(extra),
+          "tools/my report/package.json": pkg({ name: "report", scripts: { test: "t" } }),
+          ...extra.files,
+        },
+        ["tools/*"]
+      ).commands["tools/my report"].test;
+    assert.equal(included({}), "npm --prefix 'tools/my report' run test");
+    assert.equal(included({ files: { "pnpm-lock.yaml": "" } }), "pnpm --dir 'tools/my report' run test");
+    assert.equal(included({ root: { packageManager: "yarn@4.1.0" } }), "yarn --cwd 'tools/my report' run test");
+    assert.equal(included({ files: { "bun.lock": "" } }), "bun --cwd 'tools/my report' run test");
     assert.deepEqual(ADAPTERS.node.detect(memoryReader(tree({ files: { "yarn.lock": "" } }))), {
       detected: true,
       tools: ["yarn"],
@@ -276,6 +306,63 @@ describe("python adapter", () => {
     ]);
     assert.deepEqual(unknown('[tool.uv.workspace]\nmembers = ["a"]\n', { "a/pyproject.toml": "nonsense" }), [
       "a: not TOML ci-kit can read",
+    ]);
+    // A list written as a table, or an array of dependency tables, isn't read as nothing.
+    assert.deepEqual(unknown("[tool.uv.workspace]\nmembers = {}\n"), [
+      ": tool.uv.workspace.members is a table, not a list",
+    ]);
+    assert.deepEqual(unknown('[dependency-groups.dev]\nx = ["a"]\n'), [
+      ": dependency-groups.dev is a table, not a list",
+    ]);
+    assert.deepEqual(unknown('[[tool.poetry.dependencies.core]]\npath = "packages/core"\n'), [
+      ": tool.poetry.dependencies.core is an array of tables, which ci-kit doesn't read",
+    ]);
+    assert.deepEqual(unknown('[[tool.other]]\nx = "y"\n'), [], "an unrelated array of tables is fine");
+  });
+
+  it("reads dotted group and extra names, and escaped dependency names", () => {
+    const found = scan(
+      "python",
+      {
+        "api/pyproject.toml": [
+          "[project]",
+          'name = "acme-api"',
+          "[project.optional-dependencies]",
+          '"extra.x" = ["acme-util"]',
+          "[dependency-groups]",
+          '"test.unit" = ["acme-core"]',
+          'dev = ["\\u0061cme-lib"]',
+        ].join("\n"),
+        "core/pyproject.toml": '[project]\nname = "acme-core"\n',
+        "lib/pyproject.toml": '[project]\nname = "acme-lib"\n',
+        "util/pyproject.toml": '[project]\nname = "acme-util"\n',
+      },
+      ["api", "core", "lib", "util"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["api>core", "api>lib", "api>util"]
+    );
+  });
+
+  it("keeps a directory required when a path dependency reaches a glob match, before or after", () => {
+    const tree = (order) => ({
+      "pyproject.toml": '[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+      "packages/gone/README.md": "",
+      [order]: '[project]\nname = "a"\n[tool.uv.sources]\ngone = { path = "../gone" }\n',
+    });
+    // packages/z reaches packages/gone after the walk has read it as an optional glob match.
+    assert.deepEqual(unknownOf("python", tree("packages/z/pyproject.toml")), [
+      "packages/gone: no pyproject.toml where a member or path dependency points",
+    ]);
+    const before = {
+      "pyproject.toml":
+        '[project]\nname = "root"\n[tool.uv.sources]\ngone = { path = "packages/gone" }\n[tool.uv.workspace]\nmembers = ["packages/*"]\n',
+      "packages/gone/README.md": "",
+    };
+    assert.deepEqual(unknownOf("python", before), [
+      "packages/gone: no pyproject.toml where a member or path dependency points",
     ]);
   });
 
@@ -371,6 +458,27 @@ describe("go adapter", () => {
       unknownOf("go", { "go.mod": "module a\nreplace b => ./pkg/b\n", "pkg/b/b.go": "" }, ["pkg/*"]),
       ["pkg/b: no go.mod where a use or replace points"],
       "a replace target the include glob listed first is still required"
+    );
+    // A require is a module path and a version; a trailing comment doesn't count.
+    assert.deepEqual(unknown({ "go.mod": "module a\nrequire example.com/lib\n" }), [
+      ": a require directive that isn't a module path and a version",
+    ]);
+    assert.deepEqual(unknown({ "go.mod": "module a\nrequire (\n\texample.com/lib v1.0.0 extra\n)\n" }), [
+      ": a require directive that isn't a module path and a version",
+    ]);
+    assert.deepEqual(unknown({ "go.mod": "module a\nrequire example.com/lib v1.0.0 // indirect\n" }), []);
+  });
+
+  it("keeps a directory required when a replace reaches a glob match", () => {
+    const files = {
+      "go.work": "use ./app\n",
+      "app/go.mod": "module example.com/app\nreplace example.com/missing => ../libs/missing\n",
+      "libs/missing/README.md": "",
+    };
+    const found = scanAdapter("go", memoryReader(files), { include: ["libs/*"] });
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["libs/missing: no go.mod where a use or replace points"]
     );
   });
 });
@@ -616,6 +724,16 @@ describe("readToml", () => {
       assert.deepEqual([...readToml(bad, { inlineTables: true }).unsupported], ["a"], bad);
     }
     assert.equal(readToml("[x.'y]", { inlineTables: true }).malformed, true);
+    assert.deepEqual([...readToml("[t]\na = {}\n[[u]]\n", { inlineTables: true }).tables], ["t", "t.a", "[[u]]"]);
+  });
+
+  it("decodes basic-string escapes in one pass", () => {
+    const value = (raw) => readToml(`a = "${raw}"`).values.get("a");
+    assert.equal(value("\\u006cib"), "lib");
+    assert.equal(value("\\U0001F600"), "\u{1F600}");
+    assert.equal(value("a\\\\u0041"), "a\\u0041", "an escaped backslash isn't the start of an escape");
+    assert.equal(value('\\t\\n\\"'), '\t\n"');
+    assert.equal(value("\\uD800"), "\ufffd");
   });
 });
 

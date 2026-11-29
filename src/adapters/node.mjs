@@ -17,7 +17,7 @@
  */
 
 import { readPnpmWorkspace } from "../discover.mjs";
-import { ADAPTER_VERSION, dedupeEdges, expandSources, joinPath, resolveRel } from "./patterns.mjs";
+import { ADAPTER_VERSION, dedupeEdges, expandSources, joinPath, resolveRel, shellQuote } from "./patterns.mjs";
 import { tryRead } from "./reader.mjs";
 
 const NAME = /^(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]{1,214}$/;
@@ -86,10 +86,14 @@ function detect(reader) {
   };
 }
 
-function components(reader, { include = [] } = {}) {
+/**
+ * The root's own workspace declarations as `{ sources, unknown }`: `sources` are
+ * `[where, patterns]` pairs for expandSources, from `package.json` `workspaces` and
+ * `pnpm-workspace.yaml` `packages`.
+ */
+function declaredSources(reader, root) {
   const unknown = [];
-  const sources = [["the config's include", include]];
-  const root = readPackage(reader, "");
+  const sources = [];
   if (root.unknown) {
     unknown.push({ dir: "", manifest: "package.json", reason: root.unknown });
   } else if (root.manifest?.workspaces !== undefined) {
@@ -116,12 +120,22 @@ function components(reader, { include = [] } = {}) {
       sources.push(["pnpm-workspace.yaml", parsed.packages]);
     }
   }
+  return { sources, unknown };
+}
 
-  const members = expandSources(reader, sources);
+function components(reader, { include = [] } = {}) {
+  const root = readPackage(reader, "");
+  const declared = declaredSources(reader, root);
+  const unknown = [...declared.unknown];
+  const members = expandSources(reader, [["the config's include", include], ...declared.sources]);
   unknown.push(...members.unknown);
   const found = [];
-  const add = (dir, got) => {
+  const add = (dir, got, literal) => {
     const manifest = joinPath(dir, "package.json");
+    if (got.absent && literal) {
+      unknown.push({ dir, manifest, reason: "no package.json where a workspace or the config's include names" });
+      return;
+    }
     if (got.unknown) {
       unknown.push({ dir, manifest, reason: got.unknown });
       return;
@@ -137,11 +151,12 @@ function components(reader, { include = [] } = {}) {
     found.push({ name, dir, manifest });
   };
   if (!root.unknown && root.manifest) {
-    add("", root);
+    add("", root, false);
   }
+  const literal = new Set(members.literal);
   for (const dir of [...members.literal, ...members.globbed]) {
     if (dir !== "") {
-      add(dir, readPackage(reader, dir));
+      add(dir, readPackage(reader, dir), literal.has(dir));
     }
   }
   return { components: found, unknown };
@@ -192,8 +207,12 @@ function dependencies(reader, found) {
 }
 
 function commands(reader, found) {
-  const root = readPackage(reader, "").manifest;
-  const tool = toolOf(reader, root);
+  const root = readPackage(reader, "");
+  const tool = toolOf(reader, root.manifest);
+  // A package the root declares as a workspace is run through the workspace; one only the config's
+  // include names is run in its own directory.
+  const declared = expandSources(reader, root.unknown ? [] : declaredSources(reader, root).sources);
+  const workspaces = new Set([...declared.literal, ...declared.globbed]);
   const out = {};
   for (const component of found) {
     const scripts = readPackage(reader, component.dir).manifest?.scripts;
@@ -202,7 +221,7 @@ function commands(reader, found) {
       if (typeof scripts?.[script] !== "string") {
         continue;
       }
-      tasks[script] = commandFor(tool, component, script);
+      tasks[script] = commandFor(tool, component, script, workspaces.has(component.dir));
     }
     if (Object.keys(tasks).length > 0) {
       out[component.dir] = tasks;
@@ -211,9 +230,13 @@ function commands(reader, found) {
   return out;
 }
 
-function commandFor(tool, { name, dir }, script) {
+function commandFor(tool, { name, dir }, script, workspace) {
   if (dir === "") {
     return `${tool} run ${script}`;
+  }
+  if (!workspace) {
+    const flag = { npm: "--prefix", pnpm: "--dir", yarn: "--cwd", bun: "--cwd" }[tool];
+    return `${tool} ${flag} ${shellQuote(dir)} run ${script}`;
   }
   switch (tool) {
     case "pnpm":

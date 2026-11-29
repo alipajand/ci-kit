@@ -30,6 +30,11 @@ describe("adversarial: plan outputs", () => {
       "      - name: Install\n        run: npm ci\n\n",
       '      - run: echo "test-api=false" >> "$GITHUB_OUTPUT"\n',
       "      - uses: actions/setup-node@0000000000000000000000000000000000000000 # v1\n",
+      // A local action named plan ends nothing: the install after it still runs before the plan.
+      "      - uses: ./tools/plan\n      - name: Install\n        run: npm ci\n\n",
+      // A step whose multiline name holds checkout text is still a shell step.
+      "      - name: |\n          uses: actions/checkout@0000000000000000000000000000000000000000\n" +
+        "          persist-credentials: false\n        run: npm ci\n\n",
     ]) {
       const rules = lintWorkflow("ci.yml", TEMPLATE.replace(PLAN_STEP, step + PLAN_STEP), TEMPLATE_CONFIG).map(
         (f) => f.rule

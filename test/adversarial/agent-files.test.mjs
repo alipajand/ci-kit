@@ -39,6 +39,12 @@ describe("adversarial: agent instruction files", () => {
     });
   }
 
+  it("a name with a newline under an instruction directory is still an instruction file", () => {
+    for (const file of [".claude/rules/new\nrule.md", ".github/agents/a\nb.md"]) {
+      assert.notEqual(plan(CONFIG, [file]).mode, "markdown", JSON.stringify(file));
+    }
+  });
+
   it("still skips plain documentation", () => {
     assert.equal(plan(CONFIG, ["docs/agents-overview.md"]).mode, "markdown");
   });
