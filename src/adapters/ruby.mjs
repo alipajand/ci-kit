@@ -19,9 +19,11 @@
  * file that evaluates or loads code ci-kit doesn't follow (`eval`, `instance_eval`, `load`,
  * `send`, `method`, `define_method`, `Gem::Specification.load`, `Gem::Dependency` and the like), a
  * required file that does any of that or requires further, a load path other than the gem's own
- * `lib`, a `path:` that leaves the repository or holds no gemspec, two gemspecs in one directory,
- * both a `Gemfile` and a `gems.rb`, a `BUNDLE_GEMFILE` in the root `.bundle/config`, and Ruby the
- * tokenizer can't read.
+ * `lib`, a `path:` that leaves the repository or holds no gemspec, a `path:` gem whose gemspec has
+ * another name, an `eval_gemfile` cycle, a file a Gemfile outside every component (the root's)
+ * reads inside a component, two gemspecs in one directory, both a `Gemfile` and a `gems.rb`, a
+ * listed file that isn't there, a `BUNDLE_GEMFILE` in (or an unreadable) root `.bundle/config`,
+ * and Ruby the tokenizer can't read.
  */
 
 import {
@@ -79,7 +81,6 @@ const REQUIRED_OPAQUE = new Set([
 ]);
 const ASSIGNS = new Set(["=", "||=", "&&=", "+="]);
 const LOAD_PATHS = new Set(["$LOAD_PATH", "$:", "$-I"]);
-const OWN_LIB = new Set(["lib", "./lib", "../lib"]);
 const MAX_EVAL_DEPTH = 10;
 
 const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
@@ -315,9 +316,11 @@ export function tokenizeRuby(text) {
         }
         lines.push(line);
       }
-      const body = lines.join("\n");
+      // Each line keeps its newline, as in Ruby. A `<<~` body loses its common indentation, which
+      // ci-kit doesn't work out, so its value is never taken as a literal.
+      const body = lines.map((line) => `${line}\n`).join("");
       doc.token.s = body;
-      doc.token.literal = doc.raw || !/#[{@$]/.test(body);
+      doc.token.literal = !doc.squiggly && (doc.raw || !/#[{@$]/.test(body));
     }
     i = at - 1;
     return true;
@@ -412,7 +415,13 @@ export function tokenizeRuby(text) {
       if (match && (match[1] !== "" || match[2] !== "" || /^[A-Z_]/.test(match[3]))) {
         const token = { s: "", literal: false };
         tokens.push(token);
-        heredocs.push({ id: match[3], indented: match[1] !== "", raw: match[2] === "'", token });
+        heredocs.push({
+          id: match[3],
+          indented: match[1] !== "",
+          squiggly: match[1] === "~",
+          raw: match[2] === "'",
+          token,
+        });
         i += match[0].length;
         continue;
       }
@@ -541,7 +550,8 @@ function optionOf(arg) {
     return { key: arg[0].literal ? arg[0].key : null, value: arg.slice(1) };
   }
   if ((arg[0]?.sym !== undefined || arg[0]?.s !== undefined) && arg[1]?.p === "=>") {
-    const key = arg[0].sym ?? (arg[0].literal ? arg[0].s : null);
+    // An interpolated symbol (`:"#{x}"`) is `literal: false`; `:path` and `%s(path)` carry none.
+    const key = arg[0].literal === false ? null : (arg[0].sym ?? arg[0].s);
     return { key, value: arg.slice(2) };
   }
   return { positional: arg };
@@ -572,10 +582,61 @@ function opaqueIn(tokens, names) {
   return found ? `it calls ${found.id}, which ci-kit doesn't follow` : null;
 }
 
-/** Whether the load path the file sets up is its own `lib` (string literals ci-kit can see). */
-function loadPathReason(tokens) {
+/** The directory a `File.expand_path` or `File.join` base names (`__dir__`, `File.dirname(__FILE__)`), or null. */
+function baseDirOf(arg, file) {
+  const shape = arg.map((token) => token.id ?? token.p ?? "?").join(" ");
+  return shape === "__dir__" || shape === "File . dirname ( __FILE__ )" ? dirOf(file) : null;
+}
+
+/**
+ * The repository path a `File.expand_path` or `File.join` call at `at` names, read from `file`,
+ * or null when ci-kit can't tell. A relative path with no base is taken from the file's directory;
+ * `__FILE__` as `expand_path`'s base is the file itself, so `"../lib"` from it is the file's `lib`.
+ */
+function pathCallOf(tokens, at, file) {
+  const args = argumentsOf(tokens, at);
+  if (tokens[at].id === "expand_path") {
+    const rel = args.length === 1 || args.length === 2 ? stringOf(args[0]) : null;
+    if (rel === null) {
+      return null;
+    }
+    const base =
+      args.length === 1
+        ? dirOf(file)
+        : args[1].length === 1 && args[1][0].id === "__FILE__"
+          ? file
+          : baseDirOf(args[1], file);
+    return base === null ? null : resolveRel(base, rel);
+  }
+  const based = args.length > 0 ? baseDirOf(args[0], file) : null;
+  const parts = (based === null ? args : args.slice(1)).map(stringOf);
+  if (parts.length === 0 || parts.includes(null)) {
+    return null;
+  }
+  return resolveRel(based ?? dirOf(file), parts.join("/"));
+}
+
+/**
+ * Why the load path `file` sets up isn't the gem's own `lib` (`ownLib`, a repository path), or
+ * null when it is or the file sets none. Every `File.expand_path` and `File.join` in the file, and
+ * every other string on a line that touches the load path, must name `ownLib`; anything ci-kit
+ * can't resolve is odd.
+ */
+function loadPathReason(tokens, file, ownLib) {
   if (!tokens.some((token) => LOAD_PATHS.has(token.gvar))) {
     return null;
+  }
+  const odd = "a load path other than the gem's own lib";
+  const inCalls = new Set();
+  for (let at = 0; at < tokens.length; at++) {
+    if (tokens[at].id === "expand_path" || tokens[at].id === "join") {
+      argumentsOf(tokens, at)
+        .flat()
+        .forEach((token) => inCalls.add(token));
+      if (pathCallOf(tokens, at, file) !== ownLib) {
+        return odd;
+      }
+    }
   }
   const lines = [[]];
   for (const token of tokens) {
@@ -585,22 +646,19 @@ function loadPathReason(tokens) {
       lines[lines.length - 1].push(token);
     }
   }
-  const strings = [];
   for (const line of lines) {
-    if (line.some((token) => LOAD_PATHS.has(token.gvar))) {
-      strings.push(...line.filter((token) => token.s !== undefined));
+    if (!line.some((token) => LOAD_PATHS.has(token.gvar))) {
+      continue;
     }
-  }
-  tokens.forEach((token, at) => {
-    if (token.id === "expand_path" || token.id === "join") {
-      const first = argumentsOf(tokens, at)[0];
-      if (first?.[0]?.s !== undefined) {
-        strings.push(first[0]);
+    for (const token of line) {
+      if (token.s !== undefined && !inCalls.has(token)) {
+        if (!token.literal || resolveRel(dirOf(file), token.s) !== ownLib) {
+          return odd;
+        }
       }
     }
-  });
-  const odd = strings.find((token) => !token.literal || !OWN_LIB.has(token.s));
-  return odd ? "a load path other than the gem's own lib" : null;
+  }
+  return null;
 }
 
 /**
@@ -639,7 +697,8 @@ function requiresOf(reader, tokens, file) {
     if (required.unknown) {
       return { unknown: `${path}: ${required.unknown}` };
     }
-    const odd = opaqueIn(required.tokens, REQUIRED_OPAQUE) ?? loadPathReason(required.tokens);
+    const odd =
+      opaqueIn(required.tokens, REQUIRED_OPAQUE) ?? loadPathReason(required.tokens, path, joinPath(dirOf(file), "lib"));
     if (odd !== null) {
       return { unknown: `${path}: ${odd}` };
     }
@@ -658,7 +717,10 @@ function readGemspec(reader, path) {
     return got;
   }
   const { tokens } = got;
-  const odd = opaqueIn(tokens, OPAQUE) ?? opaqueIn(tokens, GEMSPEC_OPAQUE) ?? loadPathReason(tokens);
+  const odd =
+    opaqueIn(tokens, OPAQUE) ??
+    opaqueIn(tokens, GEMSPEC_OPAQUE) ??
+    loadPathReason(tokens, path, joinPath(dirOf(path), "lib"));
   if (odd !== null) {
     return { unknown: odd };
   }
@@ -710,18 +772,18 @@ function readGemspec(reader, path) {
  * names it uses, the directories its `path:` and `gemspec` options point at, the directories its
  * `path` blocks offer, and the files it reads (evaluated or required).
  */
-function readGemfile(reader, path, depth = 0, seen = new Set()) {
+function readGemfile(reader, path, depth = 0, seen = new Set(), active = new Set()) {
   const got = tokensOf(reader, path);
   if (!got.tokens) {
     return got;
   }
   const { tokens } = got;
-  const odd = opaqueIn(tokens, OPAQUE) ?? loadPathReason(tokens);
+  const odd = opaqueIn(tokens, OPAQUE) ?? loadPathReason(tokens, path, joinPath(dirOf(path), "lib"));
   if (odd !== null) {
     return { unknown: odd };
   }
   const dir = dirOf(path);
-  const gemfile = { names: new Set(), points: [], blocks: [], reads: [] };
+  const gemfile = { names: new Set(), points: [], pathGems: [], blocks: [], reads: [] };
   const pointAt = (raw, why) => {
     const target = resolveRel(dir, raw);
     if (target === null || !isPlainDir(target)) {
@@ -731,6 +793,7 @@ function readGemfile(reader, path, depth = 0, seen = new Set()) {
     return null;
   };
   seen.add(path);
+  active.add(path);
   for (let at = 0; at < tokens.length; at++) {
     const call = tokens[at].id;
     if (call !== "gem" && call !== "gemspec" && call !== "path" && call !== "eval_gemfile") {
@@ -761,6 +824,7 @@ function readGemfile(reader, path, depth = 0, seen = new Set()) {
         if (reason !== null) {
           return { unknown: reason };
         }
+        gemfile.pathGems.push({ dir: gemfile.points[gemfile.points.length - 1], name: nameKey(name) });
       }
     } else if (call === "gemspec") {
       const target = options.has("path") ? optionString("path") : ".";
@@ -787,13 +851,19 @@ function readGemfile(reader, path, depth = 0, seen = new Set()) {
       if (target === null) {
         return { unknown: "an eval_gemfile ci-kit can't read" };
       }
+      if (active.has(target)) {
+        // Bundler would evaluate it again, without end: a Gemfile ci-kit can't read.
+        return {
+          unknown: `eval_gemfile ${JSON.stringify(positional[0])} evaluates a file that is still being evaluated`,
+        };
+      }
       if (seen.has(target)) {
         continue;
       }
       if (depth >= MAX_EVAL_DEPTH) {
         return { unknown: "eval_gemfile nests too deep" };
       }
-      const inner = readGemfile(reader, target, depth + 1, seen);
+      const inner = readGemfile(reader, target, depth + 1, seen, active);
       if (!inner.gemfile) {
         return {
           unknown: inner.absent
@@ -803,6 +873,7 @@ function readGemfile(reader, path, depth = 0, seen = new Set()) {
       }
       inner.gemfile.names.forEach((name) => gemfile.names.add(name));
       gemfile.points.push(...inner.gemfile.points);
+      gemfile.pathGems.push(...inner.gemfile.pathGems);
       gemfile.blocks.push(...inner.gemfile.blocks);
       gemfile.reads.push(target, ...inner.gemfile.reads);
     }
@@ -812,6 +883,7 @@ function readGemfile(reader, path, depth = 0, seen = new Set()) {
     return { unknown: required.unknown };
   }
   gemfile.reads.push(...required.reads);
+  active.delete(path);
   return { gemfile };
 }
 
@@ -827,6 +899,8 @@ function filesIn(reader, dir) {
       .map((name) => joinPath(dir, name)),
   };
 }
+
+const LISTED_ABSENT = "listed in its directory, but there is no file to read";
 
 /**
  * What a directory holds: `{ gemspec?, gemfile?, unknown: [] }`, where `gemspec` is
@@ -854,8 +928,8 @@ function readDir(reader, dir) {
     unknown.push({ dir, manifest: listed.gemspecs[1], reason: `${listed.gemspecs[0]} is in the same directory` });
   } else if (listed.gemspecs.length === 1) {
     const read = readGemspec(reader, listed.gemspecs[0]);
-    if (read.unknown) {
-      unknown.push({ dir, manifest: listed.gemspecs[0], reason: read.unknown });
+    if (!read.gemspec) {
+      unknown.push({ dir, manifest: listed.gemspecs[0], reason: read.unknown ?? LISTED_ABSENT });
     } else {
       out.gemspec = { path: listed.gemspecs[0], ...read.gemspec };
     }
@@ -864,8 +938,8 @@ function readDir(reader, dir) {
     unknown.push({ dir, manifest: listed.gemfiles[1], reason: `${listed.gemfiles[0]} is in the same directory` });
   } else if (listed.gemfiles.length === 1) {
     const read = readGemfile(reader, listed.gemfiles[0]);
-    if (read.unknown) {
-      unknown.push({ dir, manifest: listed.gemfiles[0], reason: read.unknown });
+    if (!read.gemfile) {
+      unknown.push({ dir, manifest: listed.gemfiles[0], reason: read.unknown ?? LISTED_ABSENT });
     } else {
       out.gemfile = { path: listed.gemfiles[0], ...read.gemfile };
     }
@@ -911,20 +985,27 @@ function components(reader, { include = [] } = {}) {
   const members = expandSources(reader, [["the config's include", include]]);
   unknown.push(...members.unknown);
   const config = tryRead(reader, ".bundle/config");
-  if (config.text !== undefined && /^\s*BUNDLE_GEMFILE\s*:/m.test(config.text)) {
+  if (config.error !== undefined) {
+    unknown.push({ dir: "", manifest: ".bundle/config", reason: config.error });
+  } else if (config.text !== undefined && /^\s*BUNDLE_GEMFILE\s*:/m.test(config.text)) {
     unknown.push({ dir: "", manifest: ".bundle/config", reason: "BUNDLE_GEMFILE names another Gemfile" });
   }
 
-  // dir → why it is read: null (it may hold nothing), "include" (a gem or an application, required),
-  // "glob" (a gem or an application, optional) or the reason it must hold a gemspec.
+  // dir → how the config names it: "include" (a gem or an application, required), "glob" (a gem
+  // or an application, optional) or null (it may hold nothing); and, apart from that, the first
+  // reason a Gemfile gives that it must hold a gemspec.
   const queue = [];
-  const queued = new Map();
+  const named = new Map();
+  const needs = new Map();
   const enqueue = (dir, why) => {
-    if (!queued.has(dir)) {
+    if (!named.has(dir)) {
       queue.push(dir);
+      named.set(dir, null);
     }
-    if (!queued.has(dir) || (why !== null && queued.get(dir) === null)) {
-      queued.set(dir, why);
+    if (why === "include" || (why === "glob" && named.get(dir) === null)) {
+      named.set(dir, why);
+    } else if (why !== null && why !== "glob" && !needs.has(dir)) {
+      needs.set(dir, why);
     }
   };
   enqueue("", null);
@@ -932,9 +1013,11 @@ function components(reader, { include = [] } = {}) {
   members.globbed.forEach((dir) => enqueue(dir, "glob"));
 
   const found = new Map();
+  const outside = [];
+  const pathGems = [];
   for (let at = 0; at < queue.length; at++) {
     const dir = queue[at];
-    const why = queued.get(dir);
+    const why = named.get(dir);
     if (!isPlainDir(dir)) {
       unknown.push({ dir, manifest: dir, reason: "the directory name isn't one ci-kit reads" });
       continue;
@@ -952,11 +1035,16 @@ function components(reader, { include = [] } = {}) {
         found.set(dir, { name: baseOf(dir), dir, manifest: read.gemfile.path });
       } else if (why === "include" && read.gemfileFiles === 0 && read.links === 0) {
         unknown.push({ dir, manifest: dir, reason: "no gemspec or Gemfile where the config's include points" });
-      } else if (why !== null && !included) {
-        unknown.push({ dir, manifest: dir, reason: why });
+      }
+      if (needs.has(dir)) {
+        unknown.push({ dir, manifest: dir, reason: needs.get(dir) });
       }
     }
     if (read.gemfile) {
+      if (!found.has(dir)) {
+        outside.push({ dir, gemfile: read.gemfile });
+      }
+      read.gemfile.pathGems.forEach((gem) => pathGems.push({ ...gem, manifest: read.gemfile.path }));
       read.gemfile.points.forEach((target) => enqueue(target, "no gemspec where a Gemfile's path points"));
       for (const block of read.gemfile.blocks) {
         let dirs;
@@ -979,6 +1067,35 @@ function components(reader, { include = [] } = {}) {
         }
         offered.forEach((candidate) => enqueue(candidate, null));
       }
+    }
+  }
+  // A Gemfile no component owns (the root's, when the root has no gemspec) reaches every component
+  // that runs with its bundle. A file it evaluates or requires inside a component would count for
+  // that component alone in the plan, so ci-kit can't place it. (A root component reaches every
+  // component already: each is nested in it.)
+  const ownerOf = (path) =>
+    [...found.keys()].filter((dir) => dir !== "" && path.startsWith(`${dir}/`)).sort((a, b) => b.length - a.length)[0];
+  for (const { dir, gemfile } of outside) {
+    for (const path of gemfile.reads) {
+      const owner = ownerOf(path);
+      if (owner !== undefined) {
+        unknown.push({
+          dir,
+          manifest: gemfile.path,
+          reason: `it reads ${path}, inside the component ${owner}, and a change there reaches more than that component`,
+        });
+      }
+    }
+  }
+  // Bundler takes a path: gem only from a gemspec of that name.
+  for (const gem of pathGems) {
+    const at = found.get(gem.dir);
+    if (at !== undefined && GEMSPEC.test(at.manifest) && nameKey(at.name) !== gem.name) {
+      unknown.push({
+        dir: gem.dir,
+        manifest: gem.manifest,
+        reason: `the gem ${JSON.stringify(gem.name)} points at ${gem.dir}, whose gemspec names ${JSON.stringify(at.name)}`,
+      });
     }
   }
   const list = [...found.values()].sort((a, b) => compare(a.dir, b.dir));
@@ -1027,7 +1144,7 @@ function dependencies(reader, found) {
 }
 
 function commands(reader, found) {
-  const out = {};
+  const out = [];
   for (const component of found) {
     const { dir, manifest } = component;
     const gemfile = GEMFILES.map((name) => joinPath(dir, name)).find(
@@ -1035,19 +1152,21 @@ function commands(reader, found) {
     );
     const bundle =
       gemfile !== undefined && dir !== "" ? `BUNDLE_GEMFILE=${shellQuote(gemfile)} bundle exec` : "bundle exec";
-    const at = shellQuote(dir);
-    out[dir] = {
-      ...(GEMSPEC.test(manifest)
-        ? {
-            build:
-              dir === "" ? `gem build ${shellQuote(manifest)}` : `gem build -C ${at} ${shellQuote(baseOf(manifest))}`,
-          }
-        : {}),
-      lint: `${bundle} rubocop ${dir === "" ? "." : at}`,
-      test: dir === "" ? `${bundle} rake test` : `${bundle} rake -C ${at} test`,
-    };
+    // Paths start with ./ so that a name beginning with - is never read as an option.
+    const at = shellQuote(`./${dir}`);
+    const spec = shellQuote(`./${baseOf(manifest)}`);
+    const build = dir === "" ? `gem build ${spec}` : `(cd ${at} && gem build ${spec})`;
+    out.push([
+      dir,
+      {
+        ...(GEMSPEC.test(manifest) ? { build } : {}),
+        lint: `${bundle} rubocop ${dir === "" ? "." : at}`,
+        test: dir === "" ? `${bundle} rake test` : `${bundle} rake -C ${at} test`,
+      },
+    ]);
   }
-  return out;
+  // fromEntries defines each key as the map's own, a directory named __proto__ included.
+  return Object.fromEntries(out);
 }
 
 export const rubyAdapter = Object.freeze({

@@ -1501,8 +1501,8 @@ describe("ruby adapter", () => {
     );
     const strings = tokens.filter((token) => token.s !== undefined).map((token) => `${token.s}:${token.literal}`);
     assert.deepEqual(strings, [
-      "  x #{y}:false",
-      "  raw #{z}:true",
+      "  x #{y}\n:false",
+      "  raw #{z}\n:true",
       "a:true",
       "p:true",
       "ls:false",
@@ -1536,6 +1536,13 @@ describe("ruby adapter", () => {
       assert.match(tokenizeRuby(text).error, error, text);
     }
     assert.deepEqual(tokenizeRuby("﻿a \\\nb\r\nc").tokens, [{ id: "a" }, { id: "b" }, { nl: true }, { id: "c" }]);
+    assert.deepEqual(
+      tokenizeRuby("a = <<~A, <<-B\n  gems/a\n  A\n  gems/b\n  B\n")
+        .tokens.filter((token) => token.s !== undefined)
+        .map((token) => `${JSON.stringify(token.s)}:${token.literal}`),
+      ['"  gems/a\\n":false', '"  gems/b\\n":true'],
+      "a <<~ body loses indentation ci-kit doesn't work out; every body keeps its newlines"
+    );
     assert.deepEqual(tokenizeRuby("\"a\\\"b\\\\c\\#d\" 'e\\'f\\g'").tokens, [
       { s: 'a"b\\c#d', literal: true },
       { s: "e'f\\g", literal: true },
@@ -1547,8 +1554,8 @@ describe("ruby adapter", () => {
       "ruby",
       {
         Gemfile:
-          'source "https://rubygems.org"\ngem "a", path: "gems/a"\ngem("b", "~> 1", :path => "gems/b")\ngemspec path: "gems/c", name: "c"\npath "engines" do\n  gem "d"\nend\neval_gemfile "more.rb"\ngem "rails", github: "rails/rails"\ngem "x", require: false if true\n',
-        "more.rb": 'gem "e", path: "gems/e"\neval_gemfile "Gemfile"\n',
+          'source "https://rubygems.org"\ngem "a", path: "gems/a"\ngem("b", "~> 1", :path => "gems/b")\ngemspec path: "gems/c", name: "c"\npath "engines" do\n  gem "d"\nend\neval_gemfile "more.rb"\neval_gemfile "more.rb"\ngem "rails", github: "rails/rails"\ngem "x", require: false if true\n',
+        "more.rb": 'gem "e", path: "gems/e"\n',
         "gems/a/a.gemspec": spec("a", '  s.add_dependency "B"\n'),
         "gems/b/b.gemspec":
           'require_relative "lib/b/version"\nrequire "b/extra"\nrequire "json"\nGem::Specification.new("b") { |s| s.version = B::VERSION }\n',
@@ -1607,6 +1614,29 @@ describe("ruby adapter", () => {
       [{ Gemfile: 'gem "a", path: "../a"\n' }, [], [/the gem path: "\.\.\/a" isn't a directory in the repository/]],
       [{ Gemfile: 'gem "a", **opts\n' }, [], [/a gem whose name or version/]],
       [{ Gemfile: 'gem "a", "#{k}" => "b"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", :"#{k}" => "a"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", path: <<~P\n  a\n  P\n' }, [], [/a gem path: that isn't a string/]],
+      [
+        { Gemfile: 'gem "a", path: "a"\n', "a/a.gemspec": spec("b") },
+        [],
+        [/the gem "a" points at a, whose gemspec names "b"/],
+      ],
+      [{ Gemfile: 'gem "a", path: "a"\n', "a/Gemfile": "" }, ["a"], ["a: no gemspec where a Gemfile's path points"]],
+      [
+        {
+          Gemfile: 'gem "a", path: "a"\neval_gemfile "a/Gemfile.shared"\n',
+          "a/a.gemspec": spec("a"),
+          "a/Gemfile.shared": "",
+        },
+        [],
+        [": it reads a/Gemfile.shared, inside the component a, and a change there reaches more than that component"],
+      ],
+      [
+        { Gemfile: 'eval_gemfile "a.rb"\n', "a.rb": 'eval_gemfile "Gemfile"\n' },
+        [],
+        [/a\.rb: eval_gemfile "Gemfile" evaluates a file that is still being evaluated/],
+      ],
+      [{ Gemfile: "", ".bundle/config": new Error("boom") }, [], [": unreadable: boom"]],
       [{ Gemfile: 'gem "a", path: "a"\n' }, [], ["a: no gemspec where a Gemfile's path points"]],
       [{ Gemfile: 'gemspec glob: "*.gemspec"\n' }, [], [/a gemspec call/]],
       [{ Gemfile: 'gemspec path: "../x"\n' }, [], [/gemspec path:/]],
@@ -1624,6 +1654,18 @@ describe("ruby adapter", () => {
       [{ Gemfile: 'require_relative "x"\n', "x.rb": 'gem "a"\n' }, [], [/x\.rb: it calls gem/]],
       [{ Gemfile: 'require_relative "x"\n', "x.rb": '"abc' }, [], [/x\.rb: not Ruby ci-kit can read/]],
       [{ Gemfile: '$LOAD_PATH.unshift "../other/lib"\n' }, [], [/a load path other than the gem's own lib/]],
+      [
+        { "a/a.gemspec": spec("a", '  $LOAD_PATH.unshift File.expand_path("../lib", __dir__)\n') },
+        ["a"],
+        [/a load path other than the gem's own lib/],
+      ],
+      [
+        { "a/a.gemspec": spec("a", '  lib = File.join(__dir__, "..", "b", "lib")\n  $: << lib\n') },
+        ["a"],
+        [/a load path other than the gem's own lib/],
+      ],
+      [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib", base)\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $: << File.join(dir)\n") }, ["a"], [/a load path other/]],
       [{ Gemfile: "foo /x/\n" }, [], [/not Ruby ci-kit can read: a \/ after a name/]],
       [{ Gemfile: "", "gems.rb": "" }, [], [": Gemfile is in the same directory"]],
       [{ Gemfile: "", ".bundle/config": '---\nBUNDLE_GEMFILE: "other/Gemfile"\n' }, [], [/BUNDLE_GEMFILE/]],
@@ -1656,6 +1698,31 @@ describe("ruby adapter", () => {
       ],
       [{ "x/Gemfile": SYMLINK }, ["x"], ["x: a symbolic link, which ci-kit doesn't follow"]],
     ];
+    const listedButGone = {
+      ...memoryReader({ "a/x": "" }),
+      listFiles: (dir) => (dir === "a" ? ["a.gemspec", "Gemfile"] : []),
+    };
+    assert.deepEqual(
+      scanAdapter("ruby", listedButGone, { include: ["a"] }).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [
+        "a/Gemfile: listed in its directory, but there is no file to read",
+        "a/a.gemspec: listed in its directory, but there is no file to read",
+      ]
+    );
+    assert.deepEqual(
+      unknownOf(
+        "ruby",
+        {
+          "a/a.gemspec": spec(
+            "a",
+            '  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib") << "lib"\n'
+          ),
+        },
+        ["a"]
+      ),
+      [],
+      "the gem's own lib, however it is spelled"
+    );
     for (const [files, include, expected] of cases) {
       const got = unknownOf("ruby", files, include);
       assert.equal(got.length, expected.length, `${JSON.stringify(files)} → ${JSON.stringify(got)}`);
@@ -1713,10 +1780,10 @@ describe("ruby adapter", () => {
         { dir: "a", name: "a", manifest: "a/gems.rb" },
       ]),
       {
-        "": { build: "gem build root.gemspec", lint: "bundle exec rubocop .", test: "bundle exec rake test" },
+        "": { build: "gem build ./root.gemspec", lint: "bundle exec rubocop .", test: "bundle exec rake test" },
         a: {
-          lint: "BUNDLE_GEMFILE=a/gems.rb bundle exec rubocop a",
-          test: "BUNDLE_GEMFILE=a/gems.rb bundle exec rake -C a test",
+          lint: "BUNDLE_GEMFILE=a/gems.rb bundle exec rubocop ./a",
+          test: "BUNDLE_GEMFILE=a/gems.rb bundle exec rake -C ./a test",
         },
       }
     );
@@ -1724,12 +1791,23 @@ describe("ruby adapter", () => {
       ADAPTERS.ruby.commands(memoryReader({ "b/Gemfile": "" }), [{ dir: "b", name: "b", manifest: "b/it's.gemspec" }]),
       {
         b: {
-          build: "gem build -C b 'it'\\''s.gemspec'",
-          lint: "BUNDLE_GEMFILE=b/Gemfile bundle exec rubocop b",
-          test: "BUNDLE_GEMFILE=b/Gemfile bundle exec rake -C b test",
+          build: "(cd ./b && gem build './it'\\''s.gemspec')",
+          lint: "BUNDLE_GEMFILE=b/Gemfile bundle exec rubocop ./b",
+          test: "BUNDLE_GEMFILE=b/Gemfile bundle exec rake -C ./b test",
         },
       }
     );
+    const proto = ADAPTERS.ruby.commands(memoryReader({}), [
+      { dir: "-x", name: "x", manifest: "-x/-x.gemspec" },
+      { dir: "__proto__", name: "p", manifest: "__proto__/p.gemspec" },
+    ]);
+    assert.deepEqual(Object.keys(proto), ["-x", "__proto__"], "a directory named __proto__ is an own key");
+    assert.equal(Object.getPrototypeOf(proto), Object.prototype);
+    assert.deepEqual(proto["-x"], {
+      build: "(cd ./-x && gem build ./-x.gemspec)",
+      lint: "bundle exec rubocop ./-x",
+      test: "bundle exec rake -C ./-x test",
+    });
   });
 });
 
