@@ -109,6 +109,16 @@ export function errorText(text, max = 500) {
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
 }
 
+/**
+ * Lines as a Markdown code block. The fence is one backtick longer than the longest run of
+ * backticks in the lines, so no line can close it and have the rest read as Markdown.
+ */
+export function codeBlock(lines) {
+  const runs = lines.flatMap((line) => String(line).match(/`+/g) ?? []);
+  const fence = "`".repeat(Math.max(2, ...runs.map((run) => run.length)) + 1);
+  return [fence, ...lines, fence];
+}
+
 /** Appends Markdown to the job summary, when there is one. */
 export function summary(markdown) {
   if (process.env.GITHUB_STEP_SUMMARY) {

@@ -22,12 +22,12 @@
     },
     "planJob": {
       "description": "The job that runs ci-kit/plan.",
-      "$ref": "#/$defs/nonEmptyString",
+      "$ref": "#/$defs/jobId",
       "default": "changes"
     },
     "resultJob": {
       "description": "The job that runs ci-kit/result.",
-      "$ref": "#/$defs/nonEmptyString",
+      "$ref": "#/$defs/jobId",
       "default": "result"
     },
     "exactPlan": {
@@ -77,7 +77,7 @@
     },
     "alwaysRun": {
       "description": "Jobs that run on every non-draft plan except markdown.",
-      "$ref": "#/$defs/stringList",
+      "$ref": "#/$defs/jobIdList",
       "default": []
     },
     "alwaysRunPaths": {
@@ -129,7 +129,7 @@
       "description": "Jobs that run only on a ready pull request into a full branch.",
       "type": "object",
       "additionalProperties": false,
-      "properties": { "jobs": { "$ref": "#/$defs/stringList" } },
+      "properties": { "jobs": { "$ref": "#/$defs/jobIdList" } },
       "default": { "jobs": [] }
     },
     "manual": {
@@ -142,7 +142,7 @@
           "additionalProperties": false,
           "properties": {
             "event": { "$ref": "#/$defs/nonEmptyString", "default": "workflow_dispatch" },
-            "jobs": { "$ref": "#/$defs/stringList" },
+            "jobs": { "$ref": "#/$defs/jobIdList" },
             "pinnedSha": { "type": "boolean", "default": false }
           }
         }
@@ -175,6 +175,7 @@
       "type": "string",
       "pattern": "^(?!__proto__$)[A-Za-z_][A-Za-z0-9_-]*$"
     },
+    "jobIdList": { "type": "array", "items": { "$ref": "#/$defs/jobId" } },
     "label": {
       "description": "1 to 50 printable UTF-16 code units. Each lookahead k refuses a label with at least k characters outside the Basic Multilingual Plane and at least 51 - k characters, which is 51 code units or more.",
       "type": "string",
