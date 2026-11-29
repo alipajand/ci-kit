@@ -21,16 +21,28 @@ const DIRS = new Set([
 ]);
 const DOCS = TRACKED.filter((file) => file.endsWith(".md"));
 
-/** The fence `line` opens, or null. A backtick fence's info string holds no backtick (CommonMark). */
+/**
+ * The fence `line` opens, { marker, indent }, or null. A backtick fence's info string holds no
+ * backtick (CommonMark).
+ */
 function opensFence(line) {
-  const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-  return marker && !(marker[1][0] === "`" && marker[2].includes("`")) ? marker[1] : null;
+  const marker = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!marker || (marker[2][0] === "`" && marker[3].includes("`"))) return null;
+  return { marker: marker[2], indent: marker[1].length };
 }
 
-/** Whether `line` closes `fence`: the same character, at least as long, and nothing after it. */
+/**
+ * Whether `line` closes `fence`: the same character, at least as long, nothing after it, and
+ * indented at most three spaces past the opener (a fence in a list item is indented with it).
+ */
 function closesFence(line, fence) {
-  const marker = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-  return Boolean(marker) && marker[1][0] === fence[0] && marker[1].length >= fence.length;
+  const marker = /^(\s*)(`{3,}|~{3,})\s*$/.exec(line);
+  return (
+    Boolean(marker) &&
+    marker[1].length <= fence.indent + 3 &&
+    marker[2][0] === fence.marker[0] &&
+    marker[2].length >= fence.marker.length
+  );
 }
 
 /** The text of a Markdown file with fenced blocks and inline code blanked, line numbers kept. */
@@ -85,7 +97,8 @@ export function anchorsOf(text) {
 }
 
 // An inline link's destination and a reference definition's may start on the next line.
-const INLINE = /\]\([ \t]*\n?[ \t]*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/dg;
+// A title is "double-quoted", 'single-quoted' or (parenthesized).
+const INLINE = /\]\([ \t]*\n?[ \t]*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/dg;
 const DEFINITION = /^ {0,3}\[[^\]\n]+\]:[ \t]*\n?[ \t]*<?([^\s>]+)>?[^\n]*/dgm;
 
 /** The links of a Markdown file: [{ line, target }]: inline, reference definitions, HTML and autolinks. */
@@ -189,6 +202,32 @@ describe("link checker", () => {
     assert.deepEqual([...anchorsOf(`${text}\n# Real`)], ["real"]);
     // A backtick fence's info string holds no backtick: this line is inline code, not a fence.
     assert.deepEqual(linksOf("```js `x` [y](RULES.md)"), [{ line: 1, target: "RULES.md" }]);
+  });
+
+  it("doesn't close a fence on a marker indented four or more spaces past the opener", () => {
+    const text = ["```text", "    ```", "[sample](NOPE.md)", "# Not a heading", "```", "[after](RULES.md)"].join("\n");
+    assert.deepEqual(linksOf(text), [{ line: 6, target: "RULES.md" }]);
+    assert.deepEqual([...anchorsOf(`${text}\n# Real`)], ["real"]);
+    // A fence in a list item is indented with it, and so is its closer.
+    const nested = ["1. Item", "", "   ```text", "   [inside](NOPE.md)", "   ```", "", "[after](RULES.md)"].join("\n");
+    assert.deepEqual(linksOf(nested), [{ line: 7, target: "RULES.md" }]);
+  });
+
+  it("reads an inline link with any title delimiter", () => {
+    const text = [
+      '[a](NOPE-double.md "title")',
+      "[b](NOPE-single.md 'title')",
+      "[c](NOPE-paren.md (title))",
+      "[d](<RULES.md> 'title')",
+    ].join("\n");
+    assert.deepEqual(
+      linksOf(text).map(({ target }) => target),
+      ["NOPE-double.md", "NOPE-single.md", "NOPE-paren.md", "RULES.md"]
+    );
+    assert.deepEqual(
+      linksOf(text).map(({ target }) => checkLink("README.md", target) !== null),
+      [true, true, true, false]
+    );
   });
 
   it("reads a destination that starts on the next line", () => {

@@ -37,7 +37,7 @@ A config error fails the plan step, so every planned job runs. CI result loads t
 
 ## Read the config from the base
 
-On a `pull_request` run the checkout is the pull request's merge commit, config included. With `config-source: base`, the plan and CI result read `.github/ci-kit.json` from the pull request's base commit instead, so a change to the config applies once it's merged, not to the pull request that makes it. Every other event reads the checkout, which is already the branch it runs for. The plan then never sees the pull request's own config, so validate it with the `lint` action, which reads the checkout: a broken config fails lint, and so the pull request, instead of its plan.
+On a `pull_request` run the checkout is the pull request's merge commit, config included. With `config-source: base`, the plan and CI result read `.github/ci-kit.json` from the pull request's base commit instead, so a change to the config applies once it's merged, not to the pull request that makes it. Every other event reads the checkout, which is already the branch it runs for. The plan then never sees the pull request's own config, so validate it with the `lint` action, which reads the checkout. Run it in a job the result job `needs`, as the [adopting](adopting.md) workflow's `build` does: a broken config then fails lint, that job and CI result. Lint in a job CI result doesn't need blocks nothing unless its own check is required, and a broken config merged that way fails every later pull request's CI result.
 
 <!-- doctest: config -->
 ```json

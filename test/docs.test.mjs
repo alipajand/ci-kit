@@ -260,6 +260,9 @@ describe("doctest annotations", () => {
         "{}",
         "```",
         "```js `not a fence`",
+        "~~~text",
+        "    ~~~",
+        "~~~",
       ].join("\n")
     );
     assert.deepEqual(
@@ -268,6 +271,7 @@ describe("doctest annotations", () => {
         { line: 2, lang: "bash", body: "npm test", kind: "dev" },
         { line: 5, lang: "bash", body: "echo tight", kind: undefined },
         { line: 8, lang: "json", body: "```not-a-close\n{}", kind: undefined },
+        { line: 13, lang: "text", body: "    ~~~", kind: undefined },
       ]
     );
   });

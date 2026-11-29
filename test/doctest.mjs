@@ -45,9 +45,10 @@ export const SKIP_REASONS = {
 };
 
 // CommonMark: an opening fence may put whitespace before its info string, whose first word is the
-// language, and a backtick fence's info string holds no backtick. A closing fence is the marker alone.
+// language, and a backtick fence's info string holds no backtick. A closing fence is the marker alone,
+// indented at most three spaces past its opener.
 const OPEN = /^(\s*)(`{3,}|~{3,})(.*)$/;
-const CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
+const CLOSE = /^(\s*)(`{3,}|~{3,})\s*$/;
 const ANNOTATION = /^\s*<!-- doctest: ([a-z-]+)(.*?) -->\s*$/;
 
 /**
@@ -67,7 +68,15 @@ export function extractBlocks(text) {
     let j = i + 1;
     for (; j < lines.length; j++) {
       const close = CLOSE.exec(lines[j]);
-      if (close && close[1][0] === ticks[0] && close[1].length >= ticks.length) break;
+      // A closer indented four or more spaces past the opener is the block's text, not its end.
+      if (
+        close &&
+        close[1].length <= indent.length + 3 &&
+        close[2][0] === ticks[0] &&
+        close[2].length >= ticks.length
+      ) {
+        break;
+      }
       body.push(lines[j].startsWith(indent) ? lines[j].slice(indent.length) : lines[j]);
     }
     const above = ANNOTATION.exec(lines[i - 1] ?? "");
