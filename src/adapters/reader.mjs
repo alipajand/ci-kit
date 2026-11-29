@@ -8,11 +8,13 @@
  *   there but can't be read (a symbolic link, too large, a git error).
  * - `listDirs(dir)`: the names of `dir`'s subdirectories, sorted, or [] when there is no such
  *   directory. It throws when the directory can't be listed.
+ * - `listFiles(dir)`: the names of the regular files directly in `dir`, sorted, the same way. A
+ *   symbolic link is neither a file nor a directory here.
  */
 
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { listTreeDirs, readBlobAtCommit } from "../github.mjs";
+import { listTreeDirs, listTreeFiles, readBlobAtCommit } from "../github.mjs";
 
 /** The largest manifest a checkout reader reads. */
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -42,6 +44,16 @@ export function checkoutReader(root) {
     }
     return lstatSync(real);
   };
+  const list = (dir, keep) => {
+    const stat = resolve(dir);
+    if (stat === null || !stat.isDirectory()) {
+      return [];
+    }
+    return readdirSync(dir ? join(top, dir) : top, { withFileTypes: true })
+      .filter(keep)
+      .map((entry) => entry.name)
+      .sort(compare);
+  };
   return {
     read(path) {
       const stat = resolve(path);
@@ -56,16 +68,8 @@ export function checkoutReader(root) {
       }
       return readFileSync(join(top, path), "utf8");
     },
-    listDirs(dir) {
-      const stat = resolve(dir);
-      if (stat === null || !stat.isDirectory()) {
-        return [];
-      }
-      return readdirSync(dir ? join(top, dir) : top, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort(compare);
-    },
+    listDirs: (dir) => list(dir, (entry) => entry.isDirectory()),
+    listFiles: (dir) => list(dir, (entry) => entry.isFile()),
   };
 }
 
@@ -79,6 +83,7 @@ export function commitReader(root, sha) {
   return {
     read: (path) => readBlobAtCommit(root, sha, path),
     listDirs: (dir) => listTreeDirs(root, sha, dir).sort(compare),
+    listFiles: (dir) => listTreeFiles(root, sha, dir).sort(compare),
   };
 }
 
@@ -88,6 +93,19 @@ export function commitReader(root, sha) {
  */
 export function memoryReader(files) {
   const entries = Object.entries(files);
+  const list = (dir, keep) => {
+    const prefix = dir ? `${dir}/` : "";
+    const names = new Set();
+    for (const [path] of entries) {
+      if (path.startsWith(prefix)) {
+        const rest = path.slice(prefix.length).split("/");
+        if (keep(rest)) {
+          names.add(rest[0]);
+        }
+      }
+    }
+    return [...names].sort(compare);
+  };
   return {
     read(path) {
       if (!Object.hasOwn(files, path)) {
@@ -99,19 +117,8 @@ export function memoryReader(files) {
       }
       return value;
     },
-    listDirs(dir) {
-      const prefix = dir ? `${dir}/` : "";
-      const names = new Set();
-      for (const [path] of entries) {
-        if (path.startsWith(prefix)) {
-          const rest = path.slice(prefix.length).split("/");
-          if (rest.length > 1) {
-            names.add(rest[0]);
-          }
-        }
-      }
-      return [...names].sort(compare);
-    },
+    listDirs: (dir) => list(dir, (rest) => rest.length > 1),
+    listFiles: (dir) => list(dir, (rest) => rest.length === 1),
   };
 }
 
@@ -119,6 +126,7 @@ export function memoryReader(files) {
 export function cachedReader(reader) {
   const reads = new Map();
   const lists = new Map();
+  const files = new Map();
   const remember = (cache, key, fn) => {
     if (!cache.has(key)) {
       try {
@@ -136,6 +144,7 @@ export function cachedReader(reader) {
   return {
     read: (path) => remember(reads, path, () => reader.read(path)),
     listDirs: (dir) => remember(lists, dir, () => reader.listDirs(dir)),
+    listFiles: (dir) => remember(files, dir, () => reader.listFiles(dir)),
   };
 }
 

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Acme.Core\Acme.Core.csproj" />
+    <!-- Built from tools/Acme.Gen; the name matches its AssemblyName, case aside. -->
+    <PackageReference Include="ACME-GEN" Version="1.0.0" Condition="'$(Configuration)' == 'Release'" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+</Project>

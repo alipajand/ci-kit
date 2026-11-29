@@ -1,6 +1,6 @@
 /**
  * Threat: with the `components` key, the component graph comes from manifests the pull request
- * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files). Renaming a
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files, .sln, .slnx and MSBuild project files). Renaming a
  * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
  * component, declaring a new component, or breaking a manifest could take a change away from the
  * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
@@ -595,5 +595,137 @@ describe("jvm components on a pull request", () => {
     isFull(plan({ ...MODEL, "legacy/service/pom.xml": doctype }));
     isFull(plan({ ...CORE, "app/build.gradle.kts": "dependencies {\n    implementation(project(name))\n}\n" }));
     isFull(plan({ ...CORE, "app/build.gradle": "" }));
+  });
+});
+
+describe("dotnet components on a pull request", () => {
+  const { plan, withConfig } = planner("dotnet");
+  const fixture = (path) => readFileSync(join(ECOSYSTEMS, "dotnet", path), "utf8");
+  const CORE = {
+    "src/Acme.Core/Guard.cs":
+      "namespace Acme.Core;\n\npublic static class Guard\n{\n    public static int Version => 2;\n}\n",
+  };
+  const WORKER = { "src/Acme.Worker/Program.fs": "[<EntryPoint>]\nlet main _ = 1\n" };
+  const GEN = { "tools/Acme.Gen/Program.cs": 'System.Console.WriteLine("gen 2");\n' };
+  const API_PROJECT = "src/Acme.Api/Acme.Api.csproj";
+  const WORKER_PROJECT = "src/Acme.Worker/Acme.Worker.fsproj";
+  const csproj = (body = "") => `<Project Sdk="Microsoft.NET.Sdk">${body}</Project>\n`;
+
+  it("plans a change by its project and every project that references it, by path or package", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, { "test-api": true, "test-core": true, "test-worker": true, "test-rest": true });
+    const worker = plan(WORKER);
+    assert.equal(worker.outputs.mode, "impact", worker.outputs.reason);
+    assert.deepEqual(worker.jobs, { "test-api": false, "test-core": false, "test-worker": true, "test-rest": false });
+    const gen = plan(GEN);
+    assert.equal(gen.outputs.mode, "impact", gen.outputs.reason);
+    assert.deepEqual(
+      gen.jobs,
+      { "test-api": true, "test-core": false, "test-worker": false, "test-rest": true },
+      "Acme.Api names acme-gen as a package"
+    );
+  });
+
+  it("still runs test-worker when the pull request renames the project file", () => {
+    const renamed = plan({
+      ...WORKER,
+      [WORKER_PROJECT]: null,
+      "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT),
+      "Acme.sln": fixture("Acme.sln").replace("Acme.Worker.fsproj", "Acme.Worker2.fsproj"),
+    });
+    assert.equal(renamed.status, 0, renamed.stdout);
+    assert.equal(renamed.jobs["test-worker"], true, "the base's graph still calls src/Acme.Worker Acme.Worker");
+  });
+
+  it("still runs test-worker when the pull request drops the project from the solution", () => {
+    const dropped = plan({
+      ...WORKER,
+      "Acme.sln": fixture("Acme.sln").replace(/Project\("\{F2A71F9B[^\n]*\nEndProject\n/, ""),
+    });
+    assert.equal(dropped.status, 0, dropped.stdout);
+    assert.equal(dropped.jobs["test-worker"], true);
+  });
+
+  it("still runs test-core when the pull request deletes its project file", () => {
+    const pointed = plan({ ...CORE, "src/Acme.Core/Acme.Core.csproj": null });
+    isFull(pointed);
+    assert.match(pointed.outputs.reason, /Acme\.Core\.csproj \(no project file where a solution or ProjectReference/);
+    const gone = plan({
+      ...CORE,
+      "src/Acme.Core/Acme.Core.csproj": null,
+      "Acme.sln": fixture("Acme.sln").replace(/Project\("\{FAE04EC0[^\n]*Acme\.Core\.csproj[^\n]*\nEndProject\n/, ""),
+      [API_PROJECT]: csproj(),
+      [WORKER_PROJECT]: csproj(),
+      "tests/Acme.Api.Tests/Acme.Api.Tests.csproj": csproj(),
+      "tools/Acme.Gen/Acme.Gen.csproj": csproj(),
+    });
+    assert.equal(gone.status, 0, gone.stdout);
+    assert.equal(gone.jobs["test-core"], true, "on the base, src/Acme.Core is Acme.Core");
+    assert.equal(gone.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base");
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the references while changing the dependency", () => {
+    const dropped = plan({ ...CORE, [API_PROJECT]: csproj(), [WORKER_PROJECT]: csproj() });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-api"], true, "Acme.Api references Acme.Core on the base");
+    assert.equal(dropped.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base");
+    const unpackaged = plan({ ...GEN, [API_PROJECT]: csproj() });
+    assert.equal(unpackaged.outputs.mode, "impact", unpackaged.outputs.reason);
+    assert.equal(unpackaged.jobs["test-api"], true, "Acme.Api names acme-gen on the base");
+  });
+
+  it("still runs test-core when the pull request adds a project inside Acme.Core", () => {
+    const config = withConfig({ components: [{ adapter: "dotnet", include: ["tools/*", "src/Acme.Core/Plugins/*"] }] });
+    const nested = plan(
+      {
+        "src/Acme.Core/Plugins/Decoy/Decoy.csproj": csproj(),
+        "src/Acme.Core/Plugins/Decoy/Decoy.cs": "class Decoy { int v; }\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "src/Acme.Core/Plugins/Decoy/Decoy.cs": "class Decoy {}\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-core"], true, "on the base, src/Acme.Core/Plugins is part of Acme.Core");
+  });
+
+  it("adds a project's jobs when the pull request adds a reference to it", () => {
+    const added = plan({
+      ...WORKER,
+      "src/Acme.Core/Acme.Core.csproj": csproj(
+        '<ItemGroup><ProjectReference Include="..\\Acme.Worker\\Acme.Worker.fsproj" /></ItemGroup>'
+      ),
+    });
+    assert.equal(added.outputs.mode, "impact", added.outputs.reason);
+    assert.equal(added.jobs["test-core"], true, "Acme.Core now references Acme.Worker");
+  });
+
+  it("plans full for a project only the pull request declares, or a root build file", () => {
+    isFull(plan({ "tools/Acme.New/Acme.New.csproj": csproj(), "tools/Acme.New/Program.cs": "" }));
+    isFull(plan({ ...WORKER, "Directory.Build.props": "<Project />\n" }));
+    isFull(plan({ "global.json": '{ "sdk": { "version": "9.0.200" } }\n' }));
+  });
+
+  it("plans full when the base's project file doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...WORKER, [WORKER_PROJECT]: fixture(WORKER_PROJECT) },
+      { onBase: { [WORKER_PROJECT]: "<Project>\n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /Acme\.Worker\.fsproj \(not XML ci-kit can read/);
+  });
+
+  it("plans full when the pull request's project files hold what ci-kit can't read", () => {
+    const property = fixture(API_PROJECT).replace("..\\Acme.Core\\Acme.Core.csproj", "$(CoreDir)\\Acme.Core.csproj");
+    isFull(plan({ ...CORE, [API_PROJECT]: property }));
+    const wildcard = fixture(API_PROJECT).replace("..\\Acme.Core\\Acme.Core.csproj", "..\\*\\*.csproj");
+    isFull(plan({ ...CORE, [API_PROJECT]: wildcard }));
+    isFull(plan({ ...CORE, [API_PROJECT]: `<!DOCTYPE Project>\n${fixture(API_PROJECT)}` }));
+    const second = plan({
+      ...CORE,
+      "src/Acme.Core/Acme.Core.Extra.csproj": csproj(),
+      [WORKER_PROJECT]: fixture(WORKER_PROJECT).replace("Acme.Core.csproj", "Acme.Core.Extra.csproj"),
+    });
+    isFull(second);
+    assert.match(second.outputs.reason, /is in the same directory/);
   });
 });

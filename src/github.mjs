@@ -188,6 +188,22 @@ function requireCommit(root, sha) {
  * empty list when there is no such directory. Throws when the clone doesn't hold the commit.
  */
 export function listTreeDirs(root, sha, dir) {
+  return listTree(root, sha, dir)
+    .filter((entry) => entry.type === "tree")
+    .map((entry) => entry.name);
+}
+
+/**
+ * The names of the regular files directly in `dir` at commit `sha` (no symbolic links or
+ * submodules), or [] when the commit has no such directory.
+ */
+export function listTreeFiles(root, sha, dir) {
+  return listTree(root, sha, dir)
+    .filter((entry) => entry.type === "blob" && (entry.mode === "100644" || entry.mode === "100755"))
+    .map((entry) => entry.name);
+}
+
+function listTree(root, sha, dir) {
   requireCommit(root, sha);
   const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;
   if (gitRead(root, ["cat-file", "-e", tree]).status !== 0) {
@@ -200,9 +216,9 @@ export function listTreeDirs(root, sha, dir) {
   return listed.stdout
     .split("\0")
     .filter(Boolean)
-    .map((entry) => entry.match(/^\d+ (\w+) [0-9a-f]+\t(.*)$/s))
-    .filter((match) => match && match[1] === "tree")
-    .map((match) => match[2]);
+    .map((entry) => entry.match(/^(\d+) (\w+) [0-9a-f]+\t(.*)$/s))
+    .filter(Boolean)
+    .map((match) => ({ mode: match[1], type: match[2], name: match[3] }));
 }
 
 /** The text of `path` at commit `sha`, or null when the commit has no such file. */
