@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
 import { isMarkdownOnly, planJobs, planProblems } from "../src/plan.mjs";
-import { CONFIG, PLANNED, WORKSPACES } from "./helpers.mjs";
+import { CONFIG, PLANNED, RAW_FIXTURE, WORKSPACES } from "./helpers.mjs";
 
 function selected(changedFiles, extra = {}, config = CONFIG) {
   const plan = planJobs(config, {
@@ -74,6 +74,45 @@ describe("plan", () => {
       assert.equal(selected(["docs/a.md"], { event }).mode, "full", event);
     }
     assert.deepEqual(selected(null), { mode: "full", jobs: PLANNED });
+  });
+
+  it("plans a draft exactly as before without a draft profile", () => {
+    const plan = planJobs(CONFIG, { event: "pull_request", baseRef: "develop", draft: true, changedFiles: ["x"] });
+    assert.deepEqual(plan, {
+      mode: "draft",
+      reason: "draft pull request",
+      jobs: Object.fromEntries(Object.keys(CONFIG.jobs).map((job) => [job, false])),
+    });
+  });
+
+  it("runs exactly the draft profile on a draft, whatever changed", () => {
+    const profiled = normalizeConfig({ ...RAW_FIXTURE, draft: { jobs: ["worker", "migrations"] } });
+    for (const changedFiles of [["pnpm-lock.yaml"], ["docs/a.md"], [], null]) {
+      for (const extra of [{}, { baseRef: "main" }, { conflict: true }, { labels: ["ci:full"] }, { untrusted: "x" }]) {
+        const plan = planJobs(profiled, {
+          event: "pull_request",
+          baseRef: "develop",
+          draft: true,
+          changedFiles,
+          workspaces: WORKSPACES,
+          ...extra,
+        });
+        assert.equal(plan.mode, "draft");
+        assert.equal(plan.reason, "draft pull request, draft profile: worker, migrations");
+        assert.deepEqual(
+          Object.keys(plan.jobs).filter((job) => plan.jobs[job]),
+          ["worker", "migrations"]
+        );
+      }
+    }
+    // The profile changes nothing but a draft.
+    const ready = {
+      event: "pull_request",
+      baseRef: "develop",
+      changedFiles: ["apps/api/x.js"],
+      workspaces: WORKSPACES,
+    };
+    assert.deepEqual(planJobs(profiled, ready), planJobs(CONFIG, ready));
   });
 
   it("runs nothing on a draft or a conflict, whatever changed", () => {
@@ -218,6 +257,40 @@ describe("plan problems", () => {
     expect("full", PLANNED, { ...READY, draft: true }, /full for a draft/);
     expect("conflict", [], { event: "push", baseRef: "main", draft: false }, /isn't a ready pull request/);
     expect("impact", [], { event: "workflow_dispatch", baseRef: "develop", draft: false }, /must run every job/);
+  });
+
+  describe("with a draft profile", () => {
+    const PROFILED = normalizeConfig({ ...RAW_FIXTURE, draft: { jobs: ["worker", "migrations"] } });
+    const DRAFT = { ...READY, draft: true };
+    const plan = (run) => ({
+      mode: "draft",
+      reason: "test",
+      ...Object.fromEntries(PLANNED.map((job) => [job, String(run.includes(job))])),
+    });
+
+    it("accepts exactly the profile on a draft", () => {
+      assert.deepEqual(planProblems(PROFILED, plan(["migrations", "worker"]), DRAFT), []);
+    });
+
+    it("refuses a draft plan that selects a job outside the profile, or skips one in it", () => {
+      assert.match(
+        planProblems(PROFILED, plan(["migrations", "worker", "test-api"]), DRAFT).join("; "),
+        /a draft plan selects test-api, outside the draft profile/
+      );
+      assert.match(
+        planProblems(PROFILED, plan(["worker"]), DRAFT).join("; "),
+        /a draft plan skips migrations, in the draft profile/
+      );
+      assert.match(planProblems(PROFILED, plan([]), DRAFT).join("; "), /skips worker, migrations/);
+    });
+
+    it("still refuses a draft plan for a change that isn't a draft", () => {
+      assert.match(planProblems(PROFILED, plan(["migrations", "worker"]), READY).join("; "), /isn't a draft/);
+    });
+
+    it("without a profile, refuses a draft plan that selects anything", () => {
+      assert.match(planProblems(CONFIG, plan(["worker"]), DRAFT).join("; "), /^a draft plan selects worker$/);
+    });
   });
 
   it("refuses a mode the config turned off", () => {

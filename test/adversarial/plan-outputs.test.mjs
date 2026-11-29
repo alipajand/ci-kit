@@ -77,4 +77,19 @@ describe("adversarial: plan outputs", () => {
     assert.equal(forge({}, { ...PR, baseRef: "main" }), false, "a full branch must run everything");
     assert.equal(forge({ mode: "draft", "test-web": "false" }), false, "a ready pull request isn't a draft");
   });
+
+  it("a draft profile never makes a draft pass, honest or forged (#23)", () => {
+    const raw = JSON.parse(readFileSync(join(ROOT, "test/fixtures/monorepo/.github/ci-kit.json"), "utf8"));
+    const profiled = normalizeConfig({ ...raw, draft: { jobs: ["test-web"] } });
+    const DRAFT = { ...PR, draft: true };
+    // Every job ran and succeeded, under the honest draft plan or one that claims to be full.
+    const everyJob = Object.fromEntries(Object.keys(profiled.jobs).map((job) => [job, { result: "success" }]));
+    for (const outputs of [{}, { mode: "full" }, { mode: "impact" }]) {
+      const honest = plan(profiled, ["apps/web/a.tsx"], { draft: true });
+      assert.equal(honest.mode, "draft");
+      const needs = needsFor(profiled, honest, everyJob);
+      needs[profiled.planJob].outputs = { ...needs[profiled.planJob].outputs, ...outputs };
+      assert.equal(judge(profiled, needs, DRAFT), false, JSON.stringify(outputs));
+    }
+  });
 });

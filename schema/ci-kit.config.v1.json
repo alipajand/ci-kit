@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
   "title": "ci-kit configuration, version 1",
-  "description": "The contract for .github/ci-kit.json, version 1. A config without \"version\" is legacy version 1. ci-kit's own validator (src/config.mjs) also checks what a schema can't: job ids are unique across jobs, alwaysRun, release.jobs, planJob and resultJob; at most one job claims the \"*\" workspace; manual.jobs are all in release.jobs; no adapter is listed twice in components; and each components include pattern is one ci-kit can read (<dir>, segments with *, an optional final **, an optional leading !).",
+  "description": "The contract for .github/ci-kit.json, version 1. A config without \"version\" is legacy version 1. ci-kit's own validator (src/config.mjs) also checks what a schema can't: job ids are unique across jobs, alwaysRun, release.jobs, planJob and resultJob; at most one job claims the \"*\" workspace; manual.jobs are all in release.jobs; draft.jobs are planned jobs, each listed once; no adapter is listed twice in components; and each components include pattern is one ci-kit can read (<dir>, segments with *, an optional final **, an optional leading !).",
   "type": "object",
   "additionalProperties": false,
   "required": ["jobs"],
@@ -122,6 +122,19 @@
           "additionalProperties": false,
           "required": ["plan"],
           "properties": { "plan": { "enum": ["full", "impact"] } }
+        }
+      ]
+    },
+    "draft": {
+      "description": "false, or a draft profile: { \"jobs\": [planned job ids] } are the only jobs that run on a draft pull request. CI result still fails every draft, and reports how the profile jobs went. Each job must be a key of jobs, listed once.",
+      "default": false,
+      "anyOf": [
+        { "const": false },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["jobs"],
+          "properties": { "jobs": { "$ref": "#/$defs/jobIdList", "minItems": 1 } }
         }
       ]
     },

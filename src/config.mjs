@@ -42,6 +42,7 @@ const DEFAULTS = {
   markdownOnly: false,
   remerge: false,
   mergeQueue: false,
+  draft: false,
   release: { jobs: [] },
   manual: false,
   lint: { ignore: {} },
@@ -271,6 +272,19 @@ export function normalizeConfigShape(raw) {
     config.mergeQueue = { plan: queue.plan };
   }
 
+  if (config.draft !== false) {
+    // New in 1.6.0, so held to the schema whether or not the config has a version.
+    const draft = config.draft;
+    if (!isObject(draft) || !Object.hasOwn(draft, "jobs")) {
+      fail('draft must be false or { "jobs": [planned job ids] }');
+    }
+    onlyKeys(draft, ["jobs"], "draft");
+    if (jobIdList(draft.jobs, "draft.jobs").length === 0) {
+      fail("draft.jobs must name at least one planned job");
+    }
+    config.draft = { jobs: [...draft.jobs] };
+  }
+
   if (!config.release || typeof config.release !== "object" || (strict && Array.isArray(config.release))) {
     fail("release must be { jobs: [job ids] }");
   }
@@ -336,6 +350,17 @@ function checkJobRules(config) {
   });
   if (Object.values(config.jobs).filter(({ workspaces }) => workspaces.includes("*")).length > 1) {
     fail('only one job may claim the "*" workspace');
+  }
+  // The draft profile: planned jobs only, since the plan decides each of them on a draft.
+  const profile = new Set();
+  for (const job of config.draft ? config.draft.jobs : []) {
+    if (profile.has(job)) {
+      fail(`draft.jobs: job "${job}" is listed twice`);
+    }
+    profile.add(job);
+    if (!Object.hasOwn(config.jobs, job)) {
+      fail(`draft.jobs names "${job}", which isn't a planned job in jobs`);
+    }
   }
   for (const job of config.manual ? config.manual.jobs : []) {
     if (!config.release.jobs.includes(job)) {

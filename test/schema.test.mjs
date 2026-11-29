@@ -39,7 +39,7 @@ const base = { jobs: { test: { paths: ["src/**"] } } };
 // Rules a JSON Schema can't express. The validator alone enforces them, so the schema accepts
 // these and the validator rejects them, with or without a version.
 const VALIDATOR_ONLY =
-  /is in both|only one job may claim|isn't in release\.jobs|is listed twice|a pattern ci-kit can't read/;
+  /is in both|only one job may claim|isn't in release\.jobs|isn't a planned job|is listed twice|a pattern ci-kit can't read/;
 
 const GENERATED_BASE = { version: 1, jobs: { test: { paths: ["src/**"] } } };
 
@@ -160,6 +160,7 @@ describe("config schema", () => {
       markdownOnly: { exclude: ["content/**"] },
       remerge: { workflow: "ci.yaml" },
       mergeQueue: { plan: "impact" },
+      draft: { jobs: ["b"] },
       release: { jobs: ["e2e"] },
       manual: { event: "workflow_dispatch", jobs: ["e2e"], pinnedSha: false },
       lint: { ignore: { "pin-actions": [".github/workflows/legacy.yml"] } },
@@ -167,6 +168,8 @@ describe("config schema", () => {
     "markdownOnly true, empty nested objects": { ...base, markdownOnly: true, manual: {}, release: {}, lint: {} },
     "every off switch": { ...base, markdownOnly: false, remerge: false, mergeQueue: false, manual: false },
     "a merge queue that plans every job": { ...base, mergeQueue: { plan: "full" } },
+    "no draft profile": { ...base, draft: false },
+    "a draft profile": { ...base, draft: { jobs: ["test"] } },
   };
   for (const [name, config] of Object.entries(valid)) {
     it(`accepts ${name}, with and without a version`, () => {
@@ -235,6 +238,16 @@ describe("config schema", () => {
     { ...base, mergeQueue: { plan: "Impact" } },
     { ...base, mergeQueue: { plan: "markdown" } },
     { ...base, mergeQueue: { plan: "impact", typo: 1 } },
+    { ...base, draft: true },
+    { ...base, draft: null },
+    { ...base, draft: [] },
+    { ...base, draft: {} },
+    { ...base, draft: { jobs: [] } },
+    { ...base, draft: { jobs: null } },
+    { ...base, draft: { jobs: "test" } },
+    { ...base, draft: { jobs: [""] } },
+    { ...base, draft: { jobs: ["bad id"] } },
+    { ...base, draft: { jobs: ["test"], typo: 1 } },
     { ...base, release: null },
     { ...base, release: "e2e" },
     { ...base, release: { jobs: "e2e" } },
@@ -297,6 +310,8 @@ describe("config schema", () => {
     { ...base, manual: { jobs: ["e2e"] } },
     { ...base, components: ["node", { adapter: "node" }] },
     { ...base, components: [{ adapter: "go", include: ["libs/[ab]"] }] },
+    { ...base, draft: { jobs: ["e2e"] } },
+    { ...base, draft: { jobs: ["test", "test"] } },
   ];
   for (const config of validatorOnly) {
     it(`leaves ${JSON.stringify(config)} to the validator`, () => {

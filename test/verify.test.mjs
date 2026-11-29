@@ -229,6 +229,30 @@ describe("protected verifier", () => {
     }
   });
 
+  it("recomputes a draft profile from the base's config, and still fails the draft", async () => {
+    const config = JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), draft: { jobs: ["test-api", "migrations"] } });
+    const { code, text } = await verify({
+      pull: { ...PULL, draft: true },
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", config) },
+      jobs: [
+        job("Change impact"),
+        job("Lint, typecheck, build", "skipped"),
+        job("Agent readiness", "skipped"),
+        job("Test (api)"),
+        job("Test (web, packages)", "skipped"),
+        job("Migrations"),
+        job("End-to-end", "skipped"),
+        job("CI result", "failure"),
+      ],
+      run: { ...RUN, conclusion: "failure" },
+    });
+    assert.equal(code, 1, text);
+    assert.match(text, /Plan \(recomputed\): draft \(draft pull request, draft profile: test-api, migrations\)/);
+    assert.match(text, /ok {3}test-api: success \(required\)/);
+    assert.match(text, /Draft profile: 2 of 2 passed \(test-api: success, migrations: success\)\./);
+    assert.match(text, /FAIL draft: every job runs once/);
+  });
+
   it("fails a draft, a closed pull request and a base with no config", async () => {
     const draft = await verify({ pull: { ...PULL, draft: true } });
     assert.equal(draft.code, 1);
