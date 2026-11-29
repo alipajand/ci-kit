@@ -4,6 +4,14 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+## 1.4.1
+
+A security release ([GHSA-65r6-pc6f-g83v](https://github.com/alipajand/ci-kit/security/advisories/GHSA-65r6-pc6f-g83v)). It changes nothing but the protected verifier.
+
+### Security
+
+- The protected verifier (`ci-kit verify`) recomputed the plan from the base's workspace graph but not from the ecosystem adapters' components, which the plan merges into its own. With `components` set, a job only a component edge selects, such as a Go module another one requires, is one the base's policy requires, and the verifier treated it as optional. A pull request whose own workflow skipped that job, for a change a job's `paths` map, got a passing `ci-kit verify` check. The verifier doesn't read the component graphs yet, so when the base's config sets `components` it now requires every job and says why. Repositories without `components`, and CI result in the workflow, aren't affected.
+
 ## 1.4.0 (2026-11-29)
 
 A security and correctness release, and the first with ecosystem adapters, repository discovery, versioned contracts and release verification. It adds no required input and changes no default: a 1.3.2 workflow and configuration keep planning and judging the same way (the compatibility suite checks every config shape from 1.0.0 to 1.3.2). The new protections are opt-in, and the template turns them on.
