@@ -126,13 +126,22 @@
           "minLength": 1
         },
         "via": {
-          "description": "file: it owns a changed file. input: its workspaceInputs match one. dependency: it depends on another affected workspace (on).",
-          "enum": ["file", "input", "dependency"]
+          "description": "file: it owns a changed file. input: its workspaceInputs match one. uncertain: a declared edge of its names nothing in the base's graph, so every change affects it (reason). dependency: it depends on another affected workspace (on).",
+          "enum": ["file", "input", "uncertain", "dependency"]
         },
         "file": {
           "type": "string"
         },
         "on": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "description": "A dependency through an edge workspaceDependencies declares or crossEcosystemEdges derives: that edge's kind. A manifest's dependency has none.",
+          "enum": ["build", "runtime", "generated", "declared"]
+        },
+        "reason": {
+          "description": "Why an uncertain name is uncertain.",
           "type": "string",
           "minLength": 1
         }

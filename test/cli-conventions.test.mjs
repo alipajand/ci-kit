@@ -33,7 +33,8 @@ import {
   writeTarget,
 } from "../src/cli.mjs";
 import { DOCTOR_CHECKS, diagnose, runDoctor } from "../src/doctor.mjs";
-import { runExplain } from "../src/explain.mjs";
+import { normalizeConfig } from "../src/config.mjs";
+import { affectedCauses, runExplain } from "../src/explain.mjs";
 import { INIT_FILES, runInit, starterConfig, templateText } from "../src/init.mjs";
 import { MODES } from "../src/plan.mjs";
 import { findPins, isCiKitRepository } from "../src/pins.mjs";
@@ -754,6 +755,84 @@ describe("ci-kit explain", () => {
     assert.equal(unknown.status, EXIT.environment);
     assert.match(JSON.parse(unknown.stdout).error, /can't resolve --base/);
     assert.equal(cli(["explain", "--root", root, "--base", base, "--head", "no-such-ref"]).status, EXIT.environment);
+  });
+
+  describe("across ecosystems (#19)", () => {
+    const MIXED = join(import.meta.dirname, "fixtures/ecosystems/mixed");
+    const mixedConfig = JSON.parse(readFileSync(join(MIXED, ".github/ci-kit.json"), "utf8"));
+    const explainMixed = async (changes, options) => {
+      const { root, base, head } = pullRequestCheckout(changes, { fixture: MIXED, ...options });
+      const result = await capture(runExplain, { argv: ["--base", base, "--head", head, "--json"], root });
+      const text = await capture(runExplain, { argv: ["--base", base, "--head", head], root });
+      rmSync(root, { recursive: true, force: true });
+      assert.equal(result.code, EXIT.ok);
+      assertContract("explain", result.json);
+      return { json: result.json, out: text.out };
+    };
+
+    it("traces declared and derived edges, with their kind, as the plan follows them", async () => {
+      const { json, out } = await explainMixed({ "libs/common/common.go": "package common\n\n// changed\n" });
+      assert.equal(json.mode, "impact");
+      for (const job of json.jobs) assert.equal(job.runs, job.workspaces.length > 0, job.id);
+      assert.deepEqual(
+        json.jobs.map((job) => [job.id, job.runs]),
+        [
+          ["test-go", true],
+          ["build-image", true],
+          ["plan-infra", true],
+          ["test-web", true],
+        ]
+      );
+      const by = Object.fromEntries(json.affected.map(({ name, ...cause }) => [name, cause]));
+      assert.deepEqual(by["example.com/mixed/common"], { via: "file", file: "libs/common/common.go" });
+      // A manifest's edge (go.mod) has no kind; a declared or derived one says which.
+      assert.deepEqual(by["example.com/mixed/api"], { via: "dependency", on: "example.com/mixed/common" });
+      assert.deepEqual(by["@mixed/client"], { via: "dependency", on: "example.com/mixed/api", kind: "generated" });
+      assert.deepEqual(by["infra/lambda"], { via: "dependency", on: "api", kind: "runtime" });
+      // The image builds libs/common, so its component owns the changed file.
+      assert.deepEqual(by.api, { via: "file", file: "libs/common/common.go" });
+      assert.deepEqual(by["@mixed/app"], { via: "dependency", on: "@mixed/client" });
+      assert.match(out, /^affected infra\/lambda: depends on api \(runtime\)$/m);
+      assert.match(out, /^affected @mixed\/app: depends on @mixed\/client$/m);
+    });
+
+    it("gives a derived edge's kind, and follows derived edges only with crossEcosystemEdges, as the plan does", () => {
+      const graph = [
+        { name: "image", ecosystem: "docker", dir: "svc", deps: [] },
+        { name: "svc/x", ecosystem: "go", dir: "svc/x", deps: ["lib"] },
+        { name: "lib", ecosystem: "go", dir: "lib", deps: [] },
+      ];
+      const config = (extra) =>
+        normalizeConfig({ components: ["go", "docker"], jobs: { all: { workspaces: ["*"] } }, ...extra });
+      const derived = affectedCauses(config({ crossEcosystemEdges: true }), ["lib/a.go"], graph);
+      assert.deepEqual(Object.fromEntries(derived), {
+        lib: { via: "file", file: "lib/a.go" },
+        "svc/x": { via: "dependency", on: "lib" },
+        image: { via: "dependency", on: "svc/x", kind: "build" },
+      });
+      // Off by default, as in the plan: the image isn't affected.
+      assert.deepEqual([...affectedCauses(config({}), ["lib/a.go"], graph).keys()], ["lib", "svc/x"]);
+    });
+
+    it("says why an uncertain name is affected", async () => {
+      const config = { ...mixedConfig, workspaceDependencies: { "infra/lambda": ["ghost"] } };
+      const { json, out } = await explainMixed(
+        { "web/client/index.js": "export const changed = 1;\n" },
+        { onBase: { ".github/ci-kit.json": `${JSON.stringify(config, null, 2)}\n` } }
+      );
+      const reason = `workspaceDependencies: "ghost" names nothing in the base's graph`;
+      assert.match(json.reason, /; uncertain: infra\/lambda /);
+      assert.deepEqual(
+        json.affected.find((item) => item.name === "infra/lambda"),
+        { name: "infra/lambda", via: "uncertain", reason }
+      );
+      assert.equal(json.jobs.find((job) => job.id === "plan-infra").runs, true);
+      for (const job of json.jobs) assert.equal(job.runs, job.workspaces.length > 0, job.id);
+      assert.match(
+        out,
+        /^affected infra\/lambda: uncertain, so every change affects it: workspaceDependencies: "ghost" /m
+      );
+    });
   });
 
   it("plans as the plan action would for the same pull request", async () => {
