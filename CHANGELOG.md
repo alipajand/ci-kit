@@ -23,7 +23,13 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 - Every git command ci-kit runs passes `--no-replace-objects`, so a `refs/replace/*` written to the clone can't swap the config or a commit.
 - An adversarial suite (`test/adversarial/`) models a hostile pull request, one file per bypass vector, each with its threat, defence and limitation. docs/ASSURANCE_CASE.md maps each vector to its defence and to the control that covers what ci-kit can't.
 - New lint rule `plan-isolation`: nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`. RULES.md adds rule 29.
-- Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every job ran and succeeded, and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
+- Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every planned and always-run job ran and succeeded (the plan job's own result isn't required), and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
+
+## 1.3.1 (2026-11-28)
+
+A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.1 release commit SHA. Nothing else changes: no input, output or configuration key is added or removed.
+
+- Security ([GHSA-22rh-jppg-7h4h](https://github.com/alipajand/ci-kit/security/advisories/GHSA-22rh-jppg-7h4h)): on a pull request the plan reads the workspace graph at the comparison base too, with git, instead of only from the pull request's own `package.json` files. In each graph a changed file belongs to its longest-matching workspace, and the plan uses the owners and dependents from both, so a pull request's manifests can only add to a change's impact. Before, renaming a workspace's package, or adding a manifest inside another workspace when the `workspaces` patterns nest, could move a change away from the jobs that select its workspace by name. A base commit the clone doesn't hold, or a manifest that doesn't parse, fails the plan, so every job runs.
 
 ## 1.3.0 (2026-11-27)
 
