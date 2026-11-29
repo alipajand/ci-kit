@@ -21,7 +21,9 @@
  * What the adapter can't read is unknown: XML that isn't well formed or has a DOCTYPE, a solution
  * line it doesn't read, a project entry that isn't an MSBuild project file, a reference, package,
  * import or item that holds a property it doesn't know, a wildcard in a reference or import, a
- * reference that leaves the repository, an imported file that isn't MSBuild it can read, more
+ * reference that leaves the repository, a `PackageId` or `AssemblyName` with a property other than
+ * `$(MSBuildProjectName)`, a property such as `DirectoryBuildTargetsPath` that chooses a file
+ * MSBuild imports by itself, an imported file that isn't MSBuild it can read, more
  * than `MAX_IMPORTS` imported files, a solution or reference pointing at no project file, a project
  * file or solution that is a symbolic link, an `include` directory with neither, and two project
  * files in one directory.
@@ -56,6 +58,24 @@ const THIS_DIR = /^\$\(MSBuildThisFileDirectory\)\/*/i;
 const PROJECT_DIR = /^\$\(MSBuildProjectDirectory\)(?:\/+|$)/i;
 const PROPERTY = /[$@%]\(/;
 const MAX_IMPORTS = 64;
+/**
+ * Properties that choose a file MSBuild imports by itself: setting one in a project or a file it
+ * imports moves `Directory.Build.props` or `.targets`, or adds an import ci-kit doesn't follow.
+ */
+const IMPORT_PATHS = new Set([
+  "DirectoryBuildPropsPath",
+  "DirectoryBuildTargetsPath",
+  "CustomBeforeDirectoryBuildProps",
+  "CustomAfterDirectoryBuildProps",
+  "CustomBeforeDirectoryBuildTargets",
+  "CustomAfterDirectoryBuildTargets",
+  "CustomBeforeMicrosoftCommonProps",
+  "CustomAfterMicrosoftCommonProps",
+  "CustomBeforeMicrosoftCommonTargets",
+  "CustomAfterMicrosoftCommonTargets",
+  "ForceImportBeforeCppTargets",
+  "ForceImportAfterCppTargets",
+]);
 /** Items whose `Include` names files the build reads. */
 const FILE_ITEMS = new Set([
   "Compile",
@@ -202,10 +222,20 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
     }
   }
   for (const alias of descendants(element, new Set(["PackageId", "AssemblyName"]))) {
-    const value = textOf(alias);
-    if (value !== "" && !value.includes("$(")) {
+    // `$(MSBuildProjectName)` is the project file's name; any other property could make the alias
+    // a name a PackageReference uses, which ci-kit wouldn't see.
+    const raw = textOf(alias).trim();
+    const value = raw.replace(/\$\(MSBuildProjectName\)/gi, () => project.name);
+    if (PROPERTY.test(value)) {
+      return `the ${alias.name} ${JSON.stringify(raw)} holds a property ci-kit doesn't read`;
+    }
+    if (value !== "") {
       project.aliases.add(nameKey(value));
     }
+  }
+  const [chooser] = descendants(element, IMPORT_PATHS);
+  if (chooser !== undefined) {
+    return `the property ${chooser.name} chooses a file MSBuild imports, which ci-kit doesn't follow`;
   }
   for (const item of descendants(element, new Set(["Import"]))) {
     const raw = item.attributes.Project ?? "";
@@ -216,13 +246,17 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
       }
       continue;
     }
-    const target = msbuildPath(thisDir, raw, options);
-    if (target.unknown || target.glob) {
-      return `the Import ${JSON.stringify(raw)} isn't a path ci-kit can read`;
-    }
-    if (target.path !== undefined) {
-      project.reads.push(target);
-      imports.push(target.path);
+    // `Project="a.props;b.props"` imports both: split before `%3B` is decoded inside one name.
+    const parts = raw.split(";").filter((part) => part.trim() !== "");
+    for (const part of parts.length > 0 ? parts : [raw]) {
+      const target = msbuildPath(thisDir, part, options);
+      if (target.unknown || target.glob) {
+        return `the Import ${JSON.stringify(raw)} isn't a path ci-kit can read`;
+      }
+      if (target.path !== undefined) {
+        project.reads.push(target);
+        imports.push(target.path);
+      }
     }
   }
   const files = [
@@ -265,7 +299,8 @@ function readProject(reader, manifest) {
     return { unknown: "the root element isn't <Project>" };
   }
   const dir = dirOf(manifest);
-  const project = { references: [], packages: new Set(), aliases: new Set([nameKey(baseName(manifest))]), reads: [] };
+  const name = baseName(manifest);
+  const project = { name, references: [], packages: new Set(), aliases: new Set([nameKey(name)]), reads: [] };
   const imports = [];
   const reason = scanMsbuild(xml.root, dir, dir, project, imports);
   if (reason !== null) {
@@ -485,7 +520,8 @@ function dependencies(reader, found) {
 function commands(reader, found) {
   const out = {};
   for (const component of found) {
-    const manifest = shellQuote(component.manifest);
+    // A path that starts with `-` would read as a switch: `./-Tools.csproj` is the same file.
+    const manifest = shellQuote(component.manifest.startsWith("-") ? `./${component.manifest}` : component.manifest);
     out[component.dir] = {
       build: `dotnet build ${manifest}`,
       lint: `dotnet format ${manifest} --verify-no-changes`,

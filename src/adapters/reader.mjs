@@ -84,17 +84,25 @@ export function checkoutReader(root) {
 export function commitReader(root, sha) {
   listTreeDirs(root, sha, "");
   const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+  // A commit doesn't change: each directory's links are listed once, for read and listLinks.
+  const linkCache = new Map();
+  const links = (dir) => {
+    if (!linkCache.has(dir)) {
+      linkCache.set(dir, listTreeLinks(root, sha, dir).sort(compare));
+    }
+    return linkCache.get(dir);
+  };
   return {
     read(path) {
       // git would hand back a link's target as its text: refuse it, as the checkout reader does.
-      if (listTreeLinks(root, sha, dirOf(path)).includes(path.slice(path.lastIndexOf("/") + 1))) {
+      if (links(dirOf(path)).includes(path.slice(path.lastIndexOf("/") + 1))) {
         throw new Error(`${path} is a symbolic link`);
       }
       return readBlobAtCommit(root, sha, path);
     },
     listDirs: (dir) => listTreeDirs(root, sha, dir).sort(compare),
     listFiles: (dir) => listTreeFiles(root, sha, dir).sort(compare),
-    listLinks: (dir) => listTreeLinks(root, sha, dir).sort(compare),
+    listLinks: (dir) => [...links(dir)],
   };
 }
 

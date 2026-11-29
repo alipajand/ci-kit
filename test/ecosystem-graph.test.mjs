@@ -755,18 +755,43 @@ describe("dotnet components on a pull request", () => {
     const gone = plan(unreferenced, { onBase: { "Acme.sln": WITHOUT_CORE } });
     assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
     assert.equal(gone.jobs["test-core"], true, "on the base, src/Acme.Core is Acme.Core");
-    assert.equal(gone.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base");
     isFull(plan({ ...unreferenced, "Acme.sln": WITHOUT_CORE }));
   });
 
+  // A reference in build/Refs.props, which Acme.Worker or Acme.Core imports: the file belongs to no
+  // component (test-build covers it), so editing it selects no workspace job by itself, and an
+  // edge is the only reason a consumer's job runs.
+  const REFS = "build/Refs.props";
+  const refs = (target) =>
+    `<Project>\n  <ItemGroup>\n${target ? `    <ProjectReference Include="$(MSBuildProjectDirectory)\\..\\${target}" />\n` : ""}  </ItemGroup>\n</Project>\n`;
+  const importing = (project) =>
+    fixture(project)
+      .replace(/ *<ProjectReference [^\n]*\n/, "")
+      .replace("</Project>", '  <Import Project="..\\..\\build\\Refs.props" />\n</Project>');
+  const throughRefs = (project, target) => ({
+    ".github/ci-kit.json": withConfig({ jobs: { ...JOBS, "test-build": { paths: ["build/**"] } } }),
+    [project]: importing(project),
+    [REFS]: refs(target),
+  });
+  const JOBS = JSON.parse(fixture(".github/ci-kit.json")).jobs;
+  const CORE_REF = "Acme.Core\\Acme.Core.csproj";
+
   it("still runs the dependents' jobs when the pull request drops the references while changing the dependency", () => {
-    const dropped = plan({ ...CORE, [API_PROJECT]: csproj(), [WORKER_PROJECT]: csproj() });
+    const onBase = throughRefs(WORKER_PROJECT, CORE_REF);
+    // Editing the references alone selects no workspace job: Acme.Worker's own files don't change.
+    const alone = plan({ [REFS]: refs() }, { onBase });
+    assert.equal(alone.outputs.mode, "impact", alone.outputs.reason);
+    assert.equal(alone.jobs["test-worker"], false, alone.outputs.reason);
+    const dropped = plan({ ...CORE, [REFS]: refs() }, { onBase });
     assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
-    assert.equal(dropped.jobs["test-api"], true, "Acme.Api references Acme.Core on the base");
-    assert.equal(dropped.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base");
+    assert.equal(dropped.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base, and only there");
+    // Without the reference on the base, the same change leaves test-worker out.
+    const never = plan({ ...CORE, [REFS]: `${refs()}\n` }, { onBase: throughRefs(WORKER_PROJECT) });
+    assert.equal(never.jobs["test-worker"], false, never.outputs.reason);
+    // A dropped package name: Acme.Api edits its own project, so this only checks the plan stays impact.
     const unpackaged = plan({ ...GEN, [API_PROJECT]: csproj() });
     assert.equal(unpackaged.outputs.mode, "impact", unpackaged.outputs.reason);
-    assert.equal(unpackaged.jobs["test-api"], true, "Acme.Api names acme-gen on the base");
+    assert.equal(unpackaged.jobs["test-api"], true);
   });
 
   it("still runs test-core when the pull request adds a project inside Acme.Core", () => {
@@ -783,14 +808,13 @@ describe("dotnet components on a pull request", () => {
   });
 
   it("adds a project's jobs when the pull request adds a reference to it", () => {
-    const added = plan({
-      ...WORKER,
-      "src/Acme.Core/Acme.Core.csproj": csproj(
-        '<ItemGroup><ProjectReference Include="..\\Acme.Worker\\Acme.Worker.fsproj" /></ItemGroup>'
-      ),
-    });
+    // Acme.Core imports build/Refs.props, so the new reference leaves Acme.Core's files alone.
+    const onBase = throughRefs("src/Acme.Core/Acme.Core.csproj");
+    const before = plan(WORKER, { onBase });
+    assert.equal(before.jobs["test-core"], false, before.outputs.reason);
+    const added = plan({ ...WORKER, [REFS]: refs("Acme.Worker\\Acme.Worker.fsproj") }, { onBase });
     assert.equal(added.outputs.mode, "impact", added.outputs.reason);
-    assert.equal(added.jobs["test-core"], true, "Acme.Core now references Acme.Worker");
+    assert.equal(added.jobs["test-core"], true, "Acme.Core now references Acme.Worker, and only on the head");
   });
 
   it("plans full for a project only the pull request declares, or a root build file", () => {

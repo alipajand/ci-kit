@@ -149,6 +149,10 @@ describe("adapter readers", () => {
     assert.deepEqual(linked.listFiles("src"), ["a.sln", "b.csproj"]);
     assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
     assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    // The listing is cached per directory, and a caller changing its copy doesn't change the cache.
+    linked.listLinks("src").push("extra.sln");
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
     assert.equal(linked.read("src/a.sln"), "x");
     const memoryLinks = memoryReader({ "a.sln": SYMLINK, "b.sln": "" });
     assert.deepEqual([memoryLinks.listFiles(""), memoryLinks.listLinks("")], [["b.sln"], ["a.sln"]]);
@@ -1742,6 +1746,47 @@ describe("dotnet adapter", () => {
         [": more imported files than ci-kit reads"],
       ],
       [{ "A.csproj": csproj(item("Compile", "$(Gen)\\x.cs")) }, [], [/the item "\$\(Gen\)\\\\x.cs"/]],
+      // An alias with a property may be the name a PackageReference uses: Acme.$(Flavor) is Acme.Core.
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme.$(Flavor)</PackageId></PropertyGroup>") },
+        [],
+        [': the PackageId "Acme.$(Flavor)" holds a property ci-kit doesn\'t read'],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><AssemblyName>$(Prefix).$(MSBuildProjectName)</AssemblyName></PropertyGroup></Project>",
+        },
+        [],
+        [
+          /in the imported Directory.Build.props, the AssemblyName "\$\(Prefix\)\.\$\(MSBuildProjectName\)" holds a property/,
+        ],
+      ],
+      // A property that moves Directory.Build.targets or adds an import names a file ci-kit wouldn't read.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><DirectoryBuildTargetsPath>..\\build\\x.targets</DirectoryBuildTargetsPath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property DirectoryBuildTargetsPath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CustomAfterMicrosoftCommonTargets>x.targets</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CustomAfterMicrosoftCommonTargets chooses a file/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="a.props;$(X)\\b.props" />'), "a.props": "<Project/>" },
+        [],
+        [/the Import "a\.props;\$\(X\)\\\\b\.props" isn't a path/],
+      ],
       [
         {
           "A.csproj": csproj(
@@ -1819,6 +1864,30 @@ describe("dotnet adapter", () => {
     ]);
   });
 
+  it("reads $(MSBuildProjectName) in an alias, and each file of an Import's list", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          item("PackageReference", "Acme.Lib") + '<Import Project="..\\build\\a.props;..\\build\\b.props" />'
+        ),
+        "lib/Lib.csproj": csproj(
+          "<PropertyGroup><AssemblyName>Acme.$(MSBuildProjectName)</AssemblyName></PropertyGroup>"
+        ),
+        "build/a.props": "<Project/>",
+        // The second file of the list adds an item in shared: MSBuild imports both.
+        "build/b.props": '<Project><ItemGroup><Compile Include="..\\shared\\x.cs" /></ItemGroup></Project>',
+        "shared/Shared.csproj": csproj(),
+        // An escaped ; stays inside one name.
+        "tool/Tool.csproj": csproj('<Import Project="..\\one%3Bname.props" />'),
+        "one;name.props": '<Project><ItemGroup><None Include="..\\shared\\y.txt" /></ItemGroup></Project>',
+      },
+      ["app", "lib", "shared", "tool"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared"]);
+  });
+
   it("reports a solution that is gone by the time it's read", () => {
     const listed = { ...memoryReader({}), listFiles: (dir) => (dir === "" ? ["x.sln"] : []) };
     assert.deepEqual(
@@ -1861,6 +1930,13 @@ describe("dotnet adapter", () => {
     // A file name that isn't one plain shell word is quoted.
     const quoted = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "x", manifest: "a/My App's.csproj" }]);
     assert.equal(quoted.a.build, "dotnet build 'a/My App'\\''s.csproj'");
+    // A root project file that starts with - would read as a switch: it gets ./ in front.
+    const dashed = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "-Tools", manifest: "-Tools.csproj" }]);
+    assert.deepEqual(dashed[""], {
+      build: "dotnet build ./-Tools.csproj",
+      lint: "dotnet format ./-Tools.csproj --verify-no-changes",
+      test: "dotnet test ./-Tools.csproj",
+    });
   });
 });
 
