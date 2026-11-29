@@ -19,12 +19,12 @@ CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium 
 
 ## Layout
 
-- `src/`: the logic. `plan.mjs` (modes and job selection), `result.mjs` (the fail-closed judge), `config.mjs` (`.github/ci-kit.json` validation), `lint.mjs` and `workflow.mjs` (workflow rules), `merge-conflict.mjs`, `remerge.mjs`, `workspaces.mjs`, `glob.mjs`, `github.mjs` (Actions I/O), `release.mjs` (`ci-kit release check`, local readiness), `release-verify.mjs` (`release verify` and `verify-upgrade`, read-only remote checks), `sbom.mjs` (SBOM accuracy), `signature.mjs` (who signed a tag), `pack.mjs` (`npm pack`, `npm sbom` and tarball reading, shared with `scripts/pack-check.mjs`), `commands.mjs` (wires I/O to logic).
+- `src/`: the logic. `plan.mjs` (modes and job selection), `result.mjs` (the fail-closed judge), `config.mjs` (`.github/ci-kit.json` validation), `lint.mjs` and `workflow.mjs` (workflow rules), `merge-conflict.mjs`, `workspaces.mjs`, `glob.mjs`, `github.mjs` (Actions I/O), `release.mjs` (`ci-kit release check`, local readiness), `release-verify.mjs` (`release verify` and `verify-upgrade`, read-only remote checks), `sbom.mjs` (SBOM accuracy), `signature.mjs` (who signed a tag), `pack.mjs` (`npm pack`, `npm sbom` and tarball reading, shared with `scripts/pack-check.mjs`), `commands.mjs` (wires I/O to logic).
 - `plan/`, `result/`, `merge-conflict/`, `lint/`: one JavaScript action each (`action.yml` plus a two-line `index.mjs`).
 - `bin/ci-kit.mjs`: the CLI.
 - `scripts/pack-check.mjs`: the reproducible-tarball check (`npm run pack:check`), which the release workflow also runs. Not in the package; its packing lives in `src/pack.mjs`.
 - `templates/.github/`: the starter config and workflow consumers copy.
-- `test/`: `node:test` suites; `test/fixtures/monorepo/` is a small workspace repository; `test/adversarial/` has one file per CI bypass vector (docs/ASSURANCE_CASE.md, "Bypass vectors").
+- `test/`: `node:test` suites; `test/fixtures/monorepo/` is a small workspace repository; `test/fixtures/compat/` holds one config per released 1.x shape with the plans that release made (`test/compat.test.mjs`); `test/adversarial/` has one file per CI bypass vector (docs/ASSURANCE_CASE.md, "Bypass vectors").
 
 ## Rules
 

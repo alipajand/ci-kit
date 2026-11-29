@@ -4,9 +4,9 @@
  * the safe direction (a failed plan makes the judge require every job).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import {
   PLAN_EVIDENCE,
@@ -20,6 +20,9 @@ import {
 import {
   api,
   changedFilesBetween,
+  errorText,
+  escapeData,
+  escapeProperty,
   isPlainBranch,
   readFileAtCommit,
   readSettings,
@@ -27,12 +30,10 @@ import {
   runContext,
   setOutputs,
   summary,
-  workflowPassedOn,
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
-import { planJobs } from "./plan.mjs";
-import { findRemerge } from "./remerge.mjs";
+import { isAgentInstruction, planJobs } from "./plan.mjs";
 import {
   CHECKS,
   RELEASE_USAGE,
@@ -50,7 +51,7 @@ import {
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
-import { needsList, readWorkflow } from "./workflow.mjs";
+import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -91,14 +92,14 @@ export async function bootstrapInventory({
   readAt = readFileAtCommit,
 }) {
   let declared = null;
-  try {
+  // No config in this job's checkout: nothing self-declared to compare. One that is there but
+  // doesn't load throws, which fails CI result: a broken config can't drop the jobs it names.
+  if (existsSync(join(root, configPath))) {
     const own = loadConfig(root, configPath);
     declared = {
       where: `${configPath} in the checkout`,
       jobs: knownJobs(own).filter((job) => job !== own.resultJob && job !== env.GITHUB_JOB),
     };
-  } catch {
-    // No readable config in this job's checkout: nothing self-declared to compare.
   }
   const path = workflowPathOf(env.GITHUB_WORKFLOW_REF, repository);
   const job = env.GITHUB_JOB ?? "";
@@ -109,9 +110,14 @@ export async function bootstrapInventory({
   if (found === null) {
     return { declared, trusted: null, untrusted: `${path} isn't on the base` };
   }
-  const base = readWorkflow(found.text).jobs.find((entry) => entry.id === job);
+  const wf = readWorkflow(found.text);
+  const base = wf.jobs.find((entry) => entry.id === job);
   if (!base) {
     return { declared, trusted: null, untrusted: `the base's ${path} has no job \`${job}\`` };
+  }
+  const unreadable = unreadableJob(wf, base);
+  if (unreadable) {
+    return { declared, trusted: null, untrusted: `in the base's ${path}, ${unreadable}` };
   }
   return {
     declared,
@@ -148,7 +154,7 @@ function pullRequestRange(root, payload) {
 
 /**
  * The plan for this run under `config`: the comparison, the changed files, the workspaces, the
- * conflict and re-merge lookups, and `planJobs`. Shared by the plan and by the judge when it
+ * conflict lookup and `planJobs`. Shared by the plan and by the judge when it
  * recomputes the plan (`plan-evidence: recompute`), so both run the same code on the same inputs.
  * `checkConflict: false` skips the merge-conflict lookup (the judge fails a conflict anyway).
  */
@@ -167,12 +173,13 @@ export async function computePlan({
     const found = await conflictOf(context, token);
     conflict = found.conflict;
     if (!found.known) {
-      say(`::warning::Couldn't tell whether the pull request conflicts (${found.detail}); planning as usual.`);
+      say(
+        `::warning::Couldn't tell whether the pull request conflicts (${escapeData(found.detail)}); planning as usual.`
+      );
     }
   }
 
   let changedFiles = null;
-  let remerge = null;
   let compared = null;
   let workspaces = readWorkspaces(root, config.workspaces);
   if (context.event === "pull_request") {
@@ -183,25 +190,6 @@ export async function computePlan({
       // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
       // pull request's manifests can only add to the change's impact.
       workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
-    }
-    if (config.remerge && range.prHead && range.base) {
-      const found = await findRemerge({
-        root,
-        head: range.prHead,
-        baseTip: range.base,
-        passed: (sha) =>
-          workflowPassedOn({
-            repository: context.repository,
-            workflow: config.remerge.workflow,
-            sha,
-            token,
-          }),
-      });
-      if (found.previous) {
-        remerge = found;
-      } else {
-        say(`Not a re-merge of a tested head: ${found.why}.`);
-      }
     }
   } else if (context.event === "push") {
     compared = { base: context.before, head: context.after };
@@ -215,7 +203,7 @@ export async function computePlan({
     conflict,
     changedFiles,
     workspaces,
-    remerge,
+    labels: context.labels,
     untrusted,
   });
   return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
@@ -240,6 +228,13 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
   if (source.origin === "base" && source.changed) {
     log(
       `::notice::This pull request changes ${source.path}. The plan uses the base's copy; the change applies once it's merged.`
+    );
+  }
+  if (config.remerge) {
+    // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
+    // is accepted and ignored, and every pull request is planned from its own diff.
+    log(
+      '::warning::"remerge" is disabled since ci-kit 1.3.2 (GHSA-6w26-j475-gv7x): every merge candidate is planned from its own changes. Remove the key from the ci-kit config.'
     );
   }
   const { plan, changedFiles, compared, checkout } = await computePlan({
@@ -401,7 +396,7 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
         "Push the resolution, or re-run this workflow if the base branch cleared it."
     );
   } else if (!found.known) {
-    log(`::warning::Couldn't tell whether #${context.prNumber} conflicts (${found.detail}); continuing.`);
+    log(`::warning::Couldn't tell whether #${context.prNumber} conflicts (${escapeData(found.detail)}); continuing.`);
   }
   setOutputs({ conflict: String(found.conflict) });
   return found.conflict && fail ? 1 : 0;
@@ -410,7 +405,9 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
 export function runLint({ root, configPath }) {
   const findings = lintRepository(root, configPath);
   for (const f of findings) {
-    log(`::error file=${f.file}${f.line ? `,line=${f.line}` : ""},title=ci-kit ${f.rule}::${f.message}`);
+    log(
+      `::error file=${escapeProperty(f.file)}${f.line ? `,line=${f.line}` : ""},title=ci-kit ${f.rule}::${escapeData(f.message)}`
+    );
   }
   if (findings.length === 0) {
     log("ci-kit lint: no findings.");
@@ -431,7 +428,10 @@ export function runLint({ root, configPath }) {
 const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
 const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
 
-/** The name GitHub gives the result job's check: its `name:`, or its id. */
+/**
+ * The name GitHub gives the result job's check: its `name:`, or its id when it has none. A `name:`
+ * with an expression is only known at run time, so it gives null: the caller must ask for --check.
+ */
 export function resultCheckName(root, config) {
   const path = join(root, config.workflow);
   if (!existsSync(path)) {
@@ -439,7 +439,10 @@ export function resultCheckName(root, config) {
   }
   const job = readWorkflow(readFileSync(path, "utf8")).jobs.find((entry) => entry.id === config.resultJob);
   const name = job?.keys.get("name")?.inline?.replace(/^["']|["']$/g, "");
-  return name && !name.includes("${{") ? name : config.resultJob;
+  if (name?.includes("${{")) {
+    return null;
+  }
+  return name || config.resultJob;
 }
 
 /**
@@ -466,24 +469,57 @@ export async function runSettings({
     return 2;
   }
   let config;
+  let configFile;
+  let workflowFile;
   try {
     config = loadConfig(root, configPath);
+    configFile = repositoryPath(configPath);
   } catch (error) {
-    out(`::error::${error.message}`);
+    out(`::error::${escapeData(errorText(error.message))}`);
+    return 2;
+  }
+  try {
+    // The report names it, CODEOWNERS is matched against it and the API path is built from it.
+    workflowFile = repositoryPath(config.workflow);
+  } catch {
+    out("::error::ci-kit settings: the config's workflow isn't a plain path inside the repository.");
     return 2;
   }
   const expected = check || resultCheckName(root, config);
+  if (!expected) {
+    out("::error::ci-kit settings: the result job's name is an expression; pass --check with its check name.");
+    return 2;
+  }
   if (!CHECK_NAME.test(expected)) {
     out("::error::ci-kit settings: the required check name has unexpected characters; pass --check.");
     return 2;
   }
-  const policyPaths = [config.workflow, configPath, ...ROOT_AGENT_FILES.filter((file) => existsSync(join(root, file)))];
-  const settings = await readSettings({ repository, branch, token, get });
-  const report = assessSettings(settings, { branch, check: expected, policyPaths });
+  // Every root agent file, whether or not the checkout has it (a pull request can add one), and
+  // each one the checkout has under another case, as it is named on disk: agents read `agents.md`
+  // as `AGENTS.md` (isAgentInstruction), but CODEOWNERS matches case.
+  const entries = (dir) => {
+    try {
+      return readdirSync(join(root, dir)).map((name) => (dir ? `${dir}/${name}` : name));
+    } catch {
+      return [];
+    }
+  };
+  const present = [...entries(""), ...entries(".github")].filter((path) => isAgentInstruction(path));
+  const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
+  // The report names the workflow, the config and the check from the checkout, so the checkout
+  // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
+  const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
+  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
+  const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
-  const lines = report.findings.map(
-    (finding) =>
-      `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`
+  // One line each: a detail can hold a path or text from the repository, and a line break in it
+  // would start a line the runner reads as a workflow command.
+  const lines = report.findings.map((finding) =>
+    `${mark[finding.status]} ${finding.id}${finding.level === "recommended" ? " (recommended)" : ""}: ${finding.detail}`.replace(
+      /[\r\n]+/g,
+      " "
+    )
   );
   const verdict = report.compliant
     ? `Compliant: every required setting of ${repository}@${branch} was read and holds.`

@@ -20,18 +20,54 @@ export const CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEO
  * trailing `/` matches a directory's contents, a pattern without a `/` matches at any depth.
  */
 export function ownersFor(codeowners, path) {
-  let owners = [];
-  for (const raw of codeowners.split("\n")) {
+  return ownerLine(codeowners, path).owners;
+}
+
+/** The CODEOWNERS line that gives `path` its owners (1-based, 0 for none) and those owners. */
+export function ownerLine(codeowners, path) {
+  let found = { line: 0, owners: [] };
+  codeowners.split("\n").forEach((raw, index) => {
     const line = raw.replace(/\s+#.*$/, "").trim();
     if (!line || line.startsWith("#")) {
-      continue;
+      return;
     }
     const [pattern, ...names] = line.split(/\s+/);
     if (codeownersMatch(pattern, path)) {
-      owners = names;
+      found = { line: index + 1, owners: names };
+    }
+  });
+  return found;
+}
+
+/**
+ * The owners GitHub can assign to `path`: the owners of its line, less those GitHub's CODEOWNERS
+ * errors flag (an owner that doesn't exist or can't write gets no review request). An error on the
+ * line that names no owner (a pattern GitHub rejects, say), or one with no line number, leaves
+ * `unsure` set: GitHub may ignore the whole line.
+ */
+export function assignableOwners(codeowners, path, errors) {
+  const { line, owners } = ownerLine(codeowners, path);
+  const source = codeowners.split("\n")[line - 1] ?? "";
+  let unsure = false;
+  const flagged = new Set();
+  for (const error of errors) {
+    if (!Number.isInteger(error?.line)) {
+      // An error GitHub doesn't place on a line may be about this one.
+      unsure = true;
+      continue;
+    }
+    if (error.line !== line || line <= 0) {
+      continue;
+    }
+    const at = Number.isInteger(error.column) && error.column > 0 ? source.slice(error.column - 1) : "";
+    const token = at.split(/\s/)[0];
+    if (/owner/i.test(error.kind ?? "") && owners.includes(token)) {
+      flagged.add(token);
+    } else {
+      unsure = true;
     }
   }
-  return owners;
+  return { line, owners: owners.filter((owner) => !flagged.has(owner)), unsure };
 }
 
 function codeownersMatch(pattern, path) {
@@ -135,7 +171,11 @@ export function assessSettings(settings, expect) {
 
   const codeOwners = combine(
     settings,
-    (rules) => (has(rules, "pull_request")?.parameters?.require_code_owner_review ? true : undefined),
+    // Every applicable rule counts: GitHub applies the strictest of them.
+    (rules) =>
+      rules.some((rule) => rule.type === "pull_request" && rule.parameters?.require_code_owner_review)
+        ? true
+        : undefined,
     (classic) => Boolean(classic.required_pull_request_reviews?.require_code_owner_reviews)
   );
   add(
@@ -155,14 +195,60 @@ export function assessSettings(settings, expect) {
     add("codeowners", "required", "fail", `no CODEOWNERS file (${CODEOWNERS_PATHS.join(", ")})`);
   } else {
     const { path, text } = settings.codeowners.value;
-    const uncovered = [...expect.policyPaths, path].filter((file) => ownersFor(text, file).length === 0);
+    // GitHub uses the first CODEOWNERS it finds, so a pull request that adds one where GitHub looks
+    // first replaces this one: those locations need an owner too.
+    const replacing = CODEOWNERS_PATHS.slice(0, CODEOWNERS_PATHS.indexOf(path) + 1);
+    const paths = [...new Set([...expect.policyPaths, ...replacing, path])];
+    const uncovered = paths.filter((file) => ownersFor(text, file).length === 0);
+    const errors = settings.codeownersErrors?.value?.errors;
+    if (uncovered.length > 0) {
+      add("codeowners", "required", "fail", `${path} gives no owner to ${uncovered.join(", ")}`);
+    } else if (!Array.isArray(errors)) {
+      const why = settings.codeownersErrors?.unknown ?? "no answer";
+      add("codeowners", "required", "unknown", `couldn't check that GitHub can assign ${path}'s owners (${why})`);
+    } else {
+      const assigned = paths.map((file) => ({ file, ...assignableOwners(text, file, errors) }));
+      const none = assigned.filter((entry) => entry.owners.length === 0).map((entry) => entry.file);
+      const unsure = assigned.filter((entry) => entry.owners.length > 0 && entry.unsure);
+      if (none.length > 0) {
+        add(
+          "codeowners",
+          "required",
+          "fail",
+          `GitHub can assign no owner of ${none.join(", ")} (see ${path}'s errors)`
+        );
+      } else if (unsure.length > 0) {
+        const lines = [...new Set(unsure.map((entry) => entry.line))].join(", ");
+        add(
+          "codeowners",
+          "required",
+          "unknown",
+          `GitHub reports an error on ${path} line ${lines}, which owns a policy file`
+        );
+      } else {
+        add("codeowners", "required", "pass", `${path} gives every policy file an owner GitHub can assign`);
+      }
+    }
+  }
+
+  // The workflow, the config and the check name come from the checkout: it must match the branch.
+  const local = Object.entries(expect.files ?? {});
+  if (settings.branchFiles?.unknown) {
     add(
-      "codeowners",
+      "checkout",
       "required",
-      uncovered.length === 0 ? "pass" : "fail",
-      uncovered.length === 0
-        ? `${path} gives every policy file an owner`
-        : `${path} gives no owner to ${uncovered.join(", ")}`
+      "unknown",
+      `couldn't read ${expect.branch}'s copies to compare (${settings.branchFiles.unknown})`
+    );
+  } else {
+    const differ = local.filter(([file, text]) => settings.branchFiles?.value?.[file] !== text).map(([file]) => file);
+    add(
+      "checkout",
+      "required",
+      differ.length === 0 ? "pass" : "fail",
+      differ.length === 0
+        ? `the checkout's workflow and config match ${expect.branch}`
+        : `the checkout's ${differ.join(", ")} differ from ${expect.branch}'s: run ci-kit settings on a checkout of ${expect.branch}`
     );
   }
 
