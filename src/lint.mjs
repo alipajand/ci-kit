@@ -13,7 +13,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { matchesAny } from "./glob.mjs";
-import { needsList, readWorkflow, stepAround, usesLines, valueOf } from "./workflow.mjs";
+import { fieldKeys, needsList, readWorkflow, scalarOf, stepFields, usesLines, valueOf } from "./workflow.mjs";
 
 export const RULES = {
   permissions: "The workflow sets top-level `permissions:` (least privilege, usually `contents: read`).",
@@ -71,10 +71,11 @@ export function lintWorkflow(file, text, config = null) {
     }
   }
   for (const { line, ref } of usesLines(wf.lines)) {
-    if (
-      /^actions\/checkout@/.test(ref) &&
-      !/^\s*persist-credentials:\s*false\s*(#.*)?$/m.test(stepAround(wf.lines, line).join("\n"))
-    ) {
+    // Only the step's own `with:` input counts, not the same text inside another input's value.
+    // An unreadable step (null) is reported too.
+    const fields = /^actions\/checkout@/.test(ref) ? stepFields(wf.lines, line) : undefined;
+    const credentials = scalarOf(fieldKeys(wf.lines, fields?.get("with")).get("persist-credentials"));
+    if (fields === null || (fields?.get("uses")?.line === line && credentials !== "false")) {
       add(
         "checkout-credentials",
         line,
@@ -216,15 +217,21 @@ function lintPlanWiring(file, wf, config) {
 
   // A judge told to check the plan's evidence, with no evidence forwarded, finds every plan
   // unusable: every planned job then runs, and a deselected one fails CI result.
+  // Any value but `off` counts, an expression included: the lint can't tell what it evaluates to.
   const evidence = inputOf(wf, result, "result", "plan-evidence");
   if (evidence?.value && evidence.value !== "off" && planJob) {
     const outputs = valueOf(planJob.keys.get("outputs"));
-    if (!/(^|\n)\s*evidence:\s*\$\{\{\s*steps\.[\w-]+\.outputs\.evidence\s*\}\}/.test(outputs)) {
+    // The output must come from the plan step itself: another step's `evidence` output is empty.
+    const id = scalarOf(ciKitStep(wf, planJob, "plan")?.fields.get("id"));
+    const from = new RegExp(
+      `(^|\\n)\\s*evidence:\\s*\\$\\{\\{\\s*steps\\.${escapeRegExp(id)}\\.outputs\\.evidence\\s*\\}\\}`
+    );
+    if (!id || !from.test(outputs)) {
       add(
         "plan-evidence",
         evidence.line,
         `The result step checks the plan's evidence (\`plan-evidence: ${evidence.value}\`), but plan job ` +
-          `\`${plan}\` doesn't expose \`evidence: \${{ steps.<id>.outputs.evidence }}\`.`
+          `\`${plan}\` doesn't expose \`evidence: \${{ steps.${id || "<id>"}.outputs.evidence }}\` from its plan step.`
       );
     }
   }
@@ -255,21 +262,26 @@ function stepsBeforePlan(wf, job) {
       }
     }
   }
-  const PLAN = /(^|\/)plan(@[0-9a-f]{40})?$/;
   const outside = [];
   for (const start of starts) {
-    const text = stepAround(wf.lines, start).join("\n");
-    const uses = text.match(/^\s*(?:-\s+)?uses:\s*["']?([^\s"'#]+)/m)?.[1] ?? "";
-    if (PLAN.test(uses)) {
+    // A step read from its own keys only: a `uses:` line inside a multiline name isn't its action.
+    const fields = stepFields(wf.lines, start);
+    const uses = scalarOf(fields?.get("uses"));
+    if (fields && isCiKit(uses, "plan")) {
       return outside;
     }
-    if (!/^actions\/checkout@/.test(uses)) {
-      const name = text.match(/^\s*(?:-\s+)?name:\s*["']?([^"'#\n]*?)["']?\s*(#.*)?$/m)?.[1] || uses || "run";
-      outside.push({ line: start, name });
+    if (!fields || !/^actions\/checkout@/.test(uses)) {
+      outside.push({ line: start, name: scalarOf(fields?.get("name")) || uses || "run" });
     }
   }
   return [];
 }
+
+/**
+ * Whether `ref` is ci-kit's `name` action (`plan`, `result`): `<owner>/ci-kit/<name>@<ref>`, or
+ * `$/<name>` and `./<name>` in ci-kit's own repository. A local `./tools/plan` isn't.
+ */
+const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+|[$.]/${name})$`).test(ref);
 
 /**
  * The `config-source` of the ci-kit `name` step (`plan`, `result`) in `job`, with its line, or
@@ -286,17 +298,27 @@ function configSourceOf(wf, job, name) {
  * null when the job has no such step.
  */
 function inputOf(wf, job, name, key) {
-  if (!job) {
-    return null;
-  }
-  const action = new RegExp(`(^|/)${name}(@[0-9a-f]{40})?$`);
-  const step = usesLines(wf.lines).find(({ line, ref }) => line > job.start && line < job.end && action.test(ref));
+  const step = ciKitStep(wf, job, name);
   if (!step) {
     return null;
   }
-  const text = stepAround(wf.lines, step.line).join("\n");
-  const match = text.match(new RegExp(`^\\s*${key}:\\s*["']?([A-Za-z-]+)["']?\\s*(#.*)?$`, "m"));
-  return { line: step.line, value: match ? match[1] : null };
+  // A block scalar's text stands in for its value: not `off`, so a check that depends on it runs.
+  const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
+  return { line: step.line, value: entry ? scalarOf(entry) || valueOf(entry) || null : null };
+}
+
+/** The ci-kit `name` step (`plan`, `result`) in `job`, as { line, fields }, or null. */
+function ciKitStep(wf, job, name) {
+  if (!job) {
+    return null;
+  }
+  for (const { line, ref } of usesLines(wf.lines)) {
+    const fields = line > job.start && line < job.end && isCiKit(ref, name) ? stepFields(wf.lines, line) : null;
+    if (fields?.get("uses")?.line === line) {
+      return { line, fields };
+    }
+  }
+  return null;
 }
 
 /** Lints every workflow in the repository, with the plan-wiring rules for the configured one. */

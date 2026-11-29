@@ -23,7 +23,7 @@ What each ci-kit check proves, who controls its inputs, and what has to sit outs
 | `plan-evidence: recompute`         | The judge's own run of the planner, with its config and checkout, selects nothing the plan skipped, over the same changed files                                                                                                                                  | That the judge itself ran unmodified: on a pull request it is a step of the same editable workflow                  |
 | `ci-kit lint`                      | The workflow is wired the way the rules require                                                                                                                                                                                                                  | Anything, once the pull request edits the workflow to drop the lint step                                            |
 
-**Consistency is not authenticity.** `verify` and `recompute` catch a plan that is wrong for this run: a mixed-source plan, a replayed plan, a planner that saw other inputs, a plan step replaced or fed by an earlier step. They can't catch an edit that rewrites the result step too. Inside a workflow the pull request controls, no step can.
+**Consistency is not authenticity.** `verify` catches a plan whose evidence is wrong for this run: a mixed-source plan, a replayed plan, a plan of another commit. A planner that saw other inputs, or a plan step replaced or fed by an earlier step, can write evidence that is consistent with this run: `verify` accepts it, and only `recompute` catches it, when its plan selects less than the judge's own. Neither can catch an edit that rewrites the result step too. Inside a workflow the pull request controls, no step can.
 
 ## What enforces policy, then
 
@@ -54,7 +54,7 @@ CI result narrows that gap with two inventories:
 | The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes               | Each job must be in `needs`, and so succeed                     |
 | The jobs the checkout's `.github/ci-kit.json` names                                                | The pull request                            | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
 
-When the base has no copy of the workflow, or no job of that id, there is no trusted inventory. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
+When the base has no copy of the workflow, no job of that id, or a job ci-kit can't read as plain block YAML (a whole-job alias such as `result: *gate`, a merge key, an alias in `needs`), there is no trusted inventory. A config in the checkout that is there but doesn't load fails CI result rather than dropping the jobs it names. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
 
 ## Recompute requirements
 
