@@ -29,7 +29,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 9. **Every job sets `timeout-minutes`.** The default is six hours. _Lint (`timeout`)._
 10. **Set `concurrency` per pull request with `cancel-in-progress`**, and per commit for pushes, so a newer push cancels an older run but one merge never cancels another's validation. _Lint (`concurrency`)._
-    A workflow triggered by `merge_group` gives each merge group its own group (its commit: `${{ github.event.pull_request.number || github.sha }}`), since GitHub keeps one pending run per group and a shared one lets a queued run cancel or replace another. _Lint (`merge-queue`)._
+    A workflow triggered by `merge_group` gives each merge group its own group (its commit: `${{ github.event.pull_request.number || github.sha }}`), since GitHub keeps one pending run per group and a shared one lets a queued run cancel or replace another. Lint evaluates each `${{ }}` in the group as it would run on `merge_group` (`github.head_ref` is empty and the pull request null there; text outside `${{ }}` is literal) and fails a group that isn't unique to the run, or that it can't evaluate. _Lint (`merge-queue`)._
 11. **Run only what the change needs.** Map jobs to workspaces and paths in `.github/ci-kit.json`, and skip Markdown-only pull requests. Anything unmapped runs everything.
 12. **Pin runner images** (`ubuntu-24.04`, not `ubuntu-latest`), so an image upgrade is a change you make, not one that happens to you.
 

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { evaluateTemplate, isUnique, literal, OPAQUE, truthy, UNIQUE } from "../src/expression.mjs";
+
+/** A context with a known event, one unique commit, an empty head ref and nothing else known. */
+const context = (path) =>
+  ({
+    "github.event_name": literal("merge_group"),
+    "github.sha": UNIQUE,
+    "github.head_ref": literal(""),
+    "github.event.pull_request.number": literal(null),
+    "inputs.n": literal(3),
+  })[path.join(".")] ?? OPAQUE;
+const value = (text) => {
+  const result = evaluateTemplate(text, context);
+  assert.equal(result.error, undefined, `${text}: ${result.error}`);
+  return result.value;
+};
+const error = (text) => evaluateTemplate(text, context).error;
+
+describe("expression evaluator", () => {
+  it("reads literals, and text outside ${{ }} as a literal string", () => {
+    assert.deepEqual(value("ci-github.sha"), literal("ci-github.sha"));
+    assert.deepEqual(value("${{ 'it''s' }}"), literal("it's"));
+    assert.deepEqual(value("${{ 42 }}"), literal(42));
+    assert.deepEqual(value("${{ 0xff }}"), literal(255));
+    assert.deepEqual(value("${{ -1.5e1 }}"), literal(-15));
+    assert.deepEqual(value("${{ true }}"), literal(true));
+    assert.deepEqual(value("${{ null }}"), literal(null));
+    assert.deepEqual(value("a-${{ 1 }}-${{ null }}-${{ false }}"), literal("a-1--false"));
+    assert.deepEqual(value("${{ '}}' }}"), literal("}}"), "}} in a string doesn't close the expression");
+  });
+
+  it("resolves context references case-insensitively, by dot or by index", () => {
+    assert.equal(value("${{ GitHub.SHA }}"), UNIQUE);
+    assert.equal(value("${{ github['sha'] }}"), UNIQUE);
+    assert.equal(value("${{ github.workflow }}"), OPAQUE);
+  });
+
+  it("returns a value from && and ||, with GitHub's truthiness", () => {
+    assert.equal(value("${{ github.event.pull_request.number || github.sha }}"), UNIQUE);
+    assert.equal(value("${{ github.head_ref || github.sha }}"), UNIQUE);
+    assert.deepEqual(value("${{ github.head_ref || 'ci' }}"), literal("ci"));
+    assert.deepEqual(value("${{ github.sha && 'ci' }}"), literal("ci"));
+    assert.deepEqual(value("${{ github.head_ref && github.sha }}"), literal(""));
+    assert.deepEqual(value("${{ 0 || null || 'x' }}"), literal("x"));
+    assert.deepEqual(value("${{ github.event_name == 'merge_group' && 'ci' || github.sha }}"), literal("ci"));
+    assert.equal(value("${{ github.event_name == 'pull_request' && 'ci' || github.sha }}"), UNIQUE);
+    assert.deepEqual(value("${{ !github.head_ref }}"), literal(true));
+    assert.deepEqual(value("${{ !(github.sha) }}"), literal(false));
+    for (const falsy of ["false", "0", "''", "null"]) {
+      assert.equal(truthy(value(`\${{ ${falsy} }}`)), false, falsy);
+    }
+  });
+
+  it("compares as GitHub does: strings ignore case, mixed types as numbers", () => {
+    const is = (text, expected) => assert.deepEqual(value(`\${{ ${text} }}`), literal(expected), text);
+    is("github.event_name == 'MERGE_GROUP'", true);
+    is("github.event_name != 'merge_group'", false);
+    is("1 == '1'", true);
+    is("'' == 0", true);
+    is("null == 0", true);
+    is("null == null", true);
+    is("true == 1", true);
+    is("true == false", false);
+    is("'0x10' == 16", true);
+    is("'abc' == 0", false);
+    is("inputs.n == 3", true);
+  });
+
+  it("formats and joins", () => {
+    assert.ok(isUnique(value("${{ format('pr-{0}', github.sha) }}")));
+    assert.deepEqual(value("${{ format('{{{0}}}-{1}', 'a', 2) }}"), literal("{a}-2"));
+    assert.deepEqual(value("${{ format('pr-{0}', github.event.pull_request.number) }}"), literal("pr-"));
+    assert.deepEqual(value("${{ join('a') }}"), literal("a"));
+    assert.ok(isUnique(value("${{ join(github.sha, ',') }}")));
+    assert.equal(value("${{ join(github.workflow) }}"), OPAQUE);
+    assert.ok(isUnique(value("${{ github.workflow }}-${{ github.sha }}")));
+    assert.ok(!isUnique(value("${{ github.workflow }}-${{ github.head_ref }}")));
+    assert.equal(truthy(value("${{ format('{0}', github.workflow) }}")), undefined);
+    assert.equal(truthy(value("x${{ github.workflow }}")), true);
+  });
+
+  it("reports what it can't evaluate, never a value", () => {
+    for (const [text, message] of [
+      ["${{ fromJSON('1') }}", /the function `fromJSON\(\)`/],
+      ["${{ contains(github.ref, 'x') }}", /the function `contains\(\)`/],
+      ["${{ github.workflow || github.sha }}", /`\|\|` on a value ci-kit can't know/],
+      ["${{ github.workflow && github.sha }}", /`&&` on a value/],
+      ["${{ !github.workflow }}", /`!` on a value/],
+      ["${{ github.sha == 'x' }}", /`==` on a value/],
+      ["${{ github.run_number < 3 }}", /syntax/],
+      ['${{ "x" }}', /double-quoted string/],
+      ["${{ github.event.labels.*.name }}", /syntax/],
+      ["${{ github[0] }}", /an index/],
+      ["${{ github.'sha' }}", /a property/],
+      ["${{ github.sha", /no closing/],
+      ["${{ }}", /incomplete/],
+      ["${{ (github.sha }}", /syntax/],
+      ["${{ github.sha github.ref }}", /syntax/],
+      ["${{ format(github.workflow, 'x') }}", /format string/],
+      ["${{ format('{1}', 'x') }}", /placeholder/],
+      ["${{ format('{x}') }}", /placeholder/],
+      ["${{ join() }}", /wrong number/],
+      ["${{ format('a').b }}", /syntax/],
+    ]) {
+      assert.match(error(text) ?? "", message, text);
+    }
+  });
+});

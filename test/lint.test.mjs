@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -364,6 +364,10 @@ describe("merge-queue rule", () => {
       "concurrency: ci-${{ github.ref_name }}\n",
       "concurrency:\n  group: ${{ github.head_ref || github.run_id }}\n",
       "concurrency:\n  group: q-${{ github.event.merge_group.head_sha }}\n",
+      'concurrency: "ci-${{ github.sha }}"\n',
+      "concurrency: >-\n  ci-${{ github.sha }}\n",
+      "concurrency: |\n  ci-${{ github.ref }}\n",
+      "concurrency:\n  group: >-\n    ci-${{ github.sha }}\n  cancel-in-progress: false\n",
       "",
     ]) {
       assert.deepEqual(findings(withGroup(group)), [], group);
@@ -378,6 +382,10 @@ describe("merge-queue rule", () => {
       "concurrency: ${{ github.workflow }}-${{ github.head_ref }}\n",
       "concurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}\n",
       "concurrency:\n  group: ${{ github.refs }}-${{ github.sha_x }}\n",
+      "concurrency: ci-github.sha\n",
+      "concurrency:\n  group: ci-github.sha-github.run_id\n",
+      "concurrency: >-\n  ci-${{ github.workflow }}\n",
+      "concurrency: >-\n  ci-github.sha\n",
     ]) {
       const found = findings(withGroup(group));
       assert.equal(found.length, 1, group);
@@ -411,6 +419,82 @@ describe("merge-queue rule", () => {
     assert.equal(found.length, 1);
     assert.match(found[0].message, /set `config-source: base` on the plan and result steps/);
     assert.deepEqual(findings(fromCheckout, normalizeConfig({ ...queue, mergeQueue: { plan: "full" } })), []);
+  });
+
+  it("evaluates each group for a merge group: the template's and the docs' groups pass", () => {
+    const sources = [
+      "README.md",
+      "RULES.md",
+      ...readdirSync(join(ROOT, "docs/guides")).map((name) => `docs/guides/${name}`),
+      ...readdirSync(join(ROOT, "templates/.github/workflows")).map((name) => `templates/.github/workflows/${name}`),
+      ...readdirSync(join(ROOT, ".github/workflows")).map((name) => `.github/workflows/${name}`),
+    ];
+    const groups = new Set();
+    for (const source of sources) {
+      // The verifier runs on workflow_run, never on merge_group: its group names the run it checks.
+      if (source.endsWith("ci-kit-verify.yml")) continue;
+      for (const match of readFileSync(join(ROOT, source), "utf8").matchAll(
+        /^\s*(?:group|concurrency): (.*\$\{\{.*)$/gm
+      )) {
+        groups.add(match[1].trim());
+      }
+    }
+    assert.ok(groups.has(TEMPLATE.match(/^  group: (.*)$/m)[1]), "the template's group is among them");
+    assert.ok(groups.size >= 3, [...groups].join("\n"));
+    for (const group of groups) {
+      assert.deepEqual(findings(withGroup(`concurrency:\n  group: ${group}\n`)), [], group);
+      assert.deepEqual(findings(withGroup(`concurrency: ${group}\n`)), [], group);
+    }
+  });
+
+  it("flags a group that mentions the commit but is constant, or can't be evaluated, in every form", () => {
+    const constant = [
+      "${{ github.event_name == 'merge_group' && 'ci' || github.sha }}",
+      "${{ github.head_ref || 'ci' }}",
+      "ci-github.sha",
+      "github.sha",
+      "ci",
+      "${{ format('pr-{0}', github.event.pull_request.number) }}",
+    ];
+    const unreadable = [
+      "${{ fromJSON('\"x\"') || github.sha }}",
+      "${{ inputs.id || github.sha }}",
+      "${{ github.sha == 'x' && 'a' || 'b' }}",
+      "ci-${{ github.sha",
+    ];
+    const forms = (group) => [
+      [`concurrency: ${group}\n`, "one line"],
+      [`concurrency: '${group.replaceAll("'", "''")}'\n`, "single-quoted"],
+      [`concurrency: >-\n  ${group}\n`, "folded block"],
+      [`concurrency: |\n  ${group}\n`, "literal block"],
+      [`concurrency:\n  group: ${group}\n  cancel-in-progress: false\n`, "group: mapping"],
+      [`concurrency:\n  group: >-\n    ${group}\n`, "group: folded block"],
+    ];
+    for (const [cases, message] of [
+      [constant, /The workflow's concurrency group is the same for every merge group/],
+      [unreadable, /The workflow's concurrency group can't be checked for a merge group \(it has /],
+    ]) {
+      for (const group of cases) {
+        for (const [text, form] of forms(group)) {
+          const found = findings(withGroup(text));
+          assert.equal(found.length, 1, `${form}: ${group}`);
+          assert.match(found[0].message, message, `${form}: ${group}`);
+          assert.equal(found[0].line, 9, `${form}: ${group}`);
+        }
+        const job = withGroup("").replace(
+          "    timeout-minutes: 5\n",
+          `    timeout-minutes: 5\n    concurrency:\n      group: ${group}\n`
+        );
+        assert.match(findings(job)[0]?.message ?? "", /Job `build`'s concurrency group/, `job: ${group}`);
+      }
+    }
+    for (const [text, form] of forms("ci-${{ github.sha }}")) {
+      assert.deepEqual(findings(withGroup(text)), [], form);
+    }
+    assert.deepEqual(findings(withGroup('concurrency: "ci-${{ github.sha }}"\n')), [], "double-quoted");
+    for (const text of ['concurrency: "ci-\\q"\n', "concurrency: { group: ci }\n", "concurrency: &a ci\n"]) {
+      assert.match(findings(withGroup(text))[0]?.message ?? "", /can't be read as a string/, text);
+    }
   });
 
   it("is silenced inline like any rule", () => {

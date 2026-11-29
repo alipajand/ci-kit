@@ -12,6 +12,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
+import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
 import { fieldKeys, needsList, readWorkflow, scalarOf, stepFields, usesLines, valueOf } from "./workflow.mjs";
 
@@ -33,16 +34,82 @@ export const RULES = {
   "plan-evidence":
     "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
   "merge-queue":
-    "A workflow triggered by `merge_group` gives each merge group its own concurrency group, and `mergeQueue` planning has the trigger and `config-source: base`.",
+    "A workflow triggered by `merge_group` gives each merge group its own concurrency group (evaluated for `merge_group`), and `mergeQueue` planning has the trigger and `config-source: base`.",
 };
 
 /**
- * A concurrency group that differs for each merge group: its commit, its ref (which names the
- * pull request and the base commit) or the run. `github.head_ref` alone is empty on a merge group,
- * so every queued run would share one group.
+ * What each context reference is on a `merge_group` run, for the static evaluator. Its commit, its
+ * refs (which name the pull request and the base commit) and the run are unique to the run;
+ * `github.head_ref` is empty and the pull request is null, since a merge group has none. Every
+ * other reference is opaque: possibly the same for every merge group, possibly empty.
  */
-const PER_MERGE_GROUP =
-  /\bgithub\.(?:sha|ref|ref_name|run_id)(?![\w.])|\bgithub\.event\.merge_group\.head_(?:sha|ref)(?![\w.])/;
+const MERGE_GROUP_UNIQUE = new Set([
+  "github.sha",
+  "github.ref",
+  "github.ref_name",
+  "github.run_id",
+  "github.event.merge_group.head_sha",
+  "github.event.merge_group.head_ref",
+]);
+
+function mergeGroupContext(path) {
+  const name = path.join(".");
+  if (name === "github.event_name") {
+    return literal("merge_group");
+  }
+  if (MERGE_GROUP_UNIQUE.has(name)) {
+    return UNIQUE;
+  }
+  if (name === "github.head_ref") {
+    return literal("");
+  }
+  if (/^github\.event\.(?:pull_request|number)(?:\.|$)/.test(name)) {
+    return literal(null);
+  }
+  return OPAQUE;
+}
+
+/**
+ * A YAML scalar's string, as GitHub reads it: a block scalar (`|`, `>`, with chomping), a quoted
+ * or a plain string. Null for anything else (a flow mapping, say), which lint can't check.
+ */
+function scalarText(entry) {
+  if (/^[|>][+-]?\d?$/.test(entry.inline)) {
+    const lines = entry.block.split("\n").map((line) => line.trim());
+    return lines.join(entry.inline.startsWith(">") ? " " : "\n");
+  }
+  const text = [entry.inline, entry.block.trim()].filter(Boolean).join(" ");
+  if (/^".*"$/s.test(text)) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  if (/^'.*'$/s.test(text)) {
+    return text.slice(1, -1).replaceAll("''", "'");
+  }
+  return /^[{[|>"'&*!%@`]/.test(text) ? null : text;
+}
+
+/**
+ * Why a `concurrency:` value isn't unique to each merge group, or "" when it is. The value is a
+ * string (one line, a block scalar or quoted) or a mapping's `group`. Each `${{ }}` in it is
+ * evaluated for a `merge_group` run; text outside one is literal, so `ci-github.sha` is the same
+ * for every run. Anything the evaluator can't read is a finding too, never a pass.
+ */
+function mergeGroupProblem(lines, entry) {
+  const group = entry.inline === "" ? fieldKeys(lines, entry).get("group") : entry;
+  const text = group ? scalarText(group) : null;
+  if (text === null) {
+    return "can't be read as a string, so ci-kit can't tell it apart for each merge group";
+  }
+  const { value, error } = evaluateTemplate(text, mergeGroupContext);
+  if (error) {
+    return `can't be checked for a merge group (it has ${error})`;
+  }
+  return isUnique(value) ? "" : "is the same for every merge group, so one queued run cancels or replaces another";
+}
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
 
@@ -71,13 +138,13 @@ export function lintWorkflow(file, text, config = null) {
       ...wf.jobs.map((job) => [job.keys.get("concurrency"), `Job \`${job.id}\`'s`]),
     ];
     for (const [entry, whose] of groups) {
-      const group = entry && (entry.inline || valueOf(fieldKeys(wf.lines, entry).get("group")));
-      if (entry && !PER_MERGE_GROUP.test(group)) {
+      const problem = entry ? mergeGroupProblem(wf.lines, entry) : "";
+      if (problem) {
         add(
           "merge-queue",
           entry.line,
-          `${whose} concurrency group is the same for every merge group, so one queued run cancels or replaces ` +
-            "another. Include the commit: `${{ github.event.pull_request.number || github.sha }}`."
+          `${whose} concurrency group ${problem}. Include the commit: ` +
+            "`${{ github.event.pull_request.number || github.sha }}`."
         );
       }
     }

@@ -49,9 +49,17 @@ export async function resolveConfig({
   if (!CONFIG_SOURCES.includes(source)) {
     throw new Error(`ci-kit: config-source must be ${CONFIG_SOURCES.join(" or ")}`);
   }
+  if (source === "base" && event === "merge_group") {
+    // The base decides first, so a queued pull request that deletes or breaks the checkout's
+    // config is still planned by the base that opted in; otherwise the checkout, as before.
+    const base = await mergeGroupConfig({ configPath, payload, repository, token, readAt, root });
+    if (base) {
+      return base;
+    }
+  }
   if (source === "workspace" || event !== "pull_request") {
     const text = readCheckoutConfig(root, configPath);
-    const checkout = {
+    return {
       origin: "workspace",
       config: parseConfig(text, configPath),
       path: configPath,
@@ -60,10 +68,6 @@ export async function resolveConfig({
       changed: false,
       digest: digestOf(text),
     };
-    if (source === "base" && event === "merge_group") {
-      return mergeGroupConfig({ checkout, text, configPath, payload, repository, token, readAt, root });
-    }
-    return checkout;
   }
   const path = repositoryPath(configPath);
   const sha = payload?.pull_request?.base?.sha ?? "";
@@ -75,38 +79,45 @@ export async function resolveConfig({
     return { origin: "bootstrap", config: null, path, sha, via: "", changed: true, digest: "" };
   }
   const config = parseConfig(found.text, `${path} at the base commit ${sha.slice(0, 9)}`);
-  let head = null;
-  try {
-    head = readFileSync(join(root, path), "utf8");
-  } catch {
-    // No config in the checkout: the pull request deletes it, or there is no checkout at all (a
-    // result job that doesn't check out), which has nothing to compare.
-  }
   return {
     origin: "base",
     config,
     path,
     sha,
     via: found.via,
-    changed: head === null ? revParse(root, "HEAD") !== "" : head !== found.text,
+    changed: changedFromBase(root, path, found.text),
     digest: digestOf(found.text),
   };
+}
+
+/** Whether the checkout's config differs from the base's text, a deleted one included. */
+function changedFromBase(root, path, baseText) {
+  let head = null;
+  try {
+    head = readFileSync(join(root, path), "utf8");
+  } catch {
+    // No config in the checkout: the change deletes it, or there is no checkout at all (a result
+    // job that doesn't check out), which has nothing to compare.
+  }
+  return head === null ? revParse(root, "HEAD") !== "" : head !== baseText;
 }
 
 /**
  * The config for a `merge_group` run under `config-source: base`. The merge group's base commit
  * (`merge_group.base_sha`, the target branch's tip that GitHub built the group on) holds the
  * trusted config. When that config opts in to `mergeQueue: { "plan": "impact" }`, it is the
- * config, with origin `base`. In every other case the result is `checkout`, the same answer as
- * before merge queue planning existed: a base SHA that isn't a full commit SHA, a base commit
- * with no config, a config that doesn't read or doesn't parse, or one that doesn't opt in. The
- * checkout's origin is `workspace`, which `mergeQueuePlan` never scopes, so each of those plans
- * every job, and a merge group's own copy of the config can't opt itself in.
+ * config, with origin `base`, and the checkout's copy is only compared with it (a queued pull
+ * request that deletes or breaks it is still planned). In every other case the result is null
+ * and the caller reads the checkout, the same answer as before merge queue planning existed: a
+ * base SHA that isn't a full commit SHA, a base commit with no config, a config that doesn't read
+ * or doesn't parse, or one that doesn't opt in. The checkout's origin is `workspace`, which
+ * `mergeQueuePlan` never scopes, so each of those plans every job, and a merge group's own copy
+ * of the config can't opt itself in.
  */
-async function mergeGroupConfig({ checkout, text, configPath, payload, repository, token, readAt, root }) {
+async function mergeGroupConfig({ configPath, payload, repository, token, readAt, root }) {
   const sha = payload?.merge_group?.base_sha ?? "";
   if (typeof sha !== "string" || !COMMIT_SHA.test(sha) || /^0+$/.test(sha)) {
-    return checkout;
+    return null;
   }
   let path;
   let found;
@@ -115,15 +126,15 @@ async function mergeGroupConfig({ checkout, text, configPath, payload, repositor
     path = repositoryPath(configPath);
     found = await readAt({ root, sha, path, repository, token });
     if (found === null) {
-      return checkout;
+      return null;
     }
     config = parseConfig(found.text, `${path} at the merge group's base commit ${sha.slice(0, 9)}`);
   } catch {
     // Unreadable or invalid on the base: plan as if the base hadn't opted in, which runs everything.
-    return checkout;
+    return null;
   }
   if (config.mergeQueue?.plan !== "impact") {
-    return checkout;
+    return null;
   }
   return {
     origin: "base",
@@ -131,7 +142,7 @@ async function mergeGroupConfig({ checkout, text, configPath, payload, repositor
     path,
     sha,
     via: found.via,
-    changed: text !== found.text,
+    changed: changedFromBase(root, path, found.text),
     digest: digestOf(found.text),
   };
 }

@@ -254,6 +254,35 @@ describe("merge queue: with mergeQueue impact on the base", () => {
     assert.ok(result.jobs["test-api"], "the group's noImpact: ** doesn't apply");
   });
 
+  it("plans and judges with the base's copy a group that deletes or breaks its own config", () => {
+    for (const [what, text] of [
+      ["deletes", null],
+      ["breaks", "{ not json"],
+    ]) {
+      const s = queueCheckout([{ ...API_CHANGE, ".github/ci-kit.json": text }]);
+      const result = plan(s);
+      assert.match(result.stdout, /::notice::This merge group changes \.github\/ci-kit\.json\./, what);
+      assert.equal(JSON.parse(result.outputs.evidence).config.origin, "base", what);
+      assert.ok(result.jobs["test-api"], what);
+      const verdict = judge(s, needsFor(result.outputs), { args: ["--plan-evidence", "recompute"] });
+      assert.equal(verdict.status, 0, `${what}\n${verdict.stdout}`);
+    }
+  });
+
+  it("without the opt-in, a group that deletes its config fails the plan and the judge, as before", () => {
+    const s = queueCheckout([{ ...API_CHANGE, ".github/ci-kit.json": null }], {
+      onBase: { ".github/ci-kit.json": FIXTURE_TEXT },
+    });
+    const outcomes = ["base", "workspace"].map((source) =>
+      run("plan", s.root, { payload: payloadFor(s), env: envFor(s), args: ["--config-source", source] })
+    );
+    for (const outcome of outcomes) {
+      assert.notEqual(outcome.status, 0, outcome.stdout);
+    }
+    assert.equal(outcomes[0].stdout, outcomes[1].stdout);
+    assert.notEqual(judge(s, { changes: { result: "failure" } }).status, 0);
+  });
+
   it("passes an honest run with plan-evidence off, verify and recompute, deselected jobs skipped", () => {
     const s = queueCheckout([API_CHANGE]);
     const outputs = plan(s).outputs;
