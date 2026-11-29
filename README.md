@@ -39,7 +39,7 @@ Anything ci-kit can't decide plans everything, and a plan that failed counts as 
 
 ## Adopting ci-kit
 
-This is the quick start: six steps from nothing to one required check.
+This is the quick start: six steps from nothing to one required check. The [guides](docs/guides/README.md) work through adoption, monorepos, release jobs, trusted config and merge queues with examples that ci-kit's CI executes, and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists the runtimes, the mode for each event and the action interfaces, generated from the source.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
 2. Pin every `alipajand/ci-kit/*@…` reference to a release commit SHA, keeping the tag as a comment (`@<sha> # v1.0.0`). Dependabot's `github-actions` ecosystem then proposes upgrades.
@@ -60,6 +60,7 @@ Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> 
 
 From 1.2.1, the [release workflow](.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
+<!-- doctest: skip network: verifies a published release on GitHub -->
 ```bash
 gh attestation verify ci-kit-1.3.1.tgz --repo alipajand/ci-kit
 gh release verify v1.3.1 --repo alipajand/ci-kit
@@ -79,6 +80,7 @@ The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are
 
 **Actions.** Resolve the tag to its commit, check that the release is signed and immutable, and pin that SHA:
 
+<!-- doctest: skip network: reads the release from GitHub -->
 ```bash
 gh api repos/alipajand/ci-kit/commits/v1.3.1 --jq .sha
 gh release verify v1.3.1 --repo alipajand/ci-kit
@@ -86,12 +88,14 @@ gh release verify v1.3.1 --repo alipajand/ci-kit
 
 **CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
 
+<!-- doctest: skip synopsis: <sha> is the release commit -->
 ```bash
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 ```
 
 **Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz`:
 
+<!-- doctest: skip network: downloads and verifies a published release -->
 ```bash
 gh release download v1.3.1 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS
 sha256sum --check SHA256SUMS   # on macOS: shasum -a 256 --check SHA256SUMS
@@ -101,6 +105,7 @@ npm exec --yes --package="$PWD/ci-kit-1.3.1.tgz" -- ci-kit lint   # an absolute 
 
 **npm, from 1.4.0.** The release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
 
+<!-- doctest: skip network: reads the package from npm -->
 ```bash
 npx --yes @alipajand/ci-kit@<version> lint
 npm view @alipajand/ci-kit@<version> dist.integrity dist.attestations.url
@@ -175,6 +180,7 @@ It prints one line per job (`ok`, `FAIL`) and a summary table.
 
 CI result can only be as strong as the repository settings around it: if nothing requires a pull request, or "CI result" isn't a required check, or a pull request can edit the workflow that judges it without anyone's review, a passing verdict doesn't stop a merge. `ci-kit settings` reads those settings and reports them. It only reads (GET requests, nothing is changed), and a setting the token can't read is reported as unknown, never as compliant.
 
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
 ```bash
 GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> settings --repository owner/name [--branch main] [--check "CI result"]
 ```
@@ -205,6 +211,7 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 
 ## CLI
 
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--config .github/ci-kit.json]
 ```
@@ -217,6 +224,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 ## Developing
 
+<!-- doctest: dev -->
 ```bash
 npm ci --ignore-scripts
 npm run test:coverage
@@ -225,10 +233,13 @@ npm run format:check
 
 The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. A failing property prints its seed; `FC_SEED=<seed> npm test` replays it. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
 
+<!-- doctest: dev -->
 ```bash
 node bin/ci-kit.mjs lint
 ```
 
 ci-kit's own CI runs its own actions at the commit under test (`uses: $/plan`), then actionlint, zizmor and the agent checks. CodeQL and OpenSSF Scorecard run separately. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CHANGELOG.md](CHANGELOG.md) for releases.
+
+Every code block in the Markdown files carries a `<!-- doctest: … -->` annotation, and `test/docs.test.mjs` runs or checks it (`test/doctest.mjs` lists the kinds). `test/links.test.mjs` checks every relative link and anchor without the network. After changing `engines`, an `action.yml`, a workflow's Node version or the planner, run `node test/compatibility.mjs --write`: `test/compatibility-matrix.test.mjs` fails while docs/COMPATIBILITY.md is stale.
 
 More about the project: [GOVERNANCE.md](GOVERNANCE.md) (who decides, and continuity), [ROADMAP.md](ROADMAP.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the security [assurance case](docs/ASSURANCE_CASE.md).

@@ -1,0 +1,160 @@
+// Link checking without the network: every relative link in a tracked Markdown file must name a
+// tracked file or directory, every #anchor a heading of its target, and every external link must
+// be https. Nothing here fetches a URL (AGENTS.md: no network call outside src/github.mjs).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import { describe, it } from "node:test";
+
+const ROOT = join(import.meta.dirname, "..");
+const TRACKED = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
+const FILES = new Set(TRACKED);
+const DIRS = new Set(
+  TRACKED.flatMap((file) =>
+    file
+      .split("/")
+      .slice(0, -1)
+      .map((_, i, parts) => parts.slice(0, i + 1).join("/"))
+  )
+);
+const DOCS = TRACKED.filter((file) => file.endsWith(".md"));
+
+/** The text of a Markdown file with fenced blocks and inline code blanked, line numbers kept. */
+export function proseOf(text) {
+  let fence = null;
+  return text
+    .split("\n")
+    .map((line) => {
+      const marker = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+        return "";
+      }
+      if (marker) {
+        fence = marker[1];
+        return "";
+      }
+      return line.replace(/(`+)(?:(?!\1).)+?\1/g, (code) => " ".repeat(code.length));
+    })
+    .join("\n");
+}
+
+/** GitHub's heading anchors: lowercased, punctuation dropped, spaces to hyphens, repeats numbered. */
+export function anchorsOf(text) {
+  const anchors = new Set();
+  const seen = new Map();
+  let fence = null;
+  for (const line of text.split("\n")) {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length))) {
+      fence = fence ? null : marker[1];
+      continue;
+    }
+    const heading = fence ? null : /^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (!heading) continue;
+    const slug = heading[1]
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/<[^>]+>/g, "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M}\- _]/gu, "")
+      .replace(/ /g, "-");
+    const count = seen.get(slug) ?? 0;
+    seen.set(slug, count + 1);
+    anchors.add(count ? `${slug}-${count}` : slug);
+  }
+  for (const [, id] of text.matchAll(/<a\s+(?:name|id)="([^"]+)"/g)) anchors.add(id);
+  return anchors;
+}
+
+/** The links of a Markdown file: [{ line, target }], inline and reference definitions. */
+export function linksOf(text) {
+  const links = [];
+  proseOf(text)
+    .split("\n")
+    .forEach((line, index) => {
+      for (const match of line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+        links.push({ line: index + 1, target: match[1] });
+      }
+      const definition = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)/.exec(line);
+      if (definition) links.push({ line: index + 1, target: definition[1] });
+      for (const match of line.matchAll(/<a\s[^>]*href="([^"]+)"/g)) links.push({ line: index + 1, target: match[1] });
+    });
+  return links;
+}
+
+const anchorCache = new Map();
+const anchorsIn = (file) => {
+  if (!anchorCache.has(file)) anchorCache.set(file, anchorsOf(readFileSync(join(ROOT, file), "utf8")));
+  return anchorCache.get(file);
+};
+
+/** What is wrong with one link of `file`, or null. */
+export function checkLink(file, target) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+    return /^(https:\/\/|mailto:)/.test(target) ? null : `${target}: external links use https`;
+  }
+  const [path, anchor] = target.split("#", 2);
+  const resolved = path ? normalize(join(dirname(file), decodeURIComponent(path))).replace(/\/$/, "") : file;
+  if (resolved.startsWith("..")) {
+    return `${target}: points outside the repository`;
+  }
+  if (!FILES.has(resolved) && !DIRS.has(resolved)) {
+    return `${target}: ${resolved} isn't a tracked file or directory`;
+  }
+  if (anchor !== undefined) {
+    if (!resolved.endsWith(".md")) {
+      return null; // a line anchor (#L12) in a source file: GitHub's, not checked
+    }
+    if (!anchorsIn(resolved).has(anchor)) {
+      return `${target}: ${resolved} has no heading #${anchor}`;
+    }
+  }
+  return null;
+}
+
+describe("links", () => {
+  for (const file of DOCS) {
+    it(file, () => {
+      const problems = linksOf(readFileSync(join(ROOT, file), "utf8"))
+        .map(({ line, target }) => [line, checkLink(file, target)])
+        .filter(([, problem]) => problem)
+        .map(([line, problem]) => `${file}:${line}: ${problem}`);
+      assert.deepEqual(problems, []);
+    });
+  }
+});
+
+describe("link checker", () => {
+  it("skips code, reads inline links, definitions and anchors", () => {
+    const text = [
+      "# Install and verify",
+      "See [the rules](RULES.md#supply-chain) and `[not](a-link.md)`.",
+      "```",
+      "[also not](missing.md)",
+      "```",
+      "[ref]: <docs/TRUST_MODEL.md>",
+      '<a href="https://example.com">x</a>',
+    ].join("\n");
+    assert.deepEqual(linksOf(text), [
+      { line: 2, target: "RULES.md#supply-chain" },
+      { line: 6, target: "docs/TRUST_MODEL.md" },
+      { line: 7, target: "https://example.com" },
+    ]);
+  });
+
+  it("makes GitHub's anchors", () => {
+    const anchors = anchorsOf("# What CI result requires\n## `config-source`: base\n## Notes\n## Notes\n");
+    assert.deepEqual([...anchors], ["what-ci-result-requires", "config-source-base", "notes", "notes-1"]);
+  });
+
+  it("flags missing files, missing anchors, http and links out of the repository", () => {
+    assert.equal(checkLink("README.md", "RULES.md"), null);
+    assert.equal(checkLink("docs/ARCHITECTURE.md", "../RULES.md"), null);
+    assert.equal(checkLink("README.md", "src"), null);
+    assert.match(checkLink("README.md", "NOPE.md"), /isn't a tracked file/);
+    assert.match(checkLink("README.md", "#no-such-heading"), /has no heading/);
+    assert.match(checkLink("README.md", "http://example.com"), /use https/);
+    assert.match(checkLink("README.md", "../outside.md"), /outside the repository/);
+  });
+});

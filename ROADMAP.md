@@ -10,7 +10,7 @@ What ci-kit intends to do, and not do, through the end of 2027. Plans can change
 - **Configuration schema.** Publish a JSON Schema for `.github/ci-kit.json` so editors can validate it.
 - **Supply chain.** Keep every release signed with build provenance, keep the OpenSSF Scorecard and Best Practices results current, and adopt the newer GitHub Actions security features as they ship.
 - **Distribution (1.4.0).** Publish the npm package `@alipajand/ci-kit` (the `ci-kit` command) from the release workflow, with npm trusted publishing and no long-lived npm token. List ci-kit on the GitHub Marketplace through a separate, thin listing repository. The action paths stay as they are. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
-- **Documentation.** Add worked examples for monorepos (workspaces and dependents) and for release jobs.
+- **Documentation.** Keep the guides in docs/guides/ executed by CI, and add one for each feature that changes how a workflow is wired.
 
 ## Not planned
 

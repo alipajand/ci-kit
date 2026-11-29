@@ -1,0 +1,156 @@
+# Trusted config
+
+ci-kit's config decides which jobs a pull request may skip, so a pull request must not be able to edit the config that plans it. This guide shows how ci-kit validates the config, where it reads it from, and what happens on the pull request that adopts ci-kit, when the base has no config yet.
+
+Every sample here runs in CI (`test/docs.test.mjs`) against `src/config.mjs`, `src/lint.mjs` and `src/plan.mjs`.
+
+## A config is valid or nothing is skipped
+
+Unknown keys are errors, so a typo can't silently turn a rule off:
+
+<!-- doctest: config fails -->
+```json
+{
+  "jobs": { "test": { "paths": ["src/**"] } },
+  "noImpcat": ["docs/**"]
+}
+```
+
+A job that selects nothing is an error, and so is a job listed twice:
+
+<!-- doctest: config fails -->
+```json
+{
+  "jobs": { "test": { "paths": [] } }
+}
+```
+
+<!-- doctest: config fails -->
+```json
+{
+  "jobs": { "test": { "paths": ["src/**"] } },
+  "alwaysRun": ["test"]
+}
+```
+
+A config error fails the plan step, and CI result then requires every job. The same holds for any other plan failure: nothing ci-kit can't decide is ever skipped.
+
+## Read the config from the base
+
+On a `pull_request` run the checkout is the pull request's merge commit, config included. With `config-source: base`, the plan and CI result read `.github/ci-kit.json` from the pull request's base commit instead, so a change to the config applies once it's merged, not to the pull request that makes it. Every other event reads the checkout, which is already the branch it runs for.
+
+<!-- doctest: config -->
+```json
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "jobs": { "test": { "paths": ["src/**", "test/**", "package.json", "package-lock.json"] } },
+  "alwaysRun": ["build"],
+  "noImpact": ["docs/**"],
+  "markdownOnly": true
+}
+```
+
+Both steps must read the same source, or the plan and the judge could disagree about which jobs exist. `ci-kit lint` fails a workflow whose plan step sets `config-source: base` and whose result step doesn't:
+
+<!-- doctest: workflow findings=config-source -->
+```yaml
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      test: ${{ fromJSON(steps.plan.outputs.jobs)['test'] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        uses: alipajand/ci-kit/plan@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+        with:
+          config-source: base
+
+  build:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm run build
+
+  test:
+    needs: changes
+    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci && npm test
+
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, build, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: alipajand/ci-kit/result@1f9d5db08b054abc947f4b5dbdce65edef013b40 # v1.3.1
+        with:
+          needs: ${{ toJSON(needs) }}
+```
+
+The fix is `config-source: base` on the result step as well, as in [adopting](adopting.md).
+
+## The pull request that adopts ci-kit
+
+When the base has no config yet, there is nothing trusted to plan with. The plan runs everything, whatever the change:
+
+<!-- doctest: plan -->
+```json
+{
+  "event": "pull_request",
+  "baseRef": "feature",
+  "changedFiles": ["docs/setup.txt"],
+  "untrusted": "no trusted config: .github/ci-kit.json isn't on the base yet"
+}
+```
+
+<!-- doctest: plan-result -->
+```json
+{ "mode": "full", "jobs": { "test": true }, "reason": "no trusted config: .github/ci-kit.json isn't on the base yet" }
+```
+
+CI result then requires every job in `needs` to succeed, and compares that list with the base's copy of the workflow, when it has one. With `bootstrap: require-inventory` on the result step, it fails when the base has no copy to compare with. The README's [Trusted config](../../README.md#trusted-config) has the details.
+
+## What it doesn't cover
+
+The workflow file itself comes from the pull request. A pull request can edit the result job. Protect `.github/` with CODEOWNERS and required code-owner review, and see [docs/TRUST_MODEL.md](../TRUST_MODEL.md) for what has to enforce policy from outside the workflow.

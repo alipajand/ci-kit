@@ -102,6 +102,7 @@ Done once, before tagging v1.4.0:
 4. Leave `NPM_PUBLISH` unset and push the signed `v1.4.0` tag. The GitHub release is created as before, and the npm job is skipped.
 5. Download and verify the tarball with the README's release-tarball commands, then publish it from that file:
 
+   <!-- doctest: skip owner: the manual first publication, path B -->
    ```bash
    npm login
    npm publish alipajand-ci-kit-1.4.0.tgz --access public --provenance=false --ignore-scripts
@@ -162,6 +163,7 @@ For each ci-kit release from v1.4.0:
 
 4. Render the template at that release:
 
+   <!-- doctest: skip owner: renders the listing from a release on GitHub -->
    ```bash
    tag=v1.4.0
    sha="$(gh api repos/alipajand/ci-kit/commits/$tag --jq .sha)"
