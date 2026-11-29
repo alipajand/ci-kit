@@ -30,7 +30,7 @@ The tests hold each schema to the code that reads or writes it (`test/schema.tes
 The config's `version` key is the switch between config contracts. `$schema` is for editors: ci-kit doesn't read it (a versioned config only has to give a string), so pointing it at another schema changes nothing about how the config is read.
 
 - **No `version`: legacy version 1.** It is read exactly as 1.x always read it, leniently in a few places (the README's [Schemas](../README.md#schemas-and-contracts) lists them), and it stays readable for as long as version 1 is.
-- **`"version": 1`.** The same contract, held to the published schema where the legacy reading is lenient. A ci-kit older than 1.5.0 rejects `version` as an unknown key, and fails closed: add it after upgrading.
+- **`"version": 1`.** The same contract, held to the published schema where the legacy reading is lenient. A ci-kit older than 1.4.0 rejects `version` as an unknown key, and fails closed: add it after upgrading.
 - **Any other version** is an error in a ci-kit that doesn't read it.
 
 `ci-kit validate` shows the difference before you add `version`: on a legacy config it reports each place the schema rejects as a warning with its JSON pointer, and still exits 0, because the plan accepts it. With `"version": 1` the same places are errors.
