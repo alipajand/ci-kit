@@ -217,15 +217,21 @@ function lintPlanWiring(file, wf, config) {
 
   // A judge told to check the plan's evidence, with no evidence forwarded, finds every plan
   // unusable: every planned job then runs, and a deselected one fails CI result.
+  // Any value but `off` counts, an expression included: the lint can't tell what it evaluates to.
   const evidence = inputOf(wf, result, "result", "plan-evidence");
   if (evidence?.value && evidence.value !== "off" && planJob) {
     const outputs = valueOf(planJob.keys.get("outputs"));
-    if (!/(^|\n)\s*evidence:\s*\$\{\{\s*steps\.[\w-]+\.outputs\.evidence\s*\}\}/.test(outputs)) {
+    // The output must come from the plan step itself: another step's `evidence` output is empty.
+    const id = scalarOf(ciKitStep(wf, planJob, "plan")?.fields.get("id"));
+    const from = new RegExp(
+      `(^|\\n)\\s*evidence:\\s*\\$\\{\\{\\s*steps\\.${escapeRegExp(id)}\\.outputs\\.evidence\\s*\\}\\}`
+    );
+    if (!id || !from.test(outputs)) {
       add(
         "plan-evidence",
         evidence.line,
         `The result step checks the plan's evidence (\`plan-evidence: ${evidence.value}\`), but plan job ` +
-          `\`${plan}\` doesn't expose \`evidence: \${{ steps.<id>.outputs.evidence }}\`.`
+          `\`${plan}\` doesn't expose \`evidence: \${{ steps.${id || "<id>"}.outputs.evidence }}\` from its plan step.`
       );
     }
   }
@@ -292,14 +298,24 @@ function configSourceOf(wf, job, name) {
  * null when the job has no such step.
  */
 function inputOf(wf, job, name, key) {
+  const step = ciKitStep(wf, job, name);
+  if (!step) {
+    return null;
+  }
+  // A block scalar's text stands in for its value: not `off`, so a check that depends on it runs.
+  const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
+  return { line: step.line, value: entry ? scalarOf(entry) || valueOf(entry) || null : null };
+}
+
+/** The ci-kit `name` step (`plan`, `result`) in `job`, as { line, fields }, or null. */
+function ciKitStep(wf, job, name) {
   if (!job) {
     return null;
   }
   for (const { line, ref } of usesLines(wf.lines)) {
     const fields = line > job.start && line < job.end && isCiKit(ref, name) ? stepFields(wf.lines, line) : null;
     if (fields?.get("uses")?.line === line) {
-      const entry = fieldKeys(wf.lines, fields.get("with")).get(key);
-      return { line, value: entry ? scalarOf(entry) || null : null };
+      return { line, fields };
     }
   }
   return null;

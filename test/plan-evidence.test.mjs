@@ -140,6 +140,10 @@ describe("plan evidence", () => {
     const garbage = needsFor(plan.outputs);
     garbage.changes.outputs.evidence = '{"v":1}';
     assert.match(judge(s, garbage, ["--plan-evidence", "verify"]).stdout, /Plan: unusable \(the evidence is missing/);
+    // An option given without a value is an error, not its default (`off`).
+    const bare = judge(s, needsFor(plan.outputs), ["--plan-evidence"]);
+    assert.equal(bare.status, 1);
+    assert.match(bare.stdout, /::error::ci-kit: --plan-evidence needs a value/);
     const bad = judge(s, needsFor(plan.outputs), ["--plan-evidence", "trust-me"]);
     assert.equal(bad.status, 1);
     assert.match(bad.stdout, /::error::ci-kit: plan-evidence must be off, verify, recompute/);
