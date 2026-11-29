@@ -119,6 +119,36 @@ describe("the cross-language graph", () => {
     assert.equal(unknown.unknown[0].ecosystem, "go");
   });
 
+  it("lists a name only the config gives as a node, so every edge's ends are nodes", () => {
+    const config = normalizeConfig({
+      workspaceInputs: { spec: ["spec/**"] },
+      workspaceDependencies: { client: ["spec"] },
+      jobs: { a: { workspaces: ["*"] } },
+    });
+    const graph = readGraph(memoryReader({}), config);
+    assert.deepEqual(graph.nodes, [
+      { name: "client", components: [] },
+      { name: "spec", components: [] },
+    ]);
+    assert.deepEqual(graph.edges, [
+      { from: "client", to: "spec", kind: "declared", provenance: { file: ".github/ci-kit.json" } },
+    ]);
+    assert.deepEqual(graph.uncertain, []);
+    const names = new Set(graph.nodes.map((node) => node.name));
+    for (const edge of graph.edges) assert.ok(names.has(edge.from) && names.has(edge.to), edge.from);
+    // Every edge's ends are nodes in the mixed fixture too, with an unresolved target among them.
+    const mixed = readGraph(
+      checkoutReader(MIXED),
+      normalizeConfig({ ...RAW, workspaceDependencies: { "infra/lambda": ["ghost"] } })
+    );
+    const mixedNames = new Set(mixed.nodes.map((node) => node.name));
+    for (const edge of mixed.edges) assert.ok(mixedNames.has(edge.from) && mixedNames.has(edge.to), edge.to);
+    assert.deepEqual(
+      mixed.nodes.find((node) => node.name === "ghost"),
+      { name: "ghost", components: [] }
+    );
+  });
+
   it("finds a dependency's line only where the manifest names it as a whole", () => {
     assert.equal(lineNaming("require (\n\texample.com/a/b v1\n)\n", "example.com/a/b"), 2);
     assert.equal(lineNaming("require example.com/a/bc v1\n", "example.com/a/b"), 0);
@@ -318,10 +348,17 @@ describe("planning the mixed fixture", () => {
   it("prints an uncertain name without control characters", () => {
     const config = normalizeConfig({
       jobs: { a: { workspaces: ["*"] } },
-      workspaceDependencies: { "x\ny": ["z\u2028"] },
+      // `a/b` is mapped, so the plan is impact and its reason reaches the uncertainty.
+      workspaceInputs: { a: ["a/**"], "w\r\n::error::x": ["a/**"] },
+      workspaceDependencies: { "x\n::error::y": ["z\u2028"], "p\u0085q": ["r\u001b"] },
     });
     const result = planJobs(config, { event: "pull_request", baseRef: "x", changedFiles: ["a/b"], workspaces: [] });
-    assert.doesNotMatch(result.reason, /[\n\u2028]/);
+    assert.equal(result.mode, "impact");
+    assert.match(result.reason, /; uncertain: /);
+    // Neither the affected names nor the uncertain ones and their reasons carry a control
+    // character, so no line of the log the reason goes into can start a workflow command.
+    assert.doesNotMatch(result.reason, /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+    assert.match(result.reason, /^affects a, p\?q, w\?\?::error::x, x\?::error::y; uncertain: /);
   });
 });
 

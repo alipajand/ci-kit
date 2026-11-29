@@ -31,8 +31,9 @@ const REVISION = /^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$/;
 
 /**
  * Why each workspace in `graph` is affected by `changedFiles`: a Map of name → `{ via: "file",
- * file }` (it owns a changed file), `{ via: "input", file }` (a `workspaceInputs` glob matches one),
- * `{ via: "uncertain", reason }` (a declared edge of its names nothing the base's graph has, so
+ * file }` (it owns a changed file), `{ via: "reads", file }` (a changed root file is one its
+ * component reads, one of its `inputs`), `{ via: "input", file }` (a `workspaceInputs` glob
+ * matches one), `{ via: "uncertain", reason }` (a declared edge of its names nothing the base's graph has, so
  * every change affects it) or `{ via: "dependency", on }` (it depends on an affected workspace).
  * A dependency through an edge the config declares, or one `crossEcosystemEdges` derives, also
  * gives its `kind`. The edges are the planner's (`plannedEdges`), so the names are the plan's.
@@ -43,6 +44,10 @@ export function affectedCauses(config, changedFiles, graph) {
   for (const file of changedFiles) {
     for (const owner of ownersOf(graph, file)) {
       if (!causes.has(owner.name)) causes.set(owner.name, { via: "file", file });
+    }
+    // A root file a component reads (its `inputs`) affects it, as in the plan (`selectJobs`).
+    for (const ws of graph) {
+      if (!causes.has(ws.name) && ws.inputs?.includes(file)) causes.set(ws.name, { via: "reads", file });
     }
     for (const [name, patterns] of Object.entries(config.workspaceInputs)) {
       if (!causes.has(name) && matchesAny(patterns, file)) causes.set(name, { via: "input", file });
@@ -97,11 +102,13 @@ export function explainPlan(config, { plan, changedFiles, causes }) {
 const describeCause = (cause) =>
   cause.via === "dependency"
     ? `depends on ${cause.on}${cause.kind ? ` (${cause.kind})` : ""}`
-    : cause.via === "input"
-      ? `its workspaceInputs match ${cause.file}`
-      : cause.via === "uncertain"
-        ? `uncertain, so every change affects it: ${cause.reason}`
-        : `owns ${cause.file}`;
+    : cause.via === "reads"
+      ? `reads ${cause.file}`
+      : cause.via === "input"
+        ? `its workspaceInputs match ${cause.file}`
+        : cause.via === "uncertain"
+          ? `uncertain, so every change affects it: ${cause.reason}`
+          : `owns ${cause.file}`;
 
 export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.out, err = STDIO.err } = {}) {
   const { options, error } = parseArgs(argv, {

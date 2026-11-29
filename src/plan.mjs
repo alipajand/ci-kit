@@ -284,7 +284,9 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     const byPath = changedFiles.some((path) => matchesAny(selector.paths, path));
     jobs[job] = byWorkspace || byPath;
   }
-  const names = [...affected].sort();
+  // A name can come from a config key or a pull request's manifest: printable, so no control
+  // character (a line break before `::error::`, say) reaches the log through the reason.
+  const names = [...affected].sort().map(printable);
   const doubt = graph.uncertain.length > 0 ? `; uncertain: ${list(graph.uncertain.map(describeUncertain))}` : "";
   return {
     jobs,

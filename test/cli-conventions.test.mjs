@@ -34,9 +34,9 @@ import {
 } from "../src/cli.mjs";
 import { DOCTOR_CHECKS, diagnose, runDoctor } from "../src/doctor.mjs";
 import { normalizeConfig } from "../src/config.mjs";
-import { affectedCauses, runExplain } from "../src/explain.mjs";
+import { affectedCauses, explainPlan, runExplain } from "../src/explain.mjs";
 import { INIT_FILES, runInit, starterConfig, templateText } from "../src/init.mjs";
-import { MODES } from "../src/plan.mjs";
+import { MODES, planJobs } from "../src/plan.mjs";
 import { findPins, isCiKitRepository } from "../src/pins.mjs";
 import { runValidate, validateConfigText } from "../src/validate.mjs";
 import { pr, pullRequestCheckout } from "./cli.mjs";
@@ -812,6 +812,32 @@ describe("ci-kit explain", () => {
       });
       // Off by default, as in the plan: the image isn't affected.
       assert.deepEqual([...affectedCauses(config({}), ["lib/a.go"], graph).keys()], ["lib", "svc/x"]);
+    });
+
+    it("traces a root file a component reads, and its declared dependents, as the plan does", () => {
+      // compose.yaml is one of the image's inputs, and another job's paths place it, so the plan
+      // stays impact; the client, declared to depend on the image, runs.
+      const graph = [
+        { name: "api", ecosystem: "docker", dir: "svc", deps: [], inputs: ["compose.yaml"] },
+        { name: "client", ecosystem: "node", dir: "web", deps: [] },
+      ];
+      const config = normalizeConfig({
+        components: ["docker", "node"],
+        workspaceDependencies: { client: [{ on: "api", kind: "runtime" }] },
+        jobs: { "test-client": { workspaces: ["client"] }, compose: { paths: ["compose.yaml"] } },
+      });
+      const changedFiles = ["compose.yaml"];
+      const plan = planJobs(config, { event: "pull_request", baseRef: "x", changedFiles, workspaces: graph });
+      assert.equal(plan.mode, "impact");
+      assert.equal(plan.jobs["test-client"], true);
+      const causes = affectedCauses(config, changedFiles, graph);
+      assert.deepEqual(Object.fromEntries(causes), {
+        api: { via: "reads", file: "compose.yaml" },
+        client: { via: "dependency", on: "api", kind: "runtime" },
+      });
+      const jobs = explainPlan(config, { plan, changedFiles, causes });
+      for (const job of jobs) assert.equal(job.runs, job.workspaces.length > 0 || job.files.length > 0, job.id);
+      assert.deepEqual(jobs.find((job) => job.id === "test-client").workspaces, ["client"]);
     });
 
     it("says why an uncertain name is affected", async () => {

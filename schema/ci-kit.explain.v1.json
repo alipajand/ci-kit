@@ -126,8 +126,8 @@
           "minLength": 1
         },
         "via": {
-          "description": "file: it owns a changed file. input: its workspaceInputs match one. uncertain: a declared edge of its names nothing in the base's graph, so every change affects it (reason). dependency: it depends on another affected workspace (on).",
-          "enum": ["file", "input", "uncertain", "dependency"]
+          "description": "file: it owns a changed file. reads: a changed root file is one its component reads (its inputs). input: its workspaceInputs match one. uncertain: a declared edge of its names nothing in the base's graph, so every change affects it (reason). dependency: it depends on another affected workspace (on).",
+          "enum": ["file", "reads", "input", "uncertain", "dependency"]
         },
         "file": {
           "type": "string"

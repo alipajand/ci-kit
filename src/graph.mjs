@@ -215,6 +215,8 @@ const provenanceOf = (file, line) => (line > 0 ? { file, line } : { file });
  *   unknown: [{ ecosystem, dir, manifest, reason }] }`
  *
  * A workspace's ecosystem is `workspaces`. One graph is read, so every name in it is trusted.
+ * A name only the config gives (a `workspaceInputs` key or a declared edge's end) is a node with
+ * no components.
  */
 export function readGraph(reader, config, { configPath = DEFAULT_CONFIG_PATH } = {}) {
   const cached = cachedReader(reader);
@@ -277,6 +279,13 @@ export function readGraph(reader, config, { configPath = DEFAULT_CONFIG_PATH } =
   const byName = new Map();
   for (const { ecosystem, name, dir, manifest } of components) {
     byName.set(name, [...(byName.get(name) ?? []), { ecosystem, dir, manifest }]);
+  }
+  // A name only the config gives (a `workspaceInputs` key, or either end of a declared edge) is a
+  // node too, with no components, so every edge's ends are nodes.
+  for (const name of [...Object.keys(config.workspaceInputs ?? {}), ...declared.flatMap((e) => [e.from, e.to])]) {
+    if (!byName.has(name)) {
+      byName.set(name, []);
+    }
   }
   const nodes = [...byName.keys()].sort(compare).map((name) => {
     const own = [...new Set(inputs.get(name) ?? [])].sort(compare);
