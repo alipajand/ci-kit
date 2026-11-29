@@ -442,14 +442,28 @@ describe("YAML ci-kit can't read with certainty", () => {
       const concurrency = rule(workflow({ head, on }), "concurrency");
       const queue = rule(workflow({ head, on, concurrency: "concurrency: x\n" }), "merge-queue");
       if (!expected) {
-        assert.equal(concurrency.length, 1);
-        assert.match(concurrency[0].message, certainty("concurrency"));
-        assert.equal(concurrency[0].line, wf.onUncertain + 1);
+        // One finding on every line ci-kit can't be certain of, so an ignore on one leaves the rest.
+        assert.deepEqual(
+          concurrency.map((f) => f.line),
+          wf.onDoubts.map((line) => line + 1)
+        );
+        assert.equal(wf.onDoubts[0], wf.onUncertain);
+        for (const f of concurrency) {
+          assert.match(f.message, certainty("concurrency"));
+        }
         assert.match(queue[0]?.message ?? "", certainty("merge-queue"));
-        // Cleared by the inline ignore its message names.
-        const line = workflow({ head, on }).split("\n")[wf.onUncertain];
-        const ignored = workflow({ head, on }).replace(`${line}\n`, `# ci-kit-ignore: concurrency checked\n${line}\n`);
-        assert.deepEqual(rule(ignored, "concurrency"), [], "ignored");
+        // Cleared by the inline ignore its message names, on every line it reports.
+        const lines = workflow({ head, on }).split("\n");
+        for (const line of [...wf.onDoubts].reverse()) {
+          lines.splice(line, 0, "# ci-kit-ignore: concurrency checked");
+        }
+        assert.deepEqual(rule(lines.join("\n"), "concurrency"), [], "ignored");
+        if (wf.onDoubts.length > 1) {
+          // An ignore on the first line alone leaves the others reported.
+          const first = workflow({ head, on }).split("\n");
+          first.splice(wf.onUncertain, 0, "# ci-kit-ignore: concurrency checked");
+          assert.equal(rule(first.join("\n"), "concurrency").length, wf.onDoubts.length - 1, "the rest");
+        }
         return;
       }
       const triggered = expected.includes("pull_request") || expected.includes("push");
@@ -566,6 +580,20 @@ describe("lint rules", () => {
         assert.match(f.message, new RegExp(`with certainty[^]*ci-kit-ignore: ${f.rule}`));
       }
     }
+    // A step written as a flow mapping is a `uses:` ci-kit doesn't read.
+    const flow = lintWorkflow("x.yml", GOOD.replace(step, "      - {uses: actions/checkout@v6}\n"));
+    assert.deepEqual(
+      flow.filter((f) => f.line === 15).map((f) => f.rule),
+      ["pinned-uses", "checkout-credentials"]
+    );
+    // Shell text in a block scalar holds no key: neither `{uses: demo}` nor a heredoc's `uses:`.
+    const script =
+      "      - run: |\n          echo '{uses: demo}'\n          cat <<'YAML'\n          uses: actions/checkout@v6\n" +
+      '          YAML\n      - run: >-\n          echo "{uses: demo}"\n';
+    assert.deepEqual(rules(GOOD.replace("      - uses: ./local\n", script)), []);
+    // A line less indented than the block scalar's first line is where parsers can disagree: read.
+    const shallow = "      - run: |\n            echo\n          uses: actions/checkout@v6\n";
+    assert.deepEqual(rules(GOOD.replace("      - uses: ./local\n", shallow)), ["pinned-uses"]);
     // An escape YAML 1.2 defines is read as the action it names.
     const escaped = GOOD.replace(step, `      - uses: "actions/check\\x6fut@${SHA}" # v6\n`);
     assert.deepEqual(rules(escaped), []);
@@ -585,10 +613,38 @@ describe("lint rules", () => {
       /can't read this line as a job with certainty/
     );
     assert.equal(hidden.find((f) => f.rule === "concurrency").line, 8);
+    // So does an `on:` ci-kit can't read with certainty, which could name pull_request.
+    const uncertain = lintWorkflow(
+      "x.yml",
+      perJob.replace(/on:\n(?: {2,}.*\n)+/, "on: *triggers\n").replace("jobs:\n", "jobs:\n  other : {runs-on: x}\n")
+    );
+    assert.deepEqual(
+      uncertain
+        .filter((f) => f.rule === "concurrency")
+        .map((f) => [f.line, /can't read this line as a job/.test(f.message)]),
+      [[6, true]]
+    );
+    // And a job ci-kit can't read could run on a runner with no timeout.
+    assert.deepEqual(
+      hidden.filter((f) => f.rule === "timeout").map((f) => f.line),
+      [8, 9]
+    );
     // No job read at all is no job with a group.
-    assert.deepEqual(rules(noGroup.replace(/jobs:\n[^]*$/, "jobs: {build: {runs-on: x, concurrency: x}}\n")), [
-      "concurrency",
-    ]);
+    // A flow-form `jobs:` reads as no job: no job with a group, and none ci-kit can see a timeout on.
+    const flow = lintWorkflow(
+      "x.yml",
+      noGroup.replace(/jobs:\n[^]*$/, "jobs: {build: {runs-on: x, concurrency: x}}\n")
+    );
+    assert.deepEqual(
+      flow.map((f) => f.rule),
+      ["concurrency", "timeout"]
+    );
+    const jobsLine = noGroup.split("\n").indexOf("jobs:") + 1;
+    assert.equal(flow[1].line, jobsLine);
+    assert.match(
+      flow[1].message,
+      /can't read this line as a job with certainty[^]*`# ci-kit-ignore: timeout <reason>`/
+    );
     const merged = lintWorkflow(
       "x.yml",
       GOOD.replace("    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n", "    <<: *runner\n")
@@ -696,7 +752,6 @@ describe("plan wiring", () => {
         "          persist-credentials: &p false\n          fetch-depth: 0",
         "plan-job",
       ],
-      ["        uses: alipajand/ci-kit/plan@", '        uses: "alipajand/ci-kit/pl\\qan@', "plan-job"],
       ["  test-api:\n", "  test-api:\n    <<: *defaults\n", "plan-guard"],
       ["  build:\n", "  build:\n    env: !!map {}\n", "always-run"],
       ["  result:\n", "  result:\n    ? needs\n    : [changes]\n", "result-job"],
@@ -704,6 +759,24 @@ describe("plan wiring", () => {
       const found = broken(from, to).filter((f) => f.startsWith(`${rule}: `));
       assert.match(found.join(), new RegExp(`can't read job \`[\\w-]+\` with certainty[^]*ci-kit-ignore: ${rule}`), to);
     }
+    // A closed double-quoted `uses:` whose only fault is an escape YAML 1.2 doesn't define (`\q`):
+    // the finding is on that line and names the escape.
+    const plan =
+      "        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA";
+    const escaped = '        uses: "alipajand/ci-kit/pl\\qan@0000000000000000000000000000000000000000" # vX.Y.Z';
+    assert.ok(TEMPLATE.includes(plan));
+    const lines = TEMPLATE.replace(plan, escaped).split("\n");
+    const at = lines.indexOf(escaped) + 1;
+    const job = lintWorkflow("t.yml", lines.join("\n"), TEMPLATE_CONFIG).filter((f) => f.rule === "plan-job");
+    assert.deepEqual(
+      job.map((f) => [
+        f.line,
+        /can't read job `changes` with certainty \(this line has a double-quoted string with an escape YAML 1\.2 doesn't define\)/.test(
+          f.message
+        ),
+      ]),
+      [[at, true]]
+    );
     // A line of `jobs:` that isn't a job ci-kit reads could be one the result job must need.
     assert.match(
       broken("  result:\n", "  ? hidden\n  : {runs-on: x}\n  result:\n").join("\n"),
@@ -988,6 +1061,29 @@ describe("merge-queue rule", () => {
     assert.equal(found.length, 1);
     assert.match(found[0].message, /set `config-source: base` on the plan and result steps/);
     assert.deepEqual(findings(fromCheckout, normalizeConfig({ ...queue, mergeQueue: { plan: "full" } })), []);
+    // The input as the action reads it: a block scalar's `base` is `base`.
+    const sourceRules = (text) =>
+      lintWorkflow(".github/workflows/x.yml", text, queue).filter((f) =>
+        /^(?:merge-queue|config-source)$/.test(f.rule)
+      );
+    for (const block of ["|-", "|", ">-", ">"]) {
+      const text = TEMPLATE.replaceAll(
+        "          config-source: base\n",
+        `          config-source: ${block}\n            base\n`
+      );
+      assert.deepEqual(sourceRules(text), [], block);
+    }
+    // One ci-kit can't decode with certainty is reported as that, on both steps, never compared.
+    const unsure = sourceRules(
+      TEMPLATE.replaceAll("          config-source: base\n", "          config-source: |+\n            base\n")
+    );
+    assert.deepEqual(
+      unsure.map((f) => f.rule),
+      ["merge-queue", "config-source", "config-source"]
+    );
+    for (const f of unsure) {
+      assert.match(f.message, /can't read the (?:plan|result) step's `config-source` with certainty[^]*ci-kit-ignore/);
+    }
   });
 
   it("evaluates each group for a merge group: the template's and the docs' groups pass", () => {
@@ -1162,6 +1258,26 @@ describe("merge-queue rule", () => {
       assert.equal(found.length >= 1, true, text);
       assert.equal(found[0].line, line, `${found[0].line}: ${text}`);
     }
+    // Every such line is reported, so an ignore on one that was checked leaves the next.
+    const two = withGroup(
+      "concurrency: ci-${{ github.sha }}\n",
+      QUEUED.replace("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    concurrency : x\n").replace(
+        "jobs:\n",
+        "jobs:\n  other:\n    runs-on: x\n    timeout-minutes: 5\n    concurrency : y\n    steps:\n      - run: echo\n"
+      )
+    );
+    assert.deepEqual(
+      flagged(two).map((f) => f.line),
+      [14, 21]
+    );
+    const first = two.replace(
+      "    concurrency : y\n",
+      "    # ci-kit-ignore: merge-queue checked\n    concurrency : y\n"
+    );
+    assert.deepEqual(
+      flagged(first).map((f) => f.line),
+      [22]
+    );
     // A quoted key with an escape YAML 1.2 defines is read as the key it decodes to.
     const escaped = findings(QUEUED.replace("concurrency:\n  group: x\n", '"con\\x63urrency": x\n'));
     assert.match(escaped[0]?.message ?? "", /The workflow's concurrency group is the same for every merge group/);
@@ -1191,6 +1307,9 @@ describe("merge-queue rule", () => {
     for (const text of [
       on("on:\n  pull_request:\n    branches: ['feat-*', main] # not merge_group\n"),
       on("on: [pull_request, push]\n"),
+      // A trigger's own settings name branches and paths, never an event.
+      on("on:\n  pull_request:\n    branches: [feature/merge_group]\n    paths:\n      - 'merge_group/**'\n"),
+      on("on:\n  push:\n    tags: [merge_group-*]\n  workflow_dispatch:\n"),
     ]) {
       assert.deepEqual(findings(text), [], text);
     }
@@ -1199,6 +1318,9 @@ describe("merge-queue rule", () => {
       "on:\n  - pull_request\n  - merge_group\n",
       'on: [pull_request, "merge_group"]\n',
       "on:\n- merge_group\n",
+      // A comment before the first item doesn't make the list a mapping.
+      "on:\n  # the queue\n  - pull_request\n  - merge_group\n",
+      "on:\n\n  # the queue\n\n  - merge_group\n",
     ]) {
       assert.match(findings(on(triggers))[0]?.message ?? "", /the same for every merge group/, triggers);
     }

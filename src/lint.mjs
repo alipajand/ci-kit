@@ -24,6 +24,7 @@ import {
   unreadableJob,
   unmodelledIn,
   unreadableKeyLine,
+  unreadableKeyLines,
   unreadableStructure,
   stepFields,
   usesLines,
@@ -119,15 +120,26 @@ function fieldIndent(lines, entry) {
 }
 
 /**
- * The first line (0-based) of a workflow that doesn't read a `merge_group` trigger but may run
- * for merge groups, or -1: where ci-kit can't be certain which triggers `on:` names
- * (readWorkflow's onUncertain), or a line of `on:` that names `merge_group` outside a comment.
+ * Every line (0-based), in order, of a workflow that doesn't read a `merge_group` trigger but may
+ * run for merge groups: where ci-kit can't be certain which triggers `on:` names (readWorkflow's
+ * onDoubts), or a line that names `merge_group` outside a comment where a line can name an event:
+ * the `on:` line, or one at the indentation of its entries. A deeper line is a trigger's own
+ * settings, so `branches: [feature/merge_group]` names a branch, not an event.
  */
-function unreadTrigger(wf) {
-  const code = (line) => line.replace(/(?:^|[ \t])#.*$/, "");
-  const at = wf.on ? wf.lines.slice(wf.on.line, wf.on.end).findIndex((line) => /merge_group/i.test(code(line))) : -1;
-  const named = at >= 0 ? wf.on.line + at : -1;
-  return [wf.onUncertain, named].filter((line) => line >= 0).sort((a, b) => a - b)[0] ?? -1;
+function unreadTriggers(wf) {
+  const found = new Set(wf.onDoubts);
+  if (wf.on) {
+    const code = (line) => line.replace(/(?:^|[ \t])#.*$/, "");
+    const indent = fieldIndent(wf.lines, wf.on);
+    for (let i = wf.on.line; i < wf.on.end; i++) {
+      const line = wf.lines[i];
+      const event = i === wf.on.line || line.length - line.trimStart().length === indent;
+      if (event && /merge_group/i.test(code(line))) {
+        found.add(i);
+      }
+    }
+  }
+  return [...found].sort((a, b) => a - b);
 }
 
 /** Why ci-kit can't be certain of line `line` (0-based) of `wf`, for a finding's message. */
@@ -137,17 +149,20 @@ const doubtAt = (wf, line) => wf.unmodelled.get(line) ?? "YAML ci-kit doesn't re
 const simpler = (rule) =>
   `Write it as plain block YAML, or add \`# ci-kit-ignore: ${rule} <reason>\` to the line once you've checked it.`;
 
-/** The first line (0-based) of `jobs:` that ci-kit can't read as a job, which could hide one, or -1. */
-function hiddenJobLine(wf) {
+/**
+ * Every line (0-based) of `jobs:` that ci-kit can't read as a job, each of which could hide one:
+ * the `jobs:` line itself for a value that isn't a block mapping (`jobs: {build: …}`).
+ */
+function hiddenJobLines(wf) {
   const jobs = wf.top.get("jobs");
   if (!jobs) {
-    return -1;
+    return [];
   }
   if (jobs.inline) {
-    return jobs.line;
+    return [jobs.line];
   }
   const indent = fieldIndent(wf.lines, jobs);
-  return indent > 0 ? unreadableKeyLine(wf.lines, jobs.line + 1, jobs.end, indent) : -1;
+  return indent > 0 ? unreadableKeyLines(wf.lines, jobs.line + 1, jobs.end, indent) : [];
 }
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -168,25 +183,31 @@ export function lintWorkflow(file, text, config = null) {
   const triggered = wf.triggers.has("pull_request") || wf.triggers.has("push");
   // Every job's own group counts only when ci-kit reads every job: none, or one it can't read
   // as a job, could be one without.
-  const hidden = hiddenJobLine(wf);
+  const hidden = hiddenJobLines(wf);
   const everyJob = wf.jobs.length > 0 && wf.jobs.every((job) => job.keys.has("concurrency"));
   const concurrent = wf.top.has("concurrency") || everyJob;
-  if (triggered && concurrent && !wf.top.has("concurrency") && hidden >= 0) {
-    add(
-      "concurrency",
-      hidden,
-      "Every job ci-kit reads sets `concurrency:`, but it can't read this line as a job with certainty, so one " +
-        `could have none. ${simpler("concurrency")}`
-    );
+  // An `on:` ci-kit can't read with certainty could name pull_request or push.
+  const mayTrigger = triggered || wf.onUncertain >= 0;
+  if (mayTrigger && concurrent && !wf.top.has("concurrency")) {
+    for (const line of hidden) {
+      add(
+        "concurrency",
+        line,
+        "Every job ci-kit reads sets `concurrency:`, but it can't read this line as a job with certainty, so one " +
+          `could have none. ${simpler("concurrency")}`
+      );
+    }
   } else if (triggered && !concurrent) {
     add("concurrency", 0, "No `concurrency:`; superseded pull request runs keep running.");
-  } else if (!concurrent && wf.onUncertain >= 0) {
-    add(
-      "concurrency",
-      wf.onUncertain,
-      `ci-kit can't read this workflow's \`on:\` with certainty (this line has ${doubtAt(wf, wf.onUncertain)}), ` +
-        `so it can't tell whether pull_request or push triggers it, and there is no \`concurrency:\`. ${simpler("concurrency")}`
-    );
+  } else if (!concurrent) {
+    for (const line of wf.onDoubts) {
+      add(
+        "concurrency",
+        line,
+        `ci-kit can't read this workflow's \`on:\` with certainty (this line has ${doubtAt(wf, line)}), so it ` +
+          `can't tell whether pull_request or push triggers it, and there is no \`concurrency:\`. ${simpler("concurrency")}`
+      );
+    }
   }
   const stray = strayLine(wf.lines);
   if (stray >= 0) {
@@ -196,19 +217,18 @@ export function lintWorkflow(file, text, config = null) {
       "This line has a control character, or NEL, LS or PS, which YAML parsers read differently, so ci-kit can't read the workflow as GitHub does."
     );
   }
-  const unread = wf.triggers.has("merge_group") ? -1 : unreadTrigger(wf);
-  if (unread >= 0) {
+  for (const unread of wf.triggers.has("merge_group") ? [] : unreadTriggers(wf)) {
     add(
       "merge-queue",
       unread,
       "ci-kit reads no `merge_group` trigger in `on:`, but can't read this line with certainty " +
-        `(${unread === wf.onUncertain ? `it has ${doubtAt(wf, unread)}` : "it names `merge_group`"}), so it could add ` +
-        `one, and the concurrency groups go unchecked for merge groups. ${simpler("merge-queue")}`
+        `(${wf.onDoubts.includes(unread) ? `it has ${doubtAt(wf, unread)}` : "it names `merge_group`"}), so it could ` +
+        `add one, and the concurrency groups go unchecked for merge groups. ${simpler("merge-queue")}`
     );
   }
   if (wf.triggers.has("merge_group")) {
-    const structure = unreadableStructure(wf);
-    if (structure >= 0) {
+    // Every such line: an ignore on one that was checked leaves the rest reported.
+    for (const structure of unreadableStructure(wf)) {
       add(
         "merge-queue",
         structure,
@@ -266,6 +286,16 @@ export function lintWorkflow(file, text, config = null) {
           `it runs on a runner without \`timeout-minutes:\`. ${simpler("timeout")}`
       );
     }
+  }
+  // A line of `jobs:` ci-kit can't read as a job (`jobs: {build: {runs-on: …}}`) could be one
+  // that runs on a runner with no timeout.
+  for (const line of hidden) {
+    add(
+      "timeout",
+      line,
+      "ci-kit can't read this line as a job with certainty, so it can't tell whether a job here runs on a runner " +
+        `without \`timeout-minutes:\`. ${simpler("timeout")}`
+    );
   }
   for (const { line, ref, certain } of usesLines(wf.lines)) {
     if (!certain) {
@@ -381,8 +411,7 @@ function lintPlanWiring(file, wf, config) {
   unsure("result-job", jobs.get(config.resultJob));
   // A line of `jobs:` ci-kit can't read as a job could be one GitHub runs, which the result job
   // must then need.
-  const hidden = hiddenJobLine(wf);
-  if (hidden >= 0) {
+  for (const hidden of hiddenJobLines(wf)) {
     add(
       "result-job",
       hidden,
@@ -487,7 +516,14 @@ function lintPlanWiring(file, wf, config) {
         'The config sets `mergeQueue: { "plan": "impact" }`, but the workflow doesn\'t trigger on `merge_group`.'
       );
     }
-    if (planned && planned.source !== "base") {
+    if (planned?.uncertain) {
+      add(
+        "merge-queue",
+        planned.line,
+        "ci-kit can't read the plan step's `config-source` with certainty, so it can't tell whether the merge group's " +
+          `base config plans it. ${simpler("merge-queue")}`
+      );
+    } else if (planned && planned.source !== "base") {
       add(
         "merge-queue",
         planned.line,
@@ -496,7 +532,20 @@ function lintPlanWiring(file, wf, config) {
       );
     }
   }
-  if (planned && judged && planned.source !== judged.source) {
+  for (const [step, which] of [
+    [planned, "plan"],
+    [judged, "result"],
+  ]) {
+    if (step?.uncertain) {
+      add(
+        "config-source",
+        step.line,
+        `ci-kit can't read the ${which} step's \`config-source\` with certainty, so it can't tell which config it ` +
+          `reads. ${simpler("config-source")}`
+      );
+    }
+  }
+  if (planned && judged && !planned.uncertain && !judged.uncertain && planned.source !== judged.source) {
     add(
       "config-source",
       judged.line,
@@ -579,22 +628,28 @@ const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+
  */
 function configSourceOf(wf, job, name) {
   const found = inputOf(wf, job, name, "config-source");
-  return found && { line: found.line, source: found.value ?? "workspace" };
+  return found && { line: found.line, source: found.value ?? "workspace", uncertain: found.uncertain };
 }
 
 /**
  * The value of input `key` of the ci-kit `name` step (`plan`, `result`) in `job`, with the
- * step's line: `{ line, value }`, with `value` null when the step omits it (the default), or
- * null when the job has no such step.
+ * step's line: `{ line, value, uncertain }`, or null when the job has no such step. `value` is
+ * the input as the action reads it: as YAML decodes it (a block scalar's `base` too), trimmed, and
+ * null when the step omits it or leaves it empty (the default).
  */
 function inputOf(wf, job, name, key) {
   const step = ciKitStep(wf, job, name);
   if (!step) {
     return null;
   }
-  // A block scalar's text stands in for its value: not `off`, so a check that depends on it runs.
   const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
-  return { line: step.line, value: entry ? scalarOf(entry) || valueOf(entry) || null : null };
+  const decoded = entry ? scalarValue(wf.lines, entry) : "";
+  if (decoded === null) {
+    // ci-kit can't decode it with certainty: its text as written stands in, never the default
+    // (`off`), so a check that depends on it runs, and a rule that compares it says so.
+    return { line: step.line, value: valueOf(entry), uncertain: true };
+  }
+  return { line: step.line, value: decoded.trim() || null, uncertain: false };
 }
 
 /** The ci-kit `name` step (`plan`, `result`) in `job`, as { line, fields }, or null. */

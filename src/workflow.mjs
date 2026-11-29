@@ -124,15 +124,17 @@ export function readWorkflow(text) {
   const on = top.get("on") ?? top.get("true") ?? [...top].find(([name]) => /^(?:on|true)$/i.test(name))?.[1];
   const triggers = new Set();
   const triggerTypes = new Map();
-  // The first line where ci-kit can't be certain which triggers `on:` names (onUncertain), or of
-  // a trigger's `types:` (typesUncertain), or -1.
-  let onUncertain = -1;
+  // Every line where ci-kit can't be certain which triggers `on:` names (onDoubts; the first is
+  // onUncertain), and the first of a trigger's `types:` (typesUncertain), or -1.
+  const onDoubts = new Set();
   let typesUncertain = -1;
-  const doubt = (line) => (onUncertain = onUncertain < 0 ? line : Math.min(onUncertain, line));
+  const doubt = (line) => onDoubts.add(line);
   if (on) {
     const head = trimWhite(on.raw);
     const indent = childIndent(lines, on.line + 1, on.end);
-    const list = indent >= 0 && /^-(?:\s|$)/.test(on.block.trimStart());
+    // A comment before the first item is no node: the first line that isn't one says which it is.
+    const first = on.block.split("\n").find((line) => !isBlank(line)) ?? "";
+    const list = indent >= 0 && /^-(?:\s|$)/.test(first.trimStart());
     if ((head !== "" && !head.startsWith("#")) || list) {
       // A scalar or flow sequence on the `on:` line itself, or a block list below it.
       const names = listOf(on);
@@ -143,10 +145,7 @@ export function readWorkflow(text) {
         triggers.add(name);
       }
     } else if (indent >= 0) {
-      const unread = unreadableKeyLine(lines, on.line + 1, on.end, indent);
-      if (unread >= 0) {
-        doubt(unread);
-      }
+      unreadableKeyLines(lines, on.line + 1, on.end, indent).forEach(doubt);
       for (const [name, entry] of keysAt(lines, on.line + 1, on.end, indent)) {
         triggers.add(name);
         const inner = childIndent(lines, entry.line + 1, entry.end);
@@ -193,23 +192,24 @@ export function readWorkflow(text) {
   }
   if (!on) {
     // With no `on:` read, a top-level line ci-kit can't read as a key could be it.
-    const hidden = unreadableKeyLine(lines, 0, lines.length, 0, true);
-    if (hidden >= 0) {
-      doubt(hidden);
-    }
+    unreadableKeyLines(lines, 0, lines.length, 0, true).forEach(doubt);
   }
-  return { lines, top, on, triggers, triggerTypes, jobs, unmodelled, onUncertain, typesUncertain };
+  const doubts = [...onDoubts].sort((a, b) => a - b);
+  const onUncertain = doubts[0] ?? -1;
+  return { lines, top, on, triggers, triggerTypes, jobs, unmodelled, onDoubts: doubts, onUncertain, typesUncertain };
 }
 
 /**
- * The first line (0-based) in lines[start, end) that the reader can't take at its word as a key
- * of the mapping at `indent`, or -1: a line less indented than the mapping, a line at its
- * indentation that isn't a plain `key:` (`key : x`, `? key`, `<<: *x`, a flow mapping), a
- * double-quoted key with an escape, or a key that repeats another, ignoring case. keysAt skips
- * such a line or keeps only one of the repeats, so a key there could be one GitHub reads.
- * `document` allows a leading `---`, as at the top of a file.
+ * Every line (0-based) in lines[start, end) that the reader can't take at its word as a key of
+ * the mapping at `indent`: a line less indented than the mapping, a line at its indentation that
+ * isn't a plain `key:` (`key : x`, `? key`, `<<: *x`, a flow mapping), a double-quoted key with an
+ * escape, or a key that repeats another, ignoring case. keysAt skips such a line or keeps only one
+ * of the repeats, so a key there could be one GitHub reads. Every line, so a `# ci-kit-ignore` on
+ * one that was checked doesn't hide the next. `document` allows a leading `---`, as at the top of
+ * a file.
  */
-export function unreadableKeyLine(lines, start, end, indent, document = false) {
+export function unreadableKeyLines(lines, start, end, indent, document = false) {
+  const found = [];
   const seen = new Set();
   let first = true;
   let listed = false; // the last key has no inline value, so a compact list may follow it
@@ -228,50 +228,46 @@ export function unreadableKeyLine(lines, start, end, indent, document = false) {
     }
     const match = indentOf(line) === indent && /^ *$/.test(line.slice(0, indent)) ? line.trimStart().match(KEY) : null;
     const decoded = match ? keyName(match[1]) : null;
-    if (decoded === null) {
-      return i;
-    }
-    const name = decoded.toLowerCase();
-    if (seen.has(name)) {
-      return i;
+    const name = decoded?.toLowerCase();
+    if (decoded === null || seen.has(name)) {
+      // Unknown: a list item after it is reported too.
+      found.push(i);
+      listed = false;
+      continue;
     }
     seen.add(name);
     listed = !stripComment(match[2] ?? "");
   }
-  return -1;
+  return found;
 }
 
+/** The first line of unreadableKeyLines, or -1. */
+export const unreadableKeyLine = (...args) => unreadableKeyLines(...args)[0] ?? -1;
+
 /**
- * The first line (0-based) of the workflow's top level, its `jobs:` mapping or a job's keys that
- * the reader can't take at its word (unreadableKeyLine), or -1. A `jobs:` value that isn't a block
+ * Every line (0-based), in order, of the workflow's top level, its `jobs:` mapping or a job's keys
+ * that the reader can't take at its word (unreadableKeyLines). A `jobs:` value that isn't a block
  * mapping is unreadable at its own line.
  */
 export function unreadableStructure(wf) {
   const { lines } = wf;
-  const top = unreadableKeyLine(lines, 0, lines.length, 0, true);
-  if (top >= 0) {
-    return top;
-  }
+  const found = unreadableKeyLines(lines, 0, lines.length, 0, true);
   const jobs = wf.top.get("jobs");
-  if (!jobs) {
-    return -1;
-  }
-  if (jobs.inline) {
-    return jobs.line;
-  }
-  const jobIndent = childIndent(lines, jobs.line + 1, jobs.end);
-  const within = jobIndent > 0 ? unreadableKeyLine(lines, jobs.line + 1, jobs.end, jobIndent) : -1;
-  if (within >= 0) {
-    return within;
-  }
-  for (const job of wf.jobs) {
-    const keyIndent = childIndent(lines, job.line + 1, job.end);
-    const line = keyIndent > jobIndent ? unreadableKeyLine(lines, job.line + 1, job.end, keyIndent) : -1;
-    if (line >= 0) {
-      return line;
+  if (jobs?.inline) {
+    found.push(jobs.line);
+  } else if (jobs) {
+    const jobIndent = childIndent(lines, jobs.line + 1, jobs.end);
+    if (jobIndent > 0) {
+      found.push(...unreadableKeyLines(lines, jobs.line + 1, jobs.end, jobIndent));
+    }
+    for (const job of wf.jobs) {
+      const keyIndent = childIndent(lines, job.line + 1, job.end);
+      if (keyIndent > jobIndent) {
+        found.push(...unreadableKeyLines(lines, job.line + 1, job.end, keyIndent));
+      }
     }
   }
-  return -1;
+  return [...new Set(found)].sort((a, b) => a - b);
 }
 
 /**
@@ -317,11 +313,17 @@ export function unmodelledIn(wf, start, end) {
  * Every `uses:` line: { line (0-based), ref, certain }. `ref` is the value as YAML decodes it;
  * `certain` is false when ci-kit can't be: the key isn't written `uses:` (`"uses":`, `uses :`,
  * `&a uses:`, `? uses`, `{uses: …}`), or its value isn't a one-line scalar ci-kit decodes (an escape it doesn't model, an alias, a
- * tag, a value on the next line). `ref` is then the value's text as written, without quotes.
+ * tag, a value on the next line). `ref` is then the value's text as written, without quotes. A
+ * line that is only scalar text (textLines: a `run: |` script, say) holds no key, so `echo
+ * '{uses: demo}'` there is not one.
  */
 export function usesLines(lines) {
   const found = [];
+  const text = textLines(lines);
   lines.forEach((line, i) => {
+    if (text.has(i)) {
+      return;
+    }
     // Node properties (`&a`, `!t`) or `? ` before the key, and a key in a flow mapping, are forms
     // ci-kit doesn't read a step's keys in.
     const match = line.match(/^\s*(?:-\s+)?((?:(?:[&!]\S*|\?)[ \t]+)*)(uses|"[^"]*"|'[^']*')([ \t]*):(?:[ \t]+(.*))?$/);
@@ -742,10 +744,21 @@ export function listOf(entry) {
  * escape YAML 1.2 doesn't define. Comments, quoted strings, block scalars and the continuation
  * lines of a plain scalar are text, so a `*` in a `run: |` script or in `"a & b"` is not one.
  */
-export function unmodelledLines(lines) {
+export const unmodelledLines = (lines) => scanLines(lines).found;
+
+/**
+ * The lines (0-based) that are only text in a scalar, never a key: a block scalar's lines, the
+ * continuation lines of a plain scalar, and the lines inside a quoted scalar that runs past them.
+ */
+export const textLines = (lines) => scanLines(lines).text;
+
+/** unmodelledLines and textLines, from one pass over the lines. */
+function scanLines(lines) {
   const found = new Map();
+  const text = new Set();
   const note = (i, why) => found.has(i) || found.set(i, why);
   let block = -2; // inside a block scalar: its lines are indented past this column
+  let blockIndent = -1; // and the indentation of its first line, which YAML takes as its own
   let plain = -2; // after a plain scalar: lines indented past this column continue it
   let quote = null; // inside a quoted scalar that runs past its line: { char, line, text }
   let flow = 0; // the depth of the open flow collections
@@ -756,12 +769,20 @@ export function unmodelledLines(lines) {
     const blank = line.trim() === "" || (!quote && line.trimStart().startsWith("#"));
     if (block > -2) {
       if (blank || indentOf(line) > block) {
+        if (!blank && blockIndent < 0) {
+          blockIndent = indentOf(line);
+        }
+        // A line less indented than the scalar's first is where parsers can disagree: not text.
+        if (blank || indentOf(line) >= blockIndent) {
+          text.add(i);
+        }
         continue;
       }
       block = -2;
     }
     if (plain > -2 && !quote && flow === 0) {
       if (!blank && indentOf(line) > plain) {
+        text.add(i);
         continue;
       }
       if (!blank) {
@@ -776,6 +797,7 @@ export function unmodelledLines(lines) {
       const end = quoteEnd(quote.char + line, 0);
       if (end < 0) {
         quote.text += `\n${line}`;
+        text.add(i);
         continue;
       }
       quote.text += `\n${line.slice(0, end)}`;
@@ -837,6 +859,7 @@ export function unmodelledLines(lines) {
         }
         if (flow === 0 && (char === "|" || char === ">")) {
           block = parent;
+          blockIndent = -1;
           break;
         }
         if (char === '"' || char === "'") {
@@ -912,5 +935,5 @@ export function unmodelledLines(lines) {
     // A plain value ends the line: lines indented past its parent continue it.
     plain = last === "plain" && flow === 0 && !quote ? parent : -2;
   }
-  return found;
+  return { found, text };
 }
