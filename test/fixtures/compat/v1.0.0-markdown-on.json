@@ -18,26 +18,78 @@
     "remerge": false,
     "manual": false
   },
+  "normalized": {
+    "fullBranches": [],
+    "workspaces": ["apps/api", "apps/worker"],
+    "jobs": {
+      "api": {
+        "workspaces": ["api"],
+        "paths": ["openapi/**"]
+      },
+      "worker": {
+        "workspaces": ["worker"],
+        "paths": []
+      }
+    },
+    "alwaysRun": ["lint", "audit"],
+    "markdownOnly": {
+      "exclude": []
+    },
+    "remerge": false,
+    "manual": false
+  },
   "cases": [
     {
       "name": "a workspace change runs its job",
-      "input": { "event": "pull_request", "baseRef": "main", "changedFiles": ["apps/worker/main.py"] },
-      "expect": { "mode": "impact", "reason": "affects worker", "run": ["worker"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "main",
+        "changedFiles": ["apps/worker/main.py"]
+      },
+      "expect": {
+        "mode": "impact",
+        "reason": "affects worker",
+        "run": ["worker"]
+      }
     },
     {
       "name": "a job's extra path runs it",
-      "input": { "event": "pull_request", "baseRef": "main", "changedFiles": ["openapi/spec.yaml"] },
-      "expect": { "mode": "impact", "reason": "no workspace affected", "run": ["api"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "main",
+        "changedFiles": ["openapi/spec.yaml"]
+      },
+      "expect": {
+        "mode": "impact",
+        "reason": "no workspace affected",
+        "run": ["api"]
+      }
     },
     {
       "name": "Markdown only skips the always-run jobs too",
-      "input": { "event": "pull_request", "baseRef": "main", "changedFiles": ["README.md", "apps/api/NOTES.md"] },
-      "expect": { "mode": "markdown", "reason": "Markdown only: README.md, apps/api/NOTES.md", "run": [] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "main",
+        "changedFiles": ["README.md", "apps/api/NOTES.md"]
+      },
+      "expect": {
+        "mode": "markdown",
+        "reason": "Markdown only: README.md, apps/api/NOTES.md",
+        "run": []
+      }
     },
     {
       "name": "no full branch: a push is still a full run",
-      "input": { "event": "push", "baseRef": "main", "changedFiles": ["apps/api/a.ts"] },
-      "expect": { "mode": "full", "reason": "push event", "run": ["api", "worker"] }
+      "input": {
+        "event": "push",
+        "baseRef": "main",
+        "changedFiles": ["apps/api/a.ts"]
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "push event",
+        "run": ["api", "worker"]
+      }
     }
   ]
 }

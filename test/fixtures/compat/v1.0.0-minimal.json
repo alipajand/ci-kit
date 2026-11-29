@@ -11,41 +11,109 @@
       }
     }
   },
+  "normalized": {
+    "jobs": {
+      "test": {
+        "workspaces": [],
+        "paths": ["src/**", "test/**", "package.json"]
+      },
+      "docs-site": {
+        "workspaces": [],
+        "paths": ["site/**"]
+      }
+    }
+  },
   "cases": [
     {
       "name": "a source change runs its path job",
-      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["src/a.mjs"] },
-      "expect": { "mode": "impact", "reason": "no workspace affected", "run": ["test"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["src/a.mjs"]
+      },
+      "expect": {
+        "mode": "impact",
+        "reason": "no workspace affected",
+        "run": ["test"]
+      }
     },
     {
       "name": "a file no job maps runs everything",
-      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["src/a.mjs", "Makefile"] },
-      "expect": { "mode": "full", "reason": "outside any mapped path: Makefile", "run": ["docs-site", "test"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["src/a.mjs", "Makefile"]
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "outside any mapped path: Makefile",
+        "run": ["docs-site", "test"]
+      }
     },
     {
       "name": "Markdown is not skipped without markdownOnly",
-      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["README.md"] },
-      "expect": { "mode": "full", "reason": "outside any mapped path: README.md", "run": ["docs-site", "test"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "changedFiles": ["README.md"]
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "outside any mapped path: README.md",
+        "run": ["docs-site", "test"]
+      }
     },
     {
       "name": "a pull request into main runs everything",
-      "input": { "event": "pull_request", "baseRef": "main", "changedFiles": ["site/index.html"] },
-      "expect": { "mode": "full", "reason": "pull request into main", "run": ["docs-site", "test"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "main",
+        "changedFiles": ["site/index.html"]
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "pull request into main",
+        "run": ["docs-site", "test"]
+      }
     },
     {
       "name": "a push to main runs everything",
-      "input": { "event": "push", "baseRef": "main", "changedFiles": [] },
-      "expect": { "mode": "full", "reason": "push to main", "run": ["docs-site", "test"] }
+      "input": {
+        "event": "push",
+        "baseRef": "main",
+        "changedFiles": []
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "push to main",
+        "run": ["docs-site", "test"]
+      }
     },
     {
       "name": "a draft runs nothing",
-      "input": { "event": "pull_request", "baseRef": "develop", "draft": true, "changedFiles": ["src/a.mjs"] },
-      "expect": { "mode": "draft", "reason": "draft pull request", "run": [] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop",
+        "draft": true,
+        "changedFiles": ["src/a.mjs"]
+      },
+      "expect": {
+        "mode": "draft",
+        "reason": "draft pull request",
+        "run": []
+      }
     },
     {
       "name": "no comparison base runs everything",
-      "input": { "event": "pull_request", "baseRef": "develop" },
-      "expect": { "mode": "full", "reason": "no comparison base", "run": ["docs-site", "test"] }
+      "input": {
+        "event": "pull_request",
+        "baseRef": "develop"
+      },
+      "expect": {
+        "mode": "full",
+        "reason": "no comparison base",
+        "run": ["docs-site", "test"]
+      }
     }
   ]
 }

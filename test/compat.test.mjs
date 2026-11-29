@@ -1,10 +1,11 @@
 // Compatibility: every config shape a 1.x release accepted still validates and plans the same.
 //
-// Each file in test/fixtures/compat/ is a config one release's README documented (`since`), with
-// plan inputs and the plan that release made for them. The expectations were recorded by running
-// each release's own src/ (v1.0.0 through v1.3.0) on the fixture, and every release agreed. A
-// difference here is a breaking change to a published 1.x configuration: fix the code, not the
-// fixture, unless the change is a deliberate, documented major-version break.
+// Each file in test/fixtures/compat/ is a config one release's README documented (`since`), the
+// value normalizeConfig gives each key it sets, and plan inputs with the plan that release made.
+// The expectations were recorded by running each release's own src/ (v1.0.0 through v1.3.2) on
+// the fixture, and every release agreed. A difference here is a breaking change to a published 1.x
+// configuration: fix the code, not the fixture, unless the change is deliberate and documented in
+// CHANGELOG.md. (1.3.2 stopped planning `remerge`, so no case relies on a re-merge skip.)
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -43,6 +44,8 @@ const KEYS_SINCE = {
   "v1.2.0": V1_0_KEYS,
   "v1.2.1": V1_0_KEYS,
   "v1.3.0": [...V1_0_KEYS, "exactPlan"],
+  "v1.3.1": [...V1_0_KEYS, "exactPlan"],
+  "v1.3.2": [...V1_0_KEYS, "exactPlan", "fullLabels"],
 };
 
 const FIXTURES = readdirSync(DIR)
@@ -73,8 +76,13 @@ describe("1.x config compatibility", () => {
         }
       });
 
-      it("still validates", () => {
-        assert.doesNotThrow(() => normalizeConfig(fixture.config));
+      it("still validates, to the same values", () => {
+        const normalized = normalizeConfig(fixture.config);
+        const keys = Object.keys(fixture.config).filter((key) => key !== "$schema");
+        assert.deepEqual(Object.keys(fixture.normalized).sort(), keys.sort());
+        for (const key of keys) {
+          assert.deepEqual(normalized[key], fixture.normalized[key], key);
+        }
       });
 
       const config = normalizeConfig(fixture.config);

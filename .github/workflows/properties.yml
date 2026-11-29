@@ -52,7 +52,8 @@ jobs:
           MATRIX_NODE: ${{ matrix.node }}
         run: |
           if [ -n "$SEED_INPUT" ]; then
-            if ! printf '%s' "$SEED_INPUT" | grep -Eq '^-?[0-9]{1,10}$'; then
+            # Bash matches the whole string; grep would accept a multi-line value line by line.
+            if ! [[ "$SEED_INPUT" =~ ^-?[0-9]{1,10}$ ]]; then
               echo "::error::The seed input must be an integer."
               exit 1
             fi
