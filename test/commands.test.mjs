@@ -123,7 +123,9 @@ describe("commands", () => {
     const passed = run("result", root, { payload, env: { ...env, NEEDS: JSON.stringify(needs) }, args });
     assert.equal(passed.status, 0, passed.stdout);
     assert.match(passed.stdout, /no trusted config yet/);
-    // A release job the head's config would let skip outside a release is still required.
+    // A release job the head's config would let skip outside a release is still required, even on
+    // this pull request into `develop`: with no trusted config, nothing says develop isn't a full
+    // branch. Adopting ci-kit on the default branch first avoids this (README, Trusted config).
     const skipped = { ...needs, e2e: { result: "skipped" } };
     const failed = run("result", root, { payload, env: { ...env, NEEDS: JSON.stringify(skipped) }, args });
     assert.equal(failed.status, 1);
