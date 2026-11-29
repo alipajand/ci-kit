@@ -93,7 +93,8 @@ const FAILURE_DOCUMENT = {
   validate: (args, message) => ({
     config: configArgument(args),
     declaredVersion: null,
-    errors: [{ pointer: "", message, source: "file" }],
+    // Not "file": the config may have been read, and it isn't the config that failed.
+    errors: [{ pointer: "", message, source: "internal" }],
     warnings: [],
   }),
   doctor: (_args, message) => ({ checks: [], error: message }),

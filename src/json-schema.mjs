@@ -87,7 +87,26 @@ const matchesType = (value, type) => {
   return actual === type || (type === "number" && actual === "integer");
 };
 
-const isDeepEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b) && typeOf(a) === typeOf(b);
+/**
+ * Whether `a` and `b` are the same JSON value. Types are compared first, so a value of another
+ * type is never walked, and the walk goes no deeper than `b` (a schema's `const` or `enum` option).
+ */
+function isDeepEqual(a, b) {
+  const type = typeOf(a);
+  if (type !== typeOf(b)) return false;
+  if (type === "array") return a.length === b.length && b.every((item, index) => isDeepEqual(a[index], item));
+  if (type === "object") {
+    const keys = Object.keys(b);
+    return (
+      Object.keys(a).length === keys.length && keys.every((key) => Object.hasOwn(a, key) && isDeepEqual(a[key], b[key]))
+    );
+  }
+  return a === b;
+}
+
+// The errors that say a value has the wrong shape for a schema: the wrong type, or a `const` or
+// `enum` of other types. An `anyOf` branch that fails only with one of these doesn't apply.
+const shapeErrors = new WeakSet();
 
 function resolve(ref, root) {
   const [file, fragment = ""] = ref.split("#");
@@ -110,14 +129,20 @@ export function validate(value, schema, { root = schema, pointer = "" } = {}) {
   if (schema === true) return [];
   if (schema === false) return [{ pointer, message: "no value is allowed here" }];
   const errors = [];
-  const add = (message, at = pointer) => errors.push({ pointer: at, message });
+  const add = (message, at = pointer, shape = false) => {
+    const problem = { pointer: at, message };
+    if (shape) shapeErrors.add(problem);
+    errors.push(problem);
+  };
   for (const key of Object.keys(schema)) {
     if (!ANNOTATIONS.has(key) && !ASSERTIONS.has(key)) {
       throw new Error(`unsupported keyword ${key} at ${pointer || "/"}`);
     }
   }
-  const sub = (child, at, childSchema, childRoot = root) =>
-    errors.push(...validate(child, childSchema, { root: childRoot, pointer: at }));
+  // One at a time, not spread into a call: a long array's problems would pass V8's argument limit.
+  const sub = (child, at, childSchema, childRoot = root) => {
+    for (const problem of validate(child, childSchema, { root: childRoot, pointer: at })) errors.push(problem);
+  };
 
   if (schema.$ref !== undefined) {
     const target = resolve(schema.$ref, root);
@@ -126,15 +151,16 @@ export function validate(value, schema, { root = schema, pointer = "" } = {}) {
   if (schema.type !== undefined) {
     const types = [schema.type].flat();
     if (!types.some((type) => matchesType(value, type))) {
-      add(`must be ${types.join(" or ")}`);
+      add(`must be ${types.join(" or ")}`, pointer, true);
       return errors;
     }
   }
   if (schema.const !== undefined && !isDeepEqual(value, schema.const)) {
-    add(`must be ${JSON.stringify(schema.const)}`);
+    add(`must be ${JSON.stringify(schema.const)}`, pointer, typeOf(value) !== typeOf(schema.const));
   }
   if (schema.enum !== undefined && !schema.enum.some((option) => isDeepEqual(value, option))) {
-    add(`must be one of ${schema.enum.map((option) => JSON.stringify(option)).join(", ")}`);
+    const shape = !schema.enum.some((option) => typeOf(option) === typeOf(value));
+    add(`must be one of ${schema.enum.map((option) => JSON.stringify(option)).join(", ")}`, pointer, shape);
   }
   if (typeof value === "string") {
     if (schema.minLength !== undefined && [...value].length < schema.minLength) {
@@ -194,7 +220,16 @@ export function validate(value, schema, { root = schema, pointer = "" } = {}) {
   if (schema.anyOf !== undefined) {
     const branches = schema.anyOf.map((branch) => validate(value, branch, { root, pointer }));
     if (!branches.some((branchErrors) => branchErrors.length === 0)) {
-      add(`must match one of ${schema.anyOf.length} alternatives`);
+      // When the value's shape rules out every branch but one, that branch's problems say where
+      // the value goes wrong; otherwise no branch is the one the value meant.
+      const applicable = branches.filter(
+        (branchErrors) => !branchErrors.every((problem) => problem.pointer === pointer && shapeErrors.has(problem))
+      );
+      if (applicable.length === 1) {
+        for (const problem of applicable[0]) errors.push(problem);
+      } else {
+        add(`must match one of ${schema.anyOf.length} alternatives`, pointer, applicable.length === 0);
+      }
     }
   }
   return errors;

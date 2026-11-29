@@ -42,7 +42,7 @@
       "required": ["pointer", "message", "source"],
       "properties": {
         "pointer": {
-          "description": "A JSON pointer into the config: \"\" or a sequence of /-prefixed reference tokens, with ~ written ~0 and / written ~1.",
+          "description": "A JSON pointer into the config: \"\" or a sequence of /-prefixed reference tokens, with ~ written ~0 and / written ~1. With source schema or validator, \"\" is the whole parsed config. With source json, file or internal there is no parsed config to point into, and \"\" means no place is known.",
           "type": "string",
           "pattern": "^(/([^~/]|~[01])*)*$"
         },
@@ -51,8 +51,8 @@
           "minLength": 1
         },
         "source": {
-          "description": "Which check found it: json (the file doesn't parse), file (it can't be read or isn't there), schema (schema/ci-kit.config.v1.json) or validator (the plan's validator, src/config.mjs).",
-          "enum": ["json", "file", "schema", "validator"]
+          "description": "Which check found it: json (the file doesn't parse), file (it can't be read or isn't there), schema (schema/ci-kit.config.v1.json), validator (the plan's validator, src/config.mjs) or internal (ci-kit validate itself failed, exit 4: it says nothing about the config). A later version 1 may add a value; read one you don't know as a failure.",
+          "enum": ["json", "file", "schema", "validator", "internal"]
         }
       }
     }
