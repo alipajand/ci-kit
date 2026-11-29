@@ -9,7 +9,8 @@ plan/ result/ merge-conflict/ lint/   action.yml + index.mjs: runAction("<comman
 bin/ci-kit.mjs                         the CLI: the same commands from argv and the environment
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
-src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint: I/O to logic;
+src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings:
+                                       I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
         │
         ├── src/github.mjs             all I/O: event payload, run context, outputs, summary,
@@ -21,11 +22,12 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/evidence.mjs           canonical plan evidence and its checks (pure)
         ├── src/lint.mjs, workflow.mjs workflow rules and a minimal workflow YAML reader (pure)
         ├── src/merge-conflict.mjs     polls the API for mergeability
+        ├── src/settings.mjs           the repository settings CI result relies on, assessed (pure)
         ├── src/workspaces.mjs         package workspaces and their dependents
         └── src/glob.mjs               path globs
 ```
 
-The decision logic (`plan`, `result`, `evidence`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
+The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
 
 ## Data flow in a workflow run
 

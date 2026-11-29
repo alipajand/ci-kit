@@ -11,7 +11,7 @@ What each ci-kit check proves, who controls its inputs, and what has to sit outs
 | The checkout (the merge commit): source, manifests, `.github/ci-kit.json`                                              | The pull request author              | Untrusted.                                                                                         |
 | The workflow file, and so every step and `with:` input, the result job included                                        | The pull request author              | GitHub runs the pull request's own copy. Untrusted unless review or a required workflow covers it. |
 | ci-kit's code                                                                                                          | Whatever the workflow pins           | ci-kit's own CI runs `$/plan`, the code under test.                                                |
-| Repository rulesets, required checks, CODEOWNERS enforcement                                                           | Repository and organization admins   | Read-only to ci-kit.                                                                               |
+| Repository rulesets, required checks, CODEOWNERS enforcement                                                           | Repository and organization admins   | Read-only to ci-kit: `ci-kit settings` reports them, and changes nothing.                          |
 
 ## What each check proves
 
@@ -33,7 +33,7 @@ One of these has to hold for the verdict to be trusted:
 2. **A required workflow.** An organization ruleset that requires a workflow from a protected repository or ref. The pull request can't edit it, so a CI result job there is independent of the pull request's workflow file.
 3. **A protected verifier** (planned, #24 and #26). A workflow that runs from the base branch, never executes pull request code, recomputes the plan with ci-kit from a trusted revision, reads the job results of the pull request's run through the API, and reports its own commit status. Until it ships, use 1 or 2.
 
-ci-kit can't change repository settings, and it doesn't read them yet: a settings check that can't read a setting will report it as unknown, never as compliant (#24).
+ci-kit can't change repository settings. `ci-kit settings` (README, "Settings check") reads the ones this section relies on: a required pull request, the result job as a required check, code-owner review, CODEOWNERS coverage of the policy files, and no force pushes or deletion. A setting its token can't read is reported as unknown, never as compliant. It doesn't read organization-required workflows, so option 2 is never shown compliant by it.
 
 ### Solo maintainers
 
@@ -49,10 +49,10 @@ With `config-source: base` and no config on the base yet (the pull request that 
 
 CI result narrows that gap with two inventories:
 
-| Inventory | Source | Trusted? | Check |
-| --- | --- | --- | --- |
-| The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes | Each job must be in `needs`, and so succeed |
-| The jobs the checkout's `.github/ci-kit.json` names | The pull request | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
+| Inventory                                                                                          | Source                                      | Trusted?          | Check                                                           |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------- | ----------------- | --------------------------------------------------------------- |
+| The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes               | Each job must be in `needs`, and so succeed                     |
+| The jobs the checkout's `.github/ci-kit.json` names                                                | The pull request                            | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
 
 When the base has no copy of the workflow, no job of that id, or a job ci-kit can't read as plain block YAML (a whole-job alias such as `result: *gate`, a merge key, an alias in `needs`), there is no trusted inventory. A config in the checkout that is there but doesn't load fails CI result rather than dropping the jobs it names. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
 
