@@ -1,0 +1,93 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "docker"
+    ],
+    "evidence": [
+      "compose.yaml",
+      ".dockerignore"
+    ]
+  },
+  "adapter": "docker",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "base",
+      "dir": "images/base",
+      "manifest": "compose.yaml"
+    },
+    {
+      "name": "migrate",
+      "dir": "jobs/migrate",
+      "manifest": "jobs/migrate/Dockerfile"
+    },
+    {
+      "name": "api",
+      "dir": "libs/core",
+      "manifest": "compose.yaml"
+    },
+    {
+      "name": "web",
+      "dir": "libs/ui",
+      "manifest": "compose.yaml"
+    },
+    {
+      "name": "api",
+      "dir": "services/api",
+      "manifest": "compose.yaml"
+    },
+    {
+      "name": "worker",
+      "dir": "services/worker",
+      "manifest": "compose.yaml"
+    },
+    {
+      "name": "web",
+      "dir": "web",
+      "manifest": "compose.yaml"
+    }
+  ],
+  "edges": [
+    {
+      "from": "jobs/migrate",
+      "to": "images/base"
+    },
+    {
+      "from": "libs/core",
+      "to": "images/base"
+    },
+    {
+      "from": "services/api",
+      "to": "images/base"
+    },
+    {
+      "from": "services/worker",
+      "to": "images/base"
+    }
+  ],
+  "commands": {
+    "images/base": {
+      "build": "docker compose -f compose.yaml build base"
+    },
+    "jobs/migrate": {
+      "build": "docker build -f jobs/migrate/Dockerfile jobs/migrate"
+    },
+    "libs/core": {
+      "build": "docker compose -f compose.yaml build api"
+    },
+    "libs/ui": {
+      "build": "docker compose -f compose.yaml build web"
+    },
+    "services/api": {
+      "build": "docker compose -f compose.yaml build api"
+    },
+    "services/worker": {
+      "build": "docker compose -f compose.yaml build worker"
+    },
+    "web": {
+      "build": "docker compose -f compose.yaml build web"
+    }
+  },
+  "unknown": []
+}

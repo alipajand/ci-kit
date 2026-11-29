@@ -1,0 +1,27 @@
+name: acme
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    depends_on:
+      - db
+  worker:
+    build: ./services/worker
+    environment:
+      QUEUE: "jobs"
+  web:
+    build:
+      context: ./web
+      additional_contexts:
+        shared: ./libs/ui
+    ports:
+      - "8080:80"
+  base:
+    image: acme/base:latest
+    build: ./images/base
+  db:
+    image: postgres:16
+  proxy:
+    build: https://github.com/acme/proxy.git#main

@@ -15,7 +15,17 @@ import { posix } from "node:path";
 export const ADAPTER_VERSION = "adapter/v1";
 
 /** The adapters a config's `components` key can select. */
-export const ADAPTER_IDS = Object.freeze(["dotnet", "go", "jvm", "node", "python", "ruby", "rust"]);
+export const ADAPTER_IDS = Object.freeze([
+  "docker",
+  "dotnet",
+  "go",
+  "jvm",
+  "node",
+  "python",
+  "ruby",
+  "rust",
+  "terraform",
+]);
 
 /** How many directories one `**` may visit before the adapter gives up and reports unknown. */
 export const MAX_RECURSIVE_DIRS = 1000;
@@ -40,6 +50,22 @@ export const shellQuote = (value) =>
 /** Whether `dir` is "" (the root) or plain segments: no `.`, `..`, empty segment or odd character. */
 export const isPlainDir = (dir) =>
   dir === "" || dir.split("/").every((segment) => SEGMENT.test(segment) && segment !== "." && segment !== "..");
+
+/**
+ * The first symbolic link on `path` (repository-relative): `path` itself or a directory it passes
+ * through, or null. A reader never follows one, so a path through a link would read nothing here
+ * while the tool that runs follows it elsewhere.
+ */
+export function linkOnPath(reader, path) {
+  const segments = path === "" ? [] : path.split("/");
+  for (let at = 1; at <= segments.length; at++) {
+    const parent = segments.slice(0, at - 1).join("/");
+    if (reader.listLinks(parent).includes(segments[at - 1])) {
+      return segments.slice(0, at).join("/");
+    }
+  }
+  return null;
+}
 
 /**
  * `rel` (posix) resolved from the directory `base`, normalized; null when it is absolute, uses a

@@ -941,6 +941,11 @@ const GRADLE_BUILD = new Set(["build.gradle", "build.gradle.kts"]);
 const PYTHON_LEGACY = new Set(["setup.py", "setup.cfg"]);
 const PYTHON_HINTS = new Set(["requirements.txt", "Pipfile"]);
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+/** A Dockerfile by its conventional names: `Dockerfile`, `Dockerfile.<x>`, `<x>.Dockerfile`. */
+const DOCKERFILE = /^(?:Dockerfile|Dockerfile\.[^/]+|[^/]+\.Dockerfile)$/;
+const COMPOSE = /^(?:docker-)?compose(?:\.override)?\.ya?ml$/;
+/** A Terraform or OpenTofu configuration file (`.tf`, `.tofu`, or either as JSON). */
+const TERRAFORM = /\.(?:tf|tofu)(?:\.json)?$/;
 const NODE_MANAGER = /^(npm|pnpm|yarn|bun)@[0-9A-Za-z.+-]+$/;
 const COMMAND_SCRIPTS = ["build", "lint", "test", "typecheck"];
 const MAX_COMMAND = 500;
@@ -1500,6 +1505,34 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
         })
       );
     }
+  }
+
+  // Docker: Dockerfiles and Compose files, by name. Neither is read: the image a Compose service
+  // builds and its context are the docker adapter's (the `components` key), so a Dockerfile is a
+  // component without a name, inferred from its presence.
+  for (const path of listed.filter((file) => DOCKERFILE.test(baseOf(file)) && !file.endsWith(".dockerignore"))) {
+    addTool("docker", "docker");
+    components.push(component({ ecosystem: "docker", dir: dirOf(path), manifest: path, confidence: "inferred" }));
+  }
+  if (listed.some((file) => COMPOSE.test(baseOf(file)))) {
+    addTool("docker", "compose");
+  }
+
+  // Terraform and OpenTofu: each directory with configuration files is a module, named by its
+  // directory. A `.terraform` directory is `terraform init`'s copy of remote modules: not this
+  // repository's.
+  const terraformFiles = listed.filter((file) => TERRAFORM.test(file) && !file.split("/").includes(".terraform"));
+  for (const dir of unique(terraformFiles.map(dirOf))) {
+    const here = terraformFiles.filter((file) => dirOf(file) === dir);
+    const tofu = here.some((file) => /\.tofu(?:\.json)?$/.test(file));
+    addTool("terraform", tofu ? "tofu" : "terraform");
+    const manifest = [inDir(dir, "main.tf"), inDir(dir, "main.tofu")].find((path) => here.includes(path)) ?? here[0];
+    components.push(component({ ecosystem: "terraform", dir, manifest, name: dir || ".", confidence: "inferred" }));
+  }
+  for (const path of named(".terraform.lock.hcl").filter((file) => !file.split("/").includes(".terraform"))) {
+    const tofu = terraformFiles.some((file) => dirOf(file) === dirOf(path) && /\.tofu(?:\.json)?$/.test(file));
+    lockfiles.push({ path, ecosystem: "terraform", manager: tofu ? "tofu" : "terraform" });
+    addTool("terraform", tofu ? "tofu" : "terraform");
   }
 
   // Workflows and the ci-kit config.

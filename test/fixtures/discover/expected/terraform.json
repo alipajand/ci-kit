@@ -1,0 +1,107 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 9,
+    "bytesRead": 0,
+    "entries": 17,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "terraform",
+      "confidence": "inferred",
+      "tools": [
+        "terraform",
+        "tofu"
+      ],
+      "components": 4
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "terraform",
+      "dir": ".",
+      "manifest": "main.tf",
+      "name": ".",
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "terraform",
+      "dir": "modules/app",
+      "manifest": "modules/app/main.tf",
+      "name": "modules/app",
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "terraform",
+      "dir": "modules/network",
+      "manifest": "modules/network/vpc.tf",
+      "name": "modules/network",
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "terraform",
+      "dir": "stacks/edge",
+      "manifest": "stacks/edge/main.tofu",
+      "name": "stacks/edge",
+      "confidence": "inferred",
+      "commands": {}
+    }
+  ],
+  "workspaces": [],
+  "lockfiles": [
+    {
+      "path": ".terraform.lock.hcl",
+      "ecosystem": "terraform",
+      "manager": "terraform"
+    },
+    {
+      "path": "stacks/edge/.terraform.lock.hcl",
+      "ecosystem": "terraform",
+      "manager": "tofu"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

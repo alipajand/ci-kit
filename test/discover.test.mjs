@@ -59,7 +59,20 @@ const reasons = (document) => document.unknown.map((item) => `${item.path}: ${it
 
 describe("discovery golden output", () => {
   it("has a fixture for every ecosystem discovery reads", () => {
-    assert.deepEqual(FIXTURES, ["ambiguous", "bun", "go", "gradle", "maven", "npm", "pnpm", "python", "rust", "yarn"]);
+    assert.deepEqual(FIXTURES, [
+      "ambiguous",
+      "bun",
+      "docker",
+      "go",
+      "gradle",
+      "maven",
+      "npm",
+      "pnpm",
+      "python",
+      "rust",
+      "terraform",
+      "yarn",
+    ]);
   });
 
   for (const name of FIXTURES) {

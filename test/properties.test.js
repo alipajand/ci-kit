@@ -15,6 +15,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig } from "../src/config-source.mjs";
 import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
+import { memoryReader, scanAdapter, SYMLINK } from "../src/adapters/index.mjs";
+import { readDockerfile } from "../src/adapters/docker.mjs";
+import { isPlainDir } from "../src/adapters/patterns.mjs";
+import { tokenizeHcl } from "../src/adapters/terraform.mjs";
+import { readYaml } from "../src/adapters/yaml.mjs";
 
 // CI pins FC_SEED (ci.yml); the weekly properties.yml run picks a random one and prints it. A seed
 // that isn't an integer fails here rather than running with NaN, which fast-check would accept.
@@ -395,6 +400,163 @@ describe("properties", () => {
         }),
         RUNS
       );
+    });
+  });
+
+  // The docker and terraform adapters read Compose files, Dockerfiles and HCL with their own
+  // parsers. Fuzzed from pieces of each syntax: a parser returns a result or a reason and never
+  // throws, and a scan never names a directory outside the repository.
+  describe("docker and terraform parsers", () => {
+    const text = (pieces) => fc.array(fc.constantFrom(...pieces), { maxLength: 40 }).map((parts) => parts.join(""));
+    const yaml = text([
+      "services:",
+      "\n",
+      "  ",
+      "    ",
+      "- ",
+      "a",
+      "b: ",
+      "build",
+      ": ",
+      "'x'",
+      '"y\\n"',
+      "[a, b]",
+      "{c: d}",
+      "&x ",
+      "*x",
+      "!t ",
+      "|",
+      "#",
+      "\t",
+      "---",
+      "?",
+      "<<: ",
+      "..",
+      "${V}",
+    ]);
+    const dockerfile = text([
+      "FROM ",
+      "a",
+      " AS s",
+      "\n",
+      "COPY ",
+      "ADD ",
+      "RUN ",
+      "ONBUILD ",
+      "--from=s ",
+      "--mount=type=bind,source=../x ",
+      "--chown=1 ",
+      ". ",
+      "src/ ",
+      "$X ",
+      '["a", "b"] ',
+      "<<EOF",
+      "EOF",
+      "\\",
+      "`",
+      "# syntax=docker/dockerfile:1",
+      "# escape=`",
+      "*",
+      "[a]",
+    ]);
+    const hcl = text([
+      'module "a" {',
+      "module b {",
+      "}",
+      "\n",
+      '  source = "',
+      "./a",
+      "../",
+      '"',
+      "${",
+      "path.module",
+      "path.root",
+      "path.cwd",
+      "file(",
+      "var.x",
+      ")",
+      "<<EOT",
+      "<<-EOT",
+      "EOT",
+      "#",
+      "/*",
+      "*/",
+      "\\",
+      "[",
+      "]",
+      "(",
+      ",",
+      " = ",
+      "$${",
+      "%{",
+    ]);
+
+    it("readYaml returns a value or an error", () => {
+      fc.assert(
+        fc.property(yaml, (input) => {
+          const got = readYaml(input);
+          assert.ok("value" in got !== "error" in got, JSON.stringify(input));
+        }),
+        RUNS
+      );
+    });
+
+    it("readDockerfile returns images and sources, or an unknown", () => {
+      fc.assert(
+        fc.property(dockerfile, (input) => {
+          const got = readDockerfile(input);
+          if (got.unknown === undefined) {
+            assert.ok(got.images.every((ref) => typeof ref === "string"));
+            assert.ok(got.sources.every((source) => typeof source === "string"));
+          } else {
+            assert.equal(typeof got.unknown, "string");
+          }
+        }),
+        RUNS
+      );
+    });
+
+    it("tokenizeHcl returns tokens or an error", () => {
+      fc.assert(
+        fc.property(hcl, (input) => {
+          const got = tokenizeHcl(input);
+          assert.ok(Array.isArray(got.tokens) !== (typeof got.error === "string"), JSON.stringify(input));
+        }),
+        RUNS
+      );
+    });
+
+    const dirName = fc.constantFrom("", "a", "b", "a/b", "c/d", ".git", "a b");
+    const tree = (files) =>
+      fc.dictionary(
+        fc.tuple(dirName, fc.constantFrom(...files)).map(([dir, file]) => (dir ? `${dir}/${file}` : file)),
+        fc.oneof(fc.constant(SYMLINK), yaml, dockerfile, hcl),
+        { maxKeys: 6 }
+      );
+
+    it("a scan never throws and names only directories inside the repository", () => {
+      const cases = [
+        ["docker", tree(["compose.yaml", "Dockerfile", "x"])],
+        ["terraform", tree(["main.tf", "b.tofu", "x.tf.json", "x"])],
+      ];
+      for (const [id, files] of cases) {
+        fc.assert(
+          fc.property(files, fc.constantFrom([], ["*"], ["a", "c/*"]), (input, include) => {
+            const got = scanAdapter(id, memoryReader(input), { include });
+            const dirs = new Set(got.components.map((item) => item.dir));
+            for (const dir of dirs) {
+              assert.ok(dir === "" || (isPlainDir(dir) && !dir.split("/").includes("..")), `${id}: ${dir}`);
+            }
+            for (const item of got.unknown) {
+              assert.ok(!item.dir.split("/").includes(".."), `${id}: ${item.dir}`);
+            }
+            for (const edge of got.edges) {
+              assert.ok(dirs.has(edge.from) && dirs.has(edge.to), `${id}: ${JSON.stringify(edge)}`);
+            }
+          }),
+          RUNS
+        );
+      }
     });
   });
 });

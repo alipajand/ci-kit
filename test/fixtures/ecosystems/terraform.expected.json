@@ -1,0 +1,103 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "terraform"
+    ],
+    "evidence": [
+      "main.tf",
+      "variables.tf",
+      "versions.tf",
+      ".terraform.lock.hcl"
+    ]
+  },
+  "adapter": "terraform",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": ".",
+      "dir": "",
+      "manifest": "main.tf"
+    },
+    {
+      "name": "modules/app",
+      "dir": "modules/app",
+      "manifest": "modules/app/main.tf"
+    },
+    {
+      "name": "modules/network",
+      "dir": "modules/network",
+      "manifest": "modules/network/main.tf"
+    },
+    {
+      "name": "modules/policies",
+      "dir": "modules/policies",
+      "manifest": "modules/policies/main.tf"
+    },
+    {
+      "name": "modules/subnets",
+      "dir": "modules/subnets",
+      "manifest": "modules/subnets/main.tf"
+    },
+    {
+      "name": "stacks/edge",
+      "dir": "stacks/edge",
+      "manifest": "stacks/edge/main.tofu"
+    }
+  ],
+  "edges": [
+    {
+      "from": "",
+      "to": "modules/app"
+    },
+    {
+      "from": "",
+      "to": "modules/network"
+    },
+    {
+      "from": "modules/app",
+      "to": "modules/policies"
+    },
+    {
+      "from": "modules/network",
+      "to": "modules/subnets"
+    },
+    {
+      "from": "stacks/edge",
+      "to": "modules/network"
+    }
+  ],
+  "commands": {
+    "": {
+      "lint": "terraform fmt -check .",
+      "test": "terraform -chdir=. test",
+      "validate": "terraform -chdir=. init -backend=false -input=false && terraform -chdir=. validate"
+    },
+    "modules/app": {
+      "lint": "terraform fmt -check modules/app",
+      "test": "terraform -chdir=modules/app test",
+      "validate": "terraform -chdir=modules/app init -backend=false -input=false && terraform -chdir=modules/app validate"
+    },
+    "modules/network": {
+      "lint": "terraform fmt -check modules/network",
+      "test": "terraform -chdir=modules/network test",
+      "validate": "terraform -chdir=modules/network init -backend=false -input=false && terraform -chdir=modules/network validate"
+    },
+    "modules/policies": {
+      "lint": "terraform fmt -check modules/policies",
+      "test": "terraform -chdir=modules/policies test",
+      "validate": "terraform -chdir=modules/policies init -backend=false -input=false && terraform -chdir=modules/policies validate"
+    },
+    "modules/subnets": {
+      "lint": "terraform fmt -check modules/subnets",
+      "test": "terraform -chdir=modules/subnets test",
+      "validate": "terraform -chdir=modules/subnets init -backend=false -input=false && terraform -chdir=modules/subnets validate"
+    },
+    "stacks/edge": {
+      "lint": "tofu fmt -check stacks/edge",
+      "test": "tofu -chdir=stacks/edge test",
+      "validate": "tofu -chdir=stacks/edge init -backend=false -input=false && tofu -chdir=stacks/edge validate"
+    }
+  },
+  "unknown": []
+}

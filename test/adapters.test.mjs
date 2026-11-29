@@ -17,6 +17,7 @@ import {
   readComponentsAtCommit,
   scanAdapter,
 } from "../src/adapters/index.mjs";
+import { imageKey, readDockerfile } from "../src/adapters/docker.mjs";
 import { msbuildPath, readSolution } from "../src/adapters/dotnet.mjs";
 import { readGoDirectives } from "../src/adapters/go.mjs";
 import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
@@ -25,6 +26,8 @@ import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel
 import { normalizeName } from "../src/adapters/python.mjs";
 import { tokenizeRuby } from "../src/adapters/ruby.mjs";
 import { crateKey } from "../src/adapters/rust.mjs";
+import { tokenizeHcl } from "../src/adapters/terraform.mjs";
+import { isOpaque, readYaml } from "../src/adapters/yaml.mjs";
 import { cachedReader, MAX_MANIFEST_BYTES, tryRead } from "../src/adapters/reader.mjs";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
 import { readToml } from "../src/discover.mjs";
@@ -2431,6 +2434,535 @@ describe("ruby adapter", () => {
   });
 });
 
+describe("compose YAML", () => {
+  const value = (text) => {
+    const got = readYaml(text);
+    assert.equal(got.error, undefined, got.error);
+    return JSON.parse(JSON.stringify(got.value));
+  };
+
+  it("reads block mappings and sequences, quoted and flow scalars, and comments", () => {
+    const text = [
+      "--- # the project",
+      "name: acme",
+      "services:",
+      "  api: &api",
+      "    build:",
+      "      context: '.'",
+      '      dockerfile: "services/api/Dockerfile"',
+      '    ports: [8080, "9090:90"]',
+      "    labels: { team: core }",
+      "    depends_on:",
+      "      - db # the database",
+      "      - name: cache",
+      "        optional: true",
+      "  db:",
+      "    image: postgres:16",
+      "    command: ~",
+      "",
+    ].join("\n");
+    assert.deepEqual(value(text), {
+      name: "acme",
+      services: {
+        api: {
+          build: { context: ".", dockerfile: "services/api/Dockerfile" },
+          ports: ["8080", "9090:90"],
+          labels: { team: "core" },
+          depends_on: ["db", { name: "cache", optional: "true" }],
+        },
+        db: { image: "postgres:16", command: null },
+      },
+    });
+    assert.deepEqual(value('a: "tab\\tnew\\nline \\u00e9"\n'), { a: "tab\tnew\nline é" });
+    assert.deepEqual(value(""), null);
+  });
+
+  it("reads an alias, a tag, a block scalar or a nested flow collection as opaque", () => {
+    const got = readYaml("a: *x\nb: !reset null\nc: |\n  text\nd: [[1]]\n<<: *base\n").value;
+    for (const key of ["a", "b", "c", "d", "<<"]) {
+      assert.ok(isOpaque(got[key]), key);
+    }
+  });
+
+  it("refuses what it can't read", () => {
+    const refuses = (text, pattern) => assert.match(readYaml(text).error ?? "", pattern, text);
+    refuses("services:\n\tapi: {}\n", /line 2: a tab in indentation/);
+    refuses("a: 1\n---\nb: 2\n", /a second document/);
+    refuses("%YAML 1.2\na: 1\n", /a directive/);
+    refuses("? a\n: b\n", /a complex key/);
+    refuses("a: 1\na: 2\n", /the key "a" is given twice/);
+    refuses("a: 'x\n  y'\n", /a quoted scalar that isn't closed on its line/);
+    refuses("a: b\n  c\n", /a value that continues on the next line/);
+    refuses('a: "\\q"\n', /a double-quoted escape ci-kit doesn't read/);
+    refuses("- - a\n", /a sequence inside a sequence entry/);
+    refuses("a:\n  b: 1\n c: 2\n", /indentation that doesn't fit/);
+  });
+});
+
+describe("docker adapter", () => {
+  const compose = (services) => ({ "compose.yaml": `services:\n${services}` });
+
+  it("reads a Dockerfile's images and sources, statically", () => {
+    const text = [
+      "# syntax=docker/dockerfile:1.7",
+      "# escape=`",
+      "FROM golang:1.23 AS build",
+      "COPY --from=build /a /b",
+      "COPY --from=acme/tools:1 /bin/tool /bin/",
+      "RUN --mount=type=bind,source=src,target=/s `",
+      "    --mount=type=bind,from=acme/cache,target=/c `",
+      "    --mount=type=cache,target=/root/.cache make",
+      "ADD https://example.com/x.tgz /x/",
+      'COPY ["a", "b c", "/d/"]',
+      "COPY --chown=1:1 --link <<EOF lib/ /e/",
+      "inline",
+      "EOF",
+      "FROM 0",
+      "FROM scratch",
+      "",
+    ].join("\n");
+    assert.deepEqual(readDockerfile(text), {
+      images: ["golang:1.23", "acme/tools:1", "acme/cache"],
+      sources: ["src", "a", "b c", "lib/"],
+    });
+    assert.deepEqual(readDockerfile("FROM x\nRUN a \\\n\n  # note\n  --b\n"), { images: ["x"], sources: [] });
+  });
+
+  it("refuses a Dockerfile it can't read", () => {
+    const refuses = (text, pattern) => assert.match(readDockerfile(text).unknown ?? "", pattern, text);
+    refuses("# syntax=acme/frontend:1\nFROM x\n", /a # syntax= frontend other than Docker's own/);
+    refuses("# escape=|\nFROM x\n", /an escape directive/);
+    refuses("# syntax=docker/dockerfile:1\n# syntax=docker/dockerfile:1\nFROM x\n", /given twice/);
+    refuses("FROM x\nRUN <<EOF\necho\n", /a heredoc \(<<EOF\) that isn't closed/);
+    refuses("FROM x\nCOPY --frobnicate a b\n", /a COPY flag ci-kit doesn't know/);
+    refuses("FROM x\nRUN --wat=1 echo\n", /a RUN flag ci-kit doesn't know/);
+    refuses('FROM x\nRUN --mount="type=bind,source=a" echo\n', /a RUN --mount with a quote/);
+    refuses('FROM x\nCOPY ["a", 1]\n', /in JSON form that isn't a list of strings/);
+    refuses("FROM x\nCOPY a\n", /without a source and a destination/);
+    refuses("FROM\n", /a FROM without an image/);
+    refuses("FROM x\nONBUILD COPY . /app\n", /an ONBUILD instruction/);
+    refuses("FROM x\nRUN a `\n  --b\n", /an instruction ci-kit doesn't know \(--B\)/);
+  });
+
+  it("matches image references as Docker names them", () => {
+    assert.equal(imageKey("acme/base:1.2"), "acme/base");
+    assert.equal(imageKey("docker.io/library/Alpine@sha256:abc"), "alpine");
+    assert.equal(imageKey("localhost:5000/acme/base"), "localhost:5000/acme/base");
+  });
+
+  it("makes an image with a root context one component per directory it reads", () => {
+    const files = {
+      ...compose("  api:\n    build: .\n"),
+      Dockerfile:
+        "FROM x\nCOPY go.mod ./\nCOPY cmd/api/main.go ./cmd/api/\nCOPY lib* ./\nCOPY pkg/*/x ./\nRUN --mount=type=bind,target=/w make\n",
+      "go.mod": "",
+      "cmd/api/main.go": "",
+      "lib/a": "",
+      "libs/b": "",
+      "pkg/a/x": "",
+      ".git/HEAD": "",
+    };
+    assert.deepEqual(
+      scan("docker", files).components.map((item) => item.dir),
+      ["cmd", "cmd/api", "lib", "libs", "pkg"],
+      "the bind mount reads the whole context: every top-level directory but .git"
+    );
+    const narrow = { ...files, Dockerfile: "FROM x\nCOPY go.mod ./\nCOPY cmd/api/main.go ./cmd/api/\nCOPY l[i]b ./\n" };
+    assert.deepEqual(
+      scan("docker", narrow).components.map((item) => item.dir),
+      ["cmd", "cmd/api", "lib", "libs", "pkg"],
+      "[ matches anything"
+    );
+    const only = { ...files, Dockerfile: "FROM x\nCOPY go.mod cmd/api/main.go ./\n" };
+    assert.deepEqual(
+      scan("docker", only).components.map((item) => item.dir),
+      ["cmd/api"],
+      "a file is its directory; a root file, none"
+    );
+  });
+
+  it("adds the Dockerfile's directory outside the context, and local named contexts", () => {
+    const files = {
+      ...compose(
+        "  web:\n    build:\n      context: web\n      dockerfile: ../docker/web.Dockerfile\n      additional_contexts:\n        - ui=./libs/ui\n        - base=docker-image://alpine:3\n        - remote=https://github.com/acme/x.git\n"
+      ),
+      "docker/web.Dockerfile": "FROM x\nCOPY --from=ui . /ui\n",
+      "web/index.html": "",
+      "libs/ui/a.js": "",
+    };
+    assert.deepEqual(
+      scan("docker", files).components.map((item) => `${item.name}@${item.dir}`),
+      ["web@docker", "web@libs/ui", "web@web"]
+    );
+  });
+
+  it("joins an image to the images it is built from, and to a service named as a context", () => {
+    const files = {
+      ...compose(
+        [
+          "  base:",
+          "    image: ${REGISTRY:-ghcr.io}/acme/base:${TAG:-1}",
+          "    build: base",
+          "  tools:",
+          "    image: acme/tools",
+          "    build: tools",
+          "  api:",
+          "    build:",
+          "      context: api",
+          "      additional_contexts:",
+          "        tools: service:tools",
+          "  worker:",
+          "    build: worker",
+          "",
+        ].join("\n")
+      ),
+      "base/Dockerfile": "FROM alpine\n",
+      "tools/Dockerfile": "FROM alpine\n",
+      "api/Dockerfile": "FROM ghcr.io/acme/base:2\nCOPY --from=tools /bin/t /bin/\n",
+      "worker/Dockerfile": "FROM ghcr.io/acme/base\nRUN --mount=type=bind,from=acme/tools:3,target=/t true\n",
+    };
+    assert.deepEqual(scan("docker", files).edges, [
+      { from: "api", to: "base" },
+      { from: "api", to: "tools" },
+      { from: "worker", to: "base" },
+      { from: "worker", to: "tools" },
+    ]);
+    const graph = readComponents(memoryReader(files), [{ adapter: "docker", include: [] }]);
+    assert.deepEqual(graph.components.find((item) => item.name === "api").deps, ["base", "tools"]);
+  });
+
+  it("joins an edge to every component at its directories, when images share one", () => {
+    const files = {
+      ...compose(
+        "  a:\n    build: .\n  b:\n    build: .\n    dockerfile: b.Dockerfile\n  base:\n    image: acme/base\n    build: base\n"
+      ),
+      Dockerfile: "FROM acme/base\nCOPY src ./\n",
+      "b.Dockerfile": "FROM alpine\nCOPY src ./\n",
+      "base/Dockerfile": "FROM alpine\n",
+      "src/x": "",
+    };
+    const graph = readComponents(memoryReader(files), [{ adapter: "docker", include: [] }]);
+    assert.deepEqual(
+      graph.components.map((item) => `${item.name}@${item.dir}:${item.deps}`),
+      ["base@base:", "a@src:base", "b@src:base"],
+      "a and b both read src; a is built on base, so b is taken along (more, never less)"
+    );
+  });
+
+  it("names an included Dockerfile's image by its directory, and builds it with docker build", () => {
+    const files = {
+      "jobs/seed/Dockerfile": "FROM alpine\n",
+      "jobs/a b/Dockerfile": "FROM alpine\n",
+      Dockerfile: "FROM alpine\nCOPY tools/ /tools/\n",
+      "tools/x": "",
+    };
+    const got = scan("docker", files, ["jobs/*", "."]);
+    assert.deepEqual(
+      got.components.map((item) => `${item.name}@${item.dir}`),
+      ["seed@jobs/seed", ".@tools"]
+    );
+    assert.deepEqual(got.commands, {
+      tools: { build: "docker build -f Dockerfile ." },
+      "jobs/seed": { build: "docker build -f jobs/seed/Dockerfile jobs/seed" },
+    });
+    assert.deepEqual(
+      got.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["jobs/a b: the directory name isn't one ci-kit reads"]
+    );
+  });
+
+  it("detects a Compose file or a root Dockerfile", () => {
+    assert.deepEqual(
+      ADAPTERS.docker.detect(memoryReader({ "docker-compose.yml": "services: {}\n", "docker-bake.hcl": "" })),
+      {
+        detected: true,
+        tools: ["docker"],
+        evidence: ["docker-compose.yml", "docker-bake.hcl"],
+      }
+    );
+    assert.equal(ADAPTERS.docker.detect(memoryReader({ ".dockerignore": "" })).detected, false);
+  });
+
+  it("reports what it can't read as unknown, which plans full", () => {
+    const cases = [
+      [
+        { "compose.yaml": "include:\n  - x.yaml\nservices: {}\n" },
+        [],
+        [": a top-level include, which ci-kit doesn't follow"],
+      ],
+      [
+        compose("  a:\n    extends: b\n    build: a\n"),
+        [],
+        [": services.a has extends, which can bring in a build ci-kit doesn't see"],
+      ],
+      [
+        compose("  a:\n    <<: *x\n    build: a\n"),
+        [],
+        [": services.a has <<, which can bring in a build ci-kit doesn't see"],
+      ],
+      [
+        compose("  a:\n    build:\n      context: a\n      dockerfile_inline: FROM x\n"),
+        [],
+        [": services.a.build has dockerfile_inline"],
+      ],
+      [compose("  a:\n    build: ${DIR}\n"), [], [": services.a.build.context has a variable"]],
+      [
+        compose("  a:\n    build: ../a\n"),
+        [],
+        [": services.a.build.context is outside the repository or not a relative path"],
+      ],
+      [compose("  a:\n    build: *b\n"), [], [": services.a.build is an alias"]],
+      [compose('  "a b":\n    build: a\n'), [], [': the service name "a b" isn\'t one ci-kit reads']],
+      [
+        compose("  a:\n    build:\n      context: a\n      dockerfile: ../../D\n"),
+        [],
+        [": services.a.build.dockerfile is outside the repository or not a relative path"],
+      ],
+      [
+        {
+          ...compose("  a:\n    build:\n      context: a\n      additional_contexts:\n        - x\n"),
+          "a/Dockerfile": "FROM x\n",
+        },
+        [],
+        [": services.a.build.additional_contexts has an entry ci-kit can't read"],
+      ],
+      [{ "compose.yaml": "services:\n\ta: {}\n" }, [], [": not YAML ci-kit can read (line 2: a tab in indentation)"]],
+      [{ ...compose("  a:\n    build: a\n"), "a/x": "" }, [], ["a: no Dockerfile where the build points"]],
+      [
+        { ...compose("  a:\n    build: a\n"), "a/Dockerfile": SYMLINK },
+        [],
+        ["a: unreadable: a/Dockerfile is a symbolic link"],
+      ],
+      [
+        { ...compose("  a:\n    build: .\n"), Dockerfile: "FROM x\nCOPY ../etc /etc\n" },
+        [],
+        [': a source outside the context ("../etc")'],
+      ],
+      [
+        { ...compose("  a:\n    build: .\n"), Dockerfile: "FROM x\nCOPY $SRC /src\n" },
+        [],
+        [': a source with a variable ("$SRC") from a context at the root'],
+      ],
+      [{ "a/x": "" }, ["a"], ["a: no Dockerfile in a directory the config's include names"]],
+      [
+        {
+          ...compose("  a:\n    build: .\n"),
+          Dockerfile: "FROM x\nCOPY src/link/x ./\n",
+          "src/link": SYMLINK,
+          "src/y": "",
+        },
+        [],
+        [": a source through a symbolic link (src/link) from a context at the root"],
+      ],
+      [
+        {
+          ...compose("  a:\n    build:\n      context: a\n      additional_contexts:\n        ui: ./ui\n"),
+          "a/Dockerfile": "FROM x\n",
+          ui: SYMLINK,
+        },
+        [],
+        ["a: ui is a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          ...compose("  a:\n    build: a\n  b:\n    build: b\n    image: acme/b\n"),
+          "a/Dockerfile": "ARG B\nFROM $B\n",
+          "b/Dockerfile": "FROM x\n",
+        },
+        [],
+        ['a: an image with a variable ("$B"), which may be one another service builds'],
+      ],
+    ];
+    for (const [files, include, expected] of cases) {
+      assert.deepEqual(unknownOf("docker", files, include), expected, JSON.stringify(files));
+    }
+    // A variable image with no service naming its image can't be one this repository builds.
+    assert.deepEqual(
+      unknownOf("docker", { ...compose("  a:\n    build: a\n"), "a/Dockerfile": "ARG B\nFROM $B\n" }),
+      []
+    );
+    // A remote build has no context here.
+    assert.deepEqual(scan("docker", compose("  a:\n    build: https://github.com/acme/a.git#main\n")), {
+      adapter: "docker",
+      version: ADAPTER_VERSION,
+      components: [],
+      edges: [],
+      commands: {},
+      unknown: [],
+    });
+  });
+});
+
+describe("terraform adapter", () => {
+  const module = (name, source) => `module "${name}" {\n  source = "${source}"\n}\n`;
+
+  it("tokenizes HCL strings, template sequences and heredocs without evaluating them", () => {
+    const got = tokenizeHcl('a = "x${b}y" # note\nb = <<-EOT\n  ${c("d")}\n  EOT\nc = "$${literal}"\n');
+    assert.deepEqual(
+      got.tokens.filter((token) => token.type === "string" || token.type === "heredoc").map((token) => token.parts),
+      [
+        [{ text: "x" }, { expr: "b" }, { text: "y" }],
+        [{ text: "  " }, { expr: 'c("d")' }, { text: "\n" }],
+        [{ text: "${literal}" }],
+      ]
+    );
+    assert.deepEqual(
+      got.strings.map((item) => item.token.parts),
+      [
+        [{ text: "x" }, { expr: "b" }, { text: "y" }],
+        [{ text: "d" }],
+        [{ text: "  " }, { expr: 'c("d")' }, { text: "\n" }],
+        [{ text: "${literal}" }],
+      ],
+      "a string inside a template sequence is read too"
+    );
+    assert.deepEqual(tokenizeHcl('a = "\\u00e9\\n"\n').tokens[2].parts, [{ text: "é\n" }]);
+  });
+
+  it("refuses HCL it can't read", () => {
+    const refuses = (text, pattern) => assert.match(tokenizeHcl(text).error ?? "", pattern, text);
+    refuses('a = "x\n', /line 1: a string that isn't closed on its line/);
+    refuses('a = "x', /a string that isn't closed/);
+    refuses("a = <<EOT\nx\n", /a heredoc \(<<EOT\) that isn't closed/);
+    refuses("/* x\n", /a comment that isn't closed/);
+    refuses("a = [1 }\n", /a } that closes nothing/);
+    refuses("a = [1\n", /a bracket that isn't closed/);
+    refuses('a = "${b"\n', /a string that isn't closed on its line|a template sequence that isn't closed/);
+    refuses('a = "\\q"\n', /a string escape ci-kit doesn't read/);
+    refuses('a = "\\uD800"\n', /a string escape that isn't a character/);
+  });
+
+  it("follows local module sources, on one line or with an identifier label, and skips remote ones", () => {
+    const files = {
+      "main.tf": `module "a" { source = "./modules/a" }\nmodule b {\n  source = "./modules/b"\n}\n${module("vpc", "terraform-aws-modules/vpc/aws")}${module("git", "git::https://example.com/x.git")}`,
+      "modules/a/main.tf": module("c", "../c"),
+      "modules/b/b.tofu": "",
+      "modules/c/main.tf": "",
+      "modules/unused/main.tf": "",
+    };
+    const got = scan("terraform", files);
+    assert.deepEqual(
+      got.components.map((item) => `${item.name}@${item.manifest}`),
+      [".@main.tf", "modules/a@modules/a/main.tf", "modules/b@modules/b/b.tofu", "modules/c@modules/c/main.tf"]
+    );
+    assert.deepEqual(got.edges, [
+      { from: "", to: "modules/a" },
+      { from: "", to: "modules/b" },
+      { from: "modules/a", to: "modules/c" },
+    ]);
+    assert.deepEqual(got.unknown, []);
+    assert.equal(
+      got.commands["modules/b"].validate,
+      "tofu -chdir=modules/b init -backend=false -input=false && tofu -chdir=modules/b validate"
+    );
+    assert.equal(got.commands[""].lint, "terraform fmt -check .");
+  });
+
+  it("joins a module to the module whose files it reads", () => {
+    const files = {
+      "main.tf": `${module("app", "./app")}locals {\n  cfg = file("cfg/app.json")\n}\n`,
+      "app/main.tf":
+        'locals {\n  tpl = templatefile("${path.module}/../templates/a.tpl", {})\n  own = file("${path.module}/own.txt")\n  all = fileset(path.module, "**")\n}\n',
+      "templates/main.tf": "",
+      "templates/a.tpl": "",
+      "cfg/main.tf": "",
+      "cfg/app.json": "",
+      "app/own.txt": "",
+      "app/nested/main.tf": "",
+    };
+    const got = scan("terraform", files, ["templates", "cfg", "app/nested"]);
+    assert.deepEqual(got.edges, [
+      { from: "", to: "app" },
+      { from: "", to: "cfg" },
+      { from: "app", to: "app/nested" },
+      { from: "app", to: "templates" },
+    ]);
+    assert.deepEqual(got.unknown, []);
+  });
+
+  it("reads a working-directory path from the module and from every module that calls it", () => {
+    const files = {
+      "main.tf": module("a", "./a"),
+      "a/main.tf": 'locals {\n  x = file("cfg/x.json")\n  y = "${path.cwd}/cfg/y.json"\n}\n',
+      "a/cfg/x.json": "",
+      "cfg/x.json": "",
+    };
+    assert.deepEqual(unknownOf("terraform", files), [
+      'cfg: line 2: reads "./cfg/x.json" outside every module',
+      'cfg: line 3: reads "./cfg/y.json" outside every module',
+    ]);
+  });
+
+  it("reports what it can't read as unknown, which plans full", () => {
+    const one = (body) => ({ "main.tf": body });
+    const cases = [
+      [one('module "a" {\n  version = "1"\n}\n'), [], [': line 1: module "a" has no source']],
+      [one(module("a", "./${var.x}")), [], [': line 2: module "a" has a source that isn\'t a string literal']],
+      [one('module "a" {\n  source = "./a"\n  source = "./b"\n}\n'), [], [': line 3: module "a" has two sources']],
+      [
+        one('module "${var.n}" {\n  source = "./a"\n}\n'),
+        [],
+        [": line 1: a module block whose name isn't a string literal"],
+      ],
+      [one(module("a", ".\\\\a")), [], [': module "a": the module source ".\\\\a" uses \\']],
+      [one(module("a", "../a")), [], [': module "a": the module source "../a" is outside the repository']],
+      [one(module("a", "./a b")), [], [': module "a": the module source "./a b" isn\'t a directory ci-kit reads']],
+      [one(module("a", "./a")), [], ["a: no .tf or .tofu file where a module source or the config's include points"]],
+      [{ "a/x": "" }, ["a"], ["a: no .tf or .tofu file where a module source or the config's include points"]],
+      [{ "main.tf": "", "override.tf.json": "{}" }, [], [": a JSON configuration file, which ci-kit doesn't read"]],
+      [{ "main.tf": "", "x.tf": SYMLINK }, [], [": a module file that is a symbolic link"]],
+      [one(module("a", "./a")), [], ["a: no .tf or .tofu file where a module source or the config's include points"]],
+      [{ ...one(module("a", "./a")), a: SYMLINK }, [], ["a: a is a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { "b/main.tf": 'locals { x = file("${path.module}/link/x") }\n', "b/link": SYMLINK },
+        ["b"],
+        [": line 1: reads through a symbolic link (b/link)"],
+      ],
+      [one('locals { a = "x }\n'), [], [": not HCL ci-kit can read (line 1: a string that isn't closed on its line)"]],
+      [one("locals { a = file(var.p) }\n"), [], [": line 1: a file path that isn't a string ci-kit reads"]],
+      [
+        one('locals { a = templatefile("${var.p}/x", {}) }\n'),
+        [],
+        [": line 1: a templatefile path that isn't a string ci-kit reads"],
+      ],
+      [one("locals { a = path.root }\n"), [], [": line 1: path.root outside a string ci-kit reads"]],
+      [one('locals { a = "${path.cwd}\\\\x" }\n'), [], [": line 1: a path with \\"]],
+      [
+        { "a/main.tf": 'locals { a = file("${path.module}/../scripts/x.sh") }\n', "scripts/x.sh": "" },
+        ["a"],
+        ['scripts: line 1: reads "./../scripts/x.sh" outside every module'],
+      ],
+    ];
+    for (const [files, include, expected] of cases) {
+      assert.deepEqual(unknownOf("terraform", files, include), expected, JSON.stringify(files));
+    }
+    // A root file, an absolute path and a path outside the repository are no unknown.
+    assert.deepEqual(
+      unknownOf(
+        "terraform",
+        one('locals {\n  a = "${path.root}/x"\n  b = file("/etc/hosts")\n  c = file("${path.module}/../../x")\n}\n')
+      ),
+      []
+    );
+    // The root module's whole directory is the repository's, which no module owns.
+    assert.deepEqual(unknownOf("terraform", one('locals {\n  all = fileset(path.module, "**")\n}\n')), [
+      ': line 2: reads "." outside every module',
+    ]);
+  });
+
+  it("detects Terraform and OpenTofu files at the root, with the lock file as evidence", () => {
+    assert.deepEqual(
+      ADAPTERS.terraform.detect(memoryReader({ "main.tf": "", "edge.tofu": "", ".terraform.lock.hcl": "" })),
+      {
+        detected: true,
+        tools: ["terraform", "tofu"],
+        evidence: ["edge.tofu", "main.tf", ".terraform.lock.hcl"],
+      }
+    );
+    assert.equal(ADAPTERS.terraform.detect(memoryReader({ ".terraform.lock.hcl": "" })).detected, false);
+  });
+});
+
 describe("component graphs in the plan", () => {
   const config = normalizeConfig({
     components: ["python"],
@@ -2529,8 +3061,14 @@ describe("the components config key", () => {
 
   it("refuses anything else", () => {
     const refuses = (value, message) => assert.throws(() => components(value), message);
-    refuses("go", /components must be a list of adapters \(dotnet, go, jvm, node, python, ruby, rust\)/);
-    refuses(["haskell"], /components\[0\] isn't an adapter: use dotnet, go, jvm, node, python, ruby, rust/);
+    refuses(
+      "go",
+      /components must be a list of adapters \(docker, dotnet, go, jvm, node, python, ruby, rust, terraform\)/
+    );
+    refuses(
+      ["haskell"],
+      /components\[0\] isn't an adapter: use docker, dotnet, go, jvm, node, python, ruby, rust, terraform/
+    );
     refuses([["go"]], /components\[0\] must be an adapter id/);
     refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
     refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);
