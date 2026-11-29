@@ -20,15 +20,15 @@ What users can't expect:
 
 ## Threat model
 
-| Actor | Can control | Wants to |
-|---|---|---|
+| Actor                                      | Can control                                                                          | Wants to                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | Pull request author, including from a fork | The changed files, the branch name, the pull request title and body, the head commit | Make CI result pass without the required jobs, run code with the workflow's token, or leak a secret |
-| Malicious dependency | A development dependency's code | Run code in this repository's CI or in a release |
-| Tampered download | A release asset in transit or at rest | Make a user run modified code |
+| Malicious dependency                       | A development dependency's code                                                      | Run code in this repository's CI or in a release                                                    |
+| Tampered download                          | A release asset in transit or at rest                                                | Make a user run modified code                                                                       |
 
 ## Trust boundaries
 
-- **The event payload and the checkout are untrusted.** Values from them are validated (`src/github.mjs`: `runContext`, `changedFilesBetween`, `workflowPassedOn`) before they reach git, the API or an output.
+- **The event payload and the checkout are untrusted.** Values from them are validated (`src/github.mjs`: `runContext`, `changedFilesBetween`) before they reach git, the API or an output.
 - **The configuration is trusted but validated.** `.github/ci-kit.json` comes from the repository being tested. Unknown keys and bad values throw (`src/config.mjs`), and a failed plan runs every job.
 - **The GitHub API is trusted over HTTPS** with the run's own token. A non-HTTPS `GITHUB_API_URL` is refused.
 - **The runner is trusted.** ci-kit runs inside it and relies on its isolation.
@@ -43,17 +43,17 @@ What users can't expect:
 
 ## Common weaknesses countered
 
-| Weakness | Countermeasure | Evidence |
-|---|---|---|
-| OS command and argument injection (CWE-78, CWE-88) | git runs through `execFileSync`/`spawnSync` with an argument array, no shell. Only full commit SHAs reach `git diff`, so a value like `--output=/tmp/x` can't become an option. | `src/github.mjs`, `src/remerge.mjs`; `test/github.test.mjs` ("passes only full commit SHAs to git diff") |
-| Server-side request forgery and path traversal (CWE-918, CWE-22) | API paths must match `/repos/<owner>/<name>/…` with plain characters and no `..`, and the base URL must be HTTPS. | `api()` in `src/github.mjs`; `test/properties.test.js` ("refuses any path outside /repos/<owner>/<name>/…") |
-| Output injection (CWE-74) | Outputs are written as single lines, so a value can't start a new key. | `setOutputs()` in `src/github.mjs`; `test/github.test.mjs` |
-| Expression injection in workflows | `${{ }}` stays out of `action.yml` except `default:` values, and the workflows pass untrusted values through `env:`. | `test/actions.test.mjs`; zizmor in CI |
-| Reliance on untrusted inputs in a security decision (CWE-807) | On a pull request the workspace graph that places changed files comes from the base commit as well as the checkout. In each graph a file belongs to its longest-matching workspace, and the plan uses both, so the pull request's own manifests can only add to its impact. | `src/commands.mjs`, `src/workspaces.mjs`; `test/workspace-graph.test.mjs`, `test/workspaces.test.mjs` |
-| Improper input validation (CWE-20) | Unknown configuration keys and bad values throw. | `src/config.mjs`; `test/config.test.mjs` |
-| Logic errors that skip required work | Property-based tests check the invariants against generated inputs: a failed or cancelled job never passes, a draft never passes, a job a changed file selects is never skipped. | `test/properties.test.js` |
-| Supply-chain compromise (CWE-829) | Actions are pinned by full commit SHA, Dependabot proposes updates after a cooldown, `npm ci --ignore-scripts` runs no install scripts, no dependency cache is restored, and releases carry signed provenance. | `.github/workflows/`, `.github/dependabot.yml`, `ci-kit lint`, zizmor |
-| Credential exposure (CWE-532) | The token is only sent in the `authorization` header. No code path logs it. | `src/github.mjs`, `src/action.mjs` |
+| Weakness                                                         | Countermeasure                                                                                                                                                                                                                                                              | Evidence                                                                                                    |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| OS command and argument injection (CWE-78, CWE-88)               | git runs through `execFileSync`/`spawnSync` with an argument array, no shell. Only full commit SHAs reach `git diff`, so a value like `--output=/tmp/x` can't become an option.                                                                                             | `src/github.mjs`; `test/github.test.mjs` ("passes only full commit SHAs to git diff")                       |
+| Server-side request forgery and path traversal (CWE-918, CWE-22) | API paths must match `/repos/<owner>/<name>/…` with plain characters and no `..`, and the base URL must be HTTPS.                                                                                                                                                           | `api()` in `src/github.mjs`; `test/properties.test.js` ("refuses any path outside /repos/<owner>/<name>/…") |
+| Output injection (CWE-74)                                        | Outputs are written as single lines, so a value can't start a new key.                                                                                                                                                                                                      | `setOutputs()` in `src/github.mjs`; `test/github.test.mjs`                                                  |
+| Expression injection in workflows                                | `${{ }}` stays out of `action.yml` except `default:` values, and the workflows pass untrusted values through `env:`.                                                                                                                                                        | `test/actions.test.mjs`; zizmor in CI                                                                       |
+| Reliance on untrusted inputs in a security decision (CWE-807)    | On a pull request the workspace graph that places changed files comes from the base commit as well as the checkout. In each graph a file belongs to its longest-matching workspace, and the plan uses both, so the pull request's own manifests can only add to its impact. | `src/commands.mjs`, `src/workspaces.mjs`; `test/workspace-graph.test.mjs`, `test/workspaces.test.mjs`       |
+| Improper input validation (CWE-20)                               | Unknown configuration keys and bad values throw.                                                                                                                                                                                                                            | `src/config.mjs`; `test/config.test.mjs`                                                                    |
+| Logic errors that skip required work                             | Property-based tests check the invariants against generated inputs: a failed or cancelled job never passes, a draft never passes, a job a changed file selects is never skipped.                                                                                            | `test/properties.test.js`                                                                                   |
+| Supply-chain compromise (CWE-829)                                | Actions are pinned by full commit SHA, Dependabot proposes updates after a cooldown, `npm ci --ignore-scripts` runs no install scripts, no dependency cache is restored, and releases carry signed provenance.                                                              | `.github/workflows/`, `.github/dependabot.yml`, `ci-kit lint`, zizmor                                       |
+| Credential exposure (CWE-532)                                    | The token is only sent in the `authorization` header. No code path logs it.                                                                                                                                                                                                 | `src/github.mjs`, `src/action.mjs`                                                                          |
 
 ## Evidence
 
