@@ -2,6 +2,10 @@
 
 Versions follow semantic versioning. Consumers pin a release commit SHA, with the tag as a comment.
 
+## Unreleased
+
+- Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every planned and always-run job ran and succeeded (the plan job's own result isn't required), and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
+
 ## 1.3.2 (2026-11-29)
 
 A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.2 release commit SHA, plan and result together.
