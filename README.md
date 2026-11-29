@@ -84,6 +84,27 @@ gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit
 gh release verify v1.3.2 --repo alipajand/ci-kit
 ```
 
+From the first release that includes this workflow (planned for 1.4.0; 1.3.2 and earlier have none), each release also carries a CycloneDX SBOM (`alipajand-ci-kit-<version>.cdx.json`, from `npm sbom`, without the dev dependencies: it lists no components, because ci-kit has no runtime dependencies) and a signed SBOM attestation for the tarball. The release workflow publishes nothing unless the tarball is reproducible: it packs it twice, and a separate job packs the tag again on a fresh runner, and all three SHA-256 digests must match. To check the SBOM attestation:
+
+```bash
+gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
+```
+
+You can rebuild a release yourself and compare it with the published tarball. `npm pack` writes fixed timestamps and file modes, so the same tree packed by the same npm version gives the same bytes; the release notes name the Node and npm versions the release was packed with. In a clean checkout of the tag:
+
+```bash
+gh release download v<version> --repo alipajand/ci-kit --pattern SHA256SUMS
+node scripts/pack-check.mjs --sums SHA256SUMS
+```
+
+[scripts/pack-check.mjs](scripts/pack-check.mjs) needs Node and npm only: it packs twice with `npm pack --ignore-scripts`, fails if the packs differ, then compares the digest with `SHA256SUMS` (or `--expect <sha256>`). For a release older than the script, the same check by hand:
+
+```bash
+npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
+```
+
+`v1.3.0` packed with npm 12.2.1 on Node 24.22.1 reproduces the released `ci-kit-1.3.0.tgz`: `d2d1b68573771e1cdb5fd8bde2e0b45301466778cad7ef8137e1165c20c71847`.
+
 ### Install and verify
 
 | Channel                                                                     | Status                                                                                        |
@@ -247,6 +268,8 @@ npm ci --ignore-scripts
 npm run test:coverage
 npm run format:check
 ```
+
+`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests.
 
 The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. A failing property prints its seed; `FC_SEED=<seed> npm test` replays it. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
 

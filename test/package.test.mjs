@@ -81,6 +81,20 @@ describe("npm package", () => {
     }
   });
 
+  it("downloads every file SHA256SUMS lists before the npm job checks it with --strict", () => {
+    const release = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
+    const npmJob = release.slice(release.indexOf("\n  npm:\n"));
+    const sums = release.match(/^ +sha256sum (.+) > SHA256SUMS$/m);
+    assert.ok(sums, "the release job writes SHA256SUMS");
+    // Each file the release job sums, by the pattern the npm job must download it with.
+    const patterns = { '"$TARBALL"': "'*.tgz'", '"$SBOM"': "'*.cdx.json'" };
+    for (const file of sums[1].split(/\s+/)) {
+      assert.ok(patterns[file], `SHA256SUMS lists ${file}, which this test doesn't know`);
+      assert.ok(npmJob.includes(`--pattern ${patterns[file]}`), `the npm job doesn't download ${file}`);
+    }
+    assert.match(npmJob, /sha256sum --check --strict SHA256SUMS/);
+  });
+
   it("exports no module entry point, so deep src/ imports stay unsupported", () => {
     assert.deepEqual(PKG.exports, { "./package.json": "./package.json" });
     // Resolve the package by its own name, the way a consumer's import would.

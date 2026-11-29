@@ -59,7 +59,7 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNA
 
 ## Releasing
 
-Releases are the owner's call. Bump `version` in package.json and add its CHANGELOG.md section in a pull request. After it merges, push a signed `v<version>` tag on the merge commit. The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog, runs the tests, and publishes the release with the tarball, `SHA256SUMS` and a build provenance attestation.
+Releases are the owner's call. Bump `version` in package.json and add its CHANGELOG.md section in a pull request. After it merges, push a signed `v<version>` tag on the merge commit. The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog, runs the tests, checks that the tarball is reproducible (two packs and an independent rebuild job must agree), and publishes the release with the tarball, a CycloneDX SBOM, `SHA256SUMS`, a build provenance attestation and an SBOM attestation. Run `npm run pack:check` before you tag.
 
 ## Reporting a vulnerability
 

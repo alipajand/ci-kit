@@ -48,9 +48,10 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\" \"test/**/*.test.js\"",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=80 --test-coverage-branches=80 --test-coverage-functions=80 \"test/**/*.test.mjs\" \"test/**/*.test.js\"",
-    "format": "prettier --write \"src/**/*.mjs\" \"bin/**/*.mjs\" \"test/**/*.mjs\" \"test/**/*.js\" \"*/index.mjs\"",
-    "format:check": "prettier --check \"src/**/*.mjs\" \"bin/**/*.mjs\" \"test/**/*.mjs\" \"test/**/*.js\" \"*/index.mjs\"",
-    "lint:workflows": "node bin/ci-kit.mjs lint"
+    "format": "prettier --write \"src/**/*.mjs\" \"bin/**/*.mjs\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" \"test/**/*.js\" \"*/index.mjs\"",
+    "format:check": "prettier --check \"src/**/*.mjs\" \"bin/**/*.mjs\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" \"test/**/*.js\" \"*/index.mjs\"",
+    "lint:workflows": "node bin/ci-kit.mjs lint",
+    "pack:check": "node scripts/pack-check.mjs"
   },
   "devDependencies": {
     "fast-check": "4.10.3",
