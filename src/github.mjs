@@ -39,6 +39,11 @@ export function runContext(env = process.env, payload = eventPayload()) {
     baseRef: event === "pull_request" ? (pull?.base?.ref ?? env.GITHUB_BASE_REF ?? "") : (env.GITHUB_REF_NAME ?? ""),
     draft: event === "pull_request" && pull?.draft === true,
     prNumber: Number.isSafeInteger(pull?.number) && pull.number > 0 ? pull.number : null,
+    // The pull request's labels when the event fired: a run triggered by labeling sees the label.
+    labels:
+      event === "pull_request" && Array.isArray(pull?.labels)
+        ? pull.labels.map((label) => label?.name).filter((name) => typeof name === "string")
+        : [],
     before: payload.before ?? "",
     after: payload.after ?? "",
     repository: REPOSITORY.test(env.GITHUB_REPOSITORY ?? "") ? env.GITHUB_REPOSITORY : "",

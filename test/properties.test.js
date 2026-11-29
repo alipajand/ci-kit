@@ -1,5 +1,6 @@
 // Property-based tests: invariants checked against generated inputs, not hand-picked cases.
-// fast-check prints a seed and the smallest failing input when a property breaks; replay it with
+// fast-check prints a seed and the smallest failing input when a property breaks; replay every
+// property with that seed by running `FC_SEED=<seed> npm test`, or one with
 // `fc.assert(property, { seed, path })`.
 
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import { globToRegExp, matchesAny } from "../src/glob.mjs";
 import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs } from "../src/plan.mjs";
 import { verifyResults } from "../src/result.mjs";
 
-const RUNS = { numRuns: 300 };
+const RUNS = { numRuns: 300, ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}) };
 
 // A path segment: no `/`, no glob wildcards, but every character a regular expression treats
 // specially, so escaping bugs show up.
@@ -22,7 +23,7 @@ const segment = fc
 const path = fc.array(segment, { minLength: 1, maxLength: 5 }).map((parts) => parts.join("/"));
 const markdownName = segment.map((name) => `${name}.md`);
 
-const CONFIG = normalizeConfig({
+const RAW = {
   fullBranches: ["main"],
   jobs: {
     api: { paths: ["api/**"] },
@@ -31,7 +32,8 @@ const CONFIG = normalizeConfig({
   noImpact: ["docs/**", "*.md"],
   alwaysRun: ["lint"],
   markdownOnly: true,
-});
+};
+const CONFIG = normalizeConfig(RAW);
 const JOBS = Object.keys(CONFIG.jobs);
 
 describe("properties", () => {
@@ -215,16 +217,56 @@ describe("properties", () => {
       draft: fc.boolean(),
     });
 
-    it("fails closed: a failed or cancelled job never passes", () => {
+    const failed = (job) => job?.result === "failure" || job?.result === "cancelled";
+
+    it("fails closed: a failed or cancelled job other than the plan never passes", () => {
       fc.assert(
         fc.property(needs, context, (n, ctx) => {
-          const bad = Object.values(n).some((job) => job.result === "failure" || job.result === "cancelled");
-          if (bad) {
+          if (Object.entries(n).some(([id, job]) => id !== "changes" && failed(job))) {
             assert.equal(verifyResults(CONFIG, n, ctx).ok, false);
           }
         }),
         RUNS
       );
+    });
+
+    it("fails closed: a plan that didn't succeed passes only if every job ran and succeeded", () => {
+      // README, "What CI result requires": without a usable plan every planned job is required.
+      fc.assert(
+        fc.property(needs, context, (n, ctx) => {
+          if (n.changes.result !== "success" && verifyResults(CONFIG, n, ctx).ok) {
+            for (const job of [...JOBS, ...CONFIG.alwaysRun]) {
+              assert.equal(n[job]?.result, "success", job);
+            }
+          }
+        }),
+        RUNS
+      );
+    });
+
+    it("fails closed with exactPlan: a plan that didn't succeed never passes", () => {
+      const exact = normalizeConfig({ ...RAW, exactPlan: true });
+      fc.assert(
+        fc.property(needs, context, (n, ctx) => {
+          if (n.changes.result !== "success") {
+            assert.equal(verifyResults(exact, n, ctx).ok, false);
+          }
+        }),
+        RUNS
+      );
+    });
+
+    it("passes a cancelled plan when every job ran and succeeded (seed 219081085, #13)", () => {
+      const n = {
+        changes: { result: "cancelled", outputs: { mode: "draft", reason: "generated", api: "false", web: "false" } },
+        api: { result: "success" },
+        web: { result: "success" },
+        lint: { result: "success" },
+      };
+      const ctx = { event: "pull_request", baseRef: "main", draft: false };
+      assert.equal(verifyResults(CONFIG, n, ctx).ok, true);
+      assert.equal(verifyResults(normalizeConfig({ ...RAW, exactPlan: true }), n, ctx).ok, false);
+      assert.equal(verifyResults(CONFIG, { ...n, web: { result: "skipped" } }, ctx).ok, false);
     });
 
     it("fails closed: a draft never passes", () => {

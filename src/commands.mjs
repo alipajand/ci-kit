@@ -62,7 +62,9 @@ export async function runPlan({ root, configPath, token, payload, env = process.
       // pull request's manifests can only add to the change's impact.
       workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
     }
-    if (config.remerge && range.prHead && range.base) {
+    if (config.remerge && config.exactPlan) {
+      log("remerge is ignored: exactPlan verifies every merge candidate.");
+    } else if (config.remerge && range.prHead && range.base) {
       const found = await findRemerge({
         root,
         head: range.prHead,
@@ -92,6 +94,7 @@ export async function runPlan({ root, configPath, token, payload, env = process.
     conflict,
     changedFiles,
     workspaces,
+    labels: context.labels,
     remerge,
   });
   setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs) });

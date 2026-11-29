@@ -2,6 +2,15 @@
 
 Versions follow semantic versioning. Consumers pin a release commit SHA, with the tag as a comment.
 
+## Unreleased
+
+- Fresh verification of the merge candidate (#52):
+  - New `fullLabels` config key. A ready pull request carrying one of these labels plans `full`. CI result treats a skipping plan (`impact`, `remerge`, `markdown`) on such a pull request as unusable and requires every job. Drafts stay blocked. Add `labeled` and `unlabeled` to the workflow's `pull_request` types so adding the label re-runs CI on the current merge candidate.
+  - `exactPlan` now turns `remerge` off. The plan ignores it, and CI result rejects a `remerge` plan.
+  - The starter template now ships with `remerge` off, and its plan job no longer requests `actions: read`. Existing configurations are unchanged.
+  - ci-kit's own CI turns `remerge` off, drops `actions: read` and uses the `ci:full` label.
+  - README: the limitations of `remerge` (it never tests the combined merge candidate), and the plan to turn it off by default in 2.0.
+
 ## 1.3.1 (2026-11-28)
 
 A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.1 release commit SHA. Nothing else changes: no input, output or configuration key is added or removed.
