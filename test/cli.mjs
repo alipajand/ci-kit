@@ -78,6 +78,7 @@ export function run(command, root, { payload, env = {}, args = [] }) {
   return { status: result.status, stdout: result.stdout, outputs };
 }
 
+/** A ready pull request event into develop. */
 export const pr = (base, head, extra = {}) => ({
   pull_request: { number: 7, draft: false, base: { ref: "develop", sha: base }, head: { sha: head }, ...extra },
 });

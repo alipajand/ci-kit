@@ -30,6 +30,8 @@ export const RULES = {
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
   "plan-isolation": "Nothing but actions/checkout runs in the plan job before the ci-kit plan step.",
+  "plan-evidence":
+    "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
 };
 
 const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
@@ -212,6 +214,27 @@ function lintPlanWiring(file, wf, config) {
         "give both the same `config-source` (`base` keeps a pull request from editing its own policy)."
     );
   }
+
+  // A judge told to check the plan's evidence, with no evidence forwarded, finds every plan
+  // unusable: every planned job then runs, and a deselected one fails CI result.
+  // Any value but `off` counts, an expression included: the lint can't tell what it evaluates to.
+  const evidence = inputOf(wf, result, "result", "plan-evidence");
+  if (evidence?.value && evidence.value !== "off" && planJob) {
+    const outputs = valueOf(planJob.keys.get("outputs"));
+    // The output must come from the plan step itself: another step's `evidence` output is empty.
+    const id = scalarOf(ciKitStep(wf, planJob, "plan")?.fields.get("id"));
+    const from = new RegExp(
+      `(^|\\n)\\s*evidence:\\s*\\$\\{\\{\\s*steps\\.${escapeRegExp(id)}\\.outputs\\.evidence\\s*\\}\\}`
+    );
+    if (!id || !from.test(outputs)) {
+      add(
+        "plan-evidence",
+        evidence.line,
+        `The result step checks the plan's evidence (\`plan-evidence: ${evidence.value}\`), but plan job ` +
+          `\`${plan}\` doesn't expose \`evidence: \${{ steps.${id || "<id>"}.outputs.evidence }}\` from its plan step.`
+      );
+    }
+  }
   return found;
 }
 
@@ -265,6 +288,27 @@ const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+
  * null when the job has no such step. An omitted input is the default, `workspace`.
  */
 function configSourceOf(wf, job, name) {
+  const found = inputOf(wf, job, name, "config-source");
+  return found && { line: found.line, source: found.value ?? "workspace" };
+}
+
+/**
+ * The value of input `key` of the ci-kit `name` step (`plan`, `result`) in `job`, with the
+ * step's line: `{ line, value }`, with `value` null when the step omits it (the default), or
+ * null when the job has no such step.
+ */
+function inputOf(wf, job, name, key) {
+  const step = ciKitStep(wf, job, name);
+  if (!step) {
+    return null;
+  }
+  // A block scalar's text stands in for its value: not `off`, so a check that depends on it runs.
+  const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
+  return { line: step.line, value: entry ? scalarOf(entry) || valueOf(entry) || null : null };
+}
+
+/** The ci-kit `name` step (`plan`, `result`) in `job`, as { line, fields }, or null. */
+function ciKitStep(wf, job, name) {
   if (!job) {
     return null;
   }
@@ -273,8 +317,7 @@ function configSourceOf(wf, job, name) {
   for (const { line, ref } of usesLines(wf.lines)) {
     const fields = line > job.start && line < job.end && isCiKit(ref, name) ? stepFields(wf.lines, line) : null;
     if (fields?.get("uses")?.line === line) {
-      const source = scalarOf(fieldKeys(wf.lines, fields.get("with")).get("config-source"));
-      return { line, source: source || "workspace" };
+      return { line, fields };
     }
   }
   return null;

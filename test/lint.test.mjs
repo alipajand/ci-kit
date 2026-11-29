@@ -231,6 +231,41 @@ describe("plan wiring", () => {
     );
   });
 
+  it("requires the plan's evidence as a plan job output when the result step checks it (#26)", () => {
+    const output =
+      "      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check\n";
+    assert.match(
+      broken(output, "").join(),
+      /plan-evidence: The result step checks the plan's evidence \(`plan-evidence: recompute`\), but plan job `changes` doesn't expose/
+    );
+    assert.deepEqual(broken("          plan-evidence: recompute", "          plan-evidence: off"), []);
+    const verify = lintWorkflow(
+      "t.yml",
+      TEMPLATE.replace(output, "").replace("plan-evidence: recompute", 'plan-evidence: "verify"'),
+      TEMPLATE_CONFIG
+    );
+    assert.deepEqual(
+      verify.map((f) => f.rule),
+      ["plan-evidence"]
+    );
+    // The output must be the plan step's, not another step's (empty) output.
+    assert.match(
+      broken(output, output.replace("steps.plan.", "steps.other.")).join(),
+      /plan-evidence: .*doesn't expose `evidence: \$\{\{ steps\.plan\.outputs\.evidence \}\}` from its plan step/
+    );
+    // An expression is a value the lint can't read: it isn't `off`, so the output is required.
+    const expression = lintWorkflow(
+      "t.yml",
+      TEMPLATE.replace(output, "").replace("plan-evidence: recompute", "plan-evidence: ${{ 'recompute' }}"),
+      TEMPLATE_CONFIG
+    );
+    assert.deepEqual(
+      expression.map((f) => f.rule),
+      ["plan-evidence"]
+    );
+    assert.deepEqual(broken("          plan-evidence: recompute", "          plan-evidence: ${{ 'recompute' }}"), []);
+  });
+
   it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
     const plan = "      - name: Plan the jobs\n        id: plan\n";
     assert.match(

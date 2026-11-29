@@ -9,7 +9,8 @@ plan/ result/ merge-conflict/ lint/   action.yml + index.mjs: runAction("<comman
 bin/ci-kit.mjs                         the CLI: the same commands from argv and the environment
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
-src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint: I/O to logic
+src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint: I/O to logic;
+                                       computePlan, shared by the plan and the recomputing judge
         │
         ├── src/github.mjs             all I/O: event payload, run context, outputs, summary,
         │                              the REST API client (GET only, path allowlist), git
@@ -17,13 +18,14 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/config-source.mjs      which copy of the config to trust: the checkout or the base
         ├── src/plan.mjs               plan modes and job selection (pure)
         ├── src/result.mjs             the fail-closed result judge (pure)
+        ├── src/evidence.mjs           canonical plan evidence and its checks (pure)
         ├── src/lint.mjs, workflow.mjs workflow rules and a minimal workflow YAML reader (pure)
         ├── src/merge-conflict.mjs     polls the API for mergeability
         ├── src/workspaces.mjs         package workspaces and their dependents
         └── src/glob.mjs               path globs
 ```
 
-The decision logic (`plan`, `result`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
+The decision logic (`plan`, `result`, `evidence`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
 
 ## Data flow in a workflow run
 
@@ -38,6 +40,7 @@ The decision logic (`plan`, `result`, `lint`, `config`, `glob`, `workspaces`) is
 - **Actions, not a reusable workflow,** so each repository keeps its own jobs and runners (README, "Why actions, not a reusable workflow").
 - **No runtime dependencies,** so an action runs without an install step and has a small supply-chain surface. fast-check and Prettier are development-only.
 - **The policy comes from outside the change.** With `config-source: base`, a pull request is planned and judged by its base's config, so the change can't relax its own checks. The source is an action input, never a config key: a config can't vouch for itself.
+- **Consistency is not authenticity.** Plan evidence binds a plan to its run, commit and config, and `recompute` replans in the judge, but both run inside the workflow the pull request supplies. What enforces policy from outside it is in [TRUST_MODEL.md](TRUST_MODEL.md).
 - **Read-only.** The actions only read: the API client sends GET requests, and git is used to read history. Outputs go to `$GITHUB_OUTPUT` as single-line values.
 
 The security side of these choices is in [ASSURANCE_CASE.md](ASSURANCE_CASE.md).

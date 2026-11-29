@@ -16,7 +16,8 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig, parseConfig, repositoryPath } from "./config.mjs";
+import { parseConfig, repositoryPath } from "./config.mjs";
+import { digestOf } from "./evidence.mjs";
 import { readFileAtCommit, revParse } from "./github.mjs";
 
 export const CONFIG_SOURCES = ["workspace", "base"];
@@ -27,9 +28,10 @@ const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
  * @param {{ root: string, configPath: string, source?: string, event: string, payload: object,
  *   repository?: string, token?: string, readAt?: typeof readFileAtCommit }} input
  * @returns {Promise<{ origin: "workspace" | "base" | "bootstrap", config: object | null,
- *   path: string, sha: string, via: string, changed: boolean }>}
+ *   path: string, sha: string, via: string, changed: boolean, digest: string }>}
  *   `config` is null only for `bootstrap`; `changed` says the checkout's copy differs from the
- *   base's.
+ *   base's; `digest` is the `sha256:` digest of the config file's bytes (empty for `bootstrap`),
+ *   which plan evidence binds to.
  */
 export async function resolveConfig({
   root,
@@ -45,13 +47,15 @@ export async function resolveConfig({
     throw new Error(`ci-kit: config-source must be ${CONFIG_SOURCES.join(" or ")}`);
   }
   if (source === "workspace" || event !== "pull_request") {
+    const text = readCheckoutConfig(root, configPath);
     return {
       origin: "workspace",
-      config: loadConfig(root, configPath),
+      config: parseConfig(text, configPath),
       path: configPath,
       sha: "",
       via: "",
       changed: false,
+      digest: digestOf(text),
     };
   }
   const path = repositoryPath(configPath);
@@ -61,7 +65,7 @@ export async function resolveConfig({
   }
   const found = await readAt({ root, sha, path, repository, token });
   if (found === null) {
-    return { origin: "bootstrap", config: null, path, sha, via: "", changed: true };
+    return { origin: "bootstrap", config: null, path, sha, via: "", changed: true, digest: "" };
   }
   const config = parseConfig(found.text, `${path} at the base commit ${sha.slice(0, 9)}`);
   let head = null;
@@ -71,8 +75,24 @@ export async function resolveConfig({
     // No config in the checkout: the pull request deletes it, or there is no checkout at all (a
     // result job that doesn't check out), which has nothing to compare.
   }
-  const changed = head === null ? revParse(root, "HEAD") !== "" : head !== found.text;
-  return { origin: "base", config, path, sha, via: found.via, changed };
+  return {
+    origin: "base",
+    config,
+    path,
+    sha,
+    via: found.via,
+    changed: head === null ? revParse(root, "HEAD") !== "" : head !== found.text,
+    digest: digestOf(found.text),
+  };
+}
+
+/** The checkout's config text, or the same error `loadConfig` gives. */
+function readCheckoutConfig(root, configPath) {
+  try {
+    return readFileSync(join(root, configPath), "utf8");
+  } catch (error) {
+    throw new Error(`ci-kit config: cannot read ${configPath} (${error.code ?? error.message})`);
+  }
 }
 
 /** One line describing where the config came from, for the log and the summary. */

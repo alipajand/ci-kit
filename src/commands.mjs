@@ -6,6 +6,15 @@
 
 import { loadConfig } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
+import {
+  PLAN_EVIDENCE,
+  buildEvidence,
+  changesOf,
+  coverageProblems,
+  evidenceOutputs,
+  evidenceProblems,
+  parseEvidence,
+} from "./evidence.mjs";
 import { api, changedFilesBetween, revParse, runContext, setOutputs, summary } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
@@ -39,6 +48,61 @@ function pullRequestRange(root, payload) {
   return { base: payload.pull_request?.base?.sha ?? "", head, prHead: "", threeDot: true };
 }
 
+/**
+ * The plan for this run under `config`: the comparison, the changed files, the workspaces, the
+ * conflict lookup and `planJobs`. Shared by the plan and by the judge when it
+ * recomputes the plan (`plan-evidence: recompute`), so both run the same code on the same inputs.
+ * `checkConflict: false` skips the merge-conflict lookup (the judge fails a conflict anyway).
+ */
+export async function computePlan({
+  root,
+  config,
+  untrusted = "",
+  context,
+  payload,
+  token,
+  checkConflict = true,
+  say = log,
+}) {
+  let conflict = false;
+  if (checkConflict && context.event === "pull_request" && !context.draft) {
+    const found = await conflictOf(context, token);
+    conflict = found.conflict;
+    if (!found.known) {
+      say(`::warning::Couldn't tell whether the pull request conflicts (${found.detail}); planning as usual.`);
+    }
+  }
+
+  let changedFiles = null;
+  let compared = null;
+  let workspaces = readWorkspaces(root, config.workspaces);
+  if (context.event === "pull_request") {
+    const range = pullRequestRange(root, payload);
+    compared = { base: range.base, head: range.head };
+    changedFiles = changedFilesBetween(root, range.base, range.head, { threeDot: range.threeDot });
+    if (changedFiles !== null && config.workspaces.length > 0) {
+      // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
+      // pull request's manifests can only add to the change's impact.
+      workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
+    }
+  } else if (context.event === "push") {
+    compared = { base: context.before, head: context.after };
+    changedFiles = changedFilesBetween(root, context.before, context.after);
+  }
+
+  const plan = planJobs(config, {
+    event: context.event,
+    baseRef: context.baseRef,
+    draft: context.draft,
+    conflict,
+    changedFiles,
+    workspaces,
+    labels: context.labels,
+    untrusted,
+  });
+  return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
+}
+
 export async function runPlan({ root, configPath, configSource = "workspace", token, payload, env = process.env }) {
   const context = runContext(env, payload);
   const source = await resolveConfig({
@@ -67,40 +131,18 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
       '::warning::"remerge" is disabled since ci-kit 1.3.2 (GHSA-6w26-j475-gv7x): every merge candidate is planned from its own changes. Remove the key from the ci-kit config.'
     );
   }
-  let conflict = false;
-  if (context.event === "pull_request" && !context.draft) {
-    const found = await conflictOf(context, token);
-    conflict = found.conflict;
-    if (!found.known) {
-      log(`::warning::Couldn't tell whether the pull request conflicts (${found.detail}); planning as usual.`);
-    }
-  }
-
-  let changedFiles = null;
-  let workspaces = readWorkspaces(root, config.workspaces);
-  if (context.event === "pull_request") {
-    const range = pullRequestRange(root, payload);
-    changedFiles = changedFilesBetween(root, range.base, range.head, { threeDot: range.threeDot });
-    if (changedFiles !== null && config.workspaces.length > 0) {
-      // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
-      // pull request's manifests can only add to the change's impact.
-      workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
-    }
-  } else if (context.event === "push") {
-    changedFiles = changedFilesBetween(root, context.before, context.after);
-  }
-
-  const plan = planJobs(config, {
-    event: context.event,
-    baseRef: context.baseRef,
-    draft: context.draft,
-    conflict,
-    changedFiles,
-    workspaces,
-    labels: context.labels,
+  const { plan, changedFiles, compared, checkout } = await computePlan({
+    root,
+    config,
     untrusted,
+    context,
+    payload,
+    token,
   });
-  setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs) });
+  const evidence = evidenceOutputs(
+    buildEvidence({ plan, source, context, payload, env, checkout, compared, changedFiles })
+  );
+  setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs), ...evidence });
   const rows = Object.entries(plan.jobs).map(([job, run]) => `| ${job} | ${run ? "runs" : "skipped"} |`);
   summary(
     [
@@ -110,13 +152,63 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
       "",
       sourceLine,
       "",
+      `Evidence: \`${evidence["evidence-digest"]}\``,
+      "",
       "| Job | Plan |",
       "| --- | --- |",
       ...rows,
     ].join("\n")
   );
   log(`mode=${plan.mode} (${plan.reason})`);
+  log(`evidence ${evidence["evidence-digest"]}`);
   return 0;
+}
+
+/**
+ * Problems with the plan's evidence under `plan-evidence: verify` or `recompute`: none means the
+ * plan job's outputs are consistent with this run and config (and, with `recompute`, cover the
+ * judge's own plan). Returns `{ problems, lines }`; any problem makes the plan unusable.
+ */
+export async function planEvidenceProblems({ mode, root, source, needs, context, payload, token, env }) {
+  const config = source.config;
+  const planJob = needs?.[config.planJob];
+  if (planJob?.result !== "success" || !planJob.outputs || typeof planJob.outputs !== "object") {
+    return { problems: [], lines: [] };
+  }
+  const parsed = parseEvidence(planJob.outputs.evidence);
+  if (parsed.problem) {
+    return { problems: [parsed.problem], lines: [] };
+  }
+  const { evidence, digest } = parsed;
+  const problems = evidenceProblems(evidence, { config, outputs: planJob.outputs, source, context, payload, env });
+  const lines = [`Evidence: ${digest} (${mode}).`];
+  if (mode !== "recompute" || problems.length > 0) {
+    return { problems, lines };
+  }
+  const quiet = () => {};
+  let own;
+  try {
+    own = await computePlan({ root, config, context, payload, token, checkConflict: false, say: quiet });
+  } catch (error) {
+    return { problems: [`the judge couldn't recompute the plan (${error.message})`], lines };
+  }
+  if (context.event === "pull_request" && own.changedFiles === null) {
+    return {
+      problems: ["the judge couldn't recompute the plan: its checkout has no comparison base (fetch-depth: 2 or more)"],
+      lines,
+    };
+  }
+  if (own.checkout !== evidence.checkout) {
+    return {
+      problems: [`the judge's checkout is ${own.checkout || "missing"}, the plan's is ${evidence.checkout}`],
+      lines,
+    };
+  }
+  const covered = coverageProblems(own.plan, planJob.outputs, evidence, changesOf(own.changedFiles));
+  if (covered.length === 0) {
+    lines.push(`Recomputed: ${own.plan.mode}; the plan covers it.`);
+  }
+  return { problems: covered, lines };
 }
 
 export async function runResult({
@@ -127,8 +219,12 @@ export async function runResult({
   needsJson,
   sha,
   payload,
+  planEvidence = "off",
   env = process.env,
 }) {
+  if (!PLAN_EVIDENCE.includes(planEvidence)) {
+    throw new Error(`ci-kit: plan-evidence must be ${PLAN_EVIDENCE.join(", ")}`);
+  }
   const context = runContext(env, payload);
   const source = await resolveConfig({
     root,
@@ -146,10 +242,16 @@ export async function runResult({
     log("FAIL the job results (needs) are not valid JSON.");
     return 1;
   }
+  let checked = { problems: [], lines: [] };
+  if (source.config && planEvidence !== "off") {
+    checked = await planEvidenceProblems({ mode: planEvidence, root, source, needs, context, payload, token, env });
+  }
   const verdict = source.config
-    ? verifyResults(source.config, needs, { ...context, sha })
+    ? verifyResults(source.config, needs, { ...context, sha }, { planProblems: checked.problems })
     : verifyAllSucceeded(needs, context, describeSource(source));
-  const result = source.config ? { ...verdict, lines: [describeSource(source), ...verdict.lines] } : verdict;
+  const result = source.config
+    ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
+    : verdict;
   for (const line of result.lines) {
     log(line);
   }

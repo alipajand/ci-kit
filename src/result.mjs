@@ -7,8 +7,8 @@
  * - every always-run job succeeded (skipped is accepted under a usable `markdown` plan, and on a
  *   draft, which fails anyway);
  * - every job the plan selected succeeded, and every other planned job was skipped or succeeded;
- * - without a usable plan (the plan job didn't succeed, or its outputs are malformed or contradict
- *   the event), every planned job succeeded;
+ * - without a usable plan (the plan job didn't succeed, its outputs are malformed or contradict
+ *   the event, or its evidence doesn't match the run), every planned job succeeded;
  * - when exactPlan is enabled, the plan is usable and each deselected planned job was skipped;
  * - the release jobs succeeded on a ready pull request into a full branch, and were skipped
  *   everywhere else; on a manual run the `manual.jobs` succeeded and the other release jobs were
@@ -29,9 +29,12 @@ export const PINNED_SHA = /^[0-9a-f]{40}$/;
  * @param {Record<string, { result?: string, outputs?: Record<string, string> }>} needs
  *   `toJSON(needs)` of the result job
  * @param {{ event: string, baseRef: string, draft: boolean, sha?: string, runSha?: string }} context
+ * @param {{ planProblems?: string[] }} [options] `planProblems`: problems found outside the
+ *   outputs themselves (the plan evidence, `plan-evidence` in commands.mjs); any makes the plan
+ *   unusable, as a malformed output does.
  * @returns {{ ok: boolean, lines: string[] }}
  */
-export function verifyResults(config, needs, context) {
+export function verifyResults(config, needs, context, { planProblems: extra = [] } = {}) {
   const lines = [];
   let ok = true;
   const pullRequest = context.event === "pull_request";
@@ -63,7 +66,7 @@ export function verifyResults(config, needs, context) {
   if (planJob?.result !== "success") {
     lines.push(`Plan (${config.planJob}): ${planJob?.result ?? "missing"}; every job had to run.`);
   } else {
-    const problems = planProblems(config, planJob.outputs, context);
+    const problems = [...planProblems(config, planJob.outputs, context), ...extra];
     if (problems.length > 0) {
       lines.push(`Plan: unusable (${problems.join("; ")}); every job had to run.`);
     } else {
