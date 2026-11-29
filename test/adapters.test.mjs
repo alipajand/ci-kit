@@ -840,7 +840,7 @@ describe("jvm adapter", () => {
     });
   });
 
-  it("activates the profiles that list a module only they list, within its reactor", () => {
+  it("activates the fewest profiles that reach a module only profiles list, within its reactor", () => {
     const profile = (id, modules) =>
       `<profile>${id === null ? "" : `<id>${id}</id>`}<modules>${modules.map((m) => `<module>${m}</module>`).join("")}</modules></profile>`;
     const found = scan(
@@ -864,10 +864,27 @@ describe("jvm adapter", () => {
       "": "mvn test",
       a: "mvn -pl a -am test",
       n: "mvn -f n/pom.xml test",
-      p: "mvn -pl p -am -P x,y test",
-      "p/d": "mvn -pl p/d -am -P deep,x,y test",
+      p: "mvn -pl p -am -P x test",
+      "p/d": "mvn -pl p/d -am -P deep,x test",
       q: "mvn -pl q -am -P default test",
     });
+    // Alternative profiles (java8, java17) that set incompatible properties: only the first is
+    // activated. A module a default path also reaches needs no profile at all.
+    const alternatives = scan("jvm", {
+      "pom.xml": pom(
+        "r",
+        `<modules><module>agg</module></modules><profiles>${profile("java8", ["m", "v"])}${profile("java17", ["v", "m"])}</profiles>`.replace(
+          /<profile><id>(java8|java17)<\/id>/g,
+          (all, id) => `${all}<properties><release>${id.slice(4)}</release></properties>`
+        )
+      ),
+      "agg/pom.xml": pom("agg", "<modules><module>../m</module></modules>"),
+      "m/pom.xml": pom("m"),
+      "v/pom.xml": pom("v"),
+    });
+    assert.deepEqual(alternatives.unknown, []);
+    assert.deepEqual(alternatives.commands.m.test, "mvn -pl m -am test");
+    assert.deepEqual(alternatives.commands.v.test, "mvn -pl v -am -P java8 test");
     assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
       ": a profile with modules whose id isn't a literal name",
     ]);

@@ -742,8 +742,10 @@ function relativeTo(from, to) {
 /**
  * Each Maven component's reactor: the top pom that reaches it through `<modules>`, the root pom
  * when it does, or the component itself when no pom lists it; and the profiles a command
- * activates to reach it (`profiles`, dir → sorted ids): every profile that lists a pom on the way
- * up and isn't in its default modules. Activating one more than needed only builds more.
+ * activates to reach it (`profiles`, dir → sorted ids). Profiles can be alternatives that change
+ * properties or plugins, so it activates as few as it can: the path down from the reactor with
+ * the fewest poms that list the next one only in a profile, and at each such pom the first
+ * profile it declares that lists it.
  */
 function reactorsOf(reader, found) {
   const maven = new Set(found.filter((item) => kindOf(item) === MAVEN).map((item) => item.dir));
@@ -785,10 +787,32 @@ function reactorsOf(reader, found) {
     for (const item of tree) {
       (modulesOf.get(item) ?? []).forEach((module) => tree.add(module));
     }
-    const ids = [...seen]
-      .flatMap((item) => needs.get(item) ?? [])
-      .filter((need) => tree.has(need.parent))
-      .flatMap((need) => need.ids);
+    // 0-1 breadth first down the tree: a default module costs nothing, one only a profile lists one.
+    const via = new Map([[reactor, null]]);
+    const cost = new Map([[reactor, 0]]);
+    const deque = [reactor];
+    while (deque.length > 0) {
+      const item = deque.shift();
+      for (const module of modulesOf.get(item) ?? []) {
+        const { ids } = needs.get(module).find((need) => need.parent === item);
+        const total = cost.get(item) + (ids.length > 0 ? 1 : 0);
+        if (!cost.has(module) || total < cost.get(module)) {
+          cost.set(module, total);
+          via.set(module, { parent: item, id: ids[0] });
+          if (ids.length > 0) {
+            deque.push(module);
+          } else {
+            deque.unshift(module);
+          }
+        }
+      }
+    }
+    const ids = [];
+    for (let step = via.get(dir); step; step = via.get(step.parent)) {
+      if (step.id !== undefined) {
+        ids.push(step.id);
+      }
+    }
     activate.set(dir, [...new Set(ids)].sort(compare));
   }
   return { reactors, profiles: activate };
