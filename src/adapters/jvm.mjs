@@ -29,7 +29,9 @@
  * there, a `configure` block or another project's `allprojects` in a project's build, a module or
  * included build with no manifest where it points, both the Groovy and the Kotlin form of one
  * file, and a directory two components claim. Settings plugins that add projects are not seen:
- * their files belong to no component, or to a project above them, and plan accordingly.
+ * their files belong to no component (and plan full) or to a project above them. A `project(...)`
+ * or accessor that names a project the settings don't include is unknown, so a dependency on such
+ * a project can't drop its dependents.
  */
 
 import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
@@ -136,25 +138,35 @@ function readPom(reader, dir) {
  * Gradle code as tokens, comments dropped: `{ s, literal }` for a string (`literal` false when it
  * holds a `$` template, an escape other than the simple ones and `\uXXXX`, or any backslash in a
  * triple-quoted string, which Groovy and Kotlin read differently), `{ id }` for a name or number,
- * `{ p }` for one punctuation character, or `{ error }` when a string or comment isn't closed.
+ * `{ p }` for one punctuation character, or `{ error }` when a string or comment isn't closed. A
+ * token that starts a line (after a line break, a line comment or a comment holding one) also has
+ * `nl: true`.
  */
 const ESCAPES = { t: "\t", b: "\b", n: "\n", r: "\r", "'": "'", '"': '"', "\\": "\\", $: "$" };
 
 export function tokenizeGradle(text) {
   const tokens = [];
+  let line = false;
+  const push = (token) => {
+    tokens.push(line ? { ...token, nl: true } : token);
+    line = false;
+  };
   let i = 0;
   while (i < text.length) {
     const char = text[i];
     if (/\s/.test(char)) {
+      line ||= char === "\n";
       i++;
     } else if (text.startsWith("//", i)) {
       const end = text.indexOf("\n", i);
+      line = true;
       i = end === -1 ? text.length : end + 1;
     } else if (text.startsWith("/*", i)) {
       const end = text.indexOf("*/", i + 2);
       if (end === -1) {
         return { error: "a comment that isn't closed" };
       }
+      line ||= text.slice(i, end).includes("\n");
       i = end + 2;
     } else if (char === '"' || char === "'") {
       const fence = text.startsWith(char.repeat(3), i) ? char.repeat(3) : char;
@@ -191,17 +203,17 @@ export function tokenizeGradle(text) {
         }
         value += text[j++];
       }
-      tokens.push({ s: value, literal });
+      push({ s: value, literal });
       i = j + fence.length;
     } else if (/[A-Za-z0-9_$]/.test(char)) {
       let j = i + 1;
       while (j < text.length && /[A-Za-z0-9_$]/.test(text[j])) {
         j++;
       }
-      tokens.push({ id: text.slice(i, j) });
+      push({ id: text.slice(i, j) });
       i = j;
     } else {
-      tokens.push({ p: char });
+      push({ p: char });
       i++;
     }
   }
@@ -320,7 +332,10 @@ function readSettings(reader) {
       builds.push(dir);
     } else if (isId(token, "includeFlat") || isId(token, "buildFileName")) {
       return unknown(`${token.id}, which ci-kit doesn't read`);
-    } else if (isId(token, "from") && applies(tokens, i)) {
+    } else if (
+      (isId(token, "from") && applies(tokens, i)) ||
+      (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{"))
+    ) {
       // An applied settings script may include projects ci-kit wouldn't see.
       return unknown("a settings script applied from another file, which ci-kit doesn't read");
     } else if (isId(token, "projectDir")) {
@@ -351,20 +366,52 @@ function readSettings(reader) {
   return { path, projects, builds };
 }
 
-/** Whether `token` ends a statement: the end of the file, `;`, `}`, or the next statement's name. */
-const ends = (token) => token === undefined || token.id !== undefined || isP(token, ";") || isP(token, "}");
+/**
+ * Whether `token` ends a statement: the end of the file, `;`, `}`, or a name that starts the next
+ * line. A name on the same line continues the expression (`file("apps") child "app"`, `as String`).
+ */
+const ends = (token) =>
+  token === undefined || isP(token, ";") || isP(token, "}") || (token.id !== undefined && token.nl === true);
 
 /** Whether `from` at `tokens[i]` is `apply from: ...` or `apply(from = ...)`. */
 const applies = (tokens, i) =>
   (isP(tokens[i + 1], ":") || isP(tokens[i + 1], "=")) &&
   (isId(tokens[i - 1], "apply") || (isP(tokens[i - 1], "(") && isId(tokens[i - 2], "apply")));
 
+/** How far back `inApply` looks for the `apply` an argument belongs to. */
+const MAX_APPLY_LOOKBACK = 256;
+
+/**
+ * Whether the named argument at `tokens[i]`, after a `,`, is one of an `apply` call's: `apply
+ * from: 'x', to: p` or `apply(from = "x", to = p)`. A walk back past more tokens than ci-kit looks
+ * at counts as one, so a long argument list fails closed.
+ */
+function inApply(tokens, i) {
+  let depth = 0;
+  for (let k = i - 1; k >= 0 && k >= i - MAX_APPLY_LOOKBACK; k--) {
+    const token = tokens[k];
+    if (isP(token, ")") || isP(token, "]")) {
+      depth++;
+    } else if (isP(token, "(") || isP(token, "[")) {
+      if (depth === 0) {
+        return isId(tokens[k - 1], "apply");
+      }
+      depth--;
+    } else if (depth === 0 && (isP(token, ";") || isP(token, "{") || isP(token, "}"))) {
+      return false;
+    } else if (depth === 0 && isId(token, "apply") && bare(tokens, k)) {
+      return true;
+    }
+  }
+  return i > MAX_APPLY_LOOKBACK;
+}
+
 /**
  * The repository path of the script an `apply from` names at `tokens[i]`: a literal (relative to
  * the project), `$rootDir/...`, `$projectDir/...`, `file("...")` or `rootProject.file("...")`.
  * Null for anything else, a URL included.
  */
-function scriptPath(tokens, i, dir) {
+function scriptPath(tokens, i, dir, wrapped) {
   let base = dir;
   if (isId(tokens[i], "rootProject") && isP(tokens[i + 1], ".") && isId(tokens[i + 2], "file")) {
     base = "";
@@ -376,8 +423,9 @@ function scriptPath(tokens, i, dir) {
     token = tokens[i + 2];
     after = tokens[i + 4];
   }
-  // The literal must be the whole path: `"deps-" + flavor + ".gradle"` isn't `deps-`.
-  if (token?.s === undefined || !(isP(after, ")") || isP(after, ",") || ends(after))) {
+  // The literal must be the whole path: `"deps-" + flavor + ".gradle"` isn't `deps-`. In
+  // apply(from = ...) the argument ends at `)` or `,`; in apply from: ... also at the statement's end.
+  if (token?.s === undefined || !(isP(after, ")") || isP(after, ",") || (!wrapped && ends(after)))) {
     return null;
   }
   let value = token.s;
@@ -404,11 +452,13 @@ function closeAfter(tokens, from) {
 
 /**
  * What one Gradle script references, read in the context of the project at `dir` (`projectPath`,
- * "" for the root): `{ unknown }` or `{ paths, accessors, scripts, configuresBelow, configures }`.
+ * "" for the root): `{ unknown }` or `{ paths, projectRefs, accessors, scripts,
+ * configuresBelow, configures }`. `projectRefs` holds the paths `project(...)` calls name, which must be projects.
  */
 function scanScript(tokens, text, dir, projectPath) {
   const paths = new Set([...text.matchAll(QUOTED_PATH)].map((match) => match[1]));
   const accessors = new Set([...text.matchAll(ACCESSOR)].map((match) => match[1].replace(/\s/g, "").slice(1)));
+  const projectRefs = new Set();
   const scripts = [];
   const configures = new Set();
   let configuresBelow = false;
@@ -421,6 +471,16 @@ function scanScript(tokens, text, dir, projectPath) {
       if (close === -1 || isP(tokens[close + 1], "{")) {
         return { unknown: "a project(...) block on another project, whose target ci-kit can't place" };
       }
+      // other.project(":x") is :x wherever it's called, and the quoted path is read as a reference;
+      // a relative path is the receiver's child, which ci-kit can't place.
+      const named = isId(tokens[i + 2], "path") && (isP(tokens[i + 3], ":") || isP(tokens[i + 3], "="));
+      const arg = tokens[named ? i + 4 : i + 2];
+      if (!isLiteral(arg) || !arg.s.startsWith(":") || !PROJECT_PATH.test(arg.s) || close !== (named ? i + 5 : i + 3)) {
+        return { unknown: "a project(...) on another project, whose path ci-kit can't place" };
+      }
+      // The decoded path: `":li\u0062"` is :lib, which the quoted-path scan can't see.
+      paths.add(arg.s);
+      projectRefs.add(arg.s);
     } else if (isId(token, "project") && isP(tokens[i + 1], "(")) {
       // project(":x"), project("x"), project(path: ":x") or project(path = ":x"); project() is this one.
       const named = isId(tokens[i + 2], "path") && (isP(tokens[i + 3], ":") || isP(tokens[i + 3], "="));
@@ -436,13 +496,23 @@ function scanScript(tokens, text, dir, projectPath) {
       }
       const target = arg.s.startsWith(":") ? arg.s : `${fromRoot ? "" : projectPath}:${arg.s}`;
       paths.add(target);
+      projectRefs.add(target);
       // project(":x") { ... } configures :x from here.
       const close = closeAfter(tokens, at);
       if (isP(tokens[close + 1], "{")) {
         configures.add(target);
       }
+    } else if (
+      isId(token, "to") &&
+      (isP(tokens[i + 1], ":") || isP(tokens[i + 1], "=")) &&
+      (applies(tokens, i) || (isP(tokens[i - 1], ",") && inApply(tokens, i)))
+    ) {
+      // apply from: 'x', to: project(':app') applies the script to :app, not to this project.
+      return { unknown: "an apply with a to target, which ci-kit doesn't place" };
+    } else if (isId(token, "apply") && bare(tokens, i) && isP(tokens[i + 1], "{")) {
+      return { unknown: "an apply { } block, which ci-kit doesn't read" };
     } else if (isId(token, "from") && applies(tokens, i)) {
-      const script = scriptPath(tokens, i + 2, dir);
+      const script = scriptPath(tokens, i + 2, dir, isP(tokens[i - 1], "("));
       if (script === null) {
         return { unknown: "an applied script whose path ci-kit can't resolve" };
       }
@@ -460,14 +530,14 @@ function scanScript(tokens, text, dir, projectPath) {
       return { unknown: "a configure block, whose targets ci-kit doesn't read" };
     }
   }
-  return { paths, accessors, scripts, configuresBelow, configures };
+  return { paths, projectRefs, accessors, scripts, configuresBelow, configures };
 }
 
 const MAX_SCRIPTS = 64;
 
 /**
  * What a project's build file and the scripts it applies (transitively, each once) reference:
- * `{ absent }`, `{ unknown, path }` or `{ path, paths, accessors, scripts, configuresBelow,
+ * `{ absent }`, `{ unknown, path }` or `{ path, paths, projectRefs, accessors, scripts, configuresBelow,
  * configures }`. An applied script resolves from the project's directory, as Gradle does.
  */
 function readBuild(reader, dir, projectPath) {
@@ -481,7 +551,7 @@ function readBuild(reader, dir, projectPath) {
   if (first.unknown) {
     return unknown(first.unknown);
   }
-  const merged = { path, ...first, scripts: [...first.scripts] };
+  const merged = { path, dir, ...first, scripts: [...first.scripts] };
   const seen = new Set([path]);
   for (let at = 0; at < merged.scripts.length; at++) {
     const script = merged.scripts[at];
@@ -505,6 +575,7 @@ function readBuild(reader, dir, projectPath) {
       return unknown(`the applied script ${script} has ${scanned.unknown}`);
     }
     scanned.paths.forEach((item) => merged.paths.add(item));
+    scanned.projectRefs.forEach((item) => merged.projectRefs.add(item));
     scanned.accessors.forEach((item) => merged.accessors.add(item));
     scanned.configures.forEach((item) => merged.configures.add(item));
     merged.scripts.push(...scanned.scripts);
@@ -712,18 +783,29 @@ function dependencies(reader, found) {
       edges.push({ from, to });
     }
   };
+  // A project(...) or accessor that names no project ci-kit found is one a settings plugin may
+  // add: its dependents can't be placed, so the build is unknown and a change in the ecosystem
+  // plans full. Keyed so the root build, read for every project, is reported once.
+  const unknown = new Map();
+  const unplaced = (dir, manifest, reason) => unknown.set(`${dir}\0${reason}`, { dir, manifest, reason });
   const references = (from, build) => {
     build.paths.forEach((path) => link(from, byPath.get(path)));
+    for (const path of build.projectRefs) {
+      if (!byPath.has(path)) {
+        unplaced(build.dir, build.path, `a project(...) naming ${path}, a project the settings don't include`);
+      }
+    }
     for (const chain of build.accessors) {
       // `projects.libs.core.dependencyProject` names `libs.core`: the longest known prefix.
       const parts = chain.split(".");
-      for (let n = parts.length; n > 0; n--) {
-        const to = byAccessor.get(parts.slice(0, n).join("."));
-        if (to !== undefined) {
-          link(from, to);
-          break;
-        }
+      let to;
+      for (let n = parts.length; n > 0 && to === undefined; n--) {
+        to = byAccessor.get(parts.slice(0, n).join("."));
       }
+      if (to === undefined) {
+        unplaced(build.dir, build.path, `an accessor projects.${chain} that names no project the settings include`);
+      }
+      link(from, to);
     }
     build.scripts.forEach((script) => link(from, ownerOf(script)));
   };
@@ -760,7 +842,7 @@ function dependencies(reader, found) {
       }
     }
   }
-  return { edges: dedupeEdges(edges), unknown: [] };
+  return { edges: dedupeEdges(edges), unknown: [...unknown.values()] };
 }
 
 /** `to` relative to the directory `from`, both repository paths. */

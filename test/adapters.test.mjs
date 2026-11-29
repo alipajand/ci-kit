@@ -800,7 +800,7 @@ describe("jvm adapter", () => {
       { p: "(" },
       { s: 'x"y', literal: true },
       { p: ")" },
-      { id: "b" },
+      { id: "b", nl: true },
       { s: "$z", literal: true },
       { s: "$v", literal: false },
       { s: "t\n", literal: true },
@@ -812,6 +812,14 @@ describe("jvm adapter", () => {
       { s: "$x\t", literal: true },
       { s: "a\\qb", literal: false },
       { s: "a\\b", literal: false },
+    ]);
+    // A token that starts a line is marked: after a line break, a line comment, or a block
+    // comment that holds one, but not after a block comment on one line.
+    assert.deepEqual(tokenizeGradle("a /* c */ b /* \n */ c\r\n d").tokens, [
+      { id: "a" },
+      { id: "b" },
+      { id: "c", nl: true },
+      { id: "d", nl: true },
     ]);
     assert.match(tokenizeGradle("/* x").error, /comment/);
     assert.match(tokenizeGradle('"x\n"').error, /string/);
@@ -1095,7 +1103,7 @@ describe("jvm adapter", () => {
   it("reads Gradle projects, builds, relocations, accessors, scripts and subprojects", () => {
     const found = scan("jvm", {
       "settings.gradle":
-        "include ':a', 'b:c'\ninclude(':d')\nincludeBuild('logic')\nproject(':d').projectDir = file('lib/d')\nrootProject.include\n",
+        "include ':a', 'a:x', 'b:c'\ninclude(':d')\nincludeBuild('logic')\nproject(':d').projectDir = file('lib/d')\nrootProject.include\n",
       gradlew: "",
       "a/build.gradle":
         "dependencies { implementation project(':b:c'); implementation project('x') }\napply from: \"$rootDir/lib/d/common.gradle\"\n",
@@ -1113,14 +1121,18 @@ describe("jvm adapter", () => {
     assert.deepEqual(found.unknown, []);
     assert.deepEqual(
       found.components.map((item) => `${item.dir}=${item.name}`),
-      ["a=:a", "b=:b", "b/c=:b:c", "buildSrc=buildSrc", "lib/d=:d", "logic=logic"]
+      ["a=:a", "a/x=:a:x", "b=:b", "b/c=:b:c", "buildSrc=buildSrc", "lib/d=:d", "logic=logic"]
     );
+    // project('x') in :a is :a:x.
     assert.deepEqual(edgesOf(found), [
+      "a>a/x",
       "a>b",
       "a>b/c",
       "a>buildSrc",
       "a>lib/d",
       "a>logic",
+      "a/x>buildSrc",
+      "a/x>logic",
       "b>buildSrc",
       "b>logic",
       "b/c>b",
@@ -1174,6 +1186,49 @@ describe("jvm adapter", () => {
     assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
   });
 
+  it("reads a project path's decoded spelling on another project", () => {
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'include(":app", ":lib")\n',
+      "app/build.gradle.kts": 'evaluationDependsOn(other.project(":li\\u0062").path)\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib"]);
+  });
+
+  it("reports a project(...) or accessor naming a project the settings don't include", () => {
+    // A settings plugin may add :parent:feature: its files belong to :parent, and the consumer's
+    // dependency on it can't be placed, so the build is unknown.
+    const found = scan("jvm", {
+      "settings.gradle.kts": 'plugins { id("acme.projects") }\ninclude(":parent", ":consumer")\n',
+      "consumer/build.gradle.kts":
+        'dependencies {\n    implementation(project(":parent:feature"))\n    implementation(projects.parent.extra)\n}\n',
+      "build.gradle.kts": 'dependencies { implementation(project(":parent:feature")) }\n',
+    });
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.manifest}: ${item.reason}`),
+      [
+        ": build.gradle.kts: a project(...) naming :parent:feature, a project the settings don't include",
+        "consumer: consumer/build.gradle.kts: a project(...) naming :parent:feature, a project the settings don't include",
+      ]
+    );
+    // An accessor's longest known prefix is the project it names; one with none is unknown.
+    assert.deepEqual(
+      scan("jvm", {
+        "settings.gradle.kts": 'include(":a")\n',
+        "a/build.gradle.kts": "dependencies { implementation(projects.gone) }\n",
+      }).unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["a: an accessor projects.gone that names no project the settings include"]
+    );
+    // Quoted paths that aren't project(...) calls, such as task paths, still only add impact.
+    assert.deepEqual(
+      scan("jvm", {
+        "settings.gradle.kts": 'include(":a", ":b")\n',
+        "a/build.gradle.kts": 'tasks.named("check") { dependsOn(":b:test") }\n',
+      }).unknown,
+      []
+    );
+  });
+
   it("places a project(...) block on rootProject and keeps its reverse edge", () => {
     const found = scan("jvm", {
       "settings.gradle.kts": 'include(":app", ":conventions")\n',
@@ -1225,6 +1280,11 @@ describe("jvm adapter", () => {
       'project(":a").projectDir = file("apps").resolve("a")':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       'project(":a").projectDir = file("x") + "y"': 'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      // An infix call continues the expression: Gradle uses apps/a, not apps.
+      'project(":a").projectDir = file("apps") child "a"':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
+      'project(":a").projectDir = file("apps") as File':
+        'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       'rootProject.children.each { it.projectDir = file("x") }':
         'a projectDir that isn\'t project(":x").projectDir = file("dir")',
       '"x': "not Gradle code ci-kit can read: a string that isn't closed",
@@ -1284,6 +1344,23 @@ describe("jvm adapter", () => {
     assert.deepEqual(build("apply from: file('x.gradle') + y\n", { "a/x.gradle": "" }), [
       "a: an applied script whose path ci-kit can't resolve",
     ]);
+    // A name on the same line continues the expression; in apply(from = ...) only ) or , ends it.
+    assert.deepEqual(build("apply from: 'deps-' as String\n", { "a/deps-": "" }), [
+      "a: an applied script whose path ci-kit can't resolve",
+    ]);
+    for (const kts of [
+      'apply(from = "deps-" as String + flavor + ".gradle")\n',
+      'apply(from = "deps-"\n    as String)\n',
+      'apply(from = file("deps-")\n    child "x")\n',
+    ]) {
+      assert.deepEqual(
+        unknownOf("jvm", { "settings.gradle.kts": 'include("a")\n', "a/build.gradle.kts": kts, "a/deps-": "" }),
+        ["a: an applied script whose path ci-kit can't resolve"],
+        kts
+      );
+    }
+    // A statement on the next line ends the unparenthesized form.
+    assert.deepEqual(build("apply from: 'x.gradle'\nversion = '1'\n", { "a/x.gradle": "" }), []);
     assert.deepEqual(
       unknownOf("jvm", {
         "settings.gradle.kts": 'include("a")\n',
@@ -1298,6 +1375,51 @@ describe("jvm adapter", () => {
     assert.deepEqual(build("other.project(':b'\n"), [
       "a: a project(...) block on another project, whose target ci-kit can't place",
     ]);
+    // On another project, project("x") is the receiver's child: ci-kit can't place it.
+    const elsewhere = "a: a project(...) on another project, whose path ci-kit can't place";
+    assert.deepEqual(build("evaluationDependsOn(parent.project('core').path)\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(path: 'core')\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(':b', y)\n"), [elsewhere]);
+    assert.deepEqual(build("x.project(name)\n"), [elsewhere]);
+    // An absolute path is the same project from anywhere, and reads as a reference.
+    const absolute = scan("jvm", {
+      "settings.gradle": "include 'a', 'b'\n",
+      "a/build.gradle": "evaluationDependsOn(other.project(':b').path)\nx.project(path: ':b')\n",
+    });
+    assert.deepEqual(absolute.unknown, []);
+    assert.deepEqual(edgesOf(absolute), ["a>b"]);
+    // A script applied to another project, or through an apply { } block, isn't this project's.
+    const target = "a: an apply with a to target, which ci-kit doesn't place";
+    assert.deepEqual(build("apply from: 'x.gradle', to: project(':b')\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(build("apply to: project(':b'), from: 'x.gradle'\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(build("apply plugin: 'java', to: [project(':b')]\n"), [target]);
+    assert.deepEqual(build("apply from: file('x.gradle'), to: project(':b')\n", { "a/x.gradle": "" }), [target]);
+    assert.deepEqual(
+      unknownOf("jvm", {
+        "settings.gradle.kts": 'include("a")\n',
+        "a/build.gradle.kts": 'apply(from = "x.gradle", to = project(":b"))\n',
+        "a/x.gradle": "",
+      }),
+      [target]
+    );
+    // Past the arguments ci-kit walks back over, a to: counts as an apply's.
+    const many = Array.from({ length: 300 }, (_, n) => n).join(", ");
+    assert.deepEqual(build(`foo(${many}, to: 1)\n`), [target]);
+    assert.deepEqual(build("apply {\n    from('x.gradle')\n}\n", { "a/x.gradle": "" }), [
+      "a: an apply { } block, which ci-kit doesn't read",
+    ]);
+    assert.deepEqual(
+      unknownOf("jvm", { "settings.gradle": "include 'a'\napply { from 'x.gradle' }\n", "a/build.gradle": "" }),
+      [": a settings script applied from another file, which ci-kit doesn't read"]
+    );
+    // Other named to: arguments, and apply on a receiver, are read as before.
+    assert.deepEqual(
+      build(
+        "apply plugin: 'java'\napply from: 'x.gradle'\nmap(a: 1, to: 2)\ntasks { a 1, to: 2 }\nlist[0, to: 1]\njava.apply { }\n",
+        { "a/x.gradle": "" }
+      ),
+      []
+    );
     assert.deepEqual(build('dependencies { implementation(project(":lib-" + variant)) }\n'), [
       "a: a project(...) whose path isn't a string literal",
     ]);
