@@ -39,6 +39,7 @@ function workflowFacts(path) {
 const SAMPLE = normalizeConfig({
   workflow: ".github/workflows/ci.yml",
   fullBranches: ["main"],
+  fullLabels: ["ci:full"],
   markdownOnly: true,
   jobs: { test: { paths: ["src/**"] }, site: { paths: ["site/**"] } },
 });
@@ -50,9 +51,13 @@ const SITUATIONS = [
     "pull_request, config not from a trusted source",
     { event: "pull_request", baseRef: "feature", changedFiles: ["src/a.js"], untrusted: "the base has no config" },
   ],
+  [
+    "pull_request with a `fullLabels` label",
+    { event: "pull_request", baseRef: "feature", changedFiles: ["src/a.js"], labels: ["ci:full"] },
+  ],
   ["pull_request, no comparison base", { event: "pull_request", baseRef: "feature", changedFiles: null }],
   [
-    "pull_request, re-merge of a head that passed, no hand edits",
+    "pull_request, re-merge of a head that passed (`remerge` is ignored since 1.3.2)",
     {
       event: "pull_request",
       baseRef: "feature",
@@ -136,7 +141,7 @@ The actions need a runner that supports their \`runs.using\` runtime: GitHub-hos
 
 ## Events and modes
 
-How \`plan\` answers each situation, with a config whose \`fullBranches\` is \`["main"]\`, with \`markdownOnly\` on and two jobs, one mapped to \`src/**\` and one to \`site/**\`. "Planned jobs" says whether every planned job, some or none runs. Only \`pull_request\` and \`push\` are told apart; every other event plans everything, so a merge queue, a manual run or a schedule never skips a job. The README's [Modes](../README.md#modes) describes each mode.
+How \`plan\` answers each situation, with a config whose \`fullBranches\` is \`["main"]\` and \`fullLabels\` is \`["ci:full"]\`, with \`markdownOnly\` on and two jobs, one mapped to \`src/**\` and one to \`site/**\`. "Planned jobs" says whether every planned job, some or none runs. Only \`pull_request\` and \`push\` are told apart; every other event plans everything, so a merge queue, a manual run or a schedule never skips a job. The README's [Modes](../README.md#modes) describes each mode.
 
 ${events}
 
