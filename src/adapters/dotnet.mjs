@@ -113,8 +113,13 @@ export function msbuildPath(dir, raw, { thisDir = dir, projectDir = dir, escaped
   const unread = { unknown: `${JSON.stringify(trimmed)} holds a property ci-kit doesn't read` };
   const external = EXTERNAL.exec(value);
   if (external) {
-    // Outside the repository, unless a property after the prefix could lead anywhere.
-    return PROPERTY.test(value.slice(external[0].length).replace(VERSION_PROPERTY, "")) ? unread : { outside: true };
+    // Outside the repository, unless a property after the prefix could lead anywhere. A wildcard
+    // there is still a wildcard, which an `<Import>` refuses.
+    const rest = value.slice(external[0].length);
+    if (PROPERTY.test(rest.replace(VERSION_PROPERTY, ""))) {
+      return unread;
+    }
+    return /[*?]/.test(rest) ? { outside: true, glob: true } : { outside: true };
   }
   let base = dir;
   if (THIS_DIR.test(value)) {
@@ -240,8 +245,9 @@ function scanMsbuild(element, projectDir, thisDir, project, imports) {
   for (const item of descendants(element, new Set(["Import"]))) {
     const raw = item.attributes.Project ?? "";
     if (item.attributes.Sdk !== undefined) {
-      // An SDK's file, relative to the SDK: outside, unless a property could lead anywhere.
-      if (PROPERTY.test(raw)) {
+      // An SDK's file, relative to the SDK: outside, unless a property could lead anywhere or a
+      // wildcard expands to files ci-kit doesn't list.
+      if (PROPERTY.test(raw) || /[*?]/.test(raw)) {
         return `the Import ${JSON.stringify(raw)} isn't a path ci-kit can read`;
       }
       continue;

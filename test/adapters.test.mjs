@@ -1572,6 +1572,8 @@ describe("dotnet adapter", () => {
     assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props"), {
       outside: true,
     });
+    // So is a wildcard after an external prefix.
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\Imports\\*.props"), { outside: true, glob: true });
   });
 
   it("reads .sln and .slnx solutions, skipping solution folders, and refuses the rest", () => {
@@ -1701,6 +1703,13 @@ describe("dotnet adapter", () => {
         [/Import "\$\(X\)\.props"/],
       ],
       [{ "A.csproj": csproj('<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />') }, [], []],
+      // A wildcard import is unknown outside the repository too: after an SDK property, or in an SDK.
+      [
+        { "A.csproj": csproj('<Import Project="$(MSBuildExtensionsPath)\\Imports\\*.props" />') },
+        [],
+        [/Import "\$\(MSBuildExtensionsPath\)\\\\Imports\\\\\*\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="*.targets" Sdk="Microsoft.NET.Sdk" />') }, [], [/Import "\*\.targets"/]],
       [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
       [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
       [
