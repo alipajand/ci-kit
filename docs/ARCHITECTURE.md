@@ -43,8 +43,10 @@ src/pins.mjs                           ci-kit action pins in workflow files
         │   ├── node.mjs, python.mjs,  one adapter per ecosystem: detect, components,
         │   │   go.mjs, rust.mjs,      dependencies, commands (pure, over a reader)
         │   │   jvm.mjs, dotnet.mjs,
-        │   │   ruby.mjs
+        │   │   ruby.mjs, docker.mjs,
+        │   │   terraform.mjs
         │   ├── xml.mjs                a strict XML reader (no DOCTYPE) for Maven and MSBuild
+        │   ├── yaml.mjs               a strict block-YAML reader for Compose files
         │   ├── reader.mjs             readers: the checkout (no symbolic links), a commit (git),
         │   │                          memory (tests)
         │   └── patterns.mjs           member patterns and repository-relative paths
