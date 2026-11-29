@@ -107,12 +107,12 @@ Done once, before tagging v1.4.0:
    <!-- doctest: skip owner: the manual first publication, path B -->
    ```bash
    npm --version   # 11.5.1 or later; upgrade npm first if it's older
-   npm login
+   npm login --registry=https://registry.npmjs.org/
    npm publish alipajand-ci-kit-1.4.0.tgz --access public --provenance=false --ignore-scripts
-   npm logout
+   npm logout --registry=https://registry.npmjs.org/
    ```
 
-   `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the docs don't say which of the two wins. If npm stops with a provenance error, nothing has been published. Retry with `NPM_CONFIG_PROVENANCE=false`, the other switch the trusted-publishing page documents.
+   `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. Both name the registry the tarball's `publishConfig` publishes to, so the login is the one the publish uses, whatever your default registry is. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the flag wins: npm's [`publish` command](https://github.com/npm/cli/blob/v11.5.1/lib/commands/publish.js) drops any `publishConfig` key that is also set on the command line. An environment variable such as `NPM_CONFIG_PROVENANCE=false` doesn't override `publishConfig`, so keep the flag. If npm stops with a provenance error anyway, nothing has been published.
 
 6. When v1.4.1 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push the signed `v1.4.1` tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From v1.4.1 on, every release publishes through the workflow, with provenance.
 
