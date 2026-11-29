@@ -380,7 +380,8 @@ describe("ci-kit generate: the command", () => {
   });
 
   it("exits 4 when the root can't be read", () => {
-    const result = run(["--root", join(tmpdir(), "ci-kit-generate-absent", "nowhere")]);
+    // A missing directory inside a fresh one: never a fixed path in the shared temp dir.
+    const result = run(["--root", join(mkdtempSync(join(tmpdir(), "ci-kit-generate-absent-")), "nowhere")]);
     assert.equal(result.code, EXIT.environment, result.err);
   });
 
