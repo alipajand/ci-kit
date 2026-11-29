@@ -1551,6 +1551,18 @@ describe("ruby adapter", () => {
       [{ "a.gemspec": new Error("boom") }, [], [/unreadable: boom/]],
       [{ "x/README.md": "" }, ["x"], ["x: no gemspec or Gemfile where the config's include points"]],
       [{ Gemfile: 'gem "a", path: "we ird"\n' }, [], [/isn't a directory in the repository ci-kit can read/]],
+      [{ Gemfile: SYMLINK }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { Gemfile: 'gem "a", path: "a"\n', "a/a.gemspec": SYMLINK },
+        [],
+        ["a: no gemspec where a Gemfile's path points", "a: a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [
+        { Gemfile: 'path "e" do\nend\n', "e/a/a.gemspec": SYMLINK },
+        [],
+        ["e/a: a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [{ "x/Gemfile": SYMLINK }, ["x"], ["x: a symbolic link, which ci-kit doesn't follow"]],
     ];
     for (const [files, include, expected] of cases) {
       const got = unknownOf("ruby", files, include);
@@ -1585,6 +1597,11 @@ describe("ruby adapter", () => {
       tools: ["bundler"],
       evidence: ["gems.rb", "a.gemspec", "gems.locked"],
     });
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ Gemfile: SYMLINK })), {
+      detected: true,
+      tools: ["bundler"],
+      evidence: ["Gemfile"],
+    });
     const broken = {
       read: () => null,
       listDirs: () => [],
@@ -1608,6 +1625,16 @@ describe("ruby adapter", () => {
         a: {
           lint: "BUNDLE_GEMFILE=a/gems.rb bundle exec rubocop a",
           test: "BUNDLE_GEMFILE=a/gems.rb bundle exec rake -C a test",
+        },
+      }
+    );
+    assert.deepEqual(
+      ADAPTERS.ruby.commands(memoryReader({ "b/Gemfile": "" }), [{ dir: "b", name: "b", manifest: "b/it's.gemspec" }]),
+      {
+        b: {
+          build: "gem build -C b 'it'\\''s.gemspec'",
+          lint: "BUNDLE_GEMFILE=b/Gemfile bundle exec rubocop b",
+          test: "BUNDLE_GEMFILE=b/Gemfile bundle exec rake -C b test",
         },
       }
     );

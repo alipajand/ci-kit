@@ -24,7 +24,15 @@
  * tokenizer can't read.
  */
 
-import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
+import {
+  ADAPTER_VERSION,
+  dedupeEdges,
+  expandSources,
+  isPlainDir,
+  joinPath,
+  resolveRel,
+  shellQuote,
+} from "./patterns.mjs";
 import { tryRead } from "./reader.mjs";
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -807,12 +815,16 @@ function readGemfile(reader, path, depth = 0, seen = new Set()) {
   return { gemfile };
 }
 
-/** The gemspecs and Gemfiles directly in `dir`. */
+/** The gemspecs and Gemfiles directly in `dir`, and the symbolic links named like one. */
 function filesIn(reader, dir) {
   const names = reader.listFiles(dir);
   return {
     gemspecs: names.filter((name) => GEMSPEC.test(name)).map((name) => joinPath(dir, name)),
     gemfiles: GEMFILES.filter((name) => names.includes(name)).map((name) => joinPath(dir, name)),
+    links: reader
+      .listLinks(dir)
+      .filter((name) => GEMSPEC.test(name) || GEMFILES.includes(name))
+      .map((name) => joinPath(dir, name)),
   };
 }
 
@@ -828,7 +840,16 @@ function readDir(reader, dir) {
   } catch (error) {
     return { unknown: [{ dir, manifest: dir || ".", reason: `unreadable: ${error.message}` }], listed: false };
   }
-  const out = { unknown, listed: true, gemspecFiles: listed.gemspecs.length, gemfileFiles: listed.gemfiles.length };
+  const out = {
+    unknown,
+    listed: true,
+    gemspecFiles: listed.gemspecs.length,
+    gemfileFiles: listed.gemfiles.length,
+    links: listed.links.length,
+  };
+  for (const link of listed.links) {
+    unknown.push({ dir, manifest: link, reason: "a symbolic link, which ci-kit doesn't follow" });
+  }
   if (listed.gemspecs.length > 1) {
     unknown.push({ dir, manifest: listed.gemspecs[1], reason: `${listed.gemspecs[0]} is in the same directory` });
   } else if (listed.gemspecs.length === 1) {
@@ -862,7 +883,7 @@ function detect(reader) {
   } catch {
     return { detected: false, tools: [], evidence: [] };
   }
-  const evidence = [...listed.gemfiles, ...listed.gemspecs];
+  const evidence = [...listed.gemfiles, ...listed.gemspecs, ...listed.links];
   if (evidence.length > 0) {
     for (const file of ["Gemfile.lock", "gems.locked", ".ruby-version"]) {
       if (!tryRead(reader, file).absent) {
@@ -929,7 +950,7 @@ function components(reader, { include = [] } = {}) {
       const included = why === "include" || why === "glob";
       if (included && read.gemfile && dir !== "") {
         found.set(dir, { name: baseOf(dir), dir, manifest: read.gemfile.path });
-      } else if (why === "include" && read.gemfileFiles === 0) {
+      } else if (why === "include" && read.gemfileFiles === 0 && read.links === 0) {
         unknown.push({ dir, manifest: dir, reason: "no gemspec or Gemfile where the config's include points" });
       } else if (why !== null && !included) {
         unknown.push({ dir, manifest: dir, reason: why });
@@ -947,7 +968,8 @@ function components(reader, { include = [] } = {}) {
         }
         const offered = dirs.filter((candidate) => {
           try {
-            return filesIn(reader, candidate).gemspecs.length > 0;
+            const listed = filesIn(reader, candidate);
+            return listed.gemspecs.length > 0 || listed.links.some((path) => GEMSPEC.test(path));
           } catch {
             return true;
           }
@@ -1011,13 +1033,18 @@ function commands(reader, found) {
     const gemfile = GEMFILES.map((name) => joinPath(dir, name)).find(
       (path) => path === manifest || !tryRead(reader, path).absent
     );
-    const bundle = gemfile !== undefined && dir !== "" ? `BUNDLE_GEMFILE=${gemfile} bundle exec` : "bundle exec";
+    const bundle =
+      gemfile !== undefined && dir !== "" ? `BUNDLE_GEMFILE=${shellQuote(gemfile)} bundle exec` : "bundle exec";
+    const at = shellQuote(dir);
     out[dir] = {
       ...(GEMSPEC.test(manifest)
-        ? { build: dir === "" ? `gem build ${manifest}` : `gem build -C ${dir} ${baseOf(manifest)}` }
+        ? {
+            build:
+              dir === "" ? `gem build ${shellQuote(manifest)}` : `gem build -C ${at} ${shellQuote(baseOf(manifest))}`,
+          }
         : {}),
-      lint: `${bundle} rubocop ${dir === "" ? "." : dir}`,
-      test: dir === "" ? `${bundle} rake test` : `${bundle} rake -C ${dir} test`,
+      lint: `${bundle} rubocop ${dir === "" ? "." : at}`,
+      test: dir === "" ? `${bundle} rake test` : `${bundle} rake -C ${at} test`,
     };
   }
   return out;
