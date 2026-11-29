@@ -81,7 +81,7 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * request.
  */
 export async function api(path, token = process.env.GITHUB_TOKEN) {
-  if (!API_PATH.test(path) || path.includes("..")) {
+  if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
@@ -228,10 +228,20 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
   }
   const git = (...args) => gitRead(root, args);
   if (git("cat-file", "-e", `${sha}^{commit}`).status === 0) {
-    if (git("cat-file", "-e", `${sha}:${path}`).status !== 0) {
+    // Absent only when the tree lookup succeeds and lists nothing: a missing tree or blob object
+    // is an error, not "no file".
+    const entry = git("ls-tree", "-z", "--full-tree", sha, "--", path);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't read the tree of ${sha.slice(0, 9)}`);
+    }
+    if (entry.stdout === "") {
       return null;
     }
-    const blob = git("cat-file", "blob", `${sha}:${path}`);
+    const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
+    if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+      throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+    }
+    const blob = git("cat-file", "blob", oid);
     if (blob.status !== 0) {
       throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
     }
@@ -245,10 +255,13 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
   try {
     body = await api(`/repos/${repository}/contents/${encoded}?ref=${sha}`, token);
   } catch (error) {
-    if (error.status === 404) {
-      return null;
+    if (error.status !== 404) {
+      throw error;
     }
-    throw error;
+    // The contents API answers 404 for a missing file and for a commit it can't see alike: only
+    // a commit it does see makes the 404 mean "no file". Any error here throws.
+    await api(`/repos/${repository}/commits/${sha}`, token);
+    return null;
   }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
