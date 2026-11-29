@@ -1,49 +1,34 @@
 /**
  * The repository's JavaScript workspaces and their dependency graph, read from `package.json`
- * files. A workspace is a directory matched by one of the configured `workspaces` globs (for
+ * files in a checkout or at a commit. A workspace is a directory matched by one of the configured `workspaces` globs (for
  * example `apps/*` or `packages/*`) that holds a `package.json` with a `name`. Its dependencies
  * on other workspaces are any `dependencies`, `devDependencies`, `peerDependencies` or
  * `optionalDependencies` entry naming another workspace, whatever the version protocol
  * (`workspace:*`, `*`, a version), so pnpm, npm, Yarn and Bun workspaces all work.
  *
  * Only single-level globs are expanded (`apps/*`, `tools/cli`); that covers every common layout
- * and keeps the scan bounded.
+ * and keeps the scan bounded. Patterns may nest (`apps/*` and `apps/web/packages/*`): a file then
+ * belongs to the workspace with the longest directory prefix.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { listTreeDirs, readBlobAtCommit } from "./github.mjs";
 
-function expand(root, pattern) {
-  const clean = pattern.replace(/\/+$/, "");
-  if (!clean.includes("*")) {
-    return [clean];
-  }
-  const parts = clean.split("/");
-  const star = parts.findIndex((part) => part.includes("*"));
-  if (star !== parts.length - 1 || parts[star] !== "*") {
-    throw new Error(`ci-kit workspaces: "${pattern}" is not supported; use a directory or "<dir>/*"`);
-  }
-  const parent = parts.slice(0, -1).join("/");
-  const dir = join(root, parent);
-  if (!existsSync(dir)) {
-    return [];
-  }
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => (parent ? `${parent}/${entry.name}` : entry.name))
-    .sort();
-}
-
-/** Every workspace with its directory and the workspaces it depends on. */
-export function readWorkspaces(root, patterns) {
+/**
+ * Every workspace the `patterns` find, with its directory and the workspaces it depends on.
+ * `listDirs(parent)` lists the subdirectories of `parent` ("" is the root) and `readManifest(dir)`
+ * returns `<dir>/package.json`'s text or null, so the same scan reads a checkout or a commit.
+ */
+export function scanWorkspaces(patterns, { listDirs, readManifest }) {
   const found = [];
   for (const pattern of patterns ?? []) {
-    for (const dir of expand(root, pattern)) {
-      const manifestPath = join(root, dir, "package.json");
-      if (!existsSync(manifestPath)) {
+    for (const dir of expand(pattern, listDirs)) {
+      const text = readManifest(dir);
+      if (text === null) {
         continue;
       }
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const manifest = JSON.parse(text);
       if (typeof manifest.name !== "string" || manifest.name === "") {
         continue;
       }
@@ -60,15 +45,99 @@ export function readWorkspaces(root, patterns) {
   return found.map((ws) => ({ ...ws, deps: ws.deps.filter((dep) => names.has(dep)) }));
 }
 
-/** The workspace that owns `path`: the one with the longest directory prefix. */
-export function ownerOf(workspaces, path) {
-  let owner = null;
+function expand(pattern, listDirs) {
+  const clean = pattern.replace(/\/+$/, "");
+  if (!clean.includes("*")) {
+    return [clean];
+  }
+  const parts = clean.split("/");
+  const star = parts.findIndex((part) => part.includes("*"));
+  if (star !== parts.length - 1 || parts[star] !== "*") {
+    throw new Error(`ci-kit workspaces: "${pattern}" is not supported; use a directory or "<dir>/*"`);
+  }
+  const parent = parts.slice(0, -1).join("/");
+  return listDirs(parent)
+    .map((name) => (parent ? `${parent}/${name}` : name))
+    .sort();
+}
+
+/** The workspaces of the checkout at `root`. */
+export function readWorkspaces(root, patterns) {
+  return scanWorkspaces(patterns, {
+    listDirs: (parent) => {
+      const dir = join(root, parent);
+      if (!existsSync(dir)) {
+        return [];
+      }
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    },
+    readManifest: (dir) => {
+      const path = join(root, dir, "package.json");
+      return existsSync(path) ? readFileSync(path, "utf8") : null;
+    },
+  });
+}
+
+/**
+ * The workspaces of commit `sha`, read from git: on a pull request, the base's graph. Throws
+ * when the clone doesn't hold the commit or a manifest can't be read.
+ */
+export function readWorkspacesAtCommit(root, sha, patterns) {
+  return scanWorkspaces(patterns, {
+    listDirs: (parent) => listTreeDirs(root, sha, parent),
+    readManifest: (dir) => readBlobAtCommit(root, sha, `${dir}/package.json`),
+  });
+}
+
+/**
+ * One graph from several (a pull request's base and its checkout). A workspace in either is kept,
+ * under each name it has, with the dependencies it has in each, and remembers which graphs it came
+ * from (`graphs`, their indexes). Planning with the union means a pull request can't shrink its own
+ * impact by renaming a workspace, dropping a dependency or removing a manifest: whatever either
+ * graph says is affected, is.
+ */
+export function mergeWorkspaces(...graphs) {
+  const seen = new Map();
+  graphs.forEach((graph, index) => {
+    for (const ws of graph) {
+      const key = `${ws.name}\0${ws.dir}`;
+      const known = seen.get(key);
+      seen.set(
+        key,
+        known
+          ? { ...known, deps: [...new Set([...known.deps, ...ws.deps])].sort(), graphs: [...known.graphs, index] }
+          : { ...ws, graphs: [index] }
+      );
+    }
+  });
+  return [...seen.values()];
+}
+
+/**
+ * The workspaces that own `path`. In each graph that's the workspace with the longest directory
+ * prefix of `path`; a merged graph (`mergeWorkspaces`) gives the owners in every graph it came
+ * from. So a workspace one graph nests inside another can't take a file away from the workspace
+ * the other graph places it in.
+ */
+export function ownersOf(workspaces, path) {
+  const longest = new Map();
   for (const ws of workspaces) {
-    if (path.startsWith(`${ws.dir}/`) && (!owner || ws.dir.length > owner.dir.length)) {
-      owner = ws;
+    if (!path.startsWith(`${ws.dir}/`)) {
+      continue;
+    }
+    for (const graph of ws.graphs ?? [0]) {
+      const best = longest.get(graph);
+      if (!best || ws.dir.length > best.length) {
+        longest.set(graph, { length: ws.dir.length, owners: [ws] });
+      } else if (ws.dir.length === best.length) {
+        best.owners.push(ws);
+      }
     }
   }
-  return owner;
+  const owners = new Set([...longest.values()].flatMap((best) => best.owners));
+  return workspaces.filter((ws) => owners.has(ws));
 }
 
 /** `names` and every workspace depending on one of them, directly or transitively. */
