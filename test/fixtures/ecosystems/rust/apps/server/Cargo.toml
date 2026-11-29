@@ -1,0 +1,14 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+acme-proto = { workspace = true }
+serde.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+util = { path = "../../libs/util", package = "acme-util" }
+
+[dev-dependencies]
+acme-vendored = "0.1"

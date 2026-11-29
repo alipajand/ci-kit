@@ -4,7 +4,7 @@ The config's `components` key lets the plan read a repository's component graph 
 
 ```json
 {
-  "components": ["node", { "adapter": "python", "include": ["tools/*"] }, "go"],
+  "components": ["node", { "adapter": "python", "include": ["tools/*"] }, "go", "rust"],
   "jobs": {
     "test-api": { "workspaces": ["acme-api"] },
     "test-server": { "workspaces": ["example.com/acme/server"] },
@@ -33,10 +33,11 @@ An ecosystem is listed here only when its acceptance fixture passes. That fixtur
 | `go` | go | `go.work` `use`, or the root `go.mod` without one; local `replace` targets in `go.work` and in each `go.mod` | `require` of a module in the repository; local `replace` | `go -C <dir> build/vet/test ./...` | `test/fixtures/ecosystems/go/` |
 | `node` | npm, pnpm, Yarn, Bun | `pnpm-workspace.yaml` `packages`, the root `package.json` `workspaces` (a list or `{ "packages": [...] }`), each member's `package.json` `name` | `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies` naming a component; `workspace:` aliases; `file:`, `link:`, `portal:` and `workspace:` paths | the `build`, `lint`, `test` and `typecheck` scripts, through the package manager | `test/fixtures/ecosystems/node/` |
 | `python` | uv, Poetry, pip | `pyproject.toml` `[tool.uv.workspace] members` and `exclude`; the root project; path dependencies, transitively | `[project] dependencies`, `optional-dependencies`, `[dependency-groups]`, `[build-system] requires` and `[tool.uv] dev-dependencies` naming a component (PEP 503 names); Poetry and `[tool.uv.sources]` path dependencies | build with `uv build --package <name>` (uv members), `poetry -C <dir> build` (Poetry) or `python -m build <dir>`; test with pytest the same way when it is a dependency; `ruff check <dir>` when ruff is a dependency or configured | `test/fixtures/ecosystems/python/` |
+| `rust` | cargo | the root `Cargo.toml` package; `[workspace] members` (globbed members minus `exclude`); `path` dependencies, `[workspace.dependencies]` paths, `[patch]` and `[replace]` paths, transitively | `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`, also under `[target.<cfg>]`, naming a component by key or `package` rename (case, `-` and `_` ignored); `path`; `{ workspace = true }`; patches | `cargo build/clippy/test --manifest-path <dir>/Cargo.toml` | `test/fixtures/ecosystems/rust/` |
 
-The package manager is the one `pnpm-workspace.yaml`, `packageManager` or the lockfile names, in that order, and npm otherwise. A component's name is its package name (`node`), its normalized project name (`python`, PEP 503) or its module path (`go`). The commands are part of the adapter interface and the goldens. The plan doesn't run them.
+The package manager is the one `pnpm-workspace.yaml`, `packageManager` or the lockfile names, in that order, and npm otherwise. A component's name is its package name (`node`), its normalized project name (`python`, PEP 503), its module path (`go`) or its `[package] name` (`rust`). A nested `[workspace]` inside a Cargo component is unknown: ci-kit doesn't read its members. The commands are part of the adapter interface and the goldens. The plan doesn't run them.
 
-Not yet supported, planned for v1.6.0: Rust (Cargo), Java and Kotlin (Gradle, Maven), .NET, Docker and Terraform. `ci-kit discover` already reports several of these, but the plan can't select them by component yet: map them with job `paths`.
+Not yet supported, planned for v1.6.0: Java and Kotlin (Gradle, Maven), .NET, Ruby, PHP, Docker and Terraform/OpenTofu. `ci-kit discover` already reports several of these, but the plan can't select them by component yet: map them with job `paths`.
 
 ## The adapter interface (`adapter/v1`)
 

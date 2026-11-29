@@ -1,0 +1,100 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "cargo"
+    ],
+    "evidence": [
+      "Cargo.toml"
+    ]
+  },
+  "adapter": "rust",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "server",
+      "dir": "apps/server",
+      "manifest": "apps/server/Cargo.toml"
+    },
+    {
+      "name": "acme-core",
+      "dir": "crates/core",
+      "manifest": "crates/core/Cargo.toml"
+    },
+    {
+      "name": "acme-proto",
+      "dir": "crates/proto",
+      "manifest": "crates/proto/Cargo.toml"
+    },
+    {
+      "name": "acme-util",
+      "dir": "libs/util",
+      "manifest": "libs/util/Cargo.toml"
+    },
+    {
+      "name": "xtask",
+      "dir": "tools/xtask",
+      "manifest": "tools/xtask/Cargo.toml"
+    },
+    {
+      "name": "acme-vendored",
+      "dir": "vendor/acme-vendored",
+      "manifest": "vendor/acme-vendored/Cargo.toml"
+    }
+  ],
+  "edges": [
+    {
+      "from": "apps/server",
+      "to": "crates/proto"
+    },
+    {
+      "from": "apps/server",
+      "to": "libs/util"
+    },
+    {
+      "from": "apps/server",
+      "to": "vendor/acme-vendored"
+    },
+    {
+      "from": "crates/proto",
+      "to": "crates/core"
+    },
+    {
+      "from": "tools/xtask",
+      "to": "crates/core"
+    }
+  ],
+  "commands": {
+    "apps/server": {
+      "build": "cargo build --manifest-path apps/server/Cargo.toml",
+      "lint": "cargo clippy --manifest-path apps/server/Cargo.toml",
+      "test": "cargo test --manifest-path apps/server/Cargo.toml"
+    },
+    "crates/core": {
+      "build": "cargo build --manifest-path crates/core/Cargo.toml",
+      "lint": "cargo clippy --manifest-path crates/core/Cargo.toml",
+      "test": "cargo test --manifest-path crates/core/Cargo.toml"
+    },
+    "crates/proto": {
+      "build": "cargo build --manifest-path crates/proto/Cargo.toml",
+      "lint": "cargo clippy --manifest-path crates/proto/Cargo.toml",
+      "test": "cargo test --manifest-path crates/proto/Cargo.toml"
+    },
+    "libs/util": {
+      "build": "cargo build --manifest-path libs/util/Cargo.toml",
+      "lint": "cargo clippy --manifest-path libs/util/Cargo.toml",
+      "test": "cargo test --manifest-path libs/util/Cargo.toml"
+    },
+    "tools/xtask": {
+      "build": "cargo build --manifest-path tools/xtask/Cargo.toml",
+      "lint": "cargo clippy --manifest-path tools/xtask/Cargo.toml",
+      "test": "cargo test --manifest-path tools/xtask/Cargo.toml"
+    },
+    "vendor/acme-vendored": {
+      "build": "cargo build --manifest-path vendor/acme-vendored/Cargo.toml",
+      "lint": "cargo clippy --manifest-path vendor/acme-vendored/Cargo.toml",
+      "test": "cargo test --manifest-path vendor/acme-vendored/Cargo.toml"
+    }
+  },
+  "unknown": []
+}

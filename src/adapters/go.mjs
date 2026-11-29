@@ -181,10 +181,16 @@ function components(reader, { include = [] } = {}) {
   const found = [];
   const queue = [];
   const queued = new Set();
-  const enqueue = (dir, required) => {
+  // A directory a glob lists first may be required later (a path or replace points at it).
+  const required = new Set();
+  const absent = [];
+  const enqueue = (dir, isRequired) => {
+    if (isRequired) {
+      required.add(dir);
+    }
     if (!queued.has(dir)) {
       queued.add(dir);
-      queue.push({ dir, required });
+      queue.push(dir);
     }
   };
   const work = readWork(reader);
@@ -201,7 +207,7 @@ function components(reader, { include = [] } = {}) {
   members.literal.forEach((dir) => enqueue(dir, true));
   members.globbed.forEach((dir) => enqueue(dir, false));
   for (let at = 0; at < queue.length; at++) {
-    const { dir, required } = queue[at];
+    const dir = queue[at];
     const manifest = joinPath(dir, "go.mod");
     if (!isPlainDir(dir)) {
       unknown.push({ dir, manifest, reason: "the directory name isn't one ci-kit reads" });
@@ -209,9 +215,7 @@ function components(reader, { include = [] } = {}) {
     }
     const got = readModule(reader, dir);
     if (got.absent) {
-      if (required) {
-        unknown.push({ dir, manifest, reason: "no go.mod where a use or replace points" });
-      }
+      absent.push(dir);
       continue;
     }
     if (got.unknown) {
@@ -220,6 +224,9 @@ function components(reader, { include = [] } = {}) {
     }
     found.push({ name: got.module, dir, manifest });
     got.replaces.forEach((target) => enqueue(target.dir, true));
+  }
+  for (const dir of absent.filter((item) => required.has(item))) {
+    unknown.push({ dir, manifest: joinPath(dir, "go.mod"), reason: "no go.mod where a use or replace points" });
   }
   return { components: found.sort((a, b) => (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0)), unknown };
 }

@@ -18,6 +18,7 @@ import {
 import { readGoDirectives } from "../src/adapters/go.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
+import { crateKey } from "../src/adapters/rust.mjs";
 import { cachedReader, MAX_MANIFEST_BYTES, tryRead } from "../src/adapters/reader.mjs";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
 import { readToml } from "../src/discover.mjs";
@@ -278,6 +279,17 @@ describe("python adapter", () => {
     ]);
   });
 
+  it("still requires a manifest where a path points, when a glob listed the directory first", () => {
+    assert.deepEqual(
+      unknownOf("python", {
+        "pyproject.toml": '[tool.uv.workspace]\nmembers = ["pkgs/*"]\n',
+        "pkgs/a/pyproject.toml": '[project]\nname = "a"\n[tool.uv.sources]\nb = { path = "../b" }\n',
+        "pkgs/b/b.py": "",
+      }),
+      ["pkgs/b: no pyproject.toml where a member or path dependency points"]
+    );
+  });
+
   it("names the tool and builds conventional commands", () => {
     const found = scan(
       "python",
@@ -355,6 +367,106 @@ describe("go adapter", () => {
     assert.deepEqual(unknown({ "go.mod": "module a\nuse ./b\n" }), [": a use directive in go.mod"]);
     assert.deepEqual(unknown({ "go.mod": "module a\nreplace b\n" }), [": a replace directive without a target"]);
     assert.deepEqual(unknown({ "go.mod": new Error("io") }), [": unreadable: io"]);
+    assert.deepEqual(
+      unknownOf("go", { "go.mod": "module a\nreplace b => ./pkg/b\n", "pkg/b/b.go": "" }, ["pkg/*"]),
+      ["pkg/b: no go.mod where a use or replace points"],
+      "a replace target the include glob listed first is still required"
+    );
+  });
+});
+
+describe("rust adapter", () => {
+  const cargo = (lines) => `${lines.join("\n")}\n`;
+
+  it("compares crate names as crates.io does, and reads target, renamed, inherited and patched dependencies", () => {
+    assert.equal(crateKey("Acme-Core"), "acme_core");
+    const found = scan("rust", {
+      "Cargo.toml": cargo([
+        "[workspace]",
+        'members = ["a", "b/*"]',
+        "[workspace.dependencies]",
+        'shared = { path = "lib/shared", package = "acme_shared" }',
+        "[patch.'https://example.com/x.git']",
+        'patched = { path = "vendor/patched" }',
+        '[replace."old:0.1.0"]',
+        'path = "vendor/old"',
+      ]),
+      "a/Cargo.toml": cargo([
+        "[package]",
+        'name = "a"',
+        "[target.'cfg(target_os = \"linux\")'.dev_dependencies]",
+        "c = { path = '../b/c' }",
+        "[dependencies.renamed]",
+        'package = "Acme-Shared"',
+        "[build-dependencies]",
+        "shared = { workspace = true }",
+        'patched = "1"',
+        'old = "0.1"',
+      ]),
+      "b/c/Cargo.toml": '[package]\nname = "c"\n',
+      "b/d/notes.txt": "",
+      "lib/shared/Cargo.toml": '[package]\nname = "acme-shared"\n',
+      "vendor/patched/Cargo.toml": '[package]\nname = "patched"\n',
+      "vendor/old/Cargo.toml": '[package]\nname = "old"\n',
+    });
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["a>b/c", "a>lib/shared", "a>vendor/old", "a>vendor/patched"]
+    );
+    assert.deepEqual(ADAPTERS.rust.detect(memoryReader({ "Cargo.lock": "" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+  });
+
+  it("reads a root package without a workspace, its path dependencies, and exclude", () => {
+    const single = scan("rust", {
+      "Cargo.toml": '[package]\nname = "app"\n[dependencies]\nlib = { path = "lib" }\nfar = { path = "../../far" }\n',
+      "lib/Cargo.toml": '[package]\nname = "lib"\n',
+    });
+    assert.deepEqual(
+      single.components.map((item) => item.dir),
+      ["", "lib"]
+    );
+    assert.deepEqual(single.edges, [{ from: "", to: "lib" }]);
+    assert.equal(single.commands[""].test, "cargo test --manifest-path Cargo.toml");
+    const excluded = scan("rust", {
+      "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/old", "../x"]\n',
+      "crates/new/Cargo.toml": '[package]\nname = "new"\n',
+      "crates/old/Cargo.toml": "not toml",
+    });
+    assert.deepEqual(
+      excluded.components.map((item) => item.name),
+      ["new"]
+    );
+    assert.deepEqual(excluded.unknown, []);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const unknown = (root, extra = {}) => unknownOf("rust", { "Cargo.toml": root, ...extra });
+    assert.deepEqual(unknown("[package\n"), [": not TOML ci-kit can read"]);
+    assert.deepEqual(unknown('[package]\nname = "a b"\n'), [": the package name isn't a valid crate name"]);
+    assert.deepEqual(unknown("[dependencies]\nx = { path = 1 }\n"), [": dependencies.x.path isn't a string"]);
+    assert.deepEqual(unknown('[dependencies]\nx = { package = "a b" }\n'), [
+      ": dependencies.x.package isn't a crate name",
+    ]);
+    assert.deepEqual(unknown("[patch.crates-io]\nx = { path = true }\n"), [": patch.crates-io.x.path isn't a string"]);
+    assert.deepEqual(unknown('[dependencies]\nx = """\n1\n"""\n'), [": dependencies.x isn't a value ci-kit can read"]);
+    assert.deepEqual(unknown('[workspace]\nmembers = "a"\n'), [": workspace.members isn't a list of strings"]);
+    assert.deepEqual(unknown('[workspace]\nmembers = ["a", "b/{c,d}"]\n'), [
+      ': the member pattern "b/{c,d}" isn\'t one ci-kit reads',
+      "a: no Cargo.toml where a member or path dependency points",
+    ]);
+    assert.deepEqual(
+      unknown('[workspace]\nmembers = ["a", "b", "c"]\n', {
+        "a/Cargo.toml": '[package]\nname = "a"\n[workspace]\n',
+        "b/Cargo.toml": "[dependencies]\n",
+        "c/Cargo.toml": new Error("io"),
+      }),
+      ["a: a nested [workspace], whose members ci-kit doesn't read", "b: no [package] name", "c: unreadable: io"]
+    );
   });
 });
 
@@ -456,8 +568,8 @@ describe("the components config key", () => {
 
   it("refuses anything else", () => {
     const refuses = (value, message) => assert.throws(() => components(value), message);
-    refuses("go", /components must be a list of adapters \(go, node, python\)/);
-    refuses(["rust"], /components\[0\] isn't an adapter: use go, node, python/);
+    refuses("go", /components must be a list of adapters \(go, node, python, rust\)/);
+    refuses(["ruby"], /components\[0\] isn't an adapter: use go, node, python, rust/);
     refuses([["go"]], /components\[0\] must be an adapter id/);
     refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
     refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);
