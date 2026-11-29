@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { parseConfig } from "../src/config.mjs";
 import { lintRepository } from "../src/lint.mjs";
@@ -10,6 +10,7 @@ import { planJobs } from "../src/plan.mjs";
 import { verifyResults } from "../src/result.mjs";
 import { readWorkspaces } from "../src/workspaces.mjs";
 import { commandsOf, extractBlocks, KINDS, SKIP_REASONS } from "./doctest.mjs";
+import { BASH } from "./platform.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const PKG = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
@@ -28,12 +29,14 @@ writeFileSync(join(BIN, "ci-kit"), `#!/bin/sh\nexec "${process.execPath}" "${joi
 chmodSync(join(BIN, "ci-kit"), 0o755);
 
 // A run block sees no Actions environment, so the CI run and a local run behave the same.
+// Windows names the variable Path, and an environment with both Path and PATH is ambiguous.
 const RUN_ENV = Object.fromEntries(
   Object.entries(process.env).filter(
-    ([key]) => !/^(GITHUB_|RUNNER_|ACTIONS_|INPUT_|CI$|NODE_OPTIONS$|NODE_TEST)/.test(key)
+    ([key]) =>
+      !/^(GITHUB_|RUNNER_|ACTIONS_|INPUT_|CI$|NODE_OPTIONS$|NODE_TEST)/.test(key) && key.toUpperCase() !== "PATH"
   )
 );
-RUN_ENV.PATH = `${BIN}:${process.env.PATH}`;
+RUN_ENV.PATH = `${BIN}${delimiter}${process.env.PATH}`;
 
 let repos = 0;
 function newRepo(files = {}) {
@@ -66,7 +69,7 @@ function runDocument(file) {
     const { kind, args } = block.annotation;
     assert.ok(KINDS.includes(kind), `${where}: unknown doctest kind ${kind}`);
     if (["bash", "sh", "shell"].includes(block.lang)) {
-      const parsed = spawnSync("bash", ["-n"], { input: block.body, encoding: "utf8" });
+      const parsed = spawnSync(BASH, ["-n"], { input: block.body, encoding: "utf8" });
       assert.equal(parsed.status, 0, `${where}: bash -n: ${parsed.stderr}`);
     }
     const next = () => {
@@ -142,7 +145,7 @@ function runDocument(file) {
       }
       case "run": {
         state.repo ??= newRepo();
-        const run = spawnSync("bash", ["-e", "-o", "pipefail", "-c", block.body], {
+        const run = spawnSync(BASH, ["-e", "-o", "pipefail", "-c", block.body], {
           cwd: state.repo,
           env: RUN_ENV,
           encoding: "utf8",

@@ -23,7 +23,7 @@ If you change a workflow or a template, also run [actionlint](https://github.com
 
 ## Supported Node lines and compatibility
 
-CI runs the tests on every supported Node line: 22 (the `engines` floor) and 24. A change that needs a newer Node raises `engines` in a major version.
+CI runs the tests on every supported Node line: 22 (the `engines` floor) and 24. A change that needs a newer Node raises `engines` in a major version. The **CLI tests** job also runs `ci-kit lint`, the test suite and `npm run pack:check` on macOS and Windows (Node 24), so path separators, line endings and the way npm, git and bash start are tested where they differ; coverage and formatting are checked on Linux. On Windows `test/release-no-write.test.mjs` is skipped, since it records programs through `#!/bin/sh` wrappers on PATH, which Windows never starts; so is the discovery reader's FIFO case (Windows has no FIFOs), and the tests of file names with a tab or a newline write only the names NTFS allows (`test/platform.mjs`). The repository checks out with LF on every platform ([.gitattributes](.gitattributes)), and ci-kit reads CRLF files too.
 
 The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. CI pins one (`FC_SEED` in [ci.yml](.github/workflows/ci.yml)), so a pull request never fails on a seed nobody chose. The weekly [property-test workflow](.github/workflows/properties.yml) runs a random seed on each Node line and prints it in the log and the job summary. A failing property also prints its `seed`. Replay it locally with `FC_SEED=<seed> npm test`, or start the workflow by hand with that seed.
 

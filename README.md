@@ -502,7 +502,7 @@ The tests include property-based tests ([fast-check](https://fast-check.dev)) fo
 node bin/ci-kit.mjs lint
 ```
 
-ci-kit's own CI runs its own actions at the commit under test (`uses: $/plan`), then actionlint, zizmor and the agent checks. CodeQL and OpenSSF Scorecard run separately. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CHANGELOG.md](CHANGELOG.md) for releases.
+ci-kit's own CI runs its own actions at the commit under test (`uses: $/plan`), then actionlint, zizmor and the agent checks. The tests run on Linux with Node 22 and 24, and the CLI and the tests on macOS and Windows with Node 24 ([CONTRIBUTING.md](CONTRIBUTING.md#setup)). CodeQL and OpenSSF Scorecard run separately. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CHANGELOG.md](CHANGELOG.md) for releases.
 
 Every code block in the Markdown files carries a `<!-- doctest: … -->` annotation, and `test/docs.test.mjs` runs or checks it (`test/doctest.mjs` lists the kinds). `test/links.test.mjs` checks every relative link and anchor without the network. After changing `engines`, an `action.yml`, a workflow's Node version or the planner, run `node test/compatibility.mjs --write`: `test/compatibility-matrix.test.mjs` fails while docs/COMPATIBILITY.md is stale.
 
