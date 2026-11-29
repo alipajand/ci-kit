@@ -423,6 +423,7 @@ describe("merge-queue rule", () => {
       "concurrency: >-\n  ci-${{ github.sha }}\n",
       "concurrency: |\n  ci-${{ github.ref }}\n",
       "concurrency:\n  group: >-\n    ci-${{ github.sha }}\n  cancel-in-progress: false\n",
+      "concurrency: ${{ join(format('ci-{0}', github.sha)) }}\n",
       "",
     ]) {
       assert.deepEqual(findings(withGroup(group)), [], group);
@@ -510,12 +511,15 @@ describe("merge-queue rule", () => {
       "github.sha",
       "ci",
       "${{ format('pr-{0}', github.event.pull_request.number) }}",
+      "${{ '0o10' == 8 && 'ci' || github.sha }}",
     ];
     const unreadable = [
       "${{ fromJSON('\"x\"') || github.sha }}",
       "${{ inputs.id || github.sha }}",
       "${{ github.sha == 'x' && 'a' || 'b' }}",
       "ci-${{ github.sha",
+      "${{ '0xffffffff' == 8 && 'ci' || github.sha }}",
+      "${{ join(fromJSON('[\"x\"]')) || github.sha }}",
     ];
     const forms = (group) => [
       [`concurrency: ${group}\n`, "one line"],
