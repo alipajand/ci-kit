@@ -1,0 +1,104 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 3,
+    "bytesRead": 838,
+    "entries": 5,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "jvm",
+      "confidence": "declared",
+      "tools": [
+        "maven"
+      ],
+      "components": 3
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "jvm",
+      "dir": ".",
+      "manifest": "pom.xml",
+      "name": "maven-root",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "a",
+      "manifest": "a/pom.xml",
+      "name": "module-a",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "b",
+      "manifest": "b/pom.xml",
+      "name": "module-b",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "jvm",
+      "dir": ".",
+      "manifest": "pom.xml",
+      "tool": "maven",
+      "toolConfidence": "declared",
+      "patterns": [
+        "a",
+        "b"
+      ],
+      "members": [
+        "a",
+        "b"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

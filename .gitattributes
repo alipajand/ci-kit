@@ -1,0 +1,2 @@
+# The discovery goldens compare bytes, and scan.bytesRead counts them: keep LF everywhere.
+test/fixtures/discover/** text eol=lf

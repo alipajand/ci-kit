@@ -1,0 +1,110 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 5,
+    "bytesRead": 110,
+    "entries": 8,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "jvm",
+      "confidence": "declared",
+      "tools": [
+        "gradle"
+      ],
+      "components": 3
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "jvm",
+      "dir": ".",
+      "manifest": "build.gradle.kts",
+      "name": "shop",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "app",
+      "manifest": "app/build.gradle.kts",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "jvm",
+      "dir": "lib/core",
+      "manifest": "lib/core/build.gradle",
+      "name": null,
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "jvm",
+      "dir": ".",
+      "manifest": "settings.gradle.kts",
+      "tool": "gradle",
+      "toolConfidence": "declared",
+      "patterns": [
+        ":app",
+        ":lib:core"
+      ],
+      "members": [
+        "app",
+        "lib/core"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "gradle.lockfile",
+      "ecosystem": "jvm",
+      "manager": "gradle"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

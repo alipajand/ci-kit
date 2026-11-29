@@ -1,0 +1,7 @@
+{
+  "name": "npm-root",
+  "private": true,
+  "packageManager": "npm@10.9.0",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": { "test": "npm test --workspaces", "lint": "eslint ." }
+}

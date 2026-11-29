@@ -1,0 +1,26 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo plan
+  web:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo web
+  ui:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ui
+  result:
+    needs: [changes, web, ui]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo result

@@ -1,0 +1,5 @@
+{
+  "name": "@acme/ui",
+  "version": "1.0.0",
+  "peerDependencies": { "@acme/shared": "^1.0.0" }
+}

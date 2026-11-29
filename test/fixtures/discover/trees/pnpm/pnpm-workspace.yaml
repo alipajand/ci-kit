@@ -1,0 +1,8 @@
+# The workspace packages.
+packages:
+  - "apps/*"
+  - 'libs/**'
+  - "!libs/legacy" # retired
+
+catalog:
+  react: ^19.0.0

@@ -1,14 +1,15 @@
 /**
  * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
- * and the `ci-kit` CLI (which also has `settings`). Each returns an exit code; any thrown error
- * fails the step, which is always the safe direction (a failed plan makes the judge require every
- * job).
+ * and the `ci-kit` CLI (which also has `settings` and `discover`). Each returns an exit code; any
+ * thrown error fails the step, which is always the safe direction (a failed plan makes the judge
+ * require every job).
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
+import { discoverRepository } from "./discover.mjs";
 import {
   PLAN_EVIDENCE,
   buildEvidence,
@@ -40,6 +41,7 @@ import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
+import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -170,6 +172,8 @@ export async function computePlan({
   let changedFiles = null;
   let compared = null;
   let workspaces = readWorkspaces(root, config.workspaces);
+  const adapters = config.components ?? [];
+  let components = adapters.length > 0 ? readComponentsInCheckout(root, adapters) : { components: [], unknown: [] };
   if (context.event === "pull_request") {
     const range = pullRequestRange(root, payload);
     compared = { base: range.base, head: range.head };
@@ -178,6 +182,11 @@ export async function computePlan({
       // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
       // pull request's manifests can only add to the change's impact.
       workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
+    }
+    if (changedFiles !== null && adapters.length > 0) {
+      // The same for the ecosystem adapters' components; one only the pull request declares
+      // adds impact but places no file (mergeComponentGraphs).
+      components = mergeComponentGraphs(readComponentsAtCommit(root, range.base, adapters), components);
     }
   } else if (context.event === "push") {
     compared = { base: context.before, head: context.after };
@@ -190,7 +199,8 @@ export async function computePlan({
     draft: context.draft,
     conflict,
     changedFiles,
-    workspaces,
+    workspaces: [...workspaces, ...components.components],
+    unknown: components.unknown,
     labels: context.labels,
     untrusted,
   });
@@ -413,7 +423,7 @@ export function runLint({ root, configPath }) {
   return findings.length === 0 ? 0 : 1;
 }
 
-const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+export const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
 const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
 
 /**
@@ -529,6 +539,66 @@ export async function runSettings({
   return report.compliant ? 0 : 1;
 }
 
+/**
+ * Control characters (and Unicode line separators) shown as `?` in a human-readable line, and
+ * the runner's legacy `##[` command marker, which it matches anywhere in a line, broken up.
+ */
+const printableLine = (value) =>
+  String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
+    .replace(/##\[/g, "#?[");
+
+/** JSON with each `##[` written `\u0023#[`: the same value to a parser, no command marker in a line. */
+const jsonWithoutMarkers = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
+
+/**
+ * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
+ * otherwise one line per finding, each starting with a fixed word so no manifest value can start
+ * a line (and so a `::` workflow command). Neither form prints a `##[` marker from a manifest.
+ * Exits 0 when the scan ran, 2 when the root can't be read.
+ */
+export function runDiscover({ root, json = false, limits, out = log }) {
+  let document;
+  try {
+    document = discoverRepository(root, limits ? { limits } : {});
+  } catch (error) {
+    out(
+      `::error::ci-kit discover: can't read the root directory (${escapeData(printableLine(error.code ?? "not a directory"))}).`
+    );
+    return 2;
+  }
+  if (json) {
+    out(jsonWithoutMarkers(document));
+    return 0;
+  }
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const lines = [
+    `discover: ${count(document.ecosystems.length, "ecosystem")}, ${count(document.components.length, "component")}, ` +
+      `${count(document.workspaces.length, "workspace")}, ${count(document.workflows.length, "workflow")}, ` +
+      `${count(document.unknown.length, "unknown")} (${count(document.scan.files, "file")} scanned)`,
+    ...document.ecosystems.map(
+      (item) => `ecosystem ${item.id} (${item.confidence}): ${item.tools.join(", ") || "no tool known"}`
+    ),
+    ...document.components.map(
+      (item) =>
+        `component ${item.ecosystem} ${printableLine(item.dir)}${item.name === null ? "" : ` ${printableLine(item.name)}`}`
+    ),
+    ...document.workspaces.map(
+      (item) => `workspace ${item.ecosystem} ${printableLine(item.manifest)}: ${count(item.members.length, "member")}`
+    ),
+    ...document.workflows.map((item) => `workflow ${printableLine(item.path)}: ${count(item.jobs.length, "job")}`),
+    `config ${document.config.path}: ${document.config.status}`,
+    document.suggestion.workspaces === null
+      ? `suggest workspaces: unknown (${printableLine(document.suggestion.basis)})`
+      : `suggest workspaces: ${printableLine(JSON.stringify(document.suggestion.workspaces))}`,
+    ...document.unknown.map((item) => `unknown ${printableLine(item.path)}: ${printableLine(item.reason)}`),
+  ];
+  for (const line of lines) {
+    out(line);
+  }
+  return 0;
+}
+
 /** The URL of this run, for the commit status, or "" when the environment doesn't name it. */
 export function runUrl(env = process.env, repository = "") {
   let server;
@@ -550,7 +620,7 @@ export const GITHUB_ACTIONS_APP_ID = 15368;
 // A login: letters, digits and hyphens, an underscore for a managed user's shortcode (`mona_octo`),
 // and `[bot]` for an App.
 const ACTOR = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})(?:\[bot\])?$/;
-const ID = /^[1-9][0-9]{0,15}$/;
+export const ID = /^[1-9][0-9]{0,15}$/;
 
 /** The verdict as a check run's title, summary and text. */
 function checkOutput(result, { unpinned, approval, problems = [] }) {

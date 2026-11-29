@@ -1,0 +1,104 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 3,
+    "bytesRead": 106,
+    "entries": 5,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "node",
+      "confidence": "declared",
+      "tools": [
+        "bun"
+      ],
+      "components": 2
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "name": "bun-root",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "node",
+      "dir": "pkgs/one",
+      "manifest": "pkgs/one/package.json",
+      "name": "bun-one",
+      "confidence": "declared",
+      "commands": {
+        "test": "bun test"
+      }
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "tool": "bun",
+      "toolConfidence": "inferred",
+      "patterns": [
+        "pkgs/*"
+      ],
+      "members": [
+        "pkgs/one"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "bun.lock",
+      "ecosystem": "node",
+      "manager": "bun"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [
+      "pkgs/*"
+    ],
+    "confidence": "declared",
+    "basis": "package.json"
+  },
+  "unknown": []
+}

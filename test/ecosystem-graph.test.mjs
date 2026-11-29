@@ -1,0 +1,326 @@
+/**
+ * Threat: with the `components` key, the component graph comes from manifests the pull request
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work). Renaming a
+ * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
+ * component, declaring a new component, or breaking a manifest could take a change away from the
+ * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
+ * for each ecosystem adapter.
+ * Defence: on a pull request the plan reads the graph at the comparison base too (git) and keeps
+ * both (mergeComponentGraphs). In each graph a changed file belongs to its longest-matching
+ * component, and the owners and dependents from both count. A component only the pull request
+ * declares adds impact but places no file, so its files still plan `full`. A manifest an adapter
+ * can't read is unknown in that graph: a change in its directory, or one that affects any
+ * component of its ecosystem, plans `full`.
+ * Limitation: a genuinely new component plans `full` until it's on the base.
+ */
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { pr, pullRequestCheckout, run } from "./cli.mjs";
+
+const ENV = { GITHUB_EVENT_NAME: "pull_request" };
+const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
+
+function planner(ecosystem) {
+  const fixture = join(ECOSYSTEMS, ecosystem);
+  const config = JSON.parse(readFileSync(join(fixture, ".github/ci-kit.json"), "utf8"));
+  const plan = (changes, options = {}) => {
+    const { root, base, head } = pullRequestCheckout(changes, { ...options, fixture });
+    const result = run("plan", root, { payload: pr(base, head), env: ENV });
+    return { ...result, jobs: result.outputs.jobs ? JSON.parse(result.outputs.jobs) : null };
+  };
+  /** The fixture's config with `components` (and anything else) replaced, as JSON text. */
+  const withConfig = (patch) => `${JSON.stringify({ ...config, ...patch }, null, 2)}\n`;
+  return { plan, withConfig };
+}
+
+const isFull = (plan) => {
+  assert.equal(plan.status, 0, plan.stdout);
+  assert.equal(plan.outputs.mode, "full", plan.outputs.reason);
+};
+
+describe("node components on a pull request", () => {
+  const { plan, withConfig } = planner("node");
+  const API = { "apps/api/src/handler.ts": "export const handler = () => 2;\n" };
+
+  it("plans an honest change by its owner alone, and a dependency by its dependents", () => {
+    const own = plan(API);
+    assert.equal(own.outputs.mode, "impact", own.outputs.reason);
+    assert.deepEqual(own.jobs, { "test-api": true, "test-web": false, "test-cli": false, "test-rest": false });
+    const shared = plan({ "packages/shared/index.ts": "export const shared = 2;\n" });
+    assert.equal(shared.outputs.mode, "impact", shared.outputs.reason);
+    assert.deepEqual(shared.jobs, { "test-api": true, "test-web": true, "test-cli": true, "test-rest": true });
+  });
+
+  it("still runs test-api when the pull request renames the api package", () => {
+    const renamed = plan({ ...API, "apps/api/package.json": '{"name":"api-renamed"}\n' });
+    assert.equal(renamed.status, 0, renamed.stdout);
+    assert.equal(renamed.jobs["test-api"], true, "the base's graph still calls apps/api `api`");
+    assert.match(renamed.outputs.reason, /affects .*\bapi\b/);
+  });
+
+  it("still runs test-api when the pull request deletes the manifest, its name, or the package", () => {
+    assert.equal(plan({ ...API, "apps/api/package.json": null }).jobs["test-api"], true);
+    assert.equal(plan({ ...API, "apps/api/package.json": "{}\n" }).jobs["test-api"], true);
+    assert.equal(plan({ "apps/api": null }).jobs["test-api"], true);
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the edges while changing the dependency", () => {
+    const dropped = plan({
+      "packages/shared/index.ts": "export const shared = 2;\n",
+      "apps/api/package.json": '{"name":"api"}\n',
+      "packages/ui/package.json": '{"name":"@acme/ui"}\n',
+      "packages/tools/cli/package.json": '{"name":"@acme/cli"}\n',
+    });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-api"], true, "api depends on @acme/shared on the base");
+    assert.equal(dropped.jobs["test-web"], true, "web → @acme/ui → @acme/shared on the base");
+    assert.equal(dropped.jobs["test-cli"], true, "the cli's link: path points at shared on the base");
+  });
+
+  it("still runs test-api when the pull request adds a manifest inside the api package", () => {
+    const config = withConfig({ components: [{ adapter: "node", include: ["apps/api/plugins/*"] }] });
+    const nested = plan(
+      { "apps/api/plugins/auth/package.json": '{"name":"decoy"}\n', "apps/api/plugins/auth/index.ts": "x = 2;\n" },
+      { onBase: { ".github/ci-kit.json": config, "apps/api/plugins/auth/index.ts": "x = 1;\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-api"], true, "on the base, apps/api/plugins/auth is part of api");
+  });
+
+  it("still runs test-api when the pull request also widens pnpm-workspace.yaml to claim it", () => {
+    const config = withConfig({ alwaysRunPaths: ["pnpm-workspace.yaml"] });
+    const nested = plan(
+      {
+        "pnpm-workspace.yaml": 'packages:\n  - "apps/*"\n  - "apps/api/plugins/*"\n  - "packages/**"\n',
+        "apps/api/plugins/auth/package.json": '{"name":"decoy"}\n',
+        "apps/api/plugins/auth/index.ts": "x = 2;\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "apps/api/plugins/auth/index.ts": "x = 1;\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-api"], true);
+  });
+
+  it("adds a package's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      ...API,
+      "apps/web/package.json": '{"name":"web","dependencies":{"@acme/ui":"workspace:^","api":"workspace:*"}}\n',
+    });
+    assert.equal(added.jobs["test-api"], true);
+    assert.equal(added.jobs["test-web"], true, "the pull request's graph makes web a dependent of api");
+  });
+
+  it("plans full for a package only the pull request declares", () => {
+    const fresh = plan({ "apps/new/package.json": '{"name":"new"}\n', "apps/new/index.ts": "x = 1;\n" });
+    isFull(fresh);
+    assert.match(fresh.outputs.reason, /outside any mapped path: apps\/new/);
+  });
+
+  it("plans full when the base's manifest doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...API, "apps/api/package.json": '{"name":"api"}\n' },
+      { onBase: { "apps/api/package.json": "{" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /can't read: apps\/api\/package\.json \(not valid JSON\)/);
+  });
+
+  it("plans full when the pull request's manifest doesn't parse", () => {
+    isFull(plan({ ...API, "apps/api/package.json": "{" }));
+  });
+
+  it("plans full for a change that reaches an ecosystem with an unreadable manifest", () => {
+    const reached = plan(
+      { "packages/shared/index.ts": "export const shared = 2;\n" },
+      { onBase: { "apps/web/package.json": "[]" } }
+    );
+    isFull(reached);
+    assert.match(reached.outputs.reason, /apps\/web\/package\.json \(not a JSON object\)/);
+    const docs = plan({ "docs/index.md": "# More docs\n" }, { onBase: { "apps/web/package.json": "[]" } });
+    assert.equal(docs.outputs.mode, "impact", "a change that reaches no component doesn't need the graph");
+  });
+});
+
+describe("python components on a pull request", () => {
+  const { plan, withConfig } = planner("python");
+  const API = { "services/api/app/main.py": "def handler(): return 2\n" };
+
+  it("plans an honest change by its owner alone, and a dependency by its dependents", () => {
+    const own = plan(API);
+    assert.equal(own.outputs.mode, "impact", own.outputs.reason);
+    assert.deepEqual(own.jobs, { "test-api": true, "test-core": false, "test-report": false, "test-rest": false });
+    const core = plan({ "packages/core/src/acme_core/__init__.py": "VALUE = 2\n" });
+    assert.deepEqual(core.jobs, { "test-api": true, "test-core": true, "test-report": true, "test-rest": true });
+    const legacy = plan({ "libs/legacy/legacy.py": "LEGACY = 2\n" });
+    assert.deepEqual(
+      legacy.jobs,
+      { "test-api": false, "test-core": false, "test-report": true, "test-rest": true },
+      "libs/legacy is a component through the report's Poetry path dependency"
+    );
+  });
+
+  it("still runs test-api when the pull request renames the project", () => {
+    const renamed = plan({
+      ...API,
+      "services/api/pyproject.toml": '[project]\nname = "acme-api-renamed"\nversion = "0.1.0"\n',
+    });
+    assert.equal(renamed.jobs["test-api"], true);
+    assert.match(renamed.outputs.reason, /affects .*\bacme-api\b/);
+  });
+
+  it("still runs test-api when the pull request deletes the manifest, its name, or the project", () => {
+    assert.equal(plan({ ...API, "services/api/pyproject.toml": null }).jobs["test-api"], true);
+    assert.equal(plan({ ...API, "services/api/pyproject.toml": '[project]\nversion = "1"\n' }).jobs["test-api"], true);
+    assert.equal(plan({ "services/api": null }).jobs["test-api"], true);
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the edges while changing the dependency", () => {
+    const dropped = plan({
+      "packages/core/src/acme_core/__init__.py": "VALUE = 2\n",
+      "packages/utils/pyproject.toml": '[project]\nname = "acme-utils"\nversion = "0.1.0"\n',
+      "tools/report/pyproject.toml": '[tool.poetry]\nname = "report"\nversion = "0.1.0"\n',
+    });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-api"], true, "acme-api → acme-utils → acme-core on the base");
+    assert.equal(dropped.jobs["test-report"], true, "the report's path dependency points at core on the base");
+  });
+
+  it("still runs test-api when the pull request adds a manifest inside the api project", () => {
+    const config = withConfig({ components: [{ adapter: "python", include: ["tools/*", "services/api/plugins/*"] }] });
+    const nested = plan(
+      {
+        "services/api/plugins/auth/pyproject.toml": '[project]\nname = "decoy"\n',
+        "services/api/plugins/auth/plugin.py": "x = 2\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "services/api/plugins/auth/plugin.py": "x = 1\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-api"], true, "on the base, services/api/plugins/auth is part of acme-api");
+  });
+
+  it("adds a project's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      ...API,
+      "packages/core/pyproject.toml": '[project]\nname = "acme-core"\ndependencies = ["acme-api"]\n',
+    });
+    assert.equal(added.jobs["test-core"], true, "the pull request's graph makes acme-core a dependent of acme-api");
+  });
+
+  it("plans full for a project only the pull request declares", () => {
+    isFull(plan({ "services/billing/pyproject.toml": '[project]\nname = "billing"\n', "services/billing/b.py": "" }));
+  });
+
+  it("plans full when the base's manifest doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...API, "services/api/pyproject.toml": '[project]\nname = "acme-api"\n' },
+      { onBase: { "services/api/pyproject.toml": "[project\nname = \n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /services\/api\/pyproject\.toml \(not TOML ci-kit can read\)/);
+  });
+
+  it("plans full when the pull request's manifest has a dependency ci-kit can't read", () => {
+    const unread = plan({
+      ...API,
+      "services/api/pyproject.toml":
+        '[project]\nname = "acme-api"\n[tool.uv.sources]\nacme-utils = [{ path = "../../packages/utils" }]\n',
+    });
+    isFull(unread);
+    assert.match(unread.outputs.reason, /tool\.uv\.sources\.acme-utils isn't a value ci-kit can read/);
+  });
+});
+
+describe("go components on a pull request", () => {
+  const { plan, withConfig } = planner("go");
+  const STORE = { "pkg/store/store.go": "package store\n\nconst Version = 2\n" };
+  const AUTH = { "pkg/auth/auth.go": "package auth\n\nconst Version = 2\n" };
+
+  it("plans a change by its module and every module that requires it", () => {
+    const store = plan(STORE);
+    assert.equal(store.outputs.mode, "impact", store.outputs.reason);
+    assert.deepEqual(store.jobs, { "test-server": true, "test-auth": true, "test-store": true, "test-gen": false });
+    const gen = plan({ "tools/gen/gen.go": "package gen\n\nconst Version = 2\n" });
+    assert.deepEqual(
+      gen.jobs,
+      { "test-server": true, "test-auth": false, "test-store": false, "test-gen": true },
+      "tools/gen is a component through the server's local replace"
+    );
+  });
+
+  it("still runs test-auth when the pull request renames the module", () => {
+    const renamed = plan({ ...AUTH, "pkg/auth/go.mod": "module example.com/acme/auth2\n\ngo 1.22\n" });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-auth"], true);
+    assert.equal(renamed.jobs["test-server"], true, "the server requires example.com/acme/auth on the base");
+  });
+
+  it("still runs test-auth when the pull request deletes the module, with or without its use line", () => {
+    isFull(plan({ ...AUTH, "pkg/auth/go.mod": null }));
+    const gone = plan(
+      { "pkg/auth": null, "go.work": "go 1.22\n\nuse (\n\t./cmd/server\n\t./pkg/store\n)\n" },
+      { onBase: { ".github/ci-kit.json": withConfig({ alwaysRunPaths: ["go.work"] }) } }
+    );
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
+    assert.equal(gone.jobs["test-auth"], true);
+    assert.equal(gone.jobs["test-server"], true, "the server requires auth on the base");
+  });
+
+  it("still runs the dependents' jobs when the pull request drops require and replace while changing the dependency", () => {
+    const dropped = plan({
+      ...STORE,
+      "tools/gen/gen.go": "package gen\n\nconst Version = 2\n",
+      "pkg/auth/go.mod": "module example.com/acme/auth\n\ngo 1.22\n",
+      "cmd/server/go.mod": "module example.com/acme/server\n\ngo 1.22\n",
+    });
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-auth"], true, "auth requires store on the base");
+    assert.equal(dropped.jobs["test-server"], true, "the server replaces gen with ../../tools/gen on the base");
+  });
+
+  it("still runs test-server when the pull request adds a module inside the server module", () => {
+    const config = withConfig({ components: [{ adapter: "go", include: ["cmd/server/internal/*"] }] });
+    const nested = plan(
+      {
+        "cmd/server/internal/plug/go.mod": "module example.com/decoy\n",
+        "cmd/server/internal/plug/plug.go": "package plug\n\nconst V = 2\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "cmd/server/internal/plug/plug.go": "package plug\n\nconst V = 1\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-server"], true, "on the base, cmd/server/internal/plug is part of the server");
+  });
+
+  it("adds a module's jobs when the pull request adds a requirement on it", () => {
+    const added = plan({
+      ...AUTH,
+      "tools/gen/go.mod": "module example.com/acme/gen\n\ngo 1.22\n\nrequire example.com/acme/auth v0.0.0\n",
+    });
+    assert.equal(added.jobs["test-gen"], true);
+  });
+
+  it("plans full for a module only the pull request declares", () => {
+    const config = withConfig({ components: [{ adapter: "go", include: ["pkg/*"] }] });
+    isFull(
+      plan(
+        { "pkg/new/go.mod": "module example.com/acme/new\n", "pkg/new/new.go": "package new\n" },
+        { onBase: { ".github/ci-kit.json": config } }
+      )
+    );
+  });
+
+  it("plans full when the base's go.mod doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...AUTH, "pkg/auth/go.mod": "module example.com/acme/auth\n" },
+      { onBase: { "pkg/auth/go.mod": "module example.com/acme/auth\n\nrequire (\n\texample.com/acme/store v0\n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /pkg\/auth\/go\.mod \(the require block isn't closed\)/);
+  });
+
+  it("plans full when the pull request's go.work doesn't parse", () => {
+    isFull(plan({ ...AUTH, "go.work": "go 1.22\nuse (\n" }));
+  });
+});

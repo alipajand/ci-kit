@@ -1,0 +1,88 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "uv"
+    ],
+    "evidence": [
+      "pyproject.toml"
+    ]
+  },
+  "adapter": "python",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "acme",
+      "dir": "",
+      "manifest": "pyproject.toml"
+    },
+    {
+      "name": "legacy-lib",
+      "dir": "libs/legacy",
+      "manifest": "libs/legacy/pyproject.toml"
+    },
+    {
+      "name": "acme-core",
+      "dir": "packages/core",
+      "manifest": "packages/core/pyproject.toml"
+    },
+    {
+      "name": "acme-utils",
+      "dir": "packages/utils",
+      "manifest": "packages/utils/pyproject.toml"
+    },
+    {
+      "name": "acme-api",
+      "dir": "services/api",
+      "manifest": "services/api/pyproject.toml"
+    },
+    {
+      "name": "report",
+      "dir": "tools/report",
+      "manifest": "tools/report/pyproject.toml"
+    }
+  ],
+  "edges": [
+    {
+      "from": "packages/utils",
+      "to": "packages/core"
+    },
+    {
+      "from": "services/api",
+      "to": "packages/utils"
+    },
+    {
+      "from": "tools/report",
+      "to": "libs/legacy"
+    },
+    {
+      "from": "tools/report",
+      "to": "packages/core"
+    }
+  ],
+  "commands": {
+    "": {
+      "build": "uv build --package acme"
+    },
+    "libs/legacy": {
+      "build": "poetry -C libs/legacy build"
+    },
+    "packages/core": {
+      "build": "uv build --package acme-core",
+      "test": "uv run --package acme-core pytest"
+    },
+    "packages/utils": {
+      "build": "uv build --package acme-utils",
+      "lint": "ruff check packages/utils"
+    },
+    "services/api": {
+      "build": "uv build --package acme-api",
+      "test": "uv run --package acme-api pytest"
+    },
+    "tools/report": {
+      "build": "poetry -C tools/report build",
+      "test": "poetry -C tools/report run pytest"
+    }
+  },
+  "unknown": []
+}

@@ -1,0 +1,12 @@
+<project>
+  <artifactId>${project.name}</artifactId>
+  <profiles>
+    <profile>
+      <modules><module>extra</module></modules>
+    </profile>
+  </profiles>
+  <modules>
+    <module>missing</module>
+    <module>../../outside</module>
+  </modules>
+</project>

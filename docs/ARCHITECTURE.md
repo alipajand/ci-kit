@@ -12,7 +12,7 @@ bin/ci-kit.mjs                         the CLI: the same commands from argv and 
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
 src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings,
-                                       runVerify:
+                                       runVerify, runDiscover:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
         │
@@ -29,11 +29,20 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/verify.mjs             the protected verifier: a completed run judged against
         │                              the base's policy, through the API only
         ├── src/settings.mjs           the repository settings CI result relies on, assessed (pure)
-        ├── src/workspaces.mjs         package workspaces and their dependents
+        ├── src/discover.mjs           static repository discovery: a bounded scan and pure readers
+        ├── src/workspaces.mjs         package workspaces and their dependents; the base-plus-head
+        │                              graph merge and longest-match ownership
+        ├── src/adapters/              ecosystem adapters (adapter/v1) for the `components` key:
+        │   ├── index.mjs              the registry, scans, and the base-plus-head component graph
+        │   ├── node.mjs, python.mjs,  one adapter per ecosystem: detect, components,
+        │   │   go.mjs                 dependencies, commands (pure, over a reader)
+        │   ├── reader.mjs             readers: the checkout (no symbolic links), a commit (git),
+        │   │                          memory (tests)
+        │   └── patterns.mjs           member patterns and repository-relative paths
         └── src/glob.mjs               path globs
 ```
 
-The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
+The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`, and the adapters over an injected reader) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `merge-conflict.mjs`) are small and validate what they read.
 
 ## Data flow in a workflow run
 
@@ -50,6 +59,7 @@ The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, 
 - **No runtime dependencies,** so an action runs without an install step and has a small supply-chain surface. fast-check and Prettier are development-only.
 - **The policy comes from outside the change.** With `config-source: base`, a pull request is planned and judged by its base's config, so the change can't relax its own checks. The source is an action input, never a config key: a config can't vouch for itself.
 - **Consistency is not authenticity.** Plan evidence binds a plan to its run, commit and config, and `recompute` replans in the judge, but both run inside the workflow the pull request supplies. What enforces policy from outside it is in [TRUST_MODEL.md](TRUST_MODEL.md).
+- **A pull request can only add impact.** The workspace and component graphs are read at the comparison base and in the checkout, and the plan uses both. A component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for what it reaches ([ECOSYSTEMS.md](ECOSYSTEMS.md)).
 - **Read-only.** The actions only read: the API client sends GET requests, and git is used to read history. Outputs go to `$GITHUB_OUTPUT` as single-line values.
 
 The security side of these choices is in [ASSURANCE_CASE.md](ASSURANCE_CASE.md).

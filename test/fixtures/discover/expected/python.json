@@ -1,0 +1,118 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 5,
+    "bytesRead": 314,
+    "entries": 9,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "python",
+      "confidence": "declared",
+      "tools": [
+        "poetry",
+        "uv"
+      ],
+      "components": 4
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "python",
+      "dir": ".",
+      "manifest": "pyproject.toml",
+      "name": "py-root",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "python",
+      "dir": "legacy",
+      "manifest": "legacy/setup.cfg",
+      "name": null,
+      "confidence": "inferred",
+      "commands": {}
+    },
+    {
+      "ecosystem": "python",
+      "dir": "packages/a",
+      "manifest": "packages/a/pyproject.toml",
+      "name": "pkg-a",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "python",
+      "dir": "packages/b",
+      "manifest": "packages/b/pyproject.toml",
+      "name": "pkg-b",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "python",
+      "dir": ".",
+      "manifest": "pyproject.toml",
+      "tool": "uv",
+      "toolConfidence": "declared",
+      "patterns": [
+        "packages/*"
+      ],
+      "members": [
+        "packages/a",
+        "packages/b"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "uv.lock",
+      "ecosystem": "python",
+      "manager": "uv"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}
