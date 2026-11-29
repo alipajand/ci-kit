@@ -42,15 +42,23 @@ export function ownerLine(codeowners, path) {
 /**
  * The owners GitHub can assign to `path`: the owners of its line, less those GitHub's CODEOWNERS
  * errors flag (an owner that doesn't exist or can't write gets no review request). An error on the
- * line that names no owner (a pattern GitHub rejects, say) leaves `unsure` set: GitHub may ignore
- * the whole line.
+ * line that names no owner (a pattern GitHub rejects, say), or one with no line number, leaves
+ * `unsure` set: GitHub may ignore the whole line.
  */
 export function assignableOwners(codeowners, path, errors) {
   const { line, owners } = ownerLine(codeowners, path);
   const source = codeowners.split("\n")[line - 1] ?? "";
   let unsure = false;
   const flagged = new Set();
-  for (const error of errors.filter((entry) => entry?.line === line && line > 0)) {
+  for (const error of errors) {
+    if (!Number.isInteger(error?.line)) {
+      // An error GitHub doesn't place on a line may be about this one.
+      unsure = true;
+      continue;
+    }
+    if (error.line !== line || line <= 0) {
+      continue;
+    }
     const at = Number.isInteger(error.column) && error.column > 0 ? source.slice(error.column - 1) : "";
     const token = at.split(/\s/)[0];
     if (/owner/i.test(error.kind ?? "") && owners.includes(token)) {
@@ -187,7 +195,10 @@ export function assessSettings(settings, expect) {
     add("codeowners", "required", "fail", `no CODEOWNERS file (${CODEOWNERS_PATHS.join(", ")})`);
   } else {
     const { path, text } = settings.codeowners.value;
-    const paths = [...new Set([...expect.policyPaths, path])];
+    // GitHub uses the first CODEOWNERS it finds, so a pull request that adds one where GitHub looks
+    // first replaces this one: those locations need an owner too.
+    const replacing = CODEOWNERS_PATHS.slice(0, CODEOWNERS_PATHS.indexOf(path) + 1);
+    const paths = [...new Set([...expect.policyPaths, ...replacing, path])];
     const uncovered = paths.filter((file) => ownersFor(text, file).length === 0);
     const errors = settings.codeownersErrors?.value?.errors;
     if (uncovered.length > 0) {
