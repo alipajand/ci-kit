@@ -1078,7 +1078,7 @@ function nestedGemspec(reader, dir, name) {
     }
     for (const path of listed.gemspecs) {
       const read = readGemspec(reader, path);
-      if (!read.absent && (!read.gemspec || nameKey(read.gemspec.name) === name)) {
+      if (read.absent || !read.gemspec || nameKey(read.gemspec.name) === name) {
         return path;
       }
     }

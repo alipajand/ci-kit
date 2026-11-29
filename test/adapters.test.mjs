@@ -2315,6 +2315,20 @@ describe("ruby adapter", () => {
         "a/a.gemspec: listed in its directory, but there is no file to read",
       ]
     );
+    // A gemspec listed below a path but gone when read is still a candidate Bundler may take.
+    const base = memoryReader({
+      Gemfile: 'gem "a", path: "gems/a"\n',
+      "gems/a/a.gemspec": spec("a"),
+      "gems/a/n/keep": "",
+    });
+    const nestedGone = {
+      ...base,
+      listFiles: (dir) => (dir === "gems/a/n" ? ["x.gemspec"] : base.listFiles(dir)),
+    };
+    assert.deepEqual(
+      scanAdapter("ruby", nestedGone, {}).unknown.map((item) => item.reason),
+      ['Bundler may take the gem "a" from gems/a/n/x.gemspec, below gems/a, which ci-kit doesn\'t read for it']
+    );
     assert.deepEqual(
       unknownOf(
         "ruby",
