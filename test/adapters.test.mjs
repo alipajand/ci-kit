@@ -114,6 +114,31 @@ describe("adapter readers", () => {
     assert.match(found.unknown[2].reason, /larger than/);
   });
 
+  it("a checkout reader refuses a symbolic link whose target is missing, never reads it as absent", () => {
+    // Regression: realpath fails with ENOENT on a dangling link, which read as "no such file". The
+    // Windows runner found it: there a link to /etc/hosts dangles.
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-dangling-"));
+    const missing = join(tmpdir(), `ci-kit-missing-${process.pid}`, "nothing");
+    mkdirSync(join(root, "apps"));
+    symlinkSync(missing, join(root, "apps/package.json"), "file");
+    symlinkSync(missing, join(root, "linked"), "dir");
+    const reader = checkoutReader(root);
+    assert.throws(() => reader.read("apps/package.json"), /apps\/package\.json is or passes through a symbolic link/);
+    assert.throws(
+      () => reader.read("linked/package.json"),
+      /linked\/package\.json is or passes through a symbolic link/
+    );
+    assert.throws(() => reader.listDirs("linked"), /symbolic link/);
+    assert.deepEqual(
+      tryRead(reader, "apps/package.json").error,
+      "unreadable: apps/package.json is or passes through a symbolic link"
+    );
+    // A path that really isn't there is still absent.
+    assert.equal(reader.read("apps/missing/package.json"), null);
+    assert.equal(reader.read("nowhere.json"), null);
+    assert.deepEqual(reader.listDirs("nowhere"), []);
+  });
+
   it("a cached reader reads once and remembers errors, and tryRead says which", () => {
     let reads = 0;
     const reader = cachedReader({
