@@ -5,11 +5,10 @@
  */
 
 import { loadConfig } from "./config.mjs";
-import { api, changedFilesBetween, revParse, runContext, setOutputs, summary, workflowPassedOn } from "./github.mjs";
+import { api, changedFilesBetween, revParse, runContext, setOutputs, summary } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
-import { findRemerge } from "./remerge.mjs";
 import { verifyResults } from "./result.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
@@ -42,6 +41,13 @@ function pullRequestRange(root, payload) {
 export async function runPlan({ root, configPath, token, payload, env = process.env }) {
   const config = loadConfig(root, configPath);
   const context = runContext(env, payload);
+  if (config.remerge) {
+    // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
+    // is accepted and ignored, and every pull request is planned from its own diff.
+    log(
+      '::warning::"remerge" is disabled since ci-kit 1.3.2 (GHSA-6w26-j475-gv7x): every merge candidate is planned from its own changes. Remove the key from the ci-kit config.'
+    );
+  }
   let conflict = false;
   if (context.event === "pull_request" && !context.draft) {
     const found = await conflictOf(context, token);
@@ -52,7 +58,6 @@ export async function runPlan({ root, configPath, token, payload, env = process.
   }
 
   let changedFiles = null;
-  let remerge = null;
   let workspaces = readWorkspaces(root, config.workspaces);
   if (context.event === "pull_request") {
     const range = pullRequestRange(root, payload);
@@ -61,25 +66,6 @@ export async function runPlan({ root, configPath, token, payload, env = process.
       // The checkout's manifests are the pull request's own: plan with the base's graph too, so a
       // pull request's manifests can only add to the change's impact.
       workspaces = mergeWorkspaces(readWorkspacesAtCommit(root, range.base, config.workspaces), workspaces);
-    }
-    if (config.remerge && range.prHead && range.base) {
-      const found = await findRemerge({
-        root,
-        head: range.prHead,
-        baseTip: range.base,
-        passed: (sha) =>
-          workflowPassedOn({
-            repository: context.repository,
-            workflow: config.remerge.workflow,
-            sha,
-            token,
-          }),
-      });
-      if (found.previous) {
-        remerge = found;
-      } else {
-        log(`Not a re-merge of a tested head: ${found.why}.`);
-      }
     }
   } else if (context.event === "push") {
     changedFiles = changedFilesBetween(root, context.before, context.after);
@@ -92,7 +78,7 @@ export async function runPlan({ root, configPath, token, payload, env = process.
     conflict,
     changedFiles,
     workspaces,
-    remerge,
+    labels: context.labels,
   });
   setOutputs({ mode: plan.mode, reason: plan.reason, jobs: JSON.stringify(plan.jobs) });
   const rows = Object.entries(plan.jobs).map(([job, run]) => `| ${job} | ${run ? "runs" : "skipped"} |`);

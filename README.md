@@ -10,12 +10,12 @@ Change-aware CI for GitHub Actions. ci-kit decides which jobs a pull request nee
 
 It ships as four JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
 
-| Action | What it does |
-| --- | --- |
-| `ci-kit/plan` | Reads the change, prints a plan: a `mode`, a `reason`, and `jobs` (planned job id → true/false). |
-| `ci-kit/result` | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check. |
-| `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed. |
-| `ci-kit/lint` | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
+| Action                  | What it does                                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `ci-kit/plan`           | Reads the change, prints a plan: a `mode`, a `reason`, and `jobs` (planned job id → true/false).                     |
+| `ci-kit/result`         | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check.  |
+| `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed.     |
+| `ci-kit/lint`           | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
 
 ## Why actions, not a reusable workflow
 
@@ -25,17 +25,36 @@ A reusable workflow renames every check to `caller / job`, which breaks required
 
 `plan` picks the first mode that applies, in this order:
 
-| Mode | When | Planned jobs |
-| --- | --- | --- |
-| `draft` | A draft pull request. | none. CI result fails, so a draft can't merge. |
-| `conflict` | The pull request conflicts with its base. | none. CI result fails until the conflict is resolved. |
-| `full` | A pull request into, or a push to, a branch in `fullBranches`, any other event, or a pull request with no usable comparison base. | all |
-| `remerge` | (`remerge` on) The head merges the base into an earlier head that passed this workflow, and any hand edits made during the merge select no planned job. | none. Always-run jobs still run. |
-| `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file (AGENTS.md, CLAUDE.md, GEMINI.md, Copilot instructions and prompts, `.claude/`, `.cursor/`, `.windsurf/`). | none, and the always-run jobs are skipped too. |
-| `full` | A changed file sits outside every workspace, job path, `noImpact` glob and `alwaysRunPaths` glob. | all |
-| `impact` | Otherwise. | the jobs whose workspaces or paths the change affects |
+| Mode       | When                                                                                                                                                                                                                   | Planned jobs                                          |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `draft`    | A draft pull request.                                                                                                                                                                                                  | none. CI result fails, so a draft can't merge.        |
+| `conflict` | The pull request conflicts with its base.                                                                                                                                                                              | none. CI result fails until the conflict is resolved. |
+| `full`     | A ready pull request with a label in `fullLabels`, a pull request into or a push to a branch in `fullBranches`, any other event, or a pull request with no usable comparison base.                                     | all                                                   |
+| `remerge`  | Never, since 1.3.2: see [remerge is disabled](#remerge-is-disabled). A `remerge` plan from an older plan action is unusable, so every job is required.                                                                 | —                                                     |
+| `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file (AGENTS.md, CLAUDE.md, GEMINI.md, Copilot instructions and prompts, `.claude/`, `.cursor/`, `.windsurf/`). | none, and the always-run jobs are skipped too.        |
+| `full`     | A changed file sits outside every workspace, job path, `noImpact` glob and `alwaysRunPaths` glob.                                                                                                                      | all                                                   |
+| `impact`   | Otherwise.                                                                                                                                                                                                             | the jobs whose workspaces or paths the change affects |
 
-Anything ci-kit can't decide plans everything, and a plan that failed counts as "run everything". Only `impact`, `remerge` and `markdown` can skip work, and only on a ready pull request into a branch outside `fullBranches`.
+Anything ci-kit can't decide plans everything, and a plan that failed counts as "run everything". Only `impact` and `markdown` can skip work, and only on a ready pull request into a branch outside `fullBranches` that carries no `fullLabels` label.
+
+### Remerge is disabled
+
+Until 1.3.2, `remerge` skipped every planned job when a pull request's head merged the base into an earlier head that had passed the workflow. ci-kit 1.3.2 turns it off for every configuration ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)): the earlier passing run doesn't establish what it verified.
+
+- It may have run under a different workflow, ci-kit configuration, dependency set or base branch than the merge candidate has now.
+- The combined merge candidate never ran. An earlier head and a base that each passed can still fail together.
+
+No check ci-kit can make from the earlier run's record closes both gaps, so the optimization is removed rather than kept for compatibility. What that means for an existing configuration:
+
+- A `remerge` key is still accepted and validated, so no configuration breaks. The plan ignores it and logs a warning. Remove the key.
+- A pull request that `remerge` would have skipped now runs the jobs its own changes select, so CI can take longer.
+- The plan job no longer needs `actions: read`. You can drop it.
+- CI result rejects a `remerge` plan and requires every job. A workflow that pins plan below 1.3.2 and result at 1.3.2 or later fails closed this way; upgrade both pins together.
+- To verify one pull request completely, add a label from `fullLabels` (see below).
+
+### Forcing full verification
+
+Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflow's `pull_request` types. When someone with triage access adds the label, GitHub runs the workflow on the pull request's merge candidate. The plan is `full`, and CI result fails unless every planned job succeeded. A plan that skips work while the label is on (`impact` or `markdown`) is unusable, so every job is required. A draft stays blocked whatever its labels. A `workflow_dispatch` run checks out a branch or commit, not the pull request's merge candidate, so it doesn't replace this.
 
 ## Adopting ci-kit
 
@@ -53,43 +72,44 @@ This is the quick start: five steps from nothing to one required check.
 
 ### Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.3.1`. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.3.2`. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
 
 From 1.2.1, the [release workflow](.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
 ```bash
-gh attestation verify ci-kit-1.3.1.tgz --repo alipajand/ci-kit
-gh release verify v1.3.1 --repo alipajand/ci-kit
+gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit
+gh release verify v1.3.2 --repo alipajand/ci-kit
 ```
 
 ## Configuration
 
 `.github/ci-kit.json`. Unknown keys are errors. Any configuration error fails the plan, and CI result then requires every job.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `workflow` | `.github/workflows/ci.yml` | The planned workflow, checked by `lint`. |
-| `planJob` | `changes` | The job that runs `ci-kit/plan`. |
-| `exactPlan` | `false` | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects. |
-| `resultJob` | `result` | The job that runs `ci-kit/result`. |
-| `fullBranches` | `["main"]` | Base branches whose pull requests and pushes run every job. |
-| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
-| `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace no other job names. |
-| `workspaceInputs` | `{}` | Workspace name → globs outside its directory that also affect it, such as `db/**`. |
-| `noImpact` | `[]` | Globs that select no job: docs, `.gitignore`, example env files. |
-| `alwaysRun` | `[]` | Jobs that run on every non-draft plan except `markdown`. Required by CI result. |
-| `alwaysRunPaths` | `[]` | Globs that only the always-run jobs check, such as CI scripts or the config itself. |
-| `markdownOnly` | `false` | `true`, or `{ "exclude": [globs] }` for Markdown that something tests, such as help content that a build renders. Agent instruction files are always excluded: an agent acts on them, so they run the always-run jobs, where the agent checks belong. |
-| `remerge` | `false` | `{ "workflow": "ci.yml" }`: the workflow file whose earlier passing run counts. Needs `actions: read`. |
-| `release` | `{ "jobs": [] }` | Jobs that run only on a ready pull request into a full branch, such as e2e or a release gate. They are required there and optional elsewhere. |
-| `manual` | `false` | `{ "event": "workflow_dispatch", "jobs": [release jobs], "pinnedSha": true }`: a manual entry point that runs some release jobs. With `pinnedSha`, the run fails unless its checkout matches the `sha` input given to `ci-kit/result`. |
-| `lint.ignore` | `{}` | Rule → workflow globs where that rule is off. |
+| Key               | Default                    | Meaning                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow`        | `.github/workflows/ci.yml` | The planned workflow, checked by `lint`.                                                                                                                                                                                                                                                                                                          |
+| `planJob`         | `changes`                  | The job that runs `ci-kit/plan`.                                                                                                                                                                                                                                                                                                                  |
+| `exactPlan`       | `false`                    | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects.                                                                                                                                                                                                                                                 |
+| `resultJob`       | `result`                   | The job that runs `ci-kit/result`.                                                                                                                                                                                                                                                                                                                |
+| `fullBranches`    | `["main"]`                 | Base branches whose pull requests and pushes run every job.                                                                                                                                                                                                                                                                                       |
+| `fullLabels`      | `[]`                       | Available in 1.4.0. Pull request labels (at most 50 characters each) that force a `full` plan on a ready pull request. CI result rejects a skipping plan while one is on. Add `labeled` and `unlabeled` to the workflow's `pull_request` types.                                                                                                   |
+| `workspaces`      | `[]`                       | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
+| `jobs`            | required                   | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace no other job names.                                                                                                             |
+| `workspaceInputs` | `{}`                       | Workspace name → globs outside its directory that also affect it, such as `db/**`.                                                                                                                                                                                                                                                                |
+| `noImpact`        | `[]`                       | Globs that select no job: docs, `.gitignore`, example env files.                                                                                                                                                                                                                                                                                  |
+| `alwaysRun`       | `[]`                       | Jobs that run on every non-draft plan except `markdown`. Required by CI result.                                                                                                                                                                                                                                                                   |
+| `alwaysRunPaths`  | `[]`                       | Globs that only the always-run jobs check, such as CI scripts or the config itself.                                                                                                                                                                                                                                                               |
+| `markdownOnly`    | `false`                    | `true`, or `{ "exclude": [globs] }` for Markdown that something tests, such as help content that a build renders. Agent instruction files are always excluded: an agent acts on them, so they run the always-run jobs, where the agent checks belong.                                                                                             |
+| `remerge`         | `false`                    | Accepted for compatibility (`false` or `{ "workflow": "ci.yml" }`) and ignored since 1.3.2, with a warning. See [remerge is disabled](#remerge-is-disabled).                                                                                                                                                                                      |
+| `release`         | `{ "jobs": [] }`           | Jobs that run only on a ready pull request into a full branch, such as e2e or a release gate. They are required there and optional elsewhere.                                                                                                                                                                                                     |
+| `manual`          | `false`                    | `{ "event": "workflow_dispatch", "jobs": [release jobs], "pinnedSha": true }`: a manual entry point that runs some release jobs. With `pinnedSha`, the run fails unless its checkout matches the `sha` input given to `ci-kit/result`.                                                                                                            |
+| `lint.ignore`     | `{}`                       | Rule → workflow globs where that rule is off.                                                                                                                                                                                                                                                                                                     |
 
 Globs are anchored at the repository root: `*` stays within one path segment, `**` crosses segments, `?` matches one character, and a trailing `/` means everything below.
 
 ## What CI result requires
 
-- **Plan job**: if it didn't succeed, or its outputs don't fit the event (a skipping mode on a full branch, say), there is no usable plan and every planned job is required.
+- **Plan job**: if it didn't succeed, or its outputs don't fit the event, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, or `remerge`, which is disabled since 1.3.2.
 - **Always-run jobs**: success, except on a `markdown` plan or a draft.
 - **Planned jobs**: success when the plan says true. A job the plan didn't need may be skipped or succeed. With no usable plan, all of them are required. If `exactPlan` is enabled, an unusable plan fails the result even if every job succeeded, and a deselected planned job must report `skipped`. This option covers the plan and the `jobs` group.
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.

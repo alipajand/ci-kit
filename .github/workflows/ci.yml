@@ -10,7 +10,9 @@ name: CI
 # - A push to main runs everything.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    # labeled/unlabeled: adding the ci:full label (fullLabels) re-runs CI on the current merge
+    # candidate with every job; any other label change re-plans it as usual.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -28,7 +30,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read # remerge: whether CI passed on an earlier head
       contents: read
       pull-requests: read # the merge-conflict check
     outputs:
