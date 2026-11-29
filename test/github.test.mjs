@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import {
   api,
   changedFilesBetween,
+  codeBlock,
   downloadAsset,
   ghAttestationVerify,
   readFileAtCommit,
@@ -68,6 +69,19 @@ describe("github", () => {
       if (saved === undefined) delete process.env.GITHUB_OUTPUT;
       else process.env.GITHUB_OUTPUT = saved;
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fences a code block so no line can close it", () => {
+    assert.deepEqual(codeBlock(["a", "b"]), ["```", "a", "b", "```"]);
+    assert.deepEqual(codeBlock([]), ["```", "```"]);
+    const lines = ["ok", "x ``` y", "````", "![x](https://example.com/x.png)"];
+    const block = codeBlock(lines);
+    assert.equal(block[0], "`````");
+    assert.equal(block.at(-1), "`````");
+    // CommonMark: a closing fence is at least as long as the opening one, so no line of `lines` closes it.
+    for (const line of lines) {
+      assert.ok(!/^ {0,3}`{5,}\s*$/.test(line));
     }
   });
 
