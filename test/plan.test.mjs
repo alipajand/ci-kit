@@ -134,40 +134,25 @@ describe("plan", () => {
     });
   });
 
-  describe("re-merge of a tested head", () => {
-    const previous = "a".repeat(40);
+  describe("a re-merge of a tested head (GHSA-6w26-j475-gv7x)", () => {
     const code = ["apps/api/a.ts", "apps/web/b.tsx"];
-    const remerge = (edited) => ({ remerge: { previous, edited } });
 
-    it("runs nothing when the hand edits select no job", () => {
-      assert.deepEqual(selected(code, remerge(["docs/API.md"])), { mode: "remerge", jobs: [] });
-      assert.deepEqual(selected(code, remerge([])), { mode: "remerge", jobs: [] });
+    it("is planned from its own changes: an earlier run no longer counts", () => {
+      // 1.3.1 and earlier skipped every job here when the hand edits selected none.
       const plan = planJobs(CONFIG, {
         event: "pull_request",
         baseRef: "develop",
         changedFiles: code,
         workspaces: WORKSPACES,
-        remerge: { previous, edited: ["docs/API.md", "CHANGELOG.md"] },
+        remerge: { previous: "a".repeat(40), edited: ["docs/API.md"] },
       });
-      assert.equal(
-        plan.reason,
-        "re-merge of aaaaaaaaa, which passed CI, with develop; edited by hand: docs/API.md, CHANGELOG.md"
-      );
-    });
-
-    it("plans the whole change when a hand edit selects a job or nothing places it", () => {
-      assert.deepEqual(selected(code, remerge(["apps/web/b.tsx"])), {
-        mode: "impact",
-        jobs: ["test-api", "test-web"],
-      });
-      assert.equal(selected([...code, "pnpm-lock.yaml"], remerge(["pnpm-lock.yaml"])).mode, "full");
-    });
-
-    it("never skips a release, a draft, a conflict or a push", () => {
-      assert.equal(selected(code, { ...remerge([]), baseRef: "main" }).mode, "full");
-      assert.equal(selected(code, { ...remerge([]), draft: true }).mode, "draft");
-      assert.equal(selected(code, { ...remerge([]), conflict: true }).mode, "conflict");
-      assert.equal(selected(code, { ...remerge([]), event: "push", baseRef: "main" }).mode, "full");
+      assert.equal(plan.mode, "impact");
+      const run = Object.entries(plan.jobs)
+        .filter(([, on]) => on)
+        .map(([job]) => job)
+        .sort();
+      assert.deepEqual(run, ["test-api", "test-web"]);
+      assert.equal(CONFIG.remerge.workflow, "ci.yml", "the key is still accepted");
     });
   });
 });
@@ -184,7 +169,6 @@ describe("plan problems", () => {
     for (const [mode, context] of [
       ["impact", READY],
       ["markdown", READY],
-      ["remerge", READY],
       ["conflict", READY],
       ["draft", { ...READY, draft: true }],
     ]) {
@@ -206,7 +190,6 @@ describe("plan problems", () => {
     expect("impact", [], { ...READY, baseRef: "main" }, /must run every job/);
     expect("markdown", [], { ...READY, baseRef: "main" }, /must run every job/);
     expect("markdown", ["worker"], READY, /a markdown plan selects worker/);
-    expect("remerge", [], { event: "push", baseRef: "develop", draft: false }, /must run every job/);
     expect("full", ["worker"], READY, /a full plan skips/);
     expect("full", PLANNED, { ...READY, draft: true }, /full for a draft/);
     expect("conflict", [], { event: "push", baseRef: "main", draft: false }, /isn't a ready pull request/);
@@ -217,6 +200,11 @@ describe("plan problems", () => {
     const off = normalizeConfig({ jobs: { test: { paths: ["src/**"] } } });
     const out = { mode: "markdown", reason: "x", test: "false" };
     assert.match(planProblems(off, out, READY).join(), /markdownOnly is off/);
-    assert.match(planProblems(off, { ...out, mode: "remerge" }, READY).join(), /remerge is off/);
+  });
+
+  it("refuses every remerge plan, so the judge requires every job", () => {
+    for (const context of [READY, { ...READY, baseRef: "main" }, { event: "push", baseRef: "develop", draft: false }]) {
+      assert.match(planProblems(CONFIG, outputs("remerge"), context).join(), /remerge is disabled since 1\.3\.2/);
+    }
   });
 });

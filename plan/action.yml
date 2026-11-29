@@ -15,9 +15,8 @@ inputs:
     default: workspace
   token:
     description: >-
-      Token for the merge-conflict and re-merge lookups, and for reading the base's config when
-      the clone lacks the base commit. Needs pull-requests: read, actions: read when remerge is
-      on, and contents: read.
+      Token for the merge-conflict lookup, and for reading the base's config when the clone
+      lacks the base commit. Needs pull-requests: read and contents: read.
     required: false
     default: ${{ github.token }}
 outputs:

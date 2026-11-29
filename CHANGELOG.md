@@ -10,6 +10,21 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 - The template plans and judges with `config-source: base`, and so does ci-kit's own CI.
 - Fixed a flaky property test (#13). "A failed or cancelled job never passes" also counted the plan job, but by design a plan that didn't succeed only makes every planned job required. The property now states the contract: no failed job other than the plan passes, a failed plan passes only when every planned and always-run job ran and succeeded (the plan job's own result isn't required), and with `exactPlan` a failed plan never passes. `FC_SEED=<seed> npm test` replays a failing seed. The judge is unchanged.
 
+## 1.3.2 (2026-11-29)
+
+A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.2 release commit SHA, plan and result together.
+
+- Security ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)): `remerge` is disabled. It skipped every job when a pull request's head re-merged an earlier head that had passed, but the earlier run doesn't establish what it verified: it may have run under a different workflow, ci-kit configuration, dependency set or base branch, and the combined merge candidate never ran. So CI result could pass a change whose jobs never ran under its own verification definition. The plan no longer produces `remerge`, and CI result rejects a `remerge` plan and requires every job.
+- Compatibility impact of the fix:
+  - The `remerge` key is still accepted and validated. The plan ignores it and logs a warning; remove it.
+  - Pull requests that `remerge` skipped now run the jobs their changes select.
+  - The plan job no longer needs `actions: read`.
+  - A plan action older than 1.3.2 that reports `remerge` fails CI result 1.3.2, which requires every job. Upgrade both pins together.
+- Fresh verification of the merge candidate (#52):
+  - New `fullLabels` config key. A ready pull request carrying one of these labels plans `full`. CI result treats a skipping plan (`impact`, `markdown`) on such a pull request as unusable and requires every job. Drafts stay blocked. Add `labeled` and `unlabeled` to the workflow's `pull_request` types so adding the label re-runs CI on the current merge candidate.
+  - The starter template ships with `remerge` off, and its plan job no longer requests `actions: read`.
+  - ci-kit's own CI turns `remerge` off, drops `actions: read` and uses the `ci:full` label.
+
 ## 1.3.1 (2026-11-28)
 
 A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.1 release commit SHA. Nothing else changes: no input, output or configuration key is added or removed.
