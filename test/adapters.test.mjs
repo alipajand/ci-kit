@@ -894,19 +894,32 @@ describe("jvm adapter", () => {
     assert.deepEqual(nested.unknown, []);
     assert.equal(nested.commands.agg.test, "mvn -pl agg -am -P java8 test");
     assert.equal(nested.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P java17 test");
-    // Past 12 ids it takes the fewest profile hops, the first profile at each: a chain of 13.
-    const chain = { "pom.xml": pom("c0", `<profiles>${profile("p0", ["c1"])}${profile("q", ["c1"])}</profiles>`) };
-    for (let at = 1; at <= 13; at++) {
+    // The same with 11 more root profiles listing agg: still java17 alone for leaf.
+    const extras = Array.from({ length: 11 }, (_, at) => profile(`e${at}`, ["agg"])).join("");
+    const many = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${profile("java8", ["agg"])}${profile("java17", ["agg"])}${extras}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("java17", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+    });
+    assert.equal(many.commands.agg.test, "mvn -pl agg -am -P java8 test");
+    assert.equal(many.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P java17 test");
+    // A search too long for the budget falls back to a greedy cover of the fewest profile hops:
+    // java17 lists both the first and the last hop, so java8 isn't activated beside it.
+    const hops = [["java8", "java17"], ...Array.from({ length: 18 }, (_, at) => [`p${at + 1}`]), ["java17"]];
+    const chain = {};
+    hops.forEach((ids, at) => {
       const dir = Array.from({ length: at }, (_, i) => `c${i + 1}`).join("/");
-      chain[`${dir}/pom.xml`] = pom(
+      chain[dir ? `${dir}/pom.xml` : "pom.xml"] = pom(
         `c${at}`,
-        at < 13 ? `<profiles>${profile(`p${at}`, [`c${at + 1}`])}</profiles>` : ""
+        `<profiles>${ids.map((id) => profile(id, [`c${at + 1}`])).join("")}</profiles>`
       );
-    }
+    });
+    chain[`${Array.from({ length: hops.length }, (_, i) => `c${i + 1}`).join("/")}/pom.xml`] = pom("leaf");
     const long = scan("jvm", chain);
     assert.deepEqual(long.unknown, []);
     const deepest = Object.keys(long.commands).sort().at(-1);
-    assert.match(long.commands[deepest].test, / -P p0,p1,p10,p11,p12,p2,p3,p4,p5,p6,p7,p8,p9 test$/);
+    const ids = ["java17", ...Array.from({ length: 18 }, (_, at) => `p${at + 1}`)].sort();
+    assert.match(long.commands[deepest].test, new RegExp(` -P ${ids.join(",")} test$`));
     assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
       ": a profile with modules whose id isn't a literal name",
     ]);
