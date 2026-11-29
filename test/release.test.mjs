@@ -3,24 +3,40 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { after, before, describe, it } from "node:test";
-import { runReleaseCheck } from "../src/commands.mjs";
-import { packFilesFromJson } from "../src/pack.mjs";
+import { runRelease } from "../src/commands.mjs";
+import { readTarball } from "../src/pack.mjs";
 import {
   CHECKS,
   changelogSections,
   checkChangelog,
+  checkDocRefs,
   checkPackFiles,
   entryCovers,
   isCalendarDate,
+  loadSigners,
   parseReleaseArgs,
   readOnlyGit,
   releaseCheck,
   renderReleaseCheck,
+  renderReport,
+  repositoryOf,
+  verdictOf,
 } from "../src/release.mjs";
 
 const CLI = join(import.meta.dirname, "..", "bin", "ci-kit.mjs");
 const SHA = "a".repeat(64);
+// A made-up OpenPGP fingerprint; the test repositories "sign" with its last 16 hex digits.
+const FPR = "0123456789ABCDEF0123456789ABCDEF01234567";
+const KEY_ID = FPR.slice(-16);
+const LOCK = {
+  name: "fixture",
+  version: "1.0.0",
+  lockfileVersion: 3,
+  requires: true,
+  packages: { "": { name: "fixture", version: "1.0.0" } },
+};
 const CHANGELOG = "# Changelog\n\n## Unreleased\n\n## 1.0.0 (2026-11-28)\n\n- First release.\n";
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "t",
@@ -37,6 +53,33 @@ const NO_NETWORK = {
   HTTPS_PROXY: "http://127.0.0.1:9",
   NO_PROXY: "",
 };
+
+/** A gzipped tar of `[name, body, type]` entries; a name over 100 bytes gets a pax ("x") or GNU ("L") header. */
+function tarball(entries, { size, pax } = {}) {
+  const header = (name, length, type) => {
+    const block = Buffer.alloc(512);
+    block.write(name.slice(0, 100), 0);
+    block.write(size ?? `${length.toString(8).padStart(11, "0")}\0`, 124);
+    block.write(type, 156);
+    block.write("ustar\0", 257);
+    return block;
+  };
+  const pad = (body) => Buffer.concat([body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+  const blocks = [];
+  for (const [name, text, kind = "0"] of entries) {
+    if (kind === "x" || kind === "L") {
+      const record = `path=${name}\n`;
+      let length = record.length + 3;
+      length = `${length} ${record}`.length;
+      const meta = Buffer.from(kind === "x" ? (pax ?? `${length} ${record}`) : `${name}\0`);
+      blocks.push(header("././@LongLink", meta.length, kind), pad(meta));
+    }
+    const body = Buffer.from(text);
+    blocks.push(header(name, body.length, kind === "x" || kind === "L" ? "0" : kind), pad(body));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
 
 function capture() {
   const lines = [];
@@ -56,12 +99,17 @@ function releasableRepo({ pkg = {}, changelog = CHANGELOG } = {}) {
   writeFileSync(join(root, "lib", "index.js"), "export default 1;\n");
   writeFileSync(join(root, "README.md"), "# fixture\n");
   writeFileSync(join(root, "CHANGELOG.md"), changelog);
+  writeFileSync(join(root, "package-lock.json"), `${JSON.stringify(LOCK, null, 2)}\n`);
+  mkdirSync(join(root, ".github"));
+  writeFileSync(join(root, ".github", "release-signers"), `# test\n${FPR}\n`);
   const git = (...args) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, ...GIT_ENV } });
   execFileSync("git", ["init", "-q", "--bare", origin], { env: { ...process.env, ...GIT_ENV } });
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
   git("config", "tag.gpgsign", "false");
+  git("config", "gpg.format", "openpgp");
+  git("config", "user.signingkey", KEY_ID);
   git("remote", "add", "origin", origin);
   git("add", ".");
   git("commit", "-qm", "1.0.0");
@@ -93,8 +141,8 @@ function readFileSafe(path) {
   }
 }
 
-function cli(root, args = [], env = {}) {
-  return spawnSync(process.execPath, [CLI, "release", "check", ...args], {
+function cli(root, args = [], env = {}, command = "check") {
+  return spawnSync(process.execPath, [CLI, "release", command, ...args], {
     cwd: root,
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, ...GIT_ENV, ...NO_NETWORK, ...env },
@@ -103,16 +151,37 @@ function cli(root, args = [], env = {}) {
 
 describe("release check arguments", () => {
   it("accepts the known options", () => {
-    assert.deepEqual(parseReleaseArgs(["check"]), { options: {} });
+    assert.deepEqual(parseReleaseArgs(["check"]), { command: "check", options: {} });
     assert.deepEqual(
       parseReleaseArgs(["check", "--tag", "v1.0.0", "--branch", "origin/main", "--only", "version, branch,version"]),
-      { options: { tag: "v1.0.0", branch: "origin/main", only: ["version", "branch"] } }
+      { command: "check", options: { tag: "v1.0.0", branch: "origin/main", only: ["version", "branch"] } }
     );
+    assert.deepEqual(parseReleaseArgs(["check", "--no-runtime-deps", "--sbom", "s.json", "--tarball", "t.tgz"]), {
+      command: "check",
+      options: { "no-runtime-deps": true, sbom: "s.json", tarball: "t.tgz" },
+    });
+    assert.deepEqual(parseReleaseArgs(["verify", "--tag", "v1.2.3", "--repository", "o/r"]), {
+      command: "verify",
+      options: { tag: "v1.2.3", repository: "o/r" },
+    });
+    const [from, to] = ["a".repeat(40), "b".repeat(40)];
+    assert.deepEqual(parseReleaseArgs(["verify-upgrade", "--from", from, "--to", to]), {
+      command: "verify-upgrade",
+      options: { from, to },
+    });
   });
 
   it("refuses other subcommands and unknown, repeated, valueless or bad options", () => {
-    assert.match(parseReleaseArgs([]).error, /only release command/);
-    assert.match(parseReleaseArgs(["tag"]).error, /only release command/);
+    assert.match(parseReleaseArgs([]).error, /the release commands are/);
+    assert.match(parseReleaseArgs(["tag"]).error, /the release commands are/);
+    assert.match(parseReleaseArgs(["publish"]).error, /the release commands are/);
+    assert.match(parseReleaseArgs(["check", "--no-runtime-deps", "--no-runtime-deps"]).error, /given twice/);
+    assert.match(parseReleaseArgs(["check", "--repository", "o/r"]).error, /unknown argument/);
+    assert.match(parseReleaseArgs(["verify", "--only", "assets"]).error, /unknown argument/);
+    assert.match(parseReleaseArgs(["verify", "--repository", "o/r/x"]).error, /owner\/name/);
+    assert.match(parseReleaseArgs(["verify", "--tag", "main"]).error, /vX\.Y\.Z/);
+    assert.match(parseReleaseArgs(["verify-upgrade", "--from", "a".repeat(40)]).error, /40-character/);
+    assert.match(parseReleaseArgs(["verify-upgrade", "--from", "HEAD", "--to", "a".repeat(40)]).error, /40-character/);
     assert.match(parseReleaseArgs(["check", "--push"]).error, /unknown argument/);
     assert.match(parseReleaseArgs(["check", "--tag"]).error, /needs a value/);
     assert.match(parseReleaseArgs(["check", "--tag", "--only"]).error, /needs a value/);
@@ -121,9 +190,9 @@ describe("release check arguments", () => {
     assert.match(parseReleaseArgs(["check", "--only", "version,publish"]).error, /comma-separated list/);
   });
 
-  it("exits 2 on a usage error without echoing the input", () => {
+  it("exits 2 on a usage error without echoing the input", async () => {
     const log = capture();
-    assert.equal(runReleaseCheck({ argv: ["check", "--branch", "$(evil)"], root: ".", out: log.out }), 2);
+    assert.equal(await runRelease({ argv: ["check", "--branch", "$(evil)"], root: ".", out: log.out }), 2);
     assert.ok(!log.text().includes("evil"), log.text());
     assert.match(log.text(), /usage: ci-kit release check/);
   });
@@ -207,12 +276,25 @@ describe("pack contents against package.json files", () => {
     for (const files of [undefined, [], [""], [1]]) assert.ok(!checkPackFiles({ files }, ["a"]).ok);
   });
 
-  it("reads npm's --dry-run --json in both shapes", () => {
-    const files = [{ path: "package.json" }, { path: "lib/a.js" }];
-    assert.deepEqual(packFilesFromJson(JSON.stringify([{ files }])), ["package.json", "lib/a.js"]);
-    assert.deepEqual(packFilesFromJson(JSON.stringify({ fixture: { files } })), ["package.json", "lib/a.js"]);
-    assert.throws(() => packFilesFromJson("[]"), /exactly one package/);
-    assert.throws(() => packFilesFromJson(JSON.stringify([{ files: [{}] }])), /without a path/);
+  it("reads a gzipped tarball's files and package.json: ustar, pax and GNU long names", () => {
+    const long = `package/${"d/".repeat(60)}long.js`;
+    const tgz = tarball([
+      ["package/package.json", '{"name":"p","version":"1.0.0"}'],
+      ["package/lib/a.js", "x"],
+      [long, "y", "x"],
+      [`package/${"e/".repeat(60)}gnu.js`, "z", "L"],
+      ["package/lib/", "", "5"],
+      ["outside.js", "w"],
+    ]);
+    const { paths, manifest } = readTarball(tgz);
+    assert.deepEqual(paths, ["package.json", "lib/a.js", long.slice(8), `${"e/".repeat(60)}gnu.js`, "outside.js"]);
+    assert.deepEqual(manifest, { name: "p", version: "1.0.0" });
+  });
+
+  it("refuses a malformed tarball", () => {
+    assert.throws(() => readTarball(Buffer.from("not gzip")));
+    assert.throws(() => readTarball(tarball([["package/a", "x"]], { size: "9z" })), /malformed size/);
+    assert.throws(() => readTarball(tarball([["package/a", "x", "x"]], { pax: "garbage" })), /malformed pax/);
   });
 });
 
@@ -222,6 +304,9 @@ describe("release check with injected git and npm", () => {
     root = mkdtempSync(join(tmpdir(), "ci-kit-release-unit-"));
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "p", version: "1.0.0", files: ["lib/"] }));
     writeFileSync(join(root, "CHANGELOG.md"), CHANGELOG);
+    writeFileSync(join(root, "package-lock.json"), JSON.stringify({ ...LOCK, packages: { "": { name: "p" } } }));
+    mkdirSync(join(root, ".github"));
+    writeFileSync(join(root, ".github", "release-signers"), `${FPR}\n`);
   });
   after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -236,17 +321,24 @@ describe("release check with injected git and npm", () => {
       if (key.startsWith("show-ref --verify --quiet refs/heads/")) return { status: 0, stdout: "" };
       if (key.startsWith("show-ref --verify --quiet refs/tags/")) return { status: 1, stdout: "" };
       if (args[0] === "merge-base") return { status: 0, stdout: "" };
+      if (key === "ls-files -z") return { status: 0, stdout: "README.md\0CHANGELOG.md\0" };
+      if (key === "config --get gpg.format") return { status: 1, stdout: "" };
+      if (key === "config --get user.signingkey") return { status: 0, stdout: `${KEY_ID}\n` };
       return { status: 128, stdout: "" };
     };
+  const MANIFEST = { name: "p", version: "1.0.0", files: ["lib/"] };
+  const SBOM = { bomFormat: "CycloneDX", specVersion: "1.5", metadata: { component: { name: "p", version: "1.0.0" } } };
   const deps = (over) => ({
     git: fakeGit(over),
-    packFiles: () => ["package.json", "lib/a.js"],
-    packTwice: () => ({
+    pack: () => ({
       first: { filename: "p-1.0.0.tgz", sha256: SHA },
       second: { filename: "p-1.0.0.tgz", sha256: SHA },
       same: true,
+      tarball: { paths: ["package.json", "lib/a.js"], manifest: MANIFEST },
     }),
+    sbom: () => ({ ...SBOM, components: [] }),
   });
+  const passed = (result) => result.status === "pass";
   const byId = (report) => Object.fromEntries(report.results.map((r) => [r.id, r]));
 
   it("passes every check for a ready checkout and lists them in order", () => {
@@ -256,22 +348,24 @@ describe("release check with injected git and npm", () => {
       report.results.map((r) => r.id),
       CHECKS.map(([id]) => id)
     );
-    assert.ok(
-      report.results.every((r) => r.ok),
-      JSON.stringify(report.results)
-    );
+    assert.ok(report.results.every(passed), JSON.stringify(report.results));
   });
 
   it("fails each git check on its own answer, and fails closed on an unexpected one", () => {
     const fail = (over) => byId(releaseCheck({ root, tag: "v1.0.0", ...deps(over) }));
-    assert.ok(
-      !fail({ "status --porcelain=v1 --untracked-files=normal": { status: 0, stdout: " M a\n?? b\n" } })["clean-tree"]
-        .ok
+    assert.equal(
+      fail({ "status --porcelain=v1 --untracked-files=normal": { status: 0, stdout: " M a\n?? b\n" } })["clean-tree"]
+        .status,
+      "fail"
     );
-    assert.ok(
-      !fail({ "status --porcelain=v1 --untracked-files=normal": { status: 128, stdout: "" } })["clean-tree"].ok
+    assert.equal(
+      fail({ "status --porcelain=v1 --untracked-files=normal": { status: 128, stdout: "" } })["clean-tree"].status,
+      "fail"
     );
-    assert.ok(!fail({ "merge-base --is-ancestor HEAD refs/heads/main": { status: 1, stdout: "" } }).branch.ok);
+    assert.equal(
+      fail({ "merge-base --is-ancestor HEAD refs/heads/main": { status: 1, stdout: "" } }).branch.status,
+      "fail"
+    );
     assert.match(
       fail({ "merge-base --is-ancestor HEAD refs/heads/main": { status: 128, stdout: "" } }).branch.detail,
       /couldn't tell/
@@ -281,8 +375,14 @@ describe("release check with injected git and npm", () => {
       fail({ "show-ref --verify --quiet refs/heads/main": { status: 1, stdout: "" } }).branch.detail,
       /no local/
     );
-    assert.ok(!fail({ "show-ref --verify --quiet refs/tags/v1.0.0": { status: 0, stdout: "" } })["tag-absent"].ok);
-    assert.ok(!fail({ "show-ref --verify --quiet refs/tags/v1.0.0": { status: 128, stdout: "" } })["tag-absent"].ok);
+    assert.equal(
+      fail({ "show-ref --verify --quiet refs/tags/v1.0.0": { status: 0, stdout: "" } })["tag-absent"].status,
+      "fail"
+    );
+    assert.equal(
+      fail({ "show-ref --verify --quiet refs/tags/v1.0.0": { status: 128, stdout: "" } })["tag-absent"].status,
+      "fail"
+    );
   });
 
   it("resolves a remote-tracking branch, never a tag that shares a branch's name", () => {
@@ -294,7 +394,7 @@ describe("release check with injected git and npm", () => {
       return fakeGit()(args);
     };
     const report = byId(releaseCheck({ root, branch: "origin/main", only: ["branch"], ...deps(), git }));
-    assert.ok(report.branch.ok, report.branch.detail);
+    assert.ok(report.branch.status === "pass", report.branch.detail);
     assert.ok(seen.includes("merge-base --is-ancestor HEAD refs/remotes/origin/main"), seen.join("\n"));
     assert.ok(!seen.some((line) => line.includes("refs/tags/")), seen.join("\n"));
   });
@@ -302,7 +402,7 @@ describe("release check with injected git and npm", () => {
   it("fails the version check for a wrong or malformed tag without printing a malformed one", () => {
     assert.match(byId(releaseCheck({ root, tag: "v1.0.1", ...deps() })).version.detail, /doesn't name/);
     const odd = byId(releaseCheck({ root, tag: "v1.0.0\n::error::x", ...deps() }));
-    assert.ok(!odd.version.ok && !odd["tag-absent"].ok);
+    assert.ok(odd.version.status === "fail" && odd["tag-absent"].status === "fail");
     assert.ok(!JSON.stringify(odd).includes("::error::x"));
   });
 
@@ -311,18 +411,32 @@ describe("release check with injected git and npm", () => {
       releaseCheck({
         root,
         ...deps(),
-        packFiles: () => {
-          throw new Error("npm not found");
-        },
-        packTwice: () => ({
+        pack: () => ({
           first: { filename: "p-1.0.0.tgz", sha256: SHA },
           second: { filename: "p-1.0.0.tgz", sha256: "c".repeat(64) },
           same: false,
+          tarball: { paths: ["package.json", "lib/a.js"], manifest: MANIFEST },
         }),
+        sbom: () => {
+          throw new Error("npm not found");
+        },
       })
     );
-    assert.match(broken["pack-files"].detail, /couldn't check: npm not found/);
+    assert.match(broken.sbom.detail, /couldn't check: npm not found/);
     assert.match(broken["pack-reproducible"].detail, /the packs differ/);
+    const noPack = byId(
+      releaseCheck({
+        root,
+        ...deps(),
+        pack: () => {
+          throw new Error("npm\nnot found");
+        },
+      })
+    );
+    for (const id of ["pack-reproducible", "pack-files", "sbom"]) {
+      assert.equal(noPack[id].status, "fail");
+      assert.match(noPack[id].detail, /couldn't check: npm not found/);
+    }
   });
 
   it("fails what it can't read: package.json and its version", () => {
@@ -339,6 +453,125 @@ describe("release check with injected git and npm", () => {
     }
   });
 
+  it("fails a signing key that isn't an expected signer, or no signers file", () => {
+    const other = byId(
+      releaseCheck({
+        root,
+        only: ["signing-key"],
+        ...deps({ "config --get user.signingkey": { status: 0, stdout: "FFFFFFFFFFFFFFFF\n" } }),
+      })
+    );
+    assert.match(other["signing-key"].detail, /isn't an expected signer/);
+    const unset = byId(
+      releaseCheck({
+        root,
+        only: ["signing-key"],
+        ...deps({ "config --get user.signingkey": { status: 1, stdout: "" } }),
+      })
+    );
+    assert.match(unset["signing-key"].detail, /isn't set/);
+    const missing = byId(releaseCheck({ root, only: ["signing-key"], signersFile: "nope", ...deps() }));
+    assert.match(missing["signing-key"].detail, /couldn't check: there is no --signers file/);
+  });
+
+  it("fails an SBOM that doesn't match the lockfile, the tarball or the no-runtime-dependency rule", () => {
+    const sbom =
+      (components, name = "p") =>
+      () => ({ ...SBOM, metadata: { component: { name, version: "1.0.0" } }, components });
+    const extra = byId(
+      releaseCheck({ root, only: ["sbom"], ...deps(), sbom: sbom([{ name: "left-pad", version: "1.0.0" }]) })
+    );
+    assert.match(extra.sbom.detail, /lists 1 package\(s\) the lockfile has no runtime entry for/);
+    const strict = byId(
+      releaseCheck({
+        root,
+        only: ["sbom"],
+        noRuntimeDependencies: true,
+        ...deps(),
+        sbom: sbom([{ name: "a", version: "1" }]),
+      })
+    );
+    assert.match(strict.sbom.detail, /no runtime dependencies/);
+    assert.match(
+      byId(releaseCheck({ root, only: ["sbom"], ...deps(), sbom: sbom([], "q") })).sbom.detail,
+      /metadata\.component/
+    );
+  });
+
+  it("reads --sbom and --tarball files instead of packing", () => {
+    writeFileSync(join(root, "sbom.json"), JSON.stringify({ ...SBOM, components: [] }));
+    writeFileSync(
+      join(root, "p.tgz"),
+      tarball([
+        ["package/package.json", JSON.stringify(MANIFEST)],
+        ["package/lib/a.js", "x"],
+      ])
+    );
+    const report = byId(
+      releaseCheck({
+        root,
+        only: ["pack-files", "sbom"],
+        sbomFile: "sbom.json",
+        tarballFile: join(root, "p.tgz"),
+        ...deps(),
+        pack: () => assert.fail("packed"),
+        sbom: () => assert.fail("ran npm sbom"),
+      })
+    );
+    assert.ok(passed(report["pack-files"]) && passed(report.sbom), JSON.stringify(report));
+  });
+
+  it("checks the docs' action refs against the version and the local tag commit", () => {
+    const repository = "o/r";
+    const tagged = "c".repeat(40);
+    const check = (text) =>
+      checkDocRefs({ repository, version: "1.2.0", files: { "README.md": text }, tagCommit: () => tagged });
+    assert.ok(check("uses: o/r/plan@<sha> # v1.2.0\nuses: o/r/plan@" + "0".repeat(40) + " # vX.Y.Z").ok);
+    assert.ok(check(`uses: o/r/result@${tagged} # v1.2.0`).ok);
+    assert.match(check("uses: o/r/plan@<sha> # v1.1.0").detail, /names v1\.1\.0, not v1\.2\.0/);
+    assert.match(check("uses: o/r/plan@<sha>").detail, /no "# vX\.Y\.Z" comment/);
+    assert.match(check(`uses: o/r/plan@${"d".repeat(40)} # v1.2.0`).detail, /isn't the commit of v1\.2\.0/);
+    assert.match(check(`uses: o/r/plan@${"d".repeat(40)} # vX.Y.Z`).detail, /placeholder/);
+    assert.match(
+      check("a o/r/a@<sha> # v1\nb o/r/b@<sha> # v2\nc o/r/c@<sha> # v3\nd o/r/d@<sha> # v4").detail,
+      /4 ref\(s\) disagree: .*; …$/
+    );
+    assert.ok(checkDocRefs({ files: {} }).ok);
+    assert.ok(!checkDocRefs({ repository, files: {} }).ok);
+    const failing = byId(
+      releaseCheck({ root, only: ["doc-refs"], ...deps({ "ls-files -z": { status: 128, stdout: "" } }) })
+    );
+    assert.match(failing["doc-refs"].detail, /ls-files failed/);
+  });
+
+  it("knows the repository package.json names", () => {
+    assert.equal(repositoryOf({ repository: { url: "git+https://github.com/o/r.git" } }), "o/r");
+    assert.equal(repositoryOf({ repository: "github:o/r" }), "o/r");
+    assert.equal(repositoryOf({ repository: "o/r" }), "o/r");
+    assert.equal(repositoryOf({ repository: "https://gitlab.com/o/r" }), undefined);
+    assert.equal(repositoryOf(undefined), undefined);
+  });
+
+  it("loads the signers file and refuses a bad one", () => {
+    assert.deepEqual(loadSigners(root), [FPR]);
+    assert.throws(() => loadSigners(root, "missing"), /no --signers file/);
+  });
+
+  it("separates failed, not verified and passed in the verdict and its exit code", () => {
+    const row = (status) => ({ id: status, title: "", status, detail: "a | b" });
+    assert.deepEqual(verdictOf([row("pass"), row("note")]), { failed: 0, unknown: 0, code: 0 });
+    assert.deepEqual(verdictOf([row("pass"), row("unknown")]), { failed: 0, unknown: 1, code: 3 });
+    assert.deepEqual(verdictOf([row("unknown"), row("fail")]), { failed: 1, unknown: 1, code: 1 });
+    const { lines } = renderReport({ heading: "h", results: [row("pass"), row("unknown"), row("note")] });
+    assert.ok(lines.includes("| unknown | not verified | a \\| b |"), lines.join("\n"));
+    assert.ok(lines.includes("| note | note | a \\| b |"));
+    assert.match(lines.at(-1), /^Not verified: 1 of 2 check\(s\) couldn't be checked; none failed\.$/);
+    assert.match(
+      renderReport({ heading: "h", results: [row("fail"), row("unknown")] }).lines.at(-1),
+      /failed, 1 not verified/
+    );
+  });
+
   it("runs only the selected checks and says how many it left out", () => {
     const report = releaseCheck({ root, only: ["version", "branch"], ...deps() });
     assert.deepEqual(
@@ -349,9 +582,9 @@ describe("release check with injected git and npm", () => {
     assert.ok(lines.includes(`${CHECKS.length - 2} check(s) not selected by --only.`));
   });
 
-  it("prints a table, an Actions error per failure and no tagging hint when a check fails", () => {
+  it("prints a table, an Actions error per failure and no tagging hint when a check fails", async () => {
     const log = capture();
-    const code = runReleaseCheck({
+    const code = await runRelease({
       argv: ["check", "--tag", "v2.0.0"],
       root,
       env: { GITHUB_ACTIONS: "true" },
@@ -362,17 +595,17 @@ describe("release check with injected git and npm", () => {
     assert.equal(code, 1);
     assert.match(log.text(), /::error title=ci-kit release check::version: tag v2\.0\.0 doesn't name/);
     assert.match(log.text(), /\| version \| FAIL \|/);
-    assert.match(log.text(), /Not ready: \d+ of 9 check\(s\) failed\./);
+    assert.match(log.text(), /Not ready: \d+ of 12 check\(s\) failed\./);
     assert.ok(!log.text().includes("Tagging is yours"));
   });
 
-  it("names the owner's tagging commands, without running them, when everything passes", () => {
+  it("names the owner's tagging commands, without running them, when everything passes", async () => {
     const log = capture();
     assert.equal(
-      runReleaseCheck({ argv: ["check"], root, env: {}, out: log.out, writeSummary: () => {}, checks: deps() }),
+      await runRelease({ argv: ["check"], root, env: {}, out: log.out, writeSummary: () => {}, checks: deps() }),
       0
     );
-    assert.match(log.text(), /Ready: all 9 check\(s\) passed\./);
+    assert.match(log.text(), /Ready: all 12 check\(s\) passed\./);
     assert.match(log.text(), /Tagging is yours: git tag -s v1\.0\.0/);
     assert.ok(!log.text().includes("::error"));
   });
@@ -386,24 +619,38 @@ describe("the read-only git runner", () => {
     }
   });
 
-  it("release.mjs and pack.mjs use no network module and run only read-only git and npm pack", () => {
+  it("allows config only as a single --get", () => {
+    const calls = [];
+    const git = readOnlyGit(tmpdir(), { run: (cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: "x" }) });
+    assert.deepEqual(git(["config", "--get", "user.signingkey"]), { status: 0, stdout: "x" });
+    assert.deepEqual(calls, [["git", "--no-replace-objects", "config", "--get", "user.signingkey"]]);
+    for (const args of [
+      ["config", "user.signingkey", "x"],
+      ["config", "--get"],
+      ["config", "--get", "a", "b"],
+      ["config", "--unset", "a"],
+    ]) {
+      assert.throws(() => git(args), /doesn't run git/);
+    }
+  });
+
+  it("release.mjs and pack.mjs use no network module and run only read-only git, npm pack and npm sbom", () => {
     const source = (file) => readFileSync(join(import.meta.dirname, "..", "src", file), "utf8");
     const release = source("release.mjs");
     const pack = source("pack.mjs");
     for (const text of [release, pack]) {
       assert.doesNotMatch(text, /node:(https?|http2|net|tls|dgram|dns)\b|\bfetch\(/);
     }
-    assert.doesNotMatch(release, /import \{[^}]*\bapi\b[^}]*\} from "\.\/github\.mjs"/);
+    assert.doesNotMatch(
+      release,
+      /import \{[^}]*\b(api|downloadAsset|ghAttestationVerify)\b[^}]*\} from "\.\/github\.mjs"/
+    );
     // One process call in release.mjs, behind readOnlyGit's allow-list.
-    assert.deepEqual(release.match(/(?<![.\w])(spawnSync|execFileSync|execSync|spawn|exec|fork)\(\S*/g), [
-      'spawnSync("git",',
-    ]);
-    // pack.mjs runs npm only, and only `npm pack`.
-    assert.deepEqual(pack.match(/(?<![.\w])(spawnSync|execFileSync|execSync|spawn|exec|fork)\(\S*/g), [
-      'execFileSync("npm",',
-      'execFileSync("npm",',
-    ]);
-    assert.deepEqual(pack.match(/\bnpm\(\[\S*/g), ['npm(["pack",', 'npm(["pack",']);
+    const calls = /(?<![.\w])(spawnSync|execFileSync|execSync|spawn|exec|fork|run)\(\S*/g;
+    assert.deepEqual(release.match(calls), ['run("git",']);
+    // pack.mjs runs npm only, through one helper: `npm pack` and `npm sbom`.
+    assert.deepEqual(pack.match(calls), ['execFileSync("npm",', 'execFileSync("npm",']);
+    assert.deepEqual(pack.match(/\bnpm\((\[\S*|\w+)/g), ["npm(args", 'npm(["pack",', "npm(NPM_SBOM_ARGS"]);
   });
 });
 
@@ -426,7 +673,7 @@ describe("ci-kit release check in a git repository", () => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(readFileSync(summaryPath, "utf8"), /\| pack-reproducible \| pass \|/);
     for (const [id] of CHECKS) assert.match(result.stdout, new RegExp(`\\| ${id} \\| pass \\|`));
-    assert.match(result.stdout, /Ready: all 9 check\(s\) passed\./);
+    assert.match(result.stdout, /Ready: all 12 check\(s\) passed\./);
     assert.deepEqual(snapshot(repo), before);
     assert.equal(before.tags, "");
     assert.equal(before.originRefs, "");
@@ -495,6 +742,13 @@ describe("the release workflow's tag check", () => {
     assert.match(
       workflow,
       /run: node bin\/ci-kit\.mjs release check --tag "\$TAG" --branch origin\/main --only version,changelog,branch\n/
+    );
+  });
+
+  it("checks the SBOM it attaches with the shared SBOM check, against the tarball it packed", () => {
+    assert.match(
+      workflow,
+      /run: \|\n\s+sbom="\$\{TARBALL%\.tgz\}\.cdx\.json"\n\s+npm sbom [^\n]+ > "\$sbom"\n\s+node bin\/ci-kit\.mjs release check --only sbom --sbom "\$sbom" --tarball "\$TARBALL" --no-runtime-deps\n/
     );
   });
 

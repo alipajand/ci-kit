@@ -68,6 +68,9 @@ export function summary(markdown) {
   }
 }
 
+// The one path with dots in a row: a compare of a full commit SHA with a dot-free ref or SHA.
+const COMPARE_PATH =
+  /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/[0-9a-f]{40}\.\.\.[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/;
 const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\?[A-Za-z0-9_=&.-]*)?$/;
 
 /**
@@ -76,7 +79,8 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * request.
  */
 export async function api(path, token = process.env.GITHUB_TOKEN) {
-  if (!API_PATH.test(path) || path.includes("..")) {
+  const dotSegment = path.split(/[/?]/).some((segment) => segment === "." || segment === "..");
+  if (!API_PATH.test(path) || dotSegment || (path.includes("..") && !COMPARE_PATH.test(path))) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
@@ -103,6 +107,120 @@ export async function api(path, token = process.env.GITHUB_TOKEN) {
     throw error;
   }
   return response.json();
+}
+
+// Where GitHub's API redirects a release asset download. The redirect is followed only to these
+// hosts, and without the token.
+const ASSET_HOSTS = new Set(["release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
+const PREDICATES = new Set(["https://slsa.dev/provenance/v1", "https://cyclonedx.org/bom"]);
+const ASSET_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/assets\/\d+$/;
+
+/**
+ * Downloads a release asset (`/repos/<owner>/<name>/releases/assets/<id>`) with a GET and returns
+ * its bytes, at most `maxBytes`. The API answers with a redirect to GitHub's asset storage; it is
+ * followed once, only to a GitHub asset host, over https, with no Authorization header.
+ */
+export async function downloadAsset(path, token = process.env.GITHUB_TOKEN, { maxBytes = 16 * 1024 * 1024 } = {}) {
+  if (!ASSET_PATH.test(path)) {
+    throw new Error("refusing an unexpected release asset path");
+  }
+  const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
+  if (base.protocol !== "https:") {
+    throw new Error("GITHUB_API_URL must be https");
+  }
+  const first = await fetch(new URL(`${base.pathname.replace(/\/$/, "")}${path}`, base.origin), {
+    redirect: "manual",
+    headers: {
+      accept: "application/octet-stream",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      "x-github-api-version": "2022-11-28",
+    },
+  });
+  let response = first;
+  if (first.status >= 300 && first.status < 400) {
+    const location = new URL(first.headers.get("location") ?? "", "https://invalid.invalid");
+    if (location.protocol !== "https:" || !ASSET_HOSTS.has(location.hostname)) {
+      throw new Error("the asset download redirected somewhere other than GitHub's asset storage");
+    }
+    response = await fetch(location, { redirect: "error", headers: { accept: "application/octet-stream" } });
+  }
+  if (!response.ok) {
+    const error = new Error(`HTTP ${response.status} for ${path}`);
+    error.status = response.status;
+    throw error;
+  }
+  const length = Number(response.headers.get("content-length") ?? 0);
+  if (length > maxBytes) {
+    throw new Error(`the asset is larger than ${maxBytes} bytes`);
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > maxBytes) {
+    throw new Error(`the asset is larger than ${maxBytes} bytes`);
+  }
+  return bytes;
+}
+
+/**
+ * `gh attestation verify` for `file`: was it attested by `workflow` (a path in `repository`)
+ * running for `sourceRef` at commit `sourceDigest`, with `predicateType`? Returns `{ status }`:
+ * "pass", "fail", or "unknown" when gh isn't installed, isn't signed in or can't reach GitHub.
+ * gh does its own (read-only) API calls; nothing else here runs it.
+ */
+export function ghAttestationVerify({
+  file,
+  repository,
+  workflow,
+  sourceRef,
+  sourceDigest,
+  predicateType,
+  run = spawnSync,
+}) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "") || !COMMIT_SHA.test(sourceDigest ?? "")) {
+    throw new Error("refusing an unexpected repository or commit for gh attestation verify");
+  }
+  if (!/^refs\/tags\/v[0-9A-Za-z.+-]+$/.test(sourceRef ?? "") || !/^[A-Za-z0-9_./-]+\.ya?ml$/.test(workflow ?? "")) {
+    throw new Error("refusing an unexpected ref or workflow for gh attestation verify");
+  }
+  if (!PREDICATES.has(predicateType) || typeof file !== "string" || !file.startsWith("/")) {
+    throw new Error("refusing an unexpected predicate type or file for gh attestation verify");
+  }
+  const args = [
+    "attestation",
+    "verify",
+    file,
+    "--repo",
+    repository,
+    "--signer-workflow",
+    `${repository}/${workflow}`,
+    "--source-ref",
+    sourceRef,
+    "--source-digest",
+    sourceDigest,
+    "--predicate-type",
+    predicateType,
+    "--deny-self-hosted-runners",
+  ];
+  const result = run("gh", args, {
+    encoding: "utf8",
+    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 120_000,
+  });
+  if (result.error) {
+    return { status: "unknown", why: result.error.code === "ENOENT" ? "gh isn't installed" : "gh couldn't run" };
+  }
+  if (result.status === 0) {
+    return { status: "pass" };
+  }
+  const stderr = `${result.stderr ?? ""}`;
+  if (
+    /gh auth login|not logged in|authentication|HTTP 401|HTTP 403|rate limit|dial tcp|no such host|timeout|connection/i.test(
+      stderr
+    )
+  ) {
+    return { status: "unknown", why: "gh couldn't reach GitHub or isn't signed in" };
+  }
+  return { status: "fail" };
 }
 
 /** Whether a run of `workflow` (a file name) succeeded on `sha`. */

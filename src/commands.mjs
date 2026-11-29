@@ -1,6 +1,6 @@
 /**
  * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`) and the
- * `ci-kit` CLI (which also has `settings` and `release check`). Each returns an exit code; any thrown error fails the step, which is always
+ * `ci-kit` CLI (which also has `settings` and `release`). Each returns an exit code; any thrown error fails the step, which is always
  * the safe direction (a failed plan makes the judge require every job).
  */
 
@@ -33,7 +33,21 @@ import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { findRemerge } from "./remerge.mjs";
-import { CHECKS, RELEASE_USAGE, parseReleaseArgs, releaseCheck, renderReleaseCheck } from "./release.mjs";
+import {
+  CHECKS,
+  RELEASE_USAGE,
+  SIGNERS_PATH,
+  isReleaseTag,
+  loadSigners,
+  oneLine,
+  parseReleaseArgs,
+  releaseCheck,
+  renderReleaseCheck,
+  renderReport,
+  repositoryOf,
+  verdictOf,
+} from "./release.mjs";
+import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { needsList, readWorkflow } from "./workflow.mjs";
@@ -492,40 +506,117 @@ export async function runSettings({
 }
 
 /**
- * `ci-kit release check`: a dry run that reports whether this checkout is ready to be tagged
- * (src/release.mjs). Exits 0 when every selected check passes, 1 when one fails and 2 on a usage
- * error. It creates no tag, release or commit, pushes nothing and calls no network. In Actions it
- * also writes an `::error::` line for each failure and the table to the job summary.
+ * `ci-kit release check | verify | verify-upgrade` (src/release.mjs, src/release-verify.mjs).
+ *
+ * - `check`: local readiness, a dry run with local git and npm only.
+ * - `verify`: remote availability of a published release, read-only (GET requests and
+ *   `gh attestation verify`).
+ * - `verify-upgrade --from <sha> --to <sha>`: upgrade provenance, read-only.
+ *
+ * Exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be
+ * verified, and 2 on a usage error. Nothing here creates a tag, a ref, a release, an asset or a
+ * commit, pushes or publishes. In Actions it writes an `::error::` line per failure, a
+ * `::warning::` line per check it couldn't verify, and the table to the job summary. `checks` and
+ * `remote` inject the local and remote dependencies for tests.
  */
-export function runReleaseCheck({
+export async function runRelease({
   argv,
   root: defaultRoot,
   env = process.env,
   out = log,
   writeSummary = summary,
   checks = {},
+  remote,
 }) {
-  const { options, error } = parseReleaseArgs(argv);
-  if (error) {
-    out(`ci-kit release: ${error}`);
+  const { command, options, error } = parseReleaseArgs(argv);
+  const usage = (message) => {
+    out(`ci-kit release: ${message}`);
     out(RELEASE_USAGE);
     return 2;
-  }
+  };
+  if (error) return usage(error);
   const root = options.root === undefined ? defaultRoot : resolve(defaultRoot, options.root);
-  const only = options.only ?? CHECKS.map(([id]) => id);
-  const report = releaseCheck({ root, tag: options.tag, branch: options.branch, only, ...checks });
-  const { lines, failed } = renderReleaseCheck(report, { skipped: CHECKS.length - report.results.length });
-  if (failed === 0 && options.only === undefined && report.tag) {
-    lines.push(`Tagging is yours: git tag -s ${report.tag} -m ${report.tag}, then git push origin ${report.tag}.`);
-  }
-  if (env.GITHUB_ACTIONS === "true") {
-    for (const result of report.results.filter((entry) => !entry.ok)) {
-      out(`::error title=ci-kit release check::${result.id}: ${result.detail}`);
+
+  let report;
+  if (command === "check") {
+    const only = options.only ?? CHECKS.map(([id]) => id);
+    const checked = releaseCheck({
+      root,
+      tag: options.tag,
+      branch: options.branch,
+      only,
+      signersFile: options.signers,
+      sbomFile: options.sbom,
+      tarballFile: options.tarball,
+      noRuntimeDependencies: options["no-runtime-deps"] === true,
+      ...checks,
+    });
+    report = renderReleaseCheck(checked, { skipped: CHECKS.length - checked.results.length });
+    report.results = checked.results;
+    if (report.failed === 0 && options.only === undefined && checked.tag) {
+      report.lines.push(
+        `Tagging is yours: git tag -s ${checked.tag} -m ${checked.tag}, then git push origin ${checked.tag}.`
+      );
+    }
+  } else {
+    let pkg;
+    try {
+      pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    } catch {
+      pkg = undefined;
+    }
+    const fromEnv = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? "")
+      ? env.GITHUB_REPOSITORY
+      : undefined;
+    const repository = options.repository ?? fromEnv ?? repositoryOf(pkg);
+    if (!repository) return usage("no repository: pass --repository <owner/name>");
+    const deps = remote ?? remoteDeps({ token: env.GITHUB_TOKEN, root });
+    let signers;
+    if (options.signers !== undefined || command === "verify") {
+      try {
+        signers = loadSigners(root, options.signers);
+      } catch (problem) {
+        signers = new Error(`the expected signers can't be read (${oneLine(String(problem?.message ?? problem))})`);
+      }
+    }
+    if (command === "verify") {
+      const tag = options.tag ?? (typeof pkg?.version === "string" ? `v${pkg.version}` : undefined);
+      if (!isReleaseTag(tag)) return usage("no release tag: pass --tag vX.Y.Z");
+      const verified = await releaseVerify({ repository, tag, branch: options.branch, signers, deps });
+      report = renderReport({
+        heading: `ci-kit release verify ${tag} of ${repository}: remote availability (read-only)`,
+        results: verified.results,
+      });
+      report.results = verified.results;
+    } else {
+      const upgraded = await upgradeVerify({
+        repository,
+        from: options.from,
+        to: options.to,
+        branch: options.branch,
+        signers,
+        signersPath: SIGNERS_PATH,
+        deps,
+      });
+      report = renderReport({
+        heading:
+          `ci-kit release verify-upgrade ${options.from.slice(0, 12)} → ${options.to.slice(0, 12)} ` +
+          `of ${repository}: upgrade provenance (read-only)`,
+        results: upgraded.results,
+      });
+      report.results = upgraded.results;
     }
   }
-  for (const line of lines) {
+
+  if (env.GITHUB_ACTIONS === "true") {
+    for (const result of report.results) {
+      if (result.status === "fail") out(`::error title=ci-kit release ${command}::${result.id}: ${result.detail}`);
+      if (result.status === "unknown") out(`::warning title=ci-kit release ${command}::${result.id}: ${result.detail}`);
+    }
+  }
+  for (const line of report.lines) {
     out(line);
   }
-  writeSummary(lines.join("\n"));
-  return failed === 0 ? 0 : 1;
+  writeSummary(report.lines.join("\n"));
+  return verdictOf(report.results).code;
 }

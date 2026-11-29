@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 
 export function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -45,39 +46,106 @@ export function packTwice(dir, scratch, { pack = npmPack, offline = false } = {}
   return { first, second, same: first.filename === second.filename && first.sha256 === second.sha256 };
 }
 
-/** `packTwice` in its own scratch directory, which is removed afterwards. */
+/**
+ * `packTwice` in its own scratch directory, which is removed afterwards. The result also carries
+ * the first tarball's contents (`readTarball`), read before the directory goes.
+ */
 export function packTwiceInTemp(dir, options = {}) {
   const scratch = mkdtempSync(join(tmpdir(), "ci-kit-pack-"));
   try {
-    return packTwice(dir, scratch, options);
+    const packed = packTwice(dir, scratch, options);
+    return { ...packed, tarball: readTarball(readFileSync(packed.first.path)) };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
 /**
- * The paths `npm pack` would put in the tarball of `dir`, from `npm pack --dry-run --json`. Nothing
- * is written. npm 7 to 11 print an array of packages, npm 12 an object keyed by name.
+ * The CycloneDX SBOM npm writes for `dir` from its lockfile, without the dev dependencies: the
+ * command the release workflow runs to make the SBOM it attaches.
  */
-export function npmPackFiles(dir, options = {}) {
-  const { args, env } = npm(["pack", "--dry-run", "--json", "--ignore-scripts"], options);
-  const text = execFileSync("npm", args, {
-    cwd: dir,
-    env,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  return packFilesFromJson(text);
+export const NPM_SBOM_ARGS = [
+  "sbom",
+  "--sbom-format",
+  "cyclonedx",
+  "--sbom-type",
+  "application",
+  "--omit",
+  "dev",
+  "--package-lock-only",
+];
+
+export function npmSbom(dir, options = {}) {
+  const { args, env } = npm(NPM_SBOM_ARGS, options);
+  const text = execFileSync("npm", args, { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return JSON.parse(text);
 }
 
-export function packFilesFromJson(text) {
-  const parsed = JSON.parse(text);
-  const entries = Array.isArray(parsed) ? parsed : Object.values(parsed ?? {});
-  if (entries.length !== 1 || !Array.isArray(entries[0]?.files)) {
-    throw new Error("npm pack --dry-run --json didn't describe exactly one package");
+const MAX_TARBALL = 64 * 1024 * 1024;
+const MAX_MANIFEST = 1024 * 1024;
+
+function tarString(block, start, length) {
+  const field = block.subarray(start, start + length);
+  const end = field.indexOf(0);
+  return field.subarray(0, end === -1 ? length : end).toString("utf8");
+}
+
+function tarSize(block) {
+  if (block[124] & 0x80) throw new Error("the tarball uses a base-256 size, which a package tarball never needs");
+  const text = tarString(block, 124, 12).trim();
+  if (!/^[0-7]*$/.test(text)) throw new Error("the tarball has a malformed size field");
+  return text === "" ? 0 : parseInt(text, 8);
+}
+
+/** The `path` record of a pax extended header, if any. */
+function paxPath(data) {
+  let offset = 0;
+  let path;
+  while (offset < data.length) {
+    const space = data.indexOf(0x20, offset);
+    const length = Number(data.subarray(offset, space).toString("utf8"));
+    if (space === -1 || !Number.isInteger(length) || length <= 0)
+      throw new Error("the tarball has a malformed pax header");
+    const record = data.subarray(space + 1, offset + length - 1).toString("utf8");
+    if (record.startsWith("path=")) path = record.slice(5);
+    offset += length;
   }
-  return entries[0].files.map((file) => {
-    if (typeof file?.path !== "string") throw new Error("npm pack --dry-run --json listed a file without a path");
-    return file.path;
-  });
+  return path;
+}
+
+/**
+ * The entries of a gzipped npm tarball: `{ paths, manifest }`. `paths` are the regular files,
+ * relative to the `package/` directory npm packs into (a file outside it keeps its full name, so it
+ * shows up as not covered), and `manifest` is the packed package.json, parsed. Understands ustar,
+ * pax and GNU long names, which is all npm writes.
+ */
+export function readTarball(gzipped) {
+  const data = gunzipSync(gzipped, { maxOutputLength: MAX_TARBALL });
+  const paths = [];
+  let manifest;
+  let longName;
+  for (let offset = 0; offset + 512 <= data.length;) {
+    const block = data.subarray(offset, offset + 512);
+    if (block.every((byte) => byte === 0)) break;
+    const size = tarSize(block);
+    const type = String.fromCharCode(block[156] || 0x30);
+    const body = data.subarray(offset + 512, offset + 512 + size);
+    offset += 512 + Math.ceil(size / 512) * 512;
+    if (type === "x" || type === "L") {
+      longName = type === "x" ? paxPath(body) : tarString(body, 0, body.length);
+      continue;
+    }
+    if (type === "g") continue;
+    const prefix = tarString(block, 257, 6) === "ustar" ? tarString(block, 345, 155) : "";
+    const name = longName ?? (prefix ? `${prefix}/${tarString(block, 0, 100)}` : tarString(block, 0, 100));
+    longName = undefined;
+    if (type !== "0") continue;
+    const path = name.startsWith("package/") ? name.slice("package/".length) : name;
+    paths.push(path);
+    if (path === "package.json") {
+      if (size > MAX_MANIFEST) throw new Error("the packed package.json is too large");
+      manifest = JSON.parse(body.toString("utf8"));
+    }
+  }
+  return { paths, manifest };
 }

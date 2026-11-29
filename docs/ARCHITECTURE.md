@@ -26,12 +26,15 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         ├── src/merge-conflict.mjs     polls the API for mergeability
         ├── src/settings.mjs           the repository settings CI result relies on, assessed (pure)
         ├── src/workspaces.mjs         package workspaces and their dependents
-        ├── src/release.mjs            the release check: package.json, CHANGELOG, read-only git
-        ├── src/pack.mjs               npm pack (offline for the release check), digests
+        ├── src/release.mjs            release check (local readiness): package.json, CHANGELOG, read-only git
+        ├── src/release-verify.mjs     release verify and verify-upgrade: read-only API reads and gh
+        ├── src/sbom.mjs               SBOM accuracy against the tarball and the lockfile (pure)
+        ├── src/signature.mjs          who signed a tag, and git's signing key (pure)
+        ├── src/pack.mjs               npm pack and npm sbom (offline for the release check), tarball reading
         └── src/glob.mjs               path globs
 ```
 
-The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `remerge.mjs`, `merge-conflict.mjs`) are small and validate what they read.
+The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, `glob`, `workspaces`, `sbom`, `signature`) is pure: plain data in, plain data out. The modules that touch the outside world (`github.mjs`, `remerge.mjs`, `merge-conflict.mjs`) are small and validate what they read.
 
 ## Data flow in a workflow run
 

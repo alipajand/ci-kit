@@ -1,61 +1,102 @@
 /**
- * `ci-kit release check`: is this checkout ready to be tagged as a release? A dry run. It reads
- * package.json and CHANGELOG.md, asks local git read-only questions (`status`, `rev-parse`,
- * `show-ref`, `merge-base --is-ancestor`) and packs the package with npm offline into a temporary
+ * `ci-kit release check`: local readiness. Is this checkout ready to be tagged as a release? A dry
+ * run. It reads package.json, package-lock.json, CHANGELOG.md and the docs, asks local git
+ * read-only questions (`readOnlyGit`) and packs the package with npm offline into a temporary
  * directory. It never creates a tag, a release or a commit, never pushes and never calls the
  * network. Tagging and publishing stay with the owner (CONTRIBUTING.md, "Releasing").
  *
- * The release workflow runs the `version`, `changelog` and `branch` checks on the pushed tag, so
- * the rules it enforces and the ones checked before tagging are the same code.
+ * Remote availability, once the owner has tagged and the release workflow has published, is
+ * `ci-kit release verify` (src/release-verify.mjs).
+ *
+ * The release workflow runs the `version`, `changelog` and `branch` checks on the pushed tag and
+ * the `sbom` check on the SBOM it attaches, so those rules are the same code before and after
+ * tagging.
  */
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { globToRegExp } from "./glob.mjs";
-import { isPlainBranch } from "./github.mjs";
-import { npmPackFiles, packTwiceInTemp } from "./pack.mjs";
+import { GIT, isPlainBranch } from "./github.mjs";
+import { npmSbom, packTwiceInTemp, readTarball } from "./pack.mjs";
+import { checkSbom } from "./sbom.mjs";
+import { parseSigners, signingKeyIsExpected } from "./signature.mjs";
 
-/** Every check, in the order the table lists them. */
+/** Every local-readiness check, in the order the table lists them. */
 export const CHECKS = [
   ["version", "package.json version and the tag agree"],
   ["changelog", "CHANGELOG.md has a section for the version"],
   ["changelog-date", "the section is headed ## X.Y.Z (YYYY-MM-DD)"],
   ["unreleased", "nothing is left under ## Unreleased"],
+  ["doc-refs", "the docs' action refs name the version"],
   ["clean-tree", "the working tree is clean"],
   ["branch", "HEAD is on the release branch"],
   ["tag-absent", "the tag doesn't exist locally yet"],
-  ["pack-files", "npm pack contents match package.json files"],
+  ["signing-key", "git signs with an expected release key"],
   ["pack-reproducible", "two packs give the same tarball"],
+  ["pack-files", "the tarball holds exactly package.json files"],
+  ["sbom", "the SBOM matches the tarball and the lockfile"],
 ];
 const CHECK_IDS = CHECKS.map(([id]) => id);
 
-export const RELEASE_USAGE =
-  "usage: ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--only <check,...>]";
+/** Where the expected release signers live, unless `--signers` names another file. */
+export const SIGNERS_PATH = ".github/release-signers";
+
+export const RELEASE_USAGE = [
+  "usage: ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--only <check,...>]",
+  "                            [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps]",
+  "       ci-kit release verify [--root <dir>] [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>]",
+  "                             [--signers <file>]",
+  "       ci-kit release verify-upgrade --from <sha> --to <sha> [--root <dir>] [--repository <owner/name>]",
+  "                             [--branch <name>] [--signers <file>]",
+].join("\n");
 
 // SemVer 2.0 without the numeric-identifier details: enough to keep anything odd out of a log.
-const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const OPTIONS = new Set(["--root", "--tag", "--branch", "--only"]);
+export const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+export const isReleaseTag = (tag) => typeof tag === "string" && tag.startsWith("v") && VERSION.test(tag.slice(1));
+
+const SUBCOMMANDS = {
+  check: { values: ["root", "tag", "branch", "only", "signers", "sbom", "tarball"], flags: ["no-runtime-deps"] },
+  verify: { values: ["root", "tag", "repository", "branch", "signers"], flags: [] },
+  "verify-upgrade": { values: ["root", "from", "to", "repository", "branch", "signers"], flags: [] },
+};
+const SHA = /^[0-9a-f]{40}$/;
 
 /**
- * Parses the arguments after `release`. Strict: an unknown or repeated option is an error, so a
- * typo can't quietly drop a check. `--tag` isn't validated here: a malformed tag fails the
- * `version` check, without being printed.
+ * Parses the arguments after `release`: `{ command, options }` or `{ error }`. Strict: an unknown
+ * or repeated option is an error, so a typo can't quietly drop a check. `--tag` isn't validated
+ * here: a malformed tag fails the `version` check, without being printed.
  */
 export function parseReleaseArgs(argv) {
-  const [sub, ...rest] = argv;
-  if (sub !== "check") return { error: "the only release command is `check`" };
+  const [command, ...rest] = argv;
+  const spec = SUBCOMMANDS[command];
+  if (!spec) return { error: "the release commands are check, verify and verify-upgrade" };
   const options = {};
-  for (let i = 0; i < rest.length; i += 2) {
-    const name = rest[i];
+  for (let i = 0; i < rest.length; i++) {
+    const name = rest[i]?.startsWith("--") ? rest[i].slice(2) : undefined;
+    if (spec.flags.includes(name)) {
+      if (name in options) return { error: `--${name} given twice` };
+      options[name] = true;
+      continue;
+    }
+    if (!spec.values.includes(name)) return { error: "unknown argument" };
     const value = rest[i + 1];
-    if (!OPTIONS.has(name)) return { error: "unknown argument" };
-    if (value === undefined || value.startsWith("--")) return { error: `${name} needs a value` };
-    if (name.slice(2) in options) return { error: `${name} given twice` };
-    options[name.slice(2)] = value;
+    if (value === undefined || value.startsWith("--")) return { error: `--${name} needs a value` };
+    if (name in options) return { error: `--${name} given twice` };
+    options[name] = value;
+    i++;
   }
   if (options.branch !== undefined && !isPlainBranch(options.branch)) {
     return { error: "--branch isn't a plain branch name" };
+  }
+  if (options.repository !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(options.repository)) {
+    return { error: "--repository isn't owner/name" };
+  }
+  if (command === "verify-upgrade" && !(SHA.test(options.from ?? "") && SHA.test(options.to ?? ""))) {
+    return { error: "--from and --to must both be full 40-character commit SHAs" };
+  }
+  if (command === "verify" && options.tag !== undefined && !isReleaseTag(options.tag)) {
+    return { error: "--tag isn't of the form vX.Y.Z" };
   }
   if (options.only !== undefined) {
     const only = options.only.split(",").map((id) => id.trim());
@@ -64,7 +105,16 @@ export function parseReleaseArgs(argv) {
     }
     options.only = [...new Set(only)];
   }
-  return { options };
+  return { command, options };
+}
+
+/** The GitHub `owner/name` package.json `repository` names, or undefined. */
+export function repositoryOf(pkg) {
+  const url = typeof pkg?.repository === "string" ? pkg.repository : pkg?.repository?.url;
+  const match = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url ?? "");
+  if (match) return `${match[1]}/${match[2]}`;
+  const short = /^(?:github:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(url ?? "");
+  return short ? `${short[1]}/${short[2]}` : undefined;
 }
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -174,20 +224,103 @@ export function checkPackFiles(pkg, packed) {
 // Paths and entries come from the repository's own files; still, keep a log line printable.
 const printable = (text) => (/^[\w./@+-]+$/.test(text) ? text : JSON.stringify(text).slice(0, 80));
 // One log line: an error message can't start a workflow command on a line of its own.
-const oneLine = (text) => text.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 200);
+export const oneLine = (text) => text.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 200);
 const listOf = (items) =>
   items.slice(0, 3).map(printable).join(", ") + (items.length > 3 ? `, and ${items.length - 3} more` : "");
 
+const ZERO_SHA = "0".repeat(40);
+
 /**
- * A read-only git runner for `root`. Only the subcommands the check needs are allowed, so nothing
- * in this file can tag, commit or push even by mistake. Optional locks are off, so `git status`
- * doesn't even refresh the index.
+ * Version consistency in the docs: every `<owner>/<name>/<action>@<ref> # vX.Y.Z` in a tracked
+ * Markdown file (not CHANGELOG.md, which is history) or under templates/ must carry a version
+ * comment naming `version`. The ref must be the `<sha>` placeholder, or a real SHA that is the
+ * commit the named tag points to locally; templates may keep the all-zero SHA with `# vX.Y.Z`.
+ * `files` maps a path to its text; `tagCommit(tag)` is the local commit of a tag, or undefined.
  */
-export function readOnlyGit(root) {
-  const allowed = new Set(["status", "rev-parse", "show-ref", "merge-base"]);
+export function checkDocRefs({ repository, version, files, tagCommit }) {
+  if (!repository)
+    return { ok: true, detail: "package.json names no GitHub repository, so there are no refs to compare" };
+  if (version === undefined) return { ok: false, detail: "no valid version to compare with" };
+  const [owner, name] = repository.split("/");
+  const ref = new RegExp(
+    `${escapeRe(owner)}/${escapeRe(name)}/[A-Za-z0-9_./-]+@([^\\s\`'"]+)(?:\\s+#\\s*(v[^\\s:,;)\`]*))?`,
+    "g"
+  );
+  const problems = [];
+  let count = 0;
+  for (const [path, text] of Object.entries(files)) {
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      for (const match of line.matchAll(ref)) {
+        count++;
+        const [, pin, comment] = match;
+        const where = `${printable(path)}:${index + 1}`;
+        if (comment === undefined) {
+          problems.push(`${where} has no "# vX.Y.Z" comment`);
+        } else if (comment === "vX.Y.Z") {
+          if (pin !== ZERO_SHA) problems.push(`${where} pins a SHA with the "vX.Y.Z" placeholder`);
+        } else if (comment !== `v${version}`) {
+          problems.push(`${where} names ${printable(comment)}, not v${version}`);
+        } else if (pin !== "<sha>" && !(SHA.test(pin) && tagCommit(comment) === pin)) {
+          problems.push(`${where} pins a ref that isn't the commit of ${comment} here`);
+        }
+      }
+    }
+  }
+  return problems.length === 0
+    ? { ok: true, detail: `${count} ref(s) name v${version} or a placeholder` }
+    : {
+        ok: false,
+        detail: `${problems.length} ref(s) disagree: ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? "; …" : ""}`,
+      };
+}
+
+/** Status and verdict of a set of results. */
+export function verdictOf(results) {
+  const failed = results.filter((result) => result.status === "fail").length;
+  const unknown = results.filter((result) => result.status === "unknown").length;
+  return { failed, unknown, code: failed > 0 ? 1 : unknown > 0 ? 3 : 0 };
+}
+
+const MARK = { pass: "pass", fail: "FAIL", unknown: "not verified", note: "note" };
+
+/** The report lines: the state it judges, a Markdown table and a verdict. */
+export function renderReport({ heading, results, skipped = 0 }) {
+  const { failed, unknown } = verdictOf(results);
+  const cell = (text) => text.replace(/\|/g, "\\|");
+  const lines = [
+    heading,
+    "",
+    "| Check | Result | Detail |",
+    "| --- | --- | --- |",
+    ...results.map((result) => `| ${result.id} | ${MARK[result.status]} | ${cell(result.detail)} |`),
+    "",
+  ];
+  if (skipped > 0) lines.push(`${skipped} check(s) not selected by --only.`);
+  const counted = results.filter((result) => result.status !== "note").length;
+  if (failed > 0) {
+    lines.push(`Not ready: ${failed} of ${counted} check(s) failed${unknown > 0 ? `, ${unknown} not verified` : ""}.`);
+  } else if (unknown > 0) {
+    lines.push(`Not verified: ${unknown} of ${counted} check(s) couldn't be checked; none failed.`);
+  } else {
+    lines.push(`Ready: all ${counted} check(s) passed.`);
+  }
+  return { lines, failed, unknown };
+}
+
+/**
+ * A read-only git runner for `root`. Only the commands the checks need are allowed (`config` only
+ * as `config --get`), so nothing that uses it can tag, commit, push or move a ref even by mistake.
+ * Optional locks are off, so `git status` doesn't even refresh the index, and replace refs are
+ * ignored.
+ */
+export const READ_ONLY_GIT = ["status", "rev-parse", "show-ref", "merge-base", "ls-files", "cat-file", "config"];
+
+export function readOnlyGit(root, { run = spawnSync } = {}) {
   return (args) => {
-    if (!allowed.has(args[0])) throw new Error(`release check doesn't run git ${args[0]}`);
-    const result = spawnSync("git", args, {
+    if (!READ_ONLY_GIT.includes(args[0]) || (args[0] === "config" && (args[1] !== "--get" || args.length !== 3))) {
+      throw new Error(`release check doesn't run git ${printable(String(args[0]))}`);
+    }
+    const result = run("git", [...GIT, ...args], {
       cwd: root,
       encoding: "utf8",
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
@@ -250,28 +383,53 @@ function readText(path) {
   }
 }
 
+/** The expected release signers: `--signers <file>` or .github/release-signers. Throws if unreadable. */
+export function loadSigners(root, file) {
+  const text = readText(resolve(root, file ?? SIGNERS_PATH));
+  if (text === undefined) throw new Error(`there is no ${file === undefined ? SIGNERS_PATH : "--signers file"}`);
+  return parseSigners(text);
+}
+
+const toStatus = ({ ok, detail }) => ({ status: ok ? "pass" : "fail", detail });
+
 /**
- * Runs the selected checks and returns `{ tag, results }`, where each result is
- * `{ id, title, ok, detail }` in table order. A check that throws fails; nothing is skipped
- * silently. `git`, `packFiles` and `packTwice` are injectable for tests.
+ * Runs the selected local-readiness checks and returns `{ tag, results }`, where each result is
+ * `{ id, title, status, detail }` in table order and `status` is "pass" or "fail": every local
+ * fact can be read, so nothing here is left unverified. A check that throws fails. `git`, `pack`
+ * and `sbom` are injectable for tests.
  */
 export function releaseCheck({
   root,
   tag: givenTag,
   branch = "main",
   only = CHECK_IDS,
+  signersFile,
+  sbomFile,
+  tarballFile,
+  noRuntimeDependencies = false,
   git = readOnlyGit(root),
-  packFiles = (dir) => npmPackFiles(dir, { offline: true }),
-  packTwice = (dir) => packTwiceInTemp(dir, { offline: true }),
+  pack = (dir) => packTwiceInTemp(dir, { offline: true }),
+  sbom = (dir) => npmSbom(dir, { offline: true }),
+  readFile = (path) => readFileSync(path, "utf8"),
 }) {
   const pkgRead = readJson(join(root, "package.json"));
   const pkg = pkgRead.value;
   const version = typeof pkg?.version === "string" && VERSION.test(pkg.version) ? pkg.version : undefined;
   const tag = givenTag ?? (version === undefined ? undefined : `v${version}`);
-  const validTag = tag !== undefined && tag.startsWith("v") && VERSION.test(tag.slice(1)) ? tag : undefined;
+  const validTag = isReleaseTag(tag) ? tag : undefined;
+  const needPackage = () => {
+    if (pkgRead.error) throw new Error("package.json can't be read");
+    return pkg;
+  };
 
   let changelog;
   const changelogResults = () => (changelog ??= checkChangelog(readText(join(root, "CHANGELOG.md")), version));
+  let packed;
+  const packedOnce = () => (packed ??= pack(root));
+  const tarball = () =>
+    tarballFile === undefined ? packedOnce().tarball : readTarball(readFileSync(resolve(root, tarballFile)));
+  const git1 = (...args) => git(args);
+
   const run = {
     version() {
       if (pkgRead.error) return { ok: false, detail: "package.json can't be read" };
@@ -284,50 +442,72 @@ export function releaseCheck({
     changelog: () => changelogResults().changelog,
     "changelog-date": () => changelogResults()["changelog-date"],
     unreleased: () => changelogResults().unreleased,
+    "doc-refs"() {
+      const listed = git1("ls-files", "-z");
+      if (listed.status !== 0) return { ok: false, detail: "git ls-files failed" };
+      const paths = listed.stdout
+        .split("\0")
+        .filter((path) => (/\.md$/i.test(path) && path !== "CHANGELOG.md") || path.startsWith("templates/"));
+      const files = Object.fromEntries(paths.map((path) => [path, readText(join(root, path)) ?? ""]));
+      const tagCommit = (name) => {
+        const found = git1("rev-parse", "--verify", "--quiet", `refs/tags/${name}^{commit}`);
+        return found.status === 0 ? found.stdout.trim() : undefined;
+      };
+      return checkDocRefs({ repository: repositoryOf(needPackage()), version, files, tagCommit });
+    },
     "clean-tree": () => checkCleanTree(git),
     branch: () => checkBranch(git, branch),
     "tag-absent": () =>
       validTag === undefined ? { ok: false, detail: "no valid tag to look for" } : checkTagAbsent(git, validTag),
-    "pack-files": () =>
-      pkgRead.error ? { ok: false, detail: "package.json can't be read" } : checkPackFiles(pkg, packFiles(root)),
+    "signing-key"() {
+      const signers = loadSigners(root, signersFile);
+      const value = (key) => {
+        const found = git1("config", "--get", key);
+        return found.status === 0 ? found.stdout.trim() : "";
+      };
+      return signingKeyIsExpected({
+        gpgFormat: value("gpg.format"),
+        signingKey: value("user.signingkey"),
+        signers,
+        readFile,
+      });
+    },
     "pack-reproducible"() {
-      const { first, second, same } = packTwice(root);
+      const { first, second, same } = packedOnce();
       return same
         ? { ok: true, detail: `${first.sha256}  ${printable(first.filename)}` }
-        : {
-            ok: false,
-            detail: `the packs differ: ${first.sha256.slice(0, 12)} and ${second.sha256.slice(0, 12)}`,
-          };
+        : { ok: false, detail: `the packs differ: ${first.sha256.slice(0, 12)} and ${second.sha256.slice(0, 12)}` };
+    },
+    "pack-files": () => checkPackFiles(needPackage(), tarball().paths),
+    sbom() {
+      const lock = readJson(join(root, "package-lock.json"));
+      if (lock.error) return { ok: false, detail: "package-lock.json can't be read" };
+      const document = sbomFile === undefined ? sbom(root) : JSON.parse(readFileSync(resolve(root, sbomFile), "utf8"));
+      return checkSbom({
+        sbom: document,
+        pkg: needPackage(),
+        lock: lock.value,
+        tarball: tarball(),
+        noRuntimeDependencies,
+      });
     },
   };
 
   const results = CHECKS.filter(([id]) => only.includes(id)).map(([id, title]) => {
     try {
-      return { id, title, ...run[id]() };
+      return { id, title, ...toStatus(run[id]()) };
     } catch (error) {
-      return { id, title, ok: false, detail: `couldn't check: ${oneLine(String(error?.message ?? error))}` };
+      return { id, title, status: "fail", detail: `couldn't check: ${oneLine(String(error?.message ?? error))}` };
     }
   });
   return { tag: validTag, results };
 }
 
-/** The report lines: a Markdown table and a verdict. */
+/** The local-readiness report lines. */
 export function renderReleaseCheck({ tag, results }, { skipped = 0 } = {}) {
-  const failed = results.filter((result) => !result.ok).length;
-  const cell = (text) => text.replace(/\|/g, "\\|");
-  const lines = [
-    `ci-kit release check${tag ? ` ${tag}` : ""} (dry run: nothing is tagged, committed, pushed or published)`,
-    "",
-    "| Check | Result | Detail |",
-    "| --- | --- | --- |",
-    ...results.map((result) => `| ${result.id} | ${result.ok ? "pass" : "FAIL"} | ${cell(result.detail)} |`),
-    "",
-  ];
-  if (skipped > 0) lines.push(`${skipped} check(s) not selected by --only.`);
-  if (failed === 0) {
-    lines.push(`Ready: all ${results.length} check(s) passed.`);
-  } else {
-    lines.push(`Not ready: ${failed} of ${results.length} check(s) failed.`);
-  }
-  return { lines, failed };
+  return renderReport({
+    heading: `ci-kit release check${tag ? ` ${tag}` : ""}: local readiness (dry run: nothing is tagged, committed, pushed or published)`,
+    results,
+    skipped,
+  });
 }

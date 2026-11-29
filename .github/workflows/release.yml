@@ -109,7 +109,9 @@ jobs:
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
 
       # CycloneDX, from the lockfile, without the dev dependencies: the tarball's runtime
-      # dependencies, which must be none.
+      # dependencies, which must be none. `release check --only sbom` is the same check as before
+      # tagging and as `ci-kit release verify` on the published SBOM (src/sbom.mjs): it names this
+      # package, matches the packed package.json and the lockfile, and lists no component.
       - name: SBOM
         id: sbom
         env:
@@ -117,19 +119,7 @@ jobs:
         run: |
           sbom="${TARBALL%.tgz}.cdx.json"
           npm sbom --sbom-format cyclonedx --sbom-type application --omit dev --package-lock-only > "$sbom"
-          node -e '
-            const sbom = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-            const pkg = require("./package.json");
-            const root = sbom.metadata?.component ?? {};
-            if (sbom.bomFormat !== "CycloneDX" || root.name !== pkg.name || root.version !== pkg.version) {
-              console.error("::error::The SBOM does not describe " + pkg.name + "@" + pkg.version + ".");
-              process.exit(1);
-            }
-            if ((sbom.components ?? []).length !== 0) {
-              console.error("::error::The SBOM lists runtime dependencies. ci-kit has none.");
-              process.exit(1);
-            }
-          ' "$sbom"
+          node bin/ci-kit.mjs release check --only sbom --sbom "$sbom" --tarball "$TARBALL" --no-runtime-deps
           echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
 
       - name: Checksums
