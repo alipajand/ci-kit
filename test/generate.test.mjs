@@ -33,7 +33,9 @@ import {
   renderWorkflow,
   runGenerate,
 } from "../src/generate.mjs";
+import { evaluateTemplate, literal, OPAQUE } from "../src/expression.mjs";
 import { lintWorkflow } from "../src/lint.mjs";
+import { verifyResults } from "../src/result.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -310,6 +312,33 @@ describe("ci-kit generate: files", () => {
     assert.equal(readFileSync(join(derived, ".github/workflows/ci.yml"), "utf8"), "name: mine\n");
   });
 
+  it(
+    "reads only the repository's own config: no symbolic link, no other kind of file",
+    {
+      skip: process.platform === "win32",
+    },
+    () => {
+      const repo = copy(join(FIXTURES, "discover/trees/go"));
+      const elsewhere = mkdtempSync(join(tmpdir(), "ci-kit-generate-policy-"));
+      writeFileSync(join(elsewhere, "policy.json"), JSON.stringify({ jobs: { all: { paths: ["**"] } } }));
+      mkdirSync(join(repo, "ci"));
+      symlinkSync(join(elsewhere, "policy.json"), join(repo, "ci/policy.json"));
+      const linked = run(["--root", repo, "--config", "ci/policy.json", "--write"]);
+      assert.equal(linked.code, EXIT.environment);
+      assert.match(linked.err, /symbolic link/);
+      // A directory below the config's path that is a link counts too.
+      symlinkSync(elsewhere, join(repo, "linked"));
+      assert.equal(run(["--root", repo, "--config", "linked/policy.json"]).code, EXIT.environment);
+      mkdirSync(join(repo, "ci/dir.json"));
+      const directory = run(["--root", repo, "--config", "ci/dir.json"]);
+      assert.equal(directory.code, EXIT.environment);
+      assert.match(directory.err, /isn't a regular file/);
+      assert.ok(!existsSync(join(repo, ".github/workflows/ci.yml")));
+      // The default config genuinely absent: discovery as before.
+      assert.equal(run(["--root", repo]).code, EXIT.ok);
+    }
+  );
+
   it("refuses to write through a symbolic link", { skip: process.platform === "win32" }, () => {
     const repo = copy(join(FIXTURES, "discover/trees/go"));
     const elsewhere = mkdtempSync(join(tmpdir(), "ci-kit-generate-elsewhere-"));
@@ -509,11 +538,61 @@ describe("ci-kit generate: the command", () => {
   it("refuses a planned job named like a plan job output", () => {
     const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-reserved-"));
     mkdirSync(join(repo, ".github"));
-    for (const id of ["evidence", "mode"]) {
+    // The runner keeps outputs by name ignoring case, so a case variant collides too.
+    for (const id of ["evidence", "mode", "Evidence", "MODE"]) {
       writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify({ jobs: { [id]: { paths: ["**"] } } }));
       const result = run(["--root", repo]);
       assert.equal(result.code, EXIT.config, id);
       assert.match(result.err, new RegExp(`job ${id} has the name of a plan job output`));
+    }
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ jobs: { Test: { paths: ["a/**"] }, test: { paths: ["b/**"] } } })
+    );
+    const twins = run(["--root", repo]);
+    assert.equal(twins.code, EXIT.config);
+    assert.match(twins.err, /differ only in case/);
+    // A name that only contains a reserved one is fine.
+    writeFileSync(join(repo, ".github/ci-kit.json"), JSON.stringify({ jobs: { "evidence-check": { paths: ["**"] } } }));
+    assert.equal(run(["--root", repo]).code, EXIT.ok);
+  });
+
+  it("decides a release job as the judge does, or runs it where the judge accepts either result", () => {
+    // GitHub compares strings ignoring case and has no case-sensitive comparison, while the judge
+    // matches fullBranches exactly. The workflow condition must hold wherever the judge requires
+    // the job (it never skips one that had to run); where it runs a job the judge doesn't
+    // require, the judge passes a success and fails a failure, so it never passes a failure.
+    const config = parseConfig(
+      JSON.stringify({ fullBranches: ["main"], jobs: { t: { paths: ["**"] } }, release: { jobs: ["e2e"] } })
+    );
+    const inventory = { components: [], unknown: [], nodeManager: "npm" };
+    const { text } = renderWorkflow({
+      config,
+      configPath: ".github/ci-kit.json",
+      inventory,
+      pins: loadPins(),
+      root: ROOT,
+    });
+    const condition = text.split("\n  e2e:\n")[1].match(/^ {4}if: \$\{\{ (.*) \}\}$/m)[1];
+    const base = condition.match(/\(github\.base_ref == [^)]*\)|github\.base_ref == '[^']*'|\bfalse\b/)[0];
+    for (const baseRef of ["main", "Main", "MAIN", "dev"]) {
+      const runs = evaluateTemplate(`\${{ ${base} }}`, (path) =>
+        path.join(".") === "github.base_ref" ? literal(baseRef) : OPAQUE
+      ).value.value;
+      const judge = (result) =>
+        verifyResults(
+          config,
+          { changes: { result: "failure" }, t: { result: "success" }, e2e: { result } },
+          { event: "pull_request", baseRef, draft: false }
+        ).ok;
+      const required = !judge("skipped");
+      if (required) assert.equal(runs, true, `${baseRef}: the judge requires e2e, so the workflow runs it`);
+      if (runs && !required) {
+        assert.equal(judge("success"), true, baseRef);
+        assert.equal(judge("failure"), false, baseRef);
+      }
+      assert.equal(required, baseRef === "main", baseRef);
+      assert.equal(runs, baseRef.toLowerCase() === "main", baseRef);
     }
   });
 

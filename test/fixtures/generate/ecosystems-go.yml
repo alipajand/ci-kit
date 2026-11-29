@@ -83,7 +83,7 @@ jobs:
       # go: the runner image's toolchain. Add a setup step pinned by SHA to choose its version.
       - name: Test tools/gen
         run: |
-          go -C tools/gen test ./...
+          GOWORK=off go -C tools/gen test ./...
 
   test-server:
     needs: changes

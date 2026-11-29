@@ -264,13 +264,19 @@ function dependencies(reader, found) {
 }
 
 function commands(reader, found) {
+  // Go looks for a go.work in the directory it runs in and every parent, and refuses a module the
+  // workspace doesn't use. A module outside the root go.work's `use` list (a config include, a
+  // replace target) runs with workspace mode off, as its own module.
+  const work = readWork(reader);
+  const uses = new Set(work.uses ?? []);
   const out = {};
   for (const component of found) {
     const dir = component.dir === "" ? "." : component.dir;
+    const go = work.uses && !uses.has(component.dir) ? "GOWORK=off go" : "go";
     out[component.dir] = {
-      build: `go -C ${dir} build ./...`,
-      lint: `go -C ${dir} vet ./...`,
-      test: `go -C ${dir} test ./...`,
+      build: `${go} -C ${dir} build ./...`,
+      lint: `${go} -C ${dir} vet ./...`,
+      test: `${go} -C ${dir} test ./...`,
     };
   }
   return out;

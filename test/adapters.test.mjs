@@ -567,6 +567,31 @@ describe("go adapter", () => {
       ["libs/missing: no go.mod where a use or replace points"]
     );
   });
+
+  it("runs a module outside the root go.work's use list with workspace mode off", () => {
+    // Go finds the root go.work from any directory below it and refuses a module it doesn't use.
+    const files = {
+      "go.work": "go 1.22\nuse ./app\nreplace example.com/lib => ./lib\n",
+      "app/go.mod": "module example.com/app\nrequire example.com/lib v0\n",
+      "lib/go.mod": "module example.com/lib\n",
+      "tools/cli/go.mod": "module example.com/cli\n",
+    };
+    const { commands } = scan("go", files, ["tools/cli"]);
+    assert.deepEqual(commands.app.test, "go -C app test ./...");
+    assert.deepEqual(commands.lib.test, "GOWORK=off go -C lib test ./...");
+    assert.deepEqual(commands["tools/cli"], {
+      build: "GOWORK=off go -C tools/cli build ./...",
+      lint: "GOWORK=off go -C tools/cli vet ./...",
+      test: "GOWORK=off go -C tools/cli test ./...",
+    });
+    // Without a go.work there is no workspace to leave.
+    const alone = scan(
+      "go",
+      { "go.mod": "module example.com/root\n", "tools/cli/go.mod": "module example.com/cli\n" },
+      ["tools/cli"]
+    );
+    assert.deepEqual(alone.commands["tools/cli"].test, "go -C tools/cli test ./...");
+  });
 });
 
 describe("rust adapter", () => {

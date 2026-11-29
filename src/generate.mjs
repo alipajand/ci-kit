@@ -34,10 +34,21 @@
  * `init`, it previews by default and has no flag that replaces a file.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ADAPTERS, ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
-import { EXIT, STDIO, applyWrites, contractOf, jsonText, parseArgs, planWrite, printable, usageText } from "./cli.mjs";
+import {
+  EXIT,
+  STDIO,
+  applyWrites,
+  contractOf,
+  jsonText,
+  parseArgs,
+  planWrite,
+  printable,
+  usageText,
+  writeTarget,
+} from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "./config.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { loadSchema } from "./json-schema.mjs";
@@ -733,10 +744,48 @@ function checkSupported(config) {
       throw configError("fullBranches has a name generate won't write into a trigger or an expression");
     }
   }
-  for (const id of RESERVED_OUTPUTS) {
-    if (Object.hasOwn(config.jobs, id)) {
-      throw configError(`job ${id} has the name of a plan job output (${RESERVED_OUTPUTS.join(", ")}): rename it`);
+  // The runner keeps a job's outputs by name ignoring case: `Evidence` is `evidence`, and two
+  // planned jobs that differ only in case are one output.
+  const outputs = new Map(RESERVED_OUTPUTS.map((name) => [name, null]));
+  for (const id of Object.keys(config.jobs)) {
+    const key = id.toLowerCase();
+    if (outputs.has(key)) {
+      const other = outputs.get(key);
+      throw configError(
+        other === null
+          ? `job ${id} has the name of a plan job output (${RESERVED_OUTPUTS.join(", ")}, in any case): rename it`
+          : `jobs ${other} and ${id} differ only in case, and a job output's name ignores case: rename one`
+      );
     }
+    outputs.set(key, id);
+  }
+}
+
+/**
+ * The config's text, or null when there is none. The config is the repository's own file: one
+ * that is a symbolic link, sits below one, or isn't a regular file is refused (exit 4), never
+ * read, so the workflow can't come from a policy outside the checkout.
+ */
+function readConfigFile(root, path) {
+  let target;
+  let stat;
+  try {
+    target = writeTarget(root, path);
+    stat = lstatSync(target);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    if (error.code === "EUNSAFE") {
+      throw new GenerateError(`generate reads only the repository's own config: ${error.message}`, EXIT.environment);
+    }
+    throw new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
+  }
+  if (!stat.isFile()) {
+    throw new GenerateError(`${path} isn't a regular file`, EXIT.environment);
+  }
+  try {
+    return readFileSync(target, "utf8");
+  } catch (error) {
+    throw new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
   }
 }
 
@@ -758,14 +807,7 @@ export function generateFiles(root, { configPath = DEFAULT_CONFIG_PATH, pins, di
   } catch (error) {
     throw new GenerateError(`can't read the pin table (${error.message})`, EXIT.environment);
   }
-  let text = null;
-  try {
-    text = readFileSync(join(root, path), "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") {
-      throw new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
-    }
-  }
+  let text = readConfigFile(root, path);
   const files = [];
   const notes = [];
   let source = "file";
