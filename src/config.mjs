@@ -59,6 +59,16 @@ const stringList = (value, where) => {
   return value;
 };
 
+// Job ids are echoed into the log and the job summary, and on a pull request the config may be the
+// pull request's own: a newline or a backtick in one could start a workflow command or close the
+// summary's code block. A workflow job id has neither.
+const jobIdList = (value, where) => {
+  if (stringList(value, where).some((job) => !JOB_NAME.test(job))) {
+    fail(`${where} must list workflow job ids`);
+  }
+  return value;
+};
+
 const globList = (value, where) => {
   for (const pattern of stringList(value, where)) {
     globToRegExp(pattern);
@@ -157,6 +167,11 @@ export function normalizeConfigShape(raw) {
       fail(`${key} must be a non-empty string`);
     }
   }
+  for (const key of ["planJob", "resultJob"]) {
+    if (!JOB_NAME.test(config[key])) {
+      fail(`${key} must be a workflow job id`);
+    }
+  }
   if (typeof config.exactPlan !== "boolean") {
     fail("exactPlan must be a boolean");
   }
@@ -169,7 +184,7 @@ export function normalizeConfigShape(raw) {
   }
   globList(config.workspaces, "workspaces");
   globList(config.noImpact, "noImpact");
-  stringList(config.alwaysRun, "alwaysRun");
+  jobIdList(config.alwaysRun, "alwaysRun");
   globList(config.alwaysRunPaths, "alwaysRunPaths");
 
   if (!config.jobs || typeof config.jobs !== "object" || Array.isArray(config.jobs)) {
@@ -245,7 +260,7 @@ export function normalizeConfigShape(raw) {
   if (strict) {
     onlyKeys(config.release, ["jobs"], "release");
   }
-  config.release = { jobs: stringList(optionalList(config.release, "jobs", strict), "release.jobs") };
+  config.release = { jobs: jobIdList(optionalList(config.release, "jobs", strict), "release.jobs") };
 
   if (config.manual !== false) {
     const manual = config.manual;
@@ -260,7 +275,7 @@ export function normalizeConfigShape(raw) {
     }
     config.manual = {
       event: strict && Object.hasOwn(manual, "event") ? manual.event : (manual.event ?? "workflow_dispatch"),
-      jobs: stringList(optionalList(manual, "jobs", strict), "manual.jobs"),
+      jobs: jobIdList(optionalList(manual, "jobs", strict), "manual.jobs"),
       pinnedSha: manual.pinnedSha === true,
     };
     if (typeof config.manual.event !== "string" || (strict && config.manual.event === "")) {

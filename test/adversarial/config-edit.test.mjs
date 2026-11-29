@@ -4,6 +4,12 @@
  * edited config, passes with the job skipped.
  * Defence: `config-source: base` plans and judges with the base commit's config (#14). The
  * source is an action input, so the config can't choose it.
+ *
+ * Threat: with the default `config-source: workspace`, the edited config names a job such as
+ * "x\n::error::..." or "x```", which CI result echoes into its log and job summary, to start a
+ * workflow command or close the summary's code block.
+ * Defence: every job name in the config is held to the workflow job id rule, so the config is
+ * rejected (the plan fails, every job runs and CI result fails) before anything echoes it.
  */
 
 import assert from "node:assert/strict";
@@ -124,5 +130,29 @@ describe("adversarial: config edits", () => {
       }),
       { numRuns: 200 }
     );
+  });
+
+  it("a job name in the config can't carry a workflow command or a code fence", () => {
+    const names = ["x\n::error::injected", "x\r::add-mask::y", "x```", "`x`", "x y", "x\u2028y", "-x"];
+    const edits = {
+      planJob: (raw, name) => (raw.planJob = name),
+      resultJob: (raw, name) => (raw.resultJob = name),
+      alwaysRun: (raw, name) => (raw.alwaysRun = [name]),
+      "release.jobs": (raw, name) => (raw.release = { jobs: [name] }),
+      "manual.jobs": (raw, name) => {
+        raw.release = { jobs: [name] };
+        raw.manual = { jobs: [name] };
+      },
+    };
+    for (const [key, edit] of Object.entries(edits)) {
+      for (const name of names) {
+        const text = headText((raw) => edit(raw, name));
+        assert.throws(
+          () => parseConfig(text),
+          /must be a workflow job id|must list workflow job ids/,
+          `${key}: ${name}`
+        );
+      }
+    }
   });
 });

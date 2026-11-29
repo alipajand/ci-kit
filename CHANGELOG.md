@@ -4,6 +4,15 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+### Security
+
+- Every job a config names is held to the workflow job id rule, as the `jobs` keys already were. `planJob`, `resultJob`, `alwaysRun`, `release.jobs` and `manual.jobs` only had to be non-empty strings, and CI result printed them in its log and job summary. With `config-source: workspace` a pull request supplies its own config, so a line break in one of these names wrote a workflow command (an annotation, `::add-mask::`, `::stop-commands::`) into the result job's log, and a backtick fence ended the summary's code block and rendered the rest as Markdown. The verdict could only get stricter: a name that isn't a job id is missing from `needs`, so CI result failed or required every job. The config schema matches (`$defs/jobIdList`).
+- CI result writes each verdict line as one log line. Every code block in a summary or check run (`result`, `verify`, `settings`) uses a fence longer than any run of backticks in its lines.
+
+A config that names a job with anything but a workflow job id now fails the plan: every job runs and CI result fails. GitHub job ids follow the same rule, so such a name never matched a job.
+
+### Compatibility
+
 - CI runs the CLI and the test suite on macOS and Windows ([#31](https://github.com/alipajand/ci-kit/issues/31), [#21](https://github.com/alipajand/ci-kit/issues/21)): a new **CLI tests** job (`macos-15`, `windows-2025`, Node 24) runs `ci-kit lint`, `npm test` and `npm run pack:check`. It is planned with the tests' paths (`platforms` in `.github/ci-kit.json`) and CI result requires it whenever it is planned; no required check is added. On Windows `test/release-no-write.test.mjs` skips, since its `#!/bin/sh` program wrappers can't run there, and so does the discovery reader's FIFO case; the file-name tests write only the names NTFS allows (no tab or newline); the guides' bash samples run in Git Bash. The link checker in `test/links.test.mjs` resolves links as `/` paths on every platform. `.gitattributes` checks the repository out with LF everywhere, so the tarball, goldens and doc tests read the same bytes on Windows.
 - Fixed: in a workflow checked out with CRLF line endings (Windows, `core.autocrlf`), the CR at the end of each line hid every `key: value` (`needs:`, `if:`, `name:`, `uses:`) from the workflow reader. `ci-kit lint` reported plan-guard and plan-job findings on a correct workflow, and `ci-kit settings` took the result job's id for its check name. The reader now takes LF, CRLF and CR line breaks.
 - Fixed: with `config-source: base`, a checkout whose `.github/ci-kit.json` differs from the base only in line endings no longer gets the notice that the pull request changes the config.
