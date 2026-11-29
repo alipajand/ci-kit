@@ -7,14 +7,15 @@
  * - `full`: every planned job. A ready pull request carrying one of `fullLabels`, a pull request
  *   into or a push to one of `fullBranches`, any push, any other event (a schedule, a manual run, a
  *   merge queue), a missing comparison base, or a changed file nothing in the configuration places.
- * - `remerge`: the pull request's head only re-merges an earlier head that passed CI with the base
- *   branch, and the files edited by hand in that merge select no job. Selects no job. Never with
- *   `exactPlan`. The combined tree of the earlier head and the base is not tested in this mode.
+ * - `remerge`: no longer produced. Until 1.3.2 it skipped every job when the head re-merged an
+ *   earlier head that had passed; an earlier run doesn't verify the merge candidate
+ *   (GHSA-6w26-j475-gv7x), so a `remerge` plan is now always unusable and the judge requires
+ *   every job.
  * - `markdown`: every changed file is Markdown no job builds (`markdownOnly`), and none is an agent
  *   instruction file. Selects no job, and the always-run jobs are skipped too.
  * - `impact`: the jobs the changed files select.
  *
- * Only `impact`, `remerge` and `markdown` can skip work, and only on a ready pull request into a
+ * Only `impact` and `markdown` can skip work, and only on a ready pull request into a
  * branch outside `fullBranches`. Everything else fails towards running.
  */
 
@@ -66,20 +67,11 @@ export function isMarkdownOnly(config, changedFiles) {
  * @param {object} config normalised configuration
  * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
  *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
- *   labels?: string[], remerge?: { previous: string, edited: string[] } | null }} input
+ *   labels?: string[] }} input
  * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
  */
 export function planJobs(config, input) {
-  const {
-    event,
-    baseRef = "",
-    draft = false,
-    conflict = false,
-    changedFiles,
-    workspaces = [],
-    labels = [],
-    remerge = null,
-  } = input;
+  const { event, baseRef = "", draft = false, conflict = false, changedFiles, workspaces = [], labels = [] } = input;
   const pullRequest = event === "pull_request";
   if (pullRequest && draft) {
     return { mode: "draft", reason: "draft pull request", jobs: allJobs(config, false) };
@@ -100,20 +92,6 @@ export function planJobs(config, input) {
   }
   if (!Array.isArray(changedFiles)) {
     return { mode: "full", reason: "no comparison base", jobs: allJobs(config, true) };
-  }
-
-  if (remerge && !config.exactPlan) {
-    const edits = selectJobs(config, remerge.edited, workspaces);
-    if (!edits.unplaced.length && Object.values(edits.jobs).every((run) => !run)) {
-      const edited = remerge.edited;
-      return {
-        mode: "remerge",
-        reason: `re-merge of ${remerge.previous.slice(0, 9)}, which passed CI, with ${baseRef}; ${
-          edited.length > 0 ? `edited by hand: ${list(edited)}` : "no hand edits"
-        }`,
-        jobs: allJobs(config, false),
-      };
-    }
   }
 
   if (isMarkdownOnly(config, changedFiles)) {
@@ -231,20 +209,16 @@ export function planProblems(config, outputs, { event, baseRef, draft, labels = 
       selectsNothing("conflict");
       break;
     case "remerge":
+      problems.push("mode remerge is disabled since 1.3.2: an earlier run doesn't verify this merge candidate");
+      break;
     case "markdown":
       if (!scoped) {
         problems.push(
           `mode ${outputs.mode} for ${forced ? `a pull request labeled ${forced}` : "an event"} that must run every job`
         );
       }
-      if (outputs.mode === "markdown" && !config.markdownOnly) {
+      if (!config.markdownOnly) {
         problems.push("mode markdown, but markdownOnly is off");
-      }
-      if (outputs.mode === "remerge" && !config.remerge) {
-        problems.push("mode remerge, but remerge is off");
-      }
-      if (outputs.mode === "remerge" && config.exactPlan) {
-        problems.push("mode remerge, but exactPlan is on");
       }
       selectsNothing(outputs.mode);
       break;

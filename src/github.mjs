@@ -102,18 +102,6 @@ export async function api(path, token = process.env.GITHUB_TOKEN) {
   return response.json();
 }
 
-/** Whether a run of `workflow` (a file name) succeeded on `sha`. */
-export async function workflowPassedOn({ repository, workflow, sha, token }) {
-  if (!repository || !/^[0-9a-f]{40,64}$/.test(sha)) {
-    return false;
-  }
-  const body = await api(
-    `/repos/${repository}/actions/workflows/${encodeURIComponent(workflow)}/runs?head_sha=${sha}&status=success&per_page=1`,
-    token
-  );
-  return Number(body.total_count) > 0;
-}
-
 /** `git rev-parse`, or "" when the revision doesn't exist (a shallow checkout). */
 export function revParse(root, rev) {
   try {

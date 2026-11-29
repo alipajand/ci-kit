@@ -9,7 +9,7 @@ import { FIXTURE } from "./helpers.mjs";
 describe("commands", () => {
   it("plans a pull request from the merge checkout", () => {
     const { root, base, head } = pullRequestCheckout({ "apps/api/a.ts": "a\n" });
-    // No GITHUB_REPOSITORY: the conflict and re-merge lookups are skipped, with a warning.
+    // No GITHUB_REPOSITORY: the conflict lookup is skipped, with a warning.
     const result = run("plan", root, { payload: pr(base, head), env: { GITHUB_EVENT_NAME: "pull_request" } });
     assert.equal(result.status, 0, result.stdout);
     assert.equal(result.outputs.mode, "impact");

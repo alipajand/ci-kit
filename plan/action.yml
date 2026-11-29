@@ -8,8 +8,7 @@ inputs:
     default: .github/ci-kit.json
   token:
     description: >-
-      Token for the merge-conflict and re-merge lookups. Needs pull-requests: read, and
-      actions: read when remerge is on.
+      Token for the merge-conflict lookup. Needs pull-requests: read.
     required: false
     default: ${{ github.token }}
 outputs:
