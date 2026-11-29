@@ -54,10 +54,15 @@ export function anchorsOf(text) {
     }
     const heading = fence ? null : /^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
     if (!heading) continue;
-    const slug = heading[1]
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/<[^>]+>/g, "")
-      .replace(/[<>]/g, "") // what a nested or unclosed tag leaves; GitHub's anchors never hold either
+    // Strip HTML tags until none is left, then any bracket a nested or unclosed tag leaves:
+    // GitHub's anchors hold neither.
+    let title = heading[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
+    for (let previous; previous !== title;) {
+      previous = title;
+      title = title.replace(/<[^>]+>/g, "");
+    }
+    const slug = title
+      .replace(/[<>]/g, "")
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M}\- _]/gu, "")
       .replace(/ /g, "-");
