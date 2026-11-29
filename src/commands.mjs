@@ -4,7 +4,7 @@
  * the safe direction (a failed plan makes the judge require every job).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
@@ -32,7 +32,7 @@ import {
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
-import { planJobs } from "./plan.mjs";
+import { isAgentInstruction, planJobs } from "./plan.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
@@ -468,8 +468,18 @@ export async function runSettings({
     out("::error::ci-kit settings: the required check name has unexpected characters; pass --check.");
     return 2;
   }
-  // Every root agent file, whether or not the checkout has it: a pull request can add one.
-  const policyPaths = [config.workflow, configPath, ...ROOT_AGENT_FILES];
+  // Every root agent file, whether or not the checkout has it (a pull request can add one), and
+  // each one the checkout has under another case, as it is named on disk: agents read `agents.md`
+  // as `AGENTS.md` (isAgentInstruction), but CODEOWNERS matches case.
+  const entries = (dir) => {
+    try {
+      return readdirSync(join(root, dir)).map((name) => (dir ? `${dir}/${name}` : name));
+    } catch {
+      return [];
+    }
+  };
+  const present = [...entries(""), ...entries(".github")].filter((path) => isAgentInstruction(path));
+  const policyPaths = [...new Set([config.workflow, configPath, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
   const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
