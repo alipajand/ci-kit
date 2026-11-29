@@ -650,6 +650,86 @@ describe("rust adapter", () => {
       ["a: a nested [workspace], whose members ci-kit doesn't read", "b: no [package] name", "c: unreadable: io"]
     );
   });
+
+  it("reads [replace] keys in the name@version and source-qualified forms, and reports one it can't name", () => {
+    const found = scan("rust", {
+      "Cargo.toml": cargo([
+        "[workspace]",
+        'members = ["app"]',
+        "[replace]",
+        '"bar@0.2.0" = { path = "vendor/bar" }',
+        '"https://github.com/acme/baz.git#baz" = { path = "vendor/baz" }',
+        '"gone@1.0.0" = { path = "vendor/gone" }',
+        '[replace."registry+https://github.com/rust-lang/crates.io-index#foo@0.1.0"]',
+        'path = "vendor/foo"',
+      ]),
+      "app/Cargo.toml": cargo([
+        "[package]",
+        'name = "app"',
+        "[dependencies]",
+        'bar = "0.2"',
+        'baz = "1"',
+        'foo = "0.1"',
+      ]),
+      "vendor/bar/Cargo.toml": '[package]\nname = "bar"\n',
+      "vendor/baz/Cargo.toml": '[package]\nname = "baz"\n',
+      "vendor/foo/Cargo.toml": '[package]\nname = "foo"\n',
+    });
+    assert.deepEqual(
+      found.edges.map((edge) => `${edge.from}>${edge.to}`),
+      ["app>vendor/bar", "app>vendor/baz", "app>vendor/foo"]
+    );
+    // A path an `@` key points at must hold a package, as a `:` key's must.
+    assert.deepEqual(
+      found.unknown.map((item) => `${item.dir}: ${item.reason}`),
+      ["vendor/gone: no Cargo.toml where a member or path dependency points"]
+    );
+    const reason = ": a [replace] key isn't a package ID ci-kit can read";
+    for (const key of ["https://github.com/acme/q.git", "https://github.com/acme/q.git#0.1.0", "a.b", "q@1@2"]) {
+      assert.deepEqual(
+        unknownOf("rust", { "Cargo.toml": `[replace]\n"${key}" = { path = "vendor/q" }\n` }),
+        [reason],
+        key
+      );
+    }
+  });
+
+  it("reports workspace members or exclude written as a table as unknown, not as no members", () => {
+    for (const [key, body] of [
+      ["members", "[workspace.members]\na = 1\n"],
+      ["members", "[[workspace.members]]\na = 1\n"],
+      ["members", "[workspace]\nmembers = {}\n"],
+      ["members", '[workspace]\nmembers.a = "x"\n'],
+      ["exclude", '[workspace]\nmembers = ["a"]\nexclude = { a = "b" }\n'],
+      ["exclude", "[[workspace.exclude]]\n"],
+    ]) {
+      assert.deepEqual(unknownOf("rust", { "Cargo.toml": body }), [`: workspace.${key} isn't a list of strings`], body);
+    }
+  });
+
+  it("applies exclude to the workspace's members only, so a glob include and a literal one agree", () => {
+    const files = {
+      "Cargo.toml": '[workspace]\nmembers = ["apps/server"]\nexclude = ["apps/server/tools/tool"]\n',
+      "apps/server/Cargo.toml": '[package]\nname = "server"\n',
+      "apps/server/tools/tool/Cargo.toml": '[package]\nname = "tool"\n[dependencies]\nserver = { path = "../.." }\n',
+    };
+    const globbed = scan("rust", files, ["apps/server/tools/*"]);
+    assert.deepEqual(globbed, scan("rust", files, ["apps/server/tools/tool"]));
+    assert.deepEqual(
+      globbed.components.map((item) => item.name),
+      ["server", "tool"]
+    );
+    assert.deepEqual(globbed.edges, [{ from: "apps/server/tools/tool", to: "apps/server" }]);
+    // Without the include, exclude still takes it out of the members' glob.
+    const members = scan("rust", {
+      ...files,
+      "Cargo.toml": files["Cargo.toml"].replace('"apps/server"]', '"apps/server", "apps/server/tools/*"]'),
+    });
+    assert.deepEqual(
+      members.components.map((item) => item.name),
+      ["server"]
+    );
+  });
 });
 
 describe("jvm adapter", () => {
