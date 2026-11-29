@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.validate.v1.json",
   "title": "ci-kit validate --json, version 1",
-  "description": "The verdict on a ci-kit config: ok is true exactly when ci-kit would load it (exit 0). Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "description": "The verdict on a ci-kit config: ok is true exactly when ci-kit would load it (exit 0). Every problem carries a JSON pointer (RFC 6901). For a schema or validator problem it resolves to a value in the parsed config: \"\" is the whole document, used when the problem names no narrower place. For a json, file or internal problem there is no parsed config, and the pointer is \"\": no place is known. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
   "type": "object",
-  "required": ["version", "config", "ok", "declaredVersion", "errors"],
+  "required": ["version", "config", "ok", "declaredVersion", "errors", "warnings"],
   "properties": {
     "version": {
       "const": "ci-kit.validate/v1"
@@ -22,21 +22,37 @@
       "type": ["integer", "null"]
     },
     "errors": {
-      "description": "Why the config doesn't load; empty when ok.",
+      "description": "Why the config doesn't load; empty when ok. A schema error and a validator error about the same value can both appear: the schema's gives the exact place, the validator's is what the plan reports.",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/error"
+        "$ref": "#/$defs/problem"
+      }
+    },
+    "warnings": {
+      "description": "Schema errors in a legacy config (no version key) that the plan's lenient reading still accepts: it loads, and adding \"version\": 1 would make each one an error. Always empty for a versioned config.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/problem"
       }
     }
   },
   "$defs": {
-    "error": {
+    "problem": {
       "type": "object",
-      "required": ["message"],
+      "required": ["pointer", "message", "source"],
       "properties": {
+        "pointer": {
+          "description": "A JSON pointer into the config: \"\" or a sequence of /-prefixed reference tokens, with ~ written ~0 and / written ~1. With source schema or validator, \"\" is the whole parsed config. With source json, file or internal there is no parsed config to point into, and \"\" means no place is known.",
+          "type": "string",
+          "pattern": "^(/([^~/]|~[01])*)*$"
+        },
         "message": {
           "type": "string",
           "minLength": 1
+        },
+        "source": {
+          "description": "Which check found it: json (the file doesn't parse), file (it can't be read or isn't there), schema (schema/ci-kit.config.v1.json), validator (the plan's validator, src/config.mjs) or internal (ci-kit validate itself failed, exit 4: it says nothing about the config). A later version 1 may add a value; read one you don't know as a failure.",
+          "enum": ["json", "file", "schema", "validator", "internal"]
         }
       }
     }
