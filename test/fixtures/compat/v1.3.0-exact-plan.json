@@ -1,0 +1,50 @@
+{
+  "since": "v1.3.0",
+  "about": "exactPlan, the one key v1.3.0 added, with a $schema reference.",
+  "config": {
+    "$schema": "https://example.invalid/ci-kit.schema.json",
+    "exactPlan": true,
+    "jobs": {
+      "unit": {
+        "paths": ["src/**"]
+      },
+      "e2e": {
+        "paths": ["e2e/**"]
+      }
+    },
+    "noImpact": ["docs/**"],
+    "alwaysRun": ["lint"]
+  },
+  "normalized": {
+    "exactPlan": true,
+    "jobs": {
+      "unit": {
+        "workspaces": [],
+        "paths": ["src/**"]
+      },
+      "e2e": {
+        "workspaces": [],
+        "paths": ["e2e/**"]
+      }
+    },
+    "noImpact": ["docs/**"],
+    "alwaysRun": ["lint"]
+  },
+  "cases": [
+    {
+      "name": "one path job selected",
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["src/a.mjs"] },
+      "expect": { "mode": "impact", "reason": "no workspace affected", "run": ["unit"] }
+    },
+    {
+      "name": "no-impact files select nothing",
+      "input": { "event": "pull_request", "baseRef": "develop", "changedFiles": ["docs/a.txt"] },
+      "expect": { "mode": "impact", "reason": "no workspace affected", "run": [] }
+    },
+    {
+      "name": "a push to main runs everything",
+      "input": { "event": "push", "baseRef": "main", "changedFiles": ["src/a.mjs"] },
+      "expect": { "mode": "full", "reason": "push to main", "run": ["e2e", "unit"] }
+    }
+  ]
+}
