@@ -135,6 +135,20 @@ describe("protected verifier", () => {
       "plan/index.mjs",
     ]);
     assert.deepEqual(policyChanges(policyPatterns("c.json", "      - uses: ./\n"), ["a/b.ts"]), ["a/b.ts"]);
+    // A lone CR is a line break in YAML: the local action after it still counts.
+    for (const eol of ["\r\n", "\r"]) {
+      const text = workflow.replaceAll("\n", eol);
+      assert.deepEqual(policyPatterns(".github/ci-kit.json", text), patterns, JSON.stringify(eol));
+    }
+    // A script's text names no action. A line less indented than its block scalar's first line
+    // is where YAML parsers can disagree, so it counts.
+    const script =
+      "jobs:\n  a:\n    steps:\n      - run: |\n          echo uses: ./tools/a\n          uses: ./tools/b\n" +
+      "      - run: |\n            echo\n          uses: ./tools/c\n      - uses: ./tools/d\n";
+    assert.deepEqual(
+      policyPatterns(".github/ci-kit.json", script).filter((pattern) => pattern.startsWith("tools/")),
+      ["tools/c/", "tools/d/"]
+    );
   });
 
   it("finds a fork's pull request by its head, where the run lists no pull requests", async () => {
