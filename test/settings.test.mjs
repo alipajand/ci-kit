@@ -58,6 +58,7 @@ const GOOD = {
   [`${REPO}/rules/branches/main`]: GOOD_RULES,
   [`${REPO}/branches/main/protection`]: httpError(404, "Branch not protected"),
   [`${REPO}/rulesets/1`]: { id: 1, bypass_actors: [] },
+  [`${REPO}/contents?ref=main`]: [{ name: ".github", type: "dir" }],
   [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n"),
   [`${REPO}/codeowners/errors`]: { errors: [] },
   [`${REPO}/collaborators`]: [{ login: "a" }, { login: "b" }],
@@ -374,7 +375,92 @@ describe("settings", () => {
       get: fakeApi({ ...GOOD, [`${REPO}/contents/x.json?ref=main`]: { type: "dir" } }).get,
       files: ["x.json"],
     });
-    assert.match(dir.branchFiles.unknown, /x\.json isn't a file/);
+    assert.match(dir.branchFiles.unknown, /x\.json isn't a base64 file/);
+  });
+
+  it("requires an owner for an agent file the checkout names in another case", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    const config = '{"jobs":{"test":{"paths":["src/**"]}}}\n';
+    const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
+    writeFileSync(join(root, ".github/ci-kit.json"), config);
+    writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
+    writeFileSync(join(root, "agents.md"), "x\n");
+    const owners = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md"].map((name) => `/${name} @a`);
+    const output = [];
+    const { get } = fakeApi({
+      ...GOOD,
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(config),
+      [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(workflow),
+      [`${REPO}/contents/.github/CODEOWNERS`]: file([".github/ @ci", ...owners, ""].join("\n")),
+    });
+    assert.equal(await runSettings({ root, repository: "o/r", branch: "main", get, out: (l) => output.push(l) }), 1);
+    assert.match(output.join("\n"), /FAIL codeowners: .*gives no owner to agents\.md$/m);
+  });
+
+  it("reads a 404 as a missing file only once the branch's contents are readable", async () => {
+    const files = [".github/ci-kit.json"];
+    for (const top of [httpError(404, "Not Found"), httpError(403), { type: "file" }]) {
+      const settings = await readSettings({
+        repository: "o/r",
+        branch: "main",
+        files,
+        get: fakeApi({
+          ...GOOD,
+          [`${REPO}/contents?ref=main`]: top,
+          [`${REPO}/contents/.github/CODEOWNERS`]: httpError(404),
+        }).get,
+      });
+      assert.ok(settings.codeowners.unknown, "a 404 the token may not be allowed to see past isn't absence");
+      assert.ok(settings.branchFiles.unknown);
+      assert.equal(statusOf(assessSettings(settings, EXPECT), "codeowners"), "unknown");
+    }
+    const seen = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      files,
+      get: fakeApi({ ...GOOD, [`${REPO}/contents/.github/CODEOWNERS`]: httpError(404) }).get,
+    });
+    assert.equal(statusOf(assessSettings(seen, EXPECT), "codeowners"), "fail", "a readable branch without one");
+    assert.deepEqual(seen.branchFiles.value, { ".github/ci-kit.json": null });
+  });
+
+  it("reads a malformed rules or contents answer as unknown, not a crash", async () => {
+    for (const rules of [0, "x", [null], [{}], [{ type: 1 }], { rules: [] }]) {
+      const settings = await readSettings({
+        repository: "o/r",
+        branch: "main",
+        get: fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: rules }).get,
+      });
+      assert.equal(settings.rules.unknown, "an unexpected answer", JSON.stringify(rules));
+      assert.equal(settings.rulesets.unknown, "an unexpected answer");
+      assert.equal(statusOf(assessSettings(settings, EXPECT), "required-check"), "unknown");
+    }
+    const empty = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      get: fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: [] }).get,
+    });
+    assert.deepEqual(empty.rules, { value: [] }, "no rules is an answer");
+    const many = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      get: fakeApi({ ...GOOD, [`${REPO}/rules/branches/main`]: Array(100).fill({ type: "deletion" }) }).get,
+    });
+    assert.equal(many.rules.unknown, "more than one page of rules");
+    const noContent = { type: "file", encoding: "base64" };
+    const settings = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      files: ["x.json"],
+      get: fakeApi({
+        ...GOOD,
+        [`${REPO}/contents/.github/CODEOWNERS`]: noContent,
+        [`${REPO}/contents/x.json?ref=main`]: noContent,
+      }).get,
+    });
+    assert.match(settings.codeowners.unknown, /CODEOWNERS isn't a base64 file/);
+    assert.match(settings.branchFiles.unknown, /x\.json isn't a base64 file/);
   });
 
   it("asks for --check when the result job's name is an expression", async () => {
