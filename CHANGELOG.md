@@ -4,6 +4,15 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+### Security
+
+- Every job a config names is held to the workflow job id rule, as the `jobs` keys already were. `planJob`, `resultJob`, `alwaysRun`, `release.jobs` and `manual.jobs` only had to be non-empty strings, and CI result printed them in its log and job summary. With `config-source: workspace` a pull request supplies its own config, so a line break in one of these names wrote a workflow command (an annotation, `::add-mask::`, `::stop-commands::`) into the result job's log, and a backtick fence ended the summary's code block and rendered the rest as Markdown. The verdict could only get stricter: a name that isn't a job id is missing from `needs`, so CI result failed or required every job. The config schema matches (`$defs/jobIdList`).
+- CI result writes each verdict line as one log line. Every code block in a summary or check run (`result`, `verify`, `settings`) uses a fence longer than any run of backticks in its lines.
+
+A config that names a job with anything but a workflow job id now fails the plan: every job runs and CI result fails. GitHub job ids follow the same rule, so such a name never matched a job.
+
+### Functionality
+
 - `ci-kit validate` reports where each problem is ([#16](https://github.com/alipajand/ci-kit/issues/16)): every error has a JSON pointer into the config and a `source` (`schema`, `validator`, `json` or `file`), and the config is also checked against `schema/ci-kit.config.v1.json`. On a legacy config (no `version` key) a place only the schema rejects is a warning in the new `warnings` list, since the plan still accepts it; with `"version": 1` it is an error. The schema checker moved from the tests to `src/json-schema.mjs`. docs/VERSIONING.md states the compatibility and migration policy for the config, the actions, the plan's outputs and the CLI contracts.
 - Onboarding commands ([#21](https://github.com/alipajand/ci-kit/issues/21)): `ci-kit init` writes the starter config (with the workspaces discovery suggests) and workflow where they're absent, shows the diff of a file it would change and replaces one only with `--force`; `ci-kit validate` checks the config with the plan's validator; `ci-kit doctor` checks Node.js, git, the config and its workflow, `ci-kit lint`, the ci-kit action pins (the all-zero template placeholder fails) and, as warnings, `config-source: base`, CODEOWNERS and a protected verifier; `ci-kit explain --base <rev>` says why each job runs or is skipped for a change, with the plan's own planner. They share conventions (`src/cli.mjs`): strict arguments, `--json` documents with a contract id `ci-kit.<command>/v1` and a schema in `schema/`, exit codes 0 ok, 1 findings, 2 usage, 3 configuration error, 4 environment or I/O error, and writes that are idempotent, confined to the root, never through a symbolic link and previewed by `--dry-run`. The existing commands keep their arguments, output and exit codes.
 
