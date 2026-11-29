@@ -34,7 +34,7 @@ import { rustAdapter } from "./rust.mjs";
 import { cachedReader, checkoutReader, commitReader } from "./reader.mjs";
 
 export { ADAPTER_IDS, ADAPTER_VERSION };
-export { checkoutReader, commitReader, memoryReader } from "./reader.mjs";
+export { SYMLINK, checkoutReader, commitReader, memoryReader } from "./reader.mjs";
 
 /** The adapters by id. */
 export const ADAPTERS = Object.freeze({

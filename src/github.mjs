@@ -196,6 +196,13 @@ export function listTreeFiles(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
+/** The names of the symbolic links directly in `dir` at commit `sha`, or [] when there is no such directory. */
+export function listTreeLinks(root, sha, dir) {
+  return listTree(root, sha, dir)
+    .filter((entry) => entry.mode === "120000")
+    .map((entry) => entry.name);
+}
+
 function listTree(root, sha, dir) {
   requireCommit(root, sha);
   const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   ADAPTERS,
   ADAPTER_IDS,
   ADAPTER_VERSION,
+  SYMLINK,
   checkoutReader,
   commitReader,
   memoryReader,
@@ -136,6 +138,20 @@ describe("adapter readers", () => {
     writeFileSync(join(root, "src/a.sln"), "x");
     symlinkSync(join(root, "src/a.sln"), join(root, "src/linked.sln"));
     assert.deepEqual(checkoutReader(root).listFiles("src"), ["a.sln", "b.csproj"], "no directory, no link");
+    assert.deepEqual(checkoutReader(root).listLinks("src"), ["linked.sln"]);
+    // At a commit, a link is listed as one and refused when read, not read as its target's path.
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x");
+    const linked = commitReader(root, git("rev-parse", "HEAD"));
+    assert.deepEqual(linked.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    assert.equal(linked.read("src/a.sln"), "x");
+    const memoryLinks = memoryReader({ "a.sln": SYMLINK, "b.sln": "" });
+    assert.deepEqual([memoryLinks.listFiles(""), memoryLinks.listLinks("")], [["b.sln"], ["a.sln"]]);
+    assert.throws(() => memoryLinks.read("a.sln"), /symbolic link/);
     assert.deepEqual(checkoutReader(root).listFiles("missing"), []);
     const { root: clone, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, "dotnet") });
     assert.deepEqual(commitReader(clone, base).listFiles("src/Acme.Core"), ["Acme.Core.csproj", "Guard.cs"]);
@@ -910,6 +926,29 @@ describe("dotnet adapter", () => {
     assert.match(msbuildPath("src/a", "@(Items)").unknown, /property/);
     assert.match(msbuildPath("src/a", "%(Identity).cs").unknown, /property/);
     assert.match(msbuildPath("src/a", "  ").unknown, /empty/);
+    // $(MSBuildProjectDirectory) has no trailing separator; $(MSBuildThisFileDirectory) has one.
+    assert.match(msbuildPath("src/App", "$(MSBuildProjectDirectory).Shared/Shared.csproj").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)"), { unknown: "an empty path" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)x.props", { thisDir: "build" }), {
+      path: "build/x.props",
+    });
+    assert.deepEqual(msbuildPath("build", "$(MSBuildProjectDirectory)\\x.cs", { projectDir: "src/a" }), {
+      path: "src/a/x.cs",
+    });
+    // %XX escapes decode after the property check; an escaped * is a character, not a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "..\\shared%2Dfiles\\Used.cs"), { path: "src/shared-files/Used.cs" });
+    assert.deepEqual(msbuildPath("", "a%3Bb.cs"), { path: "a;b.cs" });
+    assert.deepEqual(msbuildPath("", "a%2A.cs"), { path: "a*.cs" });
+    assert.deepEqual(msbuildPath("", "a%2Db.csproj", { escaped: false }), { path: "a%2Db.csproj" });
+    assert.match(msbuildPath("", "a%00.cs").unknown, /control character/);
+    // A wildcard outside the repository is still a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "/opt/*.props"), { outside: true, glob: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\*.targets"), { outside: true, glob: true });
+    // After an external prefix, only a version property may follow.
+    assert.match(msbuildPath("src/a", "$(NuGetPackageRoot)$(CustomTargets)").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props"), {
+      outside: true,
+    });
   });
 
   it("reads .sln and .slnx solutions, skipping solution folders, and refuses the rest", () => {
@@ -1032,6 +1071,56 @@ describe("dotnet adapter", () => {
       [{ "A.csproj": csproj('<Import Project="$(Shared)\\x.targets" />') }, [], [/Import/]],
       [{ "a/A.csproj": csproj('<Import Project="..\\*.targets" />') }, ["a"], [/Import "\.\.\\\\\*\.targets"/]],
       [{ "A.csproj": csproj('<Import Project="..\\outside.targets" />') }, [], []],
+      [{ "A.csproj": csproj('<Import Project="/opt/*.props" />') }, [], [/Import "\/opt\/\*\.props"/]],
+      [
+        { "A.csproj": csproj('<Import Project="$(X).props" Sdk="Microsoft.NET.Sdk" />') },
+        [],
+        [/Import "\$\(X\)\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />') }, [], []],
+      [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { "A.csproj": csproj(), "Directory.Build.props": new Error("io") },
+        [],
+        [": Directory.Build.props is unreadable: io"],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Other/>" },
+        [],
+        [/imported x.props isn't an MSBuild file/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Project>" },
+        [],
+        [/imported x.props isn't a file ci-kit can read: the <Project>/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": new Error("io") },
+        [],
+        [/imported x.props isn't a file ci-kit can read: unreadable: io/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="x.props" />'),
+          "x.props": `<Project>${item("ProjectReference", "$(X)")}</Project>`,
+        },
+        [],
+        [/^: in the imported x.props, the ProjectReference "\$\(X\)"/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="i0.props" />'),
+          ...Object.fromEntries(
+            Array.from({ length: 70 }, (_, n) => [
+              `i${n}.props`,
+              `<Project><Import Project="i${n + 1}.props" /></Project>`,
+            ])
+          ),
+        },
+        [],
+        [": more imported files than ci-kit reads"],
+      ],
       [{ "A.csproj": csproj(item("Compile", "$(Gen)\\x.cs")) }, [], [/the item "\$\(Gen\)\\\\x.cs"/]],
       [
         {
@@ -1074,6 +1163,50 @@ describe("dotnet adapter", () => {
     assert.deepEqual(conflict.components, [], "neither project owns the directory");
   });
 
+  it("reads imported files and the nearest Directory.Build files in the project's context", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj('<Import Project="..\\build\\Common.props" />'),
+        "build/Build.csproj": csproj(),
+        // Items resolve from the project (app), $(MSBuildThisFileDirectory) and imports from this file.
+        "build/Common.props":
+          '<Project><ItemGroup><Compile Include="../shared/Used.cs" /><None Include="$(MSBuildThisFileDirectory)tool.json" /></ItemGroup><Import Project="More.props" /><Import Project="Missing.props" /></Project>',
+        "build/More.props":
+          '<Project><ItemGroup><ProjectReference Include="..\\lib\\Lib.csproj" /></ItemGroup><Import Project="Common.props" /></Project>',
+        "shared/Shared.csproj": csproj(),
+        "lib/Lib.csproj": csproj(),
+        // lib's nearest Directory.Build.props is its own, so the root one doesn't apply to it.
+        "lib/Directory.Build.props": "<Project/>",
+        "Directory.Build.props":
+          '<Project><ItemGroup><Analyzer Include="$(MSBuildThisFileDirectory)tools/an/An.dll" /></ItemGroup></Project>',
+        "tools/an/An.csproj": csproj(),
+      },
+      ["app", "build", "shared", "tools/an"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.dir),
+      ["app", "build", "lib", "shared", "tools/an"]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "app>build",
+      "app>lib",
+      "app>shared",
+      "app>tools/an",
+      "build>tools/an",
+      "shared>tools/an",
+    ]);
+  });
+
+  it("reports a solution that is gone by the time it's read", () => {
+    const listed = { ...memoryReader({}), listFiles: (dir) => (dir === "" ? ["x.sln"] : []) };
+    assert.deepEqual(
+      scanAdapter("dotnet", listed).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      ["x.sln: the solution isn't there any more"]
+    );
+  });
+
   it("detects solutions and project files at the root, and builds dotnet commands", () => {
     assert.deepEqual(ADAPTERS.dotnet.detect(memoryReader({ "global.json": "{}" })), {
       detected: false,
@@ -1105,6 +1238,9 @@ describe("dotnet adapter", () => {
         test: "dotnet test a/A.fsproj",
       },
     });
+    // A file name that isn't one plain shell word is quoted.
+    const quoted = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "x", manifest: "a/My App's.csproj" }]);
+    assert.equal(quoted.a.build, "dotnet build 'a/My App'\\''s.csproj'");
   });
 });
 

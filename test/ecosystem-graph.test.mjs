@@ -659,42 +659,71 @@ describe("dotnet components on a pull request", () => {
     );
   });
 
+  // The solution at the root belongs to no component, so a pull request that edits it plans full.
+  // These variants change the solution on the base instead, so only the base's graph keeps a job.
+  const SLN = fixture("Acme.sln");
+  const WITHOUT_WORKER = SLN.replace(/Project\("\{F2A71F9B[^\n]*\nEndProject\n/, "");
+  const WITHOUT_CORE = SLN.replace(/Project\("\{FAE04EC0[^\n]*Acme\.Core\.csproj[^\n]*\nEndProject\n/, "");
+
   it("still runs test-worker when the pull request renames the project file", () => {
-    const renamed = plan({
-      ...WORKER,
-      [WORKER_PROJECT]: null,
-      "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT),
-      "Acme.sln": fixture("Acme.sln").replace("Acme.Worker.fsproj", "Acme.Worker2.fsproj"),
-    });
-    assert.equal(renamed.status, 0, renamed.stdout);
+    const renamed = plan(
+      { ...WORKER, [WORKER_PROJECT]: null, "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT) },
+      {
+        onBase: {
+          ".github/ci-kit.json": withConfig({
+            components: [{ adapter: "dotnet", include: ["tools/*", "src/Acme.Worker"] }],
+          }),
+          "Acme.sln": WITHOUT_WORKER,
+        },
+      }
+    );
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
     assert.equal(renamed.jobs["test-worker"], true, "the base's graph still calls src/Acme.Worker Acme.Worker");
+    // Renaming it in the solution too edits a root file, which plans full.
+    isFull(
+      plan({
+        ...WORKER,
+        [WORKER_PROJECT]: null,
+        "src/Acme.Worker/Acme.Worker2.fsproj": fixture(WORKER_PROJECT),
+        "Acme.sln": SLN.replace("Acme.Worker.fsproj", "Acme.Worker2.fsproj"),
+      })
+    );
   });
 
-  it("still runs test-worker when the pull request drops the project from the solution", () => {
-    const dropped = plan({
-      ...WORKER,
-      "Acme.sln": fixture("Acme.sln").replace(/Project\("\{F2A71F9B[^\n]*\nEndProject\n/, ""),
-    });
-    assert.equal(dropped.status, 0, dropped.stdout);
-    assert.equal(dropped.jobs["test-worker"], true);
+  it("still runs test-worker when the pull request stops reaching the project", () => {
+    // On the base, the solution doesn't list Acme.Worker: Acme.Api's reference reaches it.
+    const reaching = fixture(API_PROJECT).replace(
+      "<ProjectReference ",
+      '<ProjectReference Include="..\\Acme.Worker\\Acme.Worker.fsproj" />\n    <ProjectReference '
+    );
+    assert.notEqual(reaching, fixture(API_PROJECT));
+    const dropped = plan(
+      { ...WORKER, [API_PROJECT]: fixture(API_PROJECT) },
+      { onBase: { "Acme.sln": WITHOUT_WORKER, [API_PROJECT]: reaching } }
+    );
+    assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
+    assert.equal(dropped.jobs["test-worker"], true, "on the base, src/Acme.Worker is Acme.Worker");
+    isFull(plan({ ...WORKER, "Acme.sln": WITHOUT_WORKER }));
   });
 
   it("still runs test-core when the pull request deletes its project file", () => {
     const pointed = plan({ ...CORE, "src/Acme.Core/Acme.Core.csproj": null });
     isFull(pointed);
     assert.match(pointed.outputs.reason, /Acme\.Core\.csproj \(no project file where a solution or ProjectReference/);
-    const gone = plan({
+    const unreferenced = {
       ...CORE,
       "src/Acme.Core/Acme.Core.csproj": null,
-      "Acme.sln": fixture("Acme.sln").replace(/Project\("\{FAE04EC0[^\n]*Acme\.Core\.csproj[^\n]*\nEndProject\n/, ""),
       [API_PROJECT]: csproj(),
       [WORKER_PROJECT]: csproj(),
       "tests/Acme.Api.Tests/Acme.Api.Tests.csproj": csproj(),
       "tools/Acme.Gen/Acme.Gen.csproj": csproj(),
-    });
-    assert.equal(gone.status, 0, gone.stdout);
+    };
+    // On the base, the solution doesn't list Acme.Core: the references reach it.
+    const gone = plan(unreferenced, { onBase: { "Acme.sln": WITHOUT_CORE } });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
     assert.equal(gone.jobs["test-core"], true, "on the base, src/Acme.Core is Acme.Core");
     assert.equal(gone.jobs["test-worker"], true, "Acme.Worker references Acme.Core on the base");
+    isFull(plan({ ...unreferenced, "Acme.sln": WITHOUT_CORE }));
   });
 
   it("still runs the dependents' jobs when the pull request drops the references while changing the dependency", () => {

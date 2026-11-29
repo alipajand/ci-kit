@@ -34,6 +34,10 @@ export const joinPath = (dir, name) => (dir ? `${dir}/${name}` : name);
 export const showDir = (dir) => (dir === "" ? "." : dir);
 
 /** Whether `dir` is "" (the root) or plain segments: no `.`, `..`, empty segment or odd character. */
+/** `value` as one POSIX shell word: unchanged when it is plain, single-quoted otherwise. */
+export const shellQuote = (value) =>
+  /^[A-Za-z0-9_./:@+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+
 export const isPlainDir = (dir) =>
   dir === "" || dir.split("/").every((segment) => SEGMENT.test(segment) && segment !== "." && segment !== "..");
 
