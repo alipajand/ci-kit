@@ -81,6 +81,21 @@ const REQUIRED_OPAQUE = new Set([
 ]);
 const ASSIGNS = new Set(["=", "||=", "&&=", "+="]);
 const LOAD_PATHS = new Set(["$LOAD_PATH", "$:", "$-I"]);
+/** The names a line that sets the load path may use, besides variables `pathVariable` accepts. */
+const LOAD_PATH_NAMES = new Set([
+  "unshift",
+  "push",
+  "prepend",
+  "include?",
+  "unless",
+  "if",
+  "File",
+  "expand_path",
+  "join",
+  "dirname",
+  "__dir__",
+  "__FILE__",
+]);
 const MAX_EVAL_DEPTH = 10;
 
 const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
@@ -655,10 +670,35 @@ function loadPathReason(tokens, file, ownLib) {
         if (!token.literal || resolveRel(dirOf(file), token.s) !== ownLib) {
           return odd;
         }
+      } else if (token.id !== undefined && !LOAD_PATH_NAMES.has(token.id) && !pathVariable(lines, token.id)) {
+        return odd;
       }
     }
   }
   return null;
+}
+
+/**
+ * Whether `name` is a local variable every assignment of which, a line to itself, is a
+ * `File.expand_path` or `File.join` call (which the load path check reads) or a string literal.
+ */
+function pathVariable(lines, name) {
+  if (!/^[a-z_]\w*$/.test(name)) {
+    return false;
+  }
+  const assigned = lines.filter((line) => line[0]?.id === name && ASSIGNS.has(line[1]?.p));
+  return (
+    assigned.length > 0 &&
+    assigned.every(
+      ([, op, first, dot, call, ...rest]) =>
+        op.p === "=" &&
+        ((first?.s !== undefined && first.literal && dot === undefined) ||
+          (first?.id === "File" &&
+            dot?.p === "." &&
+            (call?.id === "expand_path" || call?.id === "join") &&
+            !rest.some((token) => token.id !== undefined && !LOAD_PATH_NAMES.has(token.id))))
+    )
+  );
 }
 
 /**

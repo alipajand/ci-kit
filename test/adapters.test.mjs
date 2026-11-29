@@ -1666,6 +1666,10 @@ describe("ruby adapter", () => {
       ],
       [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib", base)\n') }, ["a"], [/a load path other/]],
       [{ "a/a.gemspec": spec("a", "  $: << File.join(dir)\n") }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $: << Dir.pwd\n") }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  dir = ENV["X"]\n  $: << dir\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  dir ||= "lib"\n  $: << dir\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $LOAD_PATH.unshift(dir)\n") }, ["a"], [/a load path other/]],
       [{ Gemfile: "foo /x/\n" }, [], [/not Ruby ci-kit can read: a \/ after a name/]],
       [{ Gemfile: "", "gems.rb": "" }, [], [": Gemfile is in the same directory"]],
       [{ Gemfile: "", ".bundle/config": '---\nBUNDLE_GEMFILE: "other/Gemfile"\n' }, [], [/BUNDLE_GEMFILE/]],
@@ -1715,7 +1719,7 @@ describe("ruby adapter", () => {
         {
           "a/a.gemspec": spec(
             "a",
-            '  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib") << "lib"\n'
+            '  here = "lib"\n  $: << here\n  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib") << "lib"\n'
           ),
         },
         ["a"]
