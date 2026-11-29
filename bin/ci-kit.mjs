@@ -12,6 +12,12 @@
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
  *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
+ *   ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--only <check,...>]
+ *                        [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps]
+ *                                                           (dry run: local git and npm, no network)
+ *   ci-kit release verify [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>] [--signers <file>]
+ *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>]
+ *                                                           (GITHUB_TOKEN optional, gh; read-only)
  *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
@@ -24,6 +30,7 @@ import {
   runLint,
   runMergeConflict,
   runPlan,
+  runRelease,
   runResult,
   runSettings,
   runVerify,
@@ -32,11 +39,11 @@ import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
-  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--json]";
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
 
 /** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
@@ -85,6 +92,8 @@ async function main(argv) {
         check: arg(args, "check", ""),
         token,
       });
+    case "release":
+      return runRelease({ argv: args, root: process.cwd() });
     case "discover":
       return runDiscover({ root, json: args.includes("--json") });
     case "verify":

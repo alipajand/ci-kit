@@ -6,6 +6,7 @@ Thanks for helping. Issues and pull requests are welcome. For a larger change, o
 
 Node 22 or newer. There are no runtime dependencies; fast-check (property-based tests) and Prettier (formatting) are dev dependencies.
 
+<!-- doctest: dev -->
 ```bash
 npm ci --ignore-scripts
 npm test                 # unit and property tests
@@ -13,6 +14,7 @@ npm run test:coverage    # the same, failing below 80% line, branch or function 
 npm run format           # format the code; CI runs npm run format:check
 ```
 
+<!-- doctest: dev -->
 ```bash
 node bin/ci-kit.mjs lint
 ```
@@ -37,6 +39,7 @@ The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. 
 - Fail closed: a broken config, a failed plan or an unknown answer must lead to running more, never less.
 - **Tests are required.** Every new feature and every behavior change comes with tests in `test/`, and every bug fix with a regression test that fails without the fix. A pull request without them isn't merged. CI fails below 80% line, branch or function coverage.
 - **Coding style.** Plain ES modules (`.mjs`), Node built-ins only, small pure functions for the decision logic, with a doc comment on each exported function. Formatting is [Prettier](https://prettier.io) with [.prettierrc.json](.prettierrc.json) and [.editorconfig](.editorconfig); CI fails when `npm run format:check` does.
+- **Docs are tested.** Every code block in a Markdown file needs a `<!-- doctest: … -->` annotation, which `npm test` runs or checks (`test/doctest.mjs` lists the kinds). Relative links and anchors must resolve. docs/COMPATIBILITY.md is generated: run `node test/compatibility.mjs --write` when a test says it's stale.
 - A behavior change updates the README, RULES.md when a rule changes, the templates when the wiring changes, and CHANGELOG.md under an "Unreleased" heading.
 - Pin every action by full commit SHA, with the version as a comment.
 - Sign your commits. `main` accepts only signed commits, through a pull request with a passing **CI result**.
@@ -45,6 +48,7 @@ The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. 
 
 By contributing you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org): that you wrote the change, or otherwise have the right to submit it under the project's MIT license. Add a `Signed-off-by` line to every commit to say so:
 
+<!-- doctest: dev -->
 ```bash
 git commit -s -S -m "Describe the change"
 ```
@@ -59,7 +63,17 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNA
 
 ## Releasing
 
-Releases are the owner's call. Bump `version` in package.json and add its CHANGELOG.md section in a pull request. After it merges, push a signed `v<version>` tag on the merge commit. The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog, runs the tests, checks that the tarball is reproducible (two packs and an independent rebuild job must agree), and publishes the release with the tarball, a CycloneDX SBOM, `SHA256SUMS`, a build provenance attestation and an SBOM attestation. Run `npm run pack:check` before you tag.
+Releases are the owner's call.
+
+1. In a pull request, bump `version` in package.json, move the `## Unreleased` entries under a new `## <version> (YYYY-MM-DD)` heading in CHANGELOG.md (leaving `## Unreleased` empty), and change the `# v<old>` comments of the action refs in the docs to `# v<version>`.
+2. After it merges, update your local `main` and check it out with a clean tree.
+3. Run `npm run release:check` (local readiness). It is a dry run: it checks that package.json, the changelog, the tag and the action refs in the docs agree, that the tree is clean, that HEAD is on `main`, that the tag doesn't exist yet, that git signs with a key listed in [.github/release-signers](.github/release-signers), that `npm pack` ships exactly the package.json `files` and packs reproducibly, and that the SBOM matches the tarball and the lockfile. It creates no tag, release or commit, pushes nothing and calls no network. Fix whatever it reports as `FAIL`.
+4. Push a signed `v<version>` tag on the merge commit (the check prints the commands).
+5. When the release workflow has finished, run `node bin/ci-kit.mjs release verify --tag v<version>` (remote availability, read-only): the tag is signed by an expected key, the release is published and immutable, its assets match `SHA256SUMS`, and the attestations verify against `release.yml` at the tag. It needs `gh` for the attestations.
+
+Changing `.github/release-signers` changes who can release, so it gets the same review as the workflows.
+
+The [release workflow](.github/workflows/release.yml) checks the tag against package.json, main and the changelog (the same code, `release check --only version,changelog,branch`), runs the tests, checks that the tarball is reproducible (two packs and an independent rebuild job must agree), and publishes the release with the tarball, a CycloneDX SBOM, `SHA256SUMS`, a build provenance attestation and an SBOM attestation.
 
 ## Reporting a vulnerability
 
