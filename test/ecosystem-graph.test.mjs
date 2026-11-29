@@ -533,6 +533,19 @@ describe("jvm components on a pull request", () => {
     assert.equal(renamed.jobs["test-legacy"], true, "on the base, legacy-service depends on legacy-model");
   });
 
+  it("plans full for a change under a project only a settings plugin adds, which the app depends on", () => {
+    // :libs:feature isn't in the settings: its files belong to :libs, and the app's dependency on
+    // it can't be placed. The change must not select :libs alone and skip the app.
+    const APP_BUILD =
+      'plugins {\n    id("acme.kotlin")\n    application\n}\n\ndependencies {\n    implementation(projects.libs.core)\n    implementation(project(":api"))\n    implementation(project(":libs:feature"))\n}\n';
+    const feature = plan(
+      { "libs/feature/src/main/kotlin/acme/Feature.kt": "package acme\n\nfun feature() = 2\n" },
+      { onBase: { "app/build.gradle.kts": APP_BUILD } }
+    );
+    isFull(feature);
+    assert.match(feature.outputs.reason, /:libs:feature, a project the settings don't include/);
+  });
+
   it("plans full when the pull request edits the root settings file or a root build file", () => {
     isFull(plan({ ...CORE, "settings.gradle.kts": 'include(":app", ":libs:util-io", ":api")\n' }));
     isFull(plan({ "gradle/libs.versions.toml": '[versions]\nkotlin = "2.1.10"\n' }));
