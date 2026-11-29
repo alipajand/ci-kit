@@ -12,6 +12,6 @@
   "alwaysRun": ["build", "agents"],
   "alwaysRunPaths": ["scripts/ci/**", ".github/ci-kit.json", "agent-pr-reviewer-lite.config.json"],
   "markdownOnly": true,
-  "remerge": { "workflow": "ci.yml" },
+  "remerge": false,
   "release": { "jobs": ["e2e"] }
 }
