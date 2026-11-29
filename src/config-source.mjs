@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig, repositoryPath } from "./config.mjs";
 import { digestOf } from "./evidence.mjs";
-import { readFileAtCommit } from "./github.mjs";
+import { readFileAtCommit, revParse } from "./github.mjs";
 
 export const CONFIG_SOURCES = ["workspace", "base"];
 
@@ -72,7 +72,8 @@ export async function resolveConfig({
   try {
     head = readFileSync(join(root, path), "utf8");
   } catch {
-    // The checkout may not hold the config (a result job with no checkout): nothing to compare.
+    // No config in the checkout: the pull request deletes it, or there is no checkout at all (a
+    // result job that doesn't check out), which has nothing to compare.
   }
   return {
     origin: "base",
@@ -80,7 +81,7 @@ export async function resolveConfig({
     path,
     sha,
     via: found.via,
-    changed: head !== null && head !== found.text,
+    changed: head === null ? revParse(root, "HEAD") !== "" : head !== found.text,
     digest: digestOf(found.text),
   };
 }
