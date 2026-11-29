@@ -534,6 +534,8 @@ describe("settings", () => {
     for (const noContent of [
       { type: "file", encoding: "base64" },
       { type: "file", encoding: "base64", content: "%%%" },
+      { type: "file", encoding: "base64", content: "KiBAb3duZXIK=" },
+      { type: "file", encoding: "base64", content: "KiBAb3duZXIK====" },
     ]) {
       const settings = await readSettings({
         repository: "o/r",
@@ -558,6 +560,14 @@ describe("settings", () => {
       }).get,
     });
     assert.match(lines.codeowners.value.text, /^\* @owner\n/, "GitHub's line-wrapped base64 still reads");
+    const blank = await readSettings({
+      repository: "o/r",
+      branch: "main",
+      files: ["x.json"],
+      get: fakeApi({ ...GOOD, [`${REPO}/contents/x.json?ref=main`]: { type: "file", encoding: "base64", content: "" } })
+        .get,
+    });
+    assert.deepEqual(blank.branchFiles.value, { "x.json": "" }, "an empty file reads as empty");
   });
 
   it("asks for --check when the result job's name is an expression", async () => {
