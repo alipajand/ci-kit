@@ -904,23 +904,50 @@ describe("jvm adapter", () => {
     });
     assert.equal(many.commands.agg.test, "mvn -pl agg -am -P java8 test");
     assert.equal(many.commands["agg/leaf"].test, "mvn -pl agg/leaf -am -P java17 test");
-    // A search too long for the budget falls back to a greedy cover of the fewest profile hops:
-    // java17 lists both the first and the last hop, so java8 isn't activated beside it.
-    const hops = [["java8", "java17"], ...Array.from({ length: 18 }, (_, at) => [`p${at + 1}`]), ["java17"]];
-    const chain = {};
-    hops.forEach((ids, at) => {
-      const dir = Array.from({ length: at }, (_, i) => `c${i + 1}`).join("/");
-      chain[dir ? `${dir}/pom.xml` : "pom.xml"] = pom(
-        `c${at}`,
-        `<profiles>${ids.map((id) => profile(id, [`c${at + 1}`])).join("")}</profiles>`
-      );
+    // A chain of poms, each listing the next only in the profiles `hops` names.
+    const chainOf = (hops) => {
+      const files = {};
+      hops.forEach((ids, at) => {
+        const dir = Array.from({ length: at }, (_, i) => `c${i + 1}`).join("/");
+        files[dir ? `${dir}/pom.xml` : "pom.xml"] = pom(
+          `c${at}`,
+          `<profiles>${ids.map((id) => profile(id, [`c${at + 1}`])).join("")}</profiles>`
+        );
+      });
+      files[`${Array.from({ length: hops.length }, (_, i) => `c${i + 1}`).join("/")}/pom.xml`] = pom("leaf");
+      return scan("jvm", files);
+    };
+    const testOf = (found, depth) =>
+      found.commands[Array.from({ length: depth }, (_, i) => `c${i + 1}`).join("/")]?.test;
+    // Two ids one pom declares are never both activated: java17 and third cover these six hops.
+    const layout = [
+      ["java8", "java17"],
+      ["java8", "java17"],
+      ["java8", "third"],
+      ["java8", "third"],
+      ["java17"],
+      ["third"],
+    ];
+    const short = chainOf(layout);
+    assert.deepEqual(short.unknown, []);
+    assert.match(testOf(short, 6), / -P java17,third test$/);
+    // Where every set that reaches a module holds two ids one pom declares, it gets no command.
+    const forced = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${profile("java8", ["a"])}${profile("java17", ["c"])}</profiles>`),
+      "a/pom.xml": pom("a", `<profiles>${profile("java17", ["b"])}</profiles>`),
+      "a/b/pom.xml": pom("b"),
+      "c/pom.xml": pom("c"),
     });
-    chain[`${Array.from({ length: hops.length }, (_, i) => `c${i + 1}`).join("/")}/pom.xml`] = pom("leaf");
-    const long = scan("jvm", chain);
+    assert.deepEqual(forced.unknown, []);
+    assert.equal(forced.commands.a.test, "mvn -pl a -am -P java8 test");
+    assert.equal(forced.commands["a/b"], undefined);
+    assert.equal(forced.commands.c.test, "mvn -pl c -am -P java17 test");
+    // A search too long for its budget gives no command either, never a guess: the same layout
+    // with 18 more hops, each its own profile.
+    const long = chainOf([...layout, ...Array.from({ length: 18 }, (_, at) => [`p${at + 1}`])]);
     assert.deepEqual(long.unknown, []);
-    const deepest = Object.keys(long.commands).sort().at(-1);
-    const ids = ["java17", ...Array.from({ length: 18 }, (_, at) => `p${at + 1}`)].sort();
-    assert.match(long.commands[deepest].test, new RegExp(` -P ${ids.join(",")} test$`));
+    assert.match(testOf(long, 6), / -P java17,third test$/);
+    assert.equal(testOf(long, 24), undefined);
     assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
       ": a profile with modules whose id isn't a literal name",
     ]);

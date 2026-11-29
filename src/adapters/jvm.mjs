@@ -44,8 +44,8 @@ const REFERENCES = new Set(["dependency", "plugin", "extension", "parent"]);
 /**
  * `<dir>/pom.xml` as `{ absent }`, `{ unknown }` or `{ pom }`: its artifactId, its module
  * directories (profiles included), the profiles that list each module only a profile lists
- * (`profiles`, dir → ids), its local parent (`{ dir, required }` or null) and the artifactIds it
- * references.
+ * (`profiles`, dir → ids), every profile id it declares (`profileIds`), its local parent
+ * (`{ dir, required }` or null) and the artifactIds it references.
  */
 function readPom(reader, dir) {
   const got = tryRead(reader, joinPath(dir, "pom.xml"));
@@ -125,7 +125,8 @@ function readPom(reader, dir) {
     // A parent outside the repository is fetched; Maven falls back to fetching a missing one.
     parent = target === null || target === dir ? null : { dir: target, required: relative !== undefined };
   }
-  return { pom: { name, modules, profiles, parent, uses } };
+  const profileIds = [...new Set(lists.filter((item) => item.profile).map((item) => item.id))];
+  return { pom: { name, modules, profiles, profileIds, parent, uses } };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -739,7 +740,7 @@ function relativeTo(from, to) {
   return [...a.slice(common).map(() => ".."), ...b.slice(common)].join("/") || ".";
 }
 
-// How many poms the exact profile search may visit, summed over the sets it tries.
+// How many poms the profile search may visit, summed over the sets it tries.
 const MAX_PROFILE_WORK = 200_000;
 
 /** Whether `dir` is in `reactor`'s tree when the profiles in the set `chosen` are active. */
@@ -757,10 +758,11 @@ function reachesWith(modulesOf, needs, reactor, dir, chosen) {
 }
 
 /**
- * The smallest set of profile ids that brings `dir` into `reactor`'s tree, the earliest declared
- * on a tie; null when finding it would take more than MAX_PROFILE_WORK.
+ * The smallest set of profile ids that brings `dir` into `reactor`'s tree with no two ids one pom
+ * declares (`declares`: each pom's ids, which may be alternatives), the earliest declared on a
+ * tie; null when there is none, or finding it would take more than MAX_PROFILE_WORK.
  */
-function smallestProfiles(modulesOf, needs, reactor, dir) {
+function smallestProfiles(modulesOf, needs, declares, reactor, dir) {
   const declared = [];
   const tree = new Set([reactor]);
   for (const item of tree) {
@@ -770,6 +772,7 @@ function smallestProfiles(modulesOf, needs, reactor, dir) {
     }
   }
   const ids = [...new Set(declared)];
+  const clashes = (chosen) => declares.some((own) => chosen.filter((id) => own.has(id)).length > 1);
   let tries = Math.floor(MAX_PROFILE_WORK / tree.size);
   // Sets of ids by size, then in declaration order: the first that reaches `dir` wins.
   const pick = (size, from, chosen) => {
@@ -777,11 +780,9 @@ function smallestProfiles(modulesOf, needs, reactor, dir) {
       tries--;
       return reachesWith(modulesOf, needs, reactor, dir, new Set(chosen)) ? chosen : null;
     }
-    if (tries <= 0) {
-      return null;
-    }
-    for (let at = from; at <= ids.length - (size - chosen.length); at++) {
-      const got = pick(size, at + 1, [...chosen, ids[at]]);
+    for (let at = from; at <= ids.length - (size - chosen.length) && tries > 0; at++) {
+      const next = [...chosen, ids[at]];
+      const got = clashes(next) ? null : pick(size, at + 1, next);
       if (got) {
         return got;
       }
@@ -798,31 +799,13 @@ function smallestProfiles(modulesOf, needs, reactor, dir) {
 }
 
 /**
- * Profile ids that cover `hops` (each the ids that list one pom on a path), greedily: the id that
- * covers the most hops still uncovered, the earliest declared on a tie, so one id shared by
- * several hops wins over a different one at each.
- */
-function coverHops(hops) {
-  const order = [...new Set(hops.flat())];
-  const chosen = [];
-  let open = hops;
-  while (open.length > 0) {
-    const counts = order.map((id) => open.filter((ids) => ids.includes(id)).length);
-    const best = order[counts.indexOf(Math.max(...counts))];
-    chosen.push(best);
-    open = open.filter((ids) => !ids.includes(best));
-  }
-  return chosen;
-}
-
-/**
  * Each Maven component's reactor: the top pom that reaches it through `<modules>`, the root pom
  * when it does, or the component itself when no pom lists it; and the profiles a command
- * activates to reach it (`profiles`, dir → sorted ids). `-P` applies every id to every pom, and
- * profiles can be alternatives that change properties or plugins, so it activates the smallest
- * set of ids that reaches the module down from the reactor, the earliest declared on a tie. When
- * that search would take too long it takes the path with the fewest poms that list the next one
- * only in a profile, and covers those poms' profiles greedily, preferring an id several share.
+ * activates to reach it (`profiles`, dir → sorted ids, or null). `-P` applies every id to every
+ * pom, and profiles can be alternatives that change properties or plugins, so it activates the
+ * smallest set of ids that reaches the module down from the reactor without two that one pom
+ * declares, the earliest declared on a tie. When there is no such set, or the search would take
+ * too long, it is null: ci-kit can't choose the profiles, and gives the module no Maven command.
  */
 function reactorsOf(reader, found) {
   const maven = new Set(found.filter((item) => kindOf(item) === MAVEN).map((item) => item.dir));
@@ -830,8 +813,12 @@ function reactorsOf(reader, found) {
   const listedBy = new Map();
   const needs = new Map();
   const modulesOf = new Map();
+  const declares = [];
   for (const dir of [...maven].sort(compare)) {
-    const { modules, profiles } = readPom(reader, dir).pom;
+    const { modules, profiles, profileIds } = readPom(reader, dir).pom;
+    if (profileIds.length > 1) {
+      declares.push(new Set(profileIds));
+    }
     for (const module of new Set(modules)) {
       if (maven.has(module)) {
         modulesOf.set(dir, [...(modulesOf.get(dir) ?? []), module]);
@@ -860,38 +847,7 @@ function reactorsOf(reader, found) {
     const reactor = seen.has("") && maven.has("") ? "" : (top ?? dir);
     reactors.set(dir, reactor);
     // Only the poms in the reactor's own tree count: a profile Maven can't find in it is an error.
-    const exact = smallestProfiles(modulesOf, needs, reactor, dir);
-    if (exact) {
-      activate.set(dir, exact.sort(compare));
-      continue;
-    }
-    // 0-1 breadth first down the tree: a default module costs nothing, one only a profile lists one.
-    const via = new Map([[reactor, null]]);
-    const cost = new Map([[reactor, 0]]);
-    const deque = [reactor];
-    while (deque.length > 0) {
-      const item = deque.shift();
-      for (const module of modulesOf.get(item) ?? []) {
-        const { ids } = needs.get(module).find((need) => need.parent === item);
-        const total = cost.get(item) + (ids.length > 0 ? 1 : 0);
-        if (!cost.has(module) || total < cost.get(module)) {
-          cost.set(module, total);
-          via.set(module, { parent: item, ids });
-          if (ids.length > 0) {
-            deque.push(module);
-          } else {
-            deque.unshift(module);
-          }
-        }
-      }
-    }
-    const hops = [];
-    for (let step = via.get(dir); step; step = via.get(step.parent)) {
-      if (step.ids.length > 0) {
-        hops.unshift(step.ids);
-      }
-    }
-    activate.set(dir, coverHops(hops).sort(compare));
+    activate.set(dir, smallestProfiles(modulesOf, needs, declares, reactor, dir)?.sort(compare) ?? null);
   }
   return { reactors, profiles: activate };
 }
@@ -916,6 +872,9 @@ function commands(reader, found) {
             ? ` -f ${joinPath(component.dir, "pom.xml")}`
             : ` -f ${joinPath(reactor, "pom.xml")} -pl ${relativeTo(reactor, component.dir)} -am`;
       const ids = profiles.get(component.dir);
+      if (ids === null) {
+        continue;
+      }
       const flags = `${select}${ids.length > 0 ? ` -P ${ids.join(",")}` : ""}`;
       out[component.dir] = { build: `${mvn}${flags} verify`, test: `${mvn}${flags} test` };
     } else if (kind === GRADLE) {
