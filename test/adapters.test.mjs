@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   ADAPTERS,
   ADAPTER_IDS,
   ADAPTER_VERSION,
+  SYMLINK,
   checkoutReader,
   commitReader,
   memoryReader,
@@ -15,10 +17,13 @@ import {
   readComponentsAtCommit,
   scanAdapter,
 } from "../src/adapters/index.mjs";
+import { msbuildPath, readSolution } from "../src/adapters/dotnet.mjs";
 import { readGoDirectives } from "../src/adapters/go.mjs";
-import { accessorOf, readXml, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
+import { tokenizeRuby } from "../src/adapters/ruby.mjs";
 import { crateKey } from "../src/adapters/rust.mjs";
 import { cachedReader, MAX_MANIFEST_BYTES, tryRead } from "../src/adapters/reader.mjs";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
@@ -125,6 +130,52 @@ describe("adapter readers", () => {
     assert.deepEqual(tryRead(reader, "bad"), { error: "unreadable: boom" });
     assert.equal(reads, 3);
     assert.deepEqual(reader.listDirs(""), ["a"]);
+  });
+
+  it("lists a directory's regular files, in the checkout, at a commit and in memory", () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-files-"));
+    mkdirSync(join(root, "src/sub"), { recursive: true });
+    writeFileSync(join(root, "src/b.csproj"), "<Project/>");
+    writeFileSync(join(root, "src/a.sln"), "x");
+    symlinkSync(join(root, "src/a.sln"), join(root, "src/linked.sln"));
+    assert.deepEqual(checkoutReader(root).listFiles("src"), ["a.sln", "b.csproj"], "no directory, no link");
+    assert.deepEqual(checkoutReader(root).listLinks("src"), ["linked.sln"]);
+    // At a commit, a link is listed as one and refused when read, not read as its target's path.
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x");
+    const linked = commitReader(root, git("rev-parse", "HEAD"));
+    assert.deepEqual(linked.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    // The listing is cached per directory, and a caller changing its copy doesn't change the cache.
+    linked.listLinks("src").push("extra.sln");
+    assert.deepEqual(linked.listLinks("src"), ["linked.sln"]);
+    assert.throws(() => linked.read("src/linked.sln"), /symbolic link/);
+    assert.equal(linked.read("src/a.sln"), "x");
+    const memoryLinks = memoryReader({ "a.sln": SYMLINK, "b.sln": "" });
+    assert.deepEqual([memoryLinks.listFiles(""), memoryLinks.listLinks("")], [["b.sln"], ["a.sln"]]);
+    assert.throws(() => memoryLinks.read("a.sln"), /symbolic link/);
+    assert.deepEqual(checkoutReader(root).listFiles("missing"), []);
+    const { root: clone, base } = pullRequestCheckout({ "README.md": "x\n" }, { fixture: join(ECOSYSTEMS, "dotnet") });
+    assert.deepEqual(commitReader(clone, base).listFiles("src/Acme.Core"), ["Acme.Core.csproj", "Guard.cs"]);
+    assert.deepEqual(commitReader(clone, base).listFiles("missing"), []);
+    const memory = memoryReader({ "src/b.csproj": "", "src/a.sln": "", "src/sub/c.csproj": "" });
+    assert.deepEqual(memory.listFiles("src"), ["a.sln", "b.csproj"]);
+    assert.deepEqual(memory.listDirs("src"), ["sub"]);
+    let lists = 0;
+    const cached = cachedReader({
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        lists++;
+        return ["x.csproj"];
+      },
+    });
+    assert.deepEqual(cached.listFiles(""), ["x.csproj"]);
+    assert.deepEqual(cached.listFiles(""), ["x.csproj"]);
+    assert.equal(lists, 1);
   });
 });
 
@@ -737,8 +788,8 @@ describe("jvm adapter", () => {
       "< p/>": /a tag ci-kit can't read/,
       "<p a=1/>": /<p> tag ci-kit can't read/,
       "<p></ p>": /closing tag/,
-      '<p a="1" a="2"/>': /a <p> tag with an attribute twice/,
-      "<p a='1' b=\"2\" a='3'></p>": /a <p> tag with an attribute twice/,
+      '<p a="1" a="2"/>': /a repeated a attribute/,
+      "<p a='1' b=\"2\" a='3'></p>": /a repeated a attribute/,
       [`${"<a>".repeat(250)}${"</a>".repeat(250)}`]: /too deep/,
     };
     for (const [text, error] of Object.entries(errors)) {
@@ -1166,17 +1217,21 @@ describe("jvm adapter", () => {
         "consumer: consumer/build.gradle.kts: an accessor projects.parent.extra that names a project the settings don't include",
       ]
     );
-    // An accessor names its longest known prefix, which one member of the dependency may follow.
-    // Anything else after the prefix may be a project a plugin adds and moves: unknown.
+    // An accessor names its longest known prefix. Anything after it may be a child project a plugin
+    // adds and moves under another component: Gradle generates a getter for each child, so even
+    // projects.parent.dependencyProject may be :parent:dependency-project. Unknown.
     const accessor = (expression) =>
       unknownOf("jvm", {
         "settings.gradle.kts": 'include(":parent", ":consumer")\n',
         "consumer/build.gradle.kts": `dependencies { implementation(${expression}) }\n`,
       });
-    for (const expression of ["projects.parent", "projects.parent.path", "projects.parent.dependencyProject"]) {
-      assert.deepEqual(accessor(expression), [], expression);
-    }
-    for (const expression of ["projects.parent.feature", "projects.parent.feature.path", "projects.parent.path.name"]) {
+    assert.deepEqual(accessor("projects.parent"), []);
+    for (const expression of [
+      "projects.parent.feature",
+      "projects.parent.feature.path",
+      "projects.parent.path",
+      "projects.parent.dependencyProject",
+    ]) {
       assert.deepEqual(
         accessor(expression),
         [`consumer: an accessor ${expression} that names a project the settings don't include`],
@@ -1461,6 +1516,921 @@ describe("jvm adapter", () => {
   });
 });
 
+describe("dotnet adapter", () => {
+  const csproj = (body = "") => `<Project Sdk="Microsoft.NET.Sdk">${body}</Project>\n`;
+  const item = (name, include, extra = "") => `<ItemGroup><${name} Include="${include}"${extra} /></ItemGroup>`;
+  const sln = (...projects) =>
+    [
+      "\uFEFF",
+      "Microsoft Visual Studio Solution File, Format Version 12.00",
+      ...projects.flatMap(([type, path]) => [
+        `Project("{${type}}") = "x", "${path}", "{1B4E2C6A-3D5F-4A7B-8C9D-0E1F2A3B4C51}"`,
+        "EndProject",
+      ]),
+      "Global",
+      "EndGlobal",
+    ].join("\r\n");
+  const CS = "FAE04EC0-301F-11D3-BF4B-00C04F79EFBC";
+  const FOLDER = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("reads MSBuild paths: backslashes, the project's own directory, and what leaves the repository", () => {
+    assert.deepEqual(msbuildPath("src/a", "..\\b\\b.csproj"), { path: "src/b/b.csproj" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)..\\b\\b.csproj"), { path: "src/b/b.csproj" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)/x.cs"), { path: "src/a/x.cs" });
+    assert.deepEqual(msbuildPath("src/a", "..\\shared\\**\\*.cs"), { path: "src/shared", glob: true });
+    assert.deepEqual(msbuildPath("src/a", "*.cs"), { path: "src/a", glob: true });
+    assert.deepEqual(msbuildPath("", "x.cs"), { path: "x.cs" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\x.targets"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "$(NuGetPackageRoot)x/1.0/x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "C:\\tools\\x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "/opt/x.dll"), { outside: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\x.csproj"), { outside: true });
+    assert.match(msbuildPath("src/a", "$(Shared)\\x.csproj").unknown, /property/);
+    assert.match(msbuildPath("src/a", "@(Items)").unknown, /property/);
+    assert.match(msbuildPath("src/a", "%(Identity).cs").unknown, /property/);
+    assert.match(msbuildPath("src/a", "  ").unknown, /empty/);
+    // $(MSBuildProjectDirectory) has no trailing separator; $(MSBuildThisFileDirectory) has one.
+    assert.match(msbuildPath("src/App", "$(MSBuildProjectDirectory).Shared/Shared.csproj").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildProjectDirectory)"), { unknown: "an empty path" });
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildThisFileDirectory)x.props", { thisDir: "build" }), {
+      path: "build/x.props",
+    });
+    assert.deepEqual(msbuildPath("build", "$(MSBuildProjectDirectory)\\x.cs", { projectDir: "src/a" }), {
+      path: "src/a/x.cs",
+    });
+    // %XX escapes decode after the property check; an escaped * is a character, not a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "..\\shared%2Dfiles\\Used.cs"), { path: "src/shared-files/Used.cs" });
+    assert.deepEqual(msbuildPath("", "a%3Bb.cs"), { path: "a;b.cs" });
+    assert.deepEqual(msbuildPath("", "a%2A.cs"), { path: "a*.cs" });
+    assert.deepEqual(msbuildPath("", "a%2Db.csproj", { escaped: false }), { path: "a%2Db.csproj" });
+    assert.match(msbuildPath("", "a%00.cs").unknown, /control character/);
+    // A wildcard outside the repository is still a wildcard.
+    assert.deepEqual(msbuildPath("src/a", "/opt/*.props"), { outside: true, glob: true });
+    assert.deepEqual(msbuildPath("src/a", "..\\..\\..\\*.targets"), { outside: true, glob: true });
+    // After an external prefix, only a version property may follow.
+    assert.match(msbuildPath("src/a", "$(NuGetPackageRoot)$(CustomTargets)").unknown, /property/);
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\$(MSBuildToolsVersion)\\Microsoft.Common.props"), {
+      outside: true,
+    });
+    // So is a wildcard after an external prefix.
+    assert.deepEqual(msbuildPath("src/a", "$(MSBuildExtensionsPath)\\Imports\\*.props"), { outside: true, glob: true });
+  });
+
+  it("reads .sln and .slnx solutions, skipping solution folders, and refuses the rest", () => {
+    assert.deepEqual(readSolution(sln([CS, "src\\A\\A.csproj"], [FOLDER, "src"], [CS, "B.vbproj"]), "s/x.sln"), {
+      projects: ["s/src/A/A.csproj", "s/B.vbproj"],
+    });
+    assert.deepEqual(
+      readSolution(
+        '<Solution><Folder Name="/src/"><Project Path="src/A/A.csproj" /></Folder><Project Path="b\\B.fsproj"/></Solution>',
+        "x.slnx"
+      ),
+      { projects: ["src/A/A.csproj", "b/B.fsproj"] }
+    );
+    const unknowns = {
+      "x.sln": [
+        ["Project", /not a Visual Studio solution/],
+        [`Microsoft Visual Studio Solution File, Format Version 12.00\nProject("{${CS}}") = "x"`, /a Project line/],
+        [sln([CS, "web/"]), /isn't an MSBuild project file/],
+        [sln([CS, "$(Root)\\A.csproj"]), /isn't an MSBuild project file/],
+        [sln([CS, "..\\A.csproj"]), /isn't an MSBuild project file/],
+        [sln([CS, "src\\*.csproj"]), /isn't an MSBuild project file/],
+      ],
+      "x.slnx": [
+        ["<Solution>", /not XML/],
+        ["<Project/>", /isn't <Solution>/],
+        ["<Solution><Project/></Solution>", /without a Path/],
+        ['<Solution><Project Path="a.txt"/></Solution>', /isn't an MSBuild project file/],
+        ['<Solution><Project Path="a.csproj" Path="b.csproj"/></Solution>', /repeated Path/],
+      ],
+    };
+    for (const [path, cases] of Object.entries(unknowns)) {
+      for (const [text, reason] of cases) {
+        assert.match(readSolution(text, path).unknown, reason, text);
+      }
+    }
+  });
+
+  it("reads XML attributes strictly", () => {
+    const { root } = readXml(`<p a="1 &amp; 2" b='x' c:d="y"/>`);
+    assert.deepEqual({ ...root.attributes }, { a: "1 & 2", b: "x", "c:d": "y" });
+    assert.match(readXml('<p a="&bad;"/>').error, /entity/);
+    assert.match(readXml('<p a="1" a="2"/>').error, /repeated a/);
+    assert.match(readXml('<p a="<"/>').error, /tag ci-kit can't read/);
+  });
+
+  it("reads references, packages by name, PackageId or AssemblyName, imports, items and nested directories", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "App.sln": sln([CS, "src\\App\\App.csproj"], [CS, "src\\Lib\\Lib.csproj"]),
+        "src/App/App.csproj": csproj(
+          item("ProjectReference", "..\\Lib\\Lib.csproj;..\\Tool\\Tool.csproj") +
+            item("PackageReference", "MY.PKG", ' Version="1"') +
+            item("PackageReference", "Gen.Assembly") +
+            item("PackageReference", "Outside.Package") +
+            '<Import Project="$(MSBuildExtensionsPath)\\x.targets" /><Import Sdk="Microsoft.NET.Sdk" Project="Sdk.targets" />' +
+            '<Import Sdk="Microsoft.NET.Sdk" />'
+        ),
+        "src/Lib/Lib.csproj": csproj(item("Compile", "..\\Shared\\**\\*.cs")),
+        "src/Lib/Inner/Inner.csproj": csproj(),
+        "src/Shared/Shared.csproj": csproj(),
+        "src/Shared/Deep/Deep.csproj": csproj(),
+        "src/Tool/Tool.csproj": csproj("<PropertyGroup><PackageId>my.pkg</PackageId></PropertyGroup>"),
+        "src/Gen/Gen.csproj": csproj("<PropertyGroup><AssemblyName>gen.assembly</AssemblyName></PropertyGroup>"),
+        "src/Ref/Ref.csproj": csproj(
+          item("Reference", "Ref", "") +
+            '<ItemGroup><Reference Include="X"><HintPath>..\\Gen\\lib\\x.dll</HintPath></Reference></ItemGroup>'
+        ),
+        "src/Imp/Imp.csproj": csproj('<Import Project="..\\Tool\\build\\tool.targets" />' + item("None", "C:\\x.txt")),
+      },
+      ["src/Gen", "src/Ref", "src/Imp", "src/Lib/Inner", "src/Shared/*"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((component) => `${component.dir}=${component.name}`),
+      [
+        "src/App=App",
+        "src/Gen=Gen",
+        "src/Imp=Imp",
+        "src/Lib=Lib",
+        "src/Lib/Inner=Inner",
+        "src/Ref=Ref",
+        "src/Shared/Deep=Deep",
+        "src/Tool=Tool",
+      ]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "src/App>src/Gen",
+      "src/App>src/Lib",
+      "src/App>src/Tool",
+      "src/Imp>src/Tool",
+      "src/Lib>src/Lib/Inner",
+      "src/Lib>src/Shared/Deep",
+      "src/Lib/Inner>src/Lib",
+      "src/Ref>src/Gen",
+    ]);
+    assert.deepEqual(scan("dotnet", { "Root.csproj": csproj(), "a/A.csproj": csproj() }, ["a"]).edges, [
+      { from: "", to: "a" },
+      { from: "a", to: "" },
+    ]);
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const cases = [
+      [{ "A.csproj": "<Project>" }, [], [": not XML ci-kit can read: the <Project> element isn't closed"]],
+      [{ "A.csproj": "<Other/>" }, [], [": the root element isn't <Project>"]],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "$(Root)\\B.csproj")) },
+        [],
+        [/ProjectReference "\$\(Root\)\\\\B.csproj"/],
+      ],
+      [{ "A.csproj": csproj(item("ProjectReference", "..\\B.csproj")) }, [], [/ProjectReference/]],
+      [{ "A.csproj": csproj(item("ProjectReference", "b\\*.csproj")) }, [], [/ProjectReference/]],
+      [{ "A.csproj": csproj(item("ProjectReference", "b\\B.txt")) }, [], [/ProjectReference/]],
+      [
+        { "A.csproj": csproj(item("PackageReference", "$(Pkg)")) },
+        [],
+        [/PackageReference "\$\(Pkg\)" holds a property/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="$(Shared)\\x.targets" />') }, [], [/Import/]],
+      [{ "a/A.csproj": csproj('<Import Project="..\\*.targets" />') }, ["a"], [/Import "\.\.\\\\\*\.targets"/]],
+      [{ "A.csproj": csproj('<Import Project="..\\outside.targets" />') }, [], []],
+      [{ "A.csproj": csproj('<Import Project="/opt/*.props" />') }, [], [/Import "\/opt\/\*\.props"/]],
+      [
+        { "A.csproj": csproj('<Import Project="$(X).props" Sdk="Microsoft.NET.Sdk" />') },
+        [],
+        [/Import "\$\(X\)\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />') }, [], []],
+      // A wildcard import is unknown outside the repository too: after an SDK property, or in an SDK.
+      [
+        { "A.csproj": csproj('<Import Project="$(MSBuildExtensionsPath)\\Imports\\*.props" />') },
+        [],
+        [/Import "\$\(MSBuildExtensionsPath\)\\\\Imports\\\\\*\.props"/],
+      ],
+      [{ "A.csproj": csproj('<Import Project="*.targets" Sdk="Microsoft.NET.Sdk" />') }, [], [/Import "\*\.targets"/]],
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme%00$(MSBuildProjectName)</PackageId></PropertyGroup>") },
+        [],
+        [/the PackageId "Acme%00\$\(MSBuildProjectName\)" escapes a control character/],
+      ],
+      [{ "App.sln": SYMLINK, "A.csproj": csproj() }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [{ "b/B.csproj": SYMLINK }, ["b"], ["b: a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { "A.csproj": csproj(), "Directory.Build.props": new Error("io") },
+        [],
+        [": Directory.Build.props is unreadable: io"],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Other/>" },
+        [],
+        [/imported x.props isn't an MSBuild file/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": "<Project>" },
+        [],
+        [/imported x.props isn't a file ci-kit can read: the <Project>/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="x.props" />'), "x.props": new Error("io") },
+        [],
+        [/imported x.props isn't a file ci-kit can read: unreadable: io/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="x.props" />'),
+          "x.props": `<Project>${item("ProjectReference", "$(X)")}</Project>`,
+        },
+        [],
+        [/^: in the imported x.props, the ProjectReference "\$\(X\)"/],
+      ],
+      [
+        {
+          "A.csproj": csproj('<Import Project="i0.props" />'),
+          ...Object.fromEntries(
+            Array.from({ length: 70 }, (_, n) => [
+              `i${n}.props`,
+              `<Project><Import Project="i${n + 1}.props" /></Project>`,
+            ])
+          ),
+        },
+        [],
+        [": more imported files than ci-kit reads"],
+      ],
+      [{ "A.csproj": csproj(item("Compile", "$(Gen)\\x.cs")) }, [], [/the item "\$\(Gen\)\\\\x.cs"/]],
+      // An alias with a property may be the name a PackageReference uses: Acme.$(Flavor) is Acme.Core.
+      [
+        { "A.csproj": csproj("<PropertyGroup><PackageId>Acme.$(Flavor)</PackageId></PropertyGroup>") },
+        [],
+        [': the PackageId "Acme.$(Flavor)" holds a property ci-kit doesn\'t read'],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><AssemblyName>$(Prefix).$(MSBuildProjectName)</AssemblyName></PropertyGroup></Project>",
+        },
+        [],
+        [
+          /in the imported Directory.Build.props, the AssemblyName "\$\(Prefix\)\.\$\(MSBuildProjectName\)" holds a property/,
+        ],
+      ],
+      // A property that moves Directory.Build.targets or adds an import names a file ci-kit wouldn't read.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><DirectoryBuildTargetsPath>..\\build\\x.targets</DirectoryBuildTargetsPath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property DirectoryBuildTargetsPath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CustomAfterMicrosoftCommonTargets>x.targets</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CustomAfterMicrosoftCommonTargets chooses a file/],
+      ],
+      // MSBuild's property names ignore case, in a project and in an imported file.
+      [
+        {
+          "a/A.csproj": csproj(
+            "<PropertyGroup><directorybuildtargetspath>..\\build\\x.targets</directorybuildtargetspath></PropertyGroup>"
+          ),
+        },
+        ["a"],
+        ["a: the property directorybuildtargetspath chooses a file MSBuild imports, which ci-kit doesn't follow"],
+      ],
+      [
+        {
+          "A.csproj": csproj(),
+          "Directory.Build.props":
+            "<Project><PropertyGroup><CUSTOMAFTERMICROSOFTCOMMONTARGETS>x.targets</CUSTOMAFTERMICROSOFTCOMMONTARGETS></PropertyGroup></Project>",
+        },
+        [],
+        [/in the imported Directory.Build.props, the property CUSTOMAFTERMICROSOFTCOMMONTARGETS chooses a file/],
+      ],
+      [
+        { "A.csproj": csproj("<PropertyGroup><packageid>Acme.$(Flavor)</packageid></PropertyGroup>") },
+        [],
+        [/the packageid "Acme\.\$\(Flavor\)" holds a property/],
+      ],
+      [
+        { "A.csproj": csproj('<Import Project="a.props;$(X)\\b.props" />'), "a.props": "<Project/>" },
+        [],
+        [/the Import "a\.props;\$\(X\)\\\\b\.props" isn't a path/],
+      ],
+      [
+        {
+          "A.csproj": csproj(
+            '<ItemGroup><Reference Include="x"><HintPath>$(Lib)x.dll</HintPath></Reference></ItemGroup>'
+          ),
+        },
+        [],
+        [/the item/],
+      ],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "b\\B.csproj")) },
+        [],
+        ["b: no project file where a solution or ProjectReference points"],
+      ],
+      [{ "x.sln": sln([CS, "a\\A.csproj"]) }, [], ["a: no project file where a solution or ProjectReference points"]],
+      [{ "x.sln": "nope" }, [], [": not a Visual Studio solution file"]],
+      [{ "a/A.csproj": csproj(), "a/B.csproj": csproj() }, ["a"], ["a: a/A.csproj is in the same directory"]],
+      [
+        { "a/A.csproj": csproj(), "a/B.fsproj": csproj(), "a/C.vbproj": csproj() },
+        ["a"],
+        ["a: a/A.csproj is in the same directory", "a: another project file is in the same directory"],
+      ],
+      [{ "b/readme.md": "x" }, ["b"], ["b: no project or solution file where the config's include points"]],
+      [
+        { "A.csproj": csproj(item("ProjectReference", "we ird\\B.csproj")), "we ird/B.csproj": csproj() },
+        [],
+        ["we ird: the directory name isn't one ci-kit reads"],
+      ],
+      [{ "A.csproj": new Error("boom") }, [], [": unreadable: boom"]],
+    ];
+    for (const [files, include, expected] of cases) {
+      const got = unknownOf("dotnet", files, include);
+      assert.equal(got.length, expected.length, JSON.stringify(got));
+      expected.forEach((want, at) =>
+        typeof want === "string" ? assert.equal(got[at], want) : assert.match(got[at], want)
+      );
+    }
+    const conflict = scan("dotnet", { "a/A.csproj": csproj(), "a/B.csproj": csproj() }, ["a"]);
+    assert.deepEqual(conflict.components, [], "neither project owns the directory");
+  });
+
+  it("reads imported files and the nearest Directory.Build files in the project's context", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj('<Import Project="..\\build\\Common.props" />'),
+        "build/Build.csproj": csproj(),
+        // Items resolve from the project (app), $(MSBuildThisFileDirectory) and imports from this file.
+        "build/Common.props":
+          '<Project><ItemGroup><Compile Include="../shared/Used.cs" /><None Include="$(MSBuildThisFileDirectory)tool.json" /></ItemGroup><Import Project="More.props" /><Import Project="Missing.props" /></Project>',
+        "build/More.props":
+          '<Project><ItemGroup><ProjectReference Include="..\\lib\\Lib.csproj" /></ItemGroup><Import Project="Common.props" /></Project>',
+        "shared/Shared.csproj": csproj(),
+        "lib/Lib.csproj": csproj(),
+        // lib's nearest Directory.Build.props is its own, so the root one doesn't apply to it.
+        "lib/Directory.Build.props": "<Project/>",
+        "Directory.Build.props":
+          '<Project><ItemGroup><Analyzer Include="$(MSBuildThisFileDirectory)tools/an/An.dll" /></ItemGroup></Project>',
+        "tools/an/An.csproj": csproj(),
+      },
+      ["app", "build", "shared", "tools/an"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((item) => item.dir),
+      ["app", "build", "lib", "shared", "tools/an"]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "app>build",
+      "app>lib",
+      "app>shared",
+      "app>tools/an",
+      "build>tools/an",
+      "shared>tools/an",
+    ]);
+  });
+
+  it("reads $(MSBuildProjectName) in an alias, and each file of an Import's list", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          item("PackageReference", "Acme.Lib") + '<Import Project="..\\build\\a.props;..\\build\\b.props" />'
+        ),
+        "lib/Lib.csproj": csproj(
+          "<PropertyGroup><AssemblyName>Acme.$(MSBuildProjectName)</AssemblyName></PropertyGroup>"
+        ),
+        // An alias's %XX escapes decode, as MSBuild's do: Acme%2E$(MSBuildProjectName) is Acme.Core.
+        "core/Core.csproj": csproj(
+          "<PropertyGroup><PackageId>Acme%2E$(MSBuildProjectName)</PackageId></PropertyGroup>"
+        ),
+        "web/Web.csproj": csproj(item("PackageReference", "Acme.Core")),
+        "build/a.props": "<Project/>",
+        // The second file of the list adds an item in shared: MSBuild imports both.
+        "build/b.props": '<Project><ItemGroup><Compile Include="..\\shared\\x.cs" /></ItemGroup></Project>',
+        "shared/Shared.csproj": csproj(),
+        // An escaped ; stays inside one name.
+        "tool/Tool.csproj": csproj('<Import Project="..\\one%3Bname.props" />'),
+        "one;name.props": '<Project><ItemGroup><None Include="..\\shared\\y.txt" /></ItemGroup></Project>',
+      },
+      ["app", "core", "lib", "shared", "tool", "web"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>lib", "app>shared", "tool>shared", "web>core"]);
+  });
+
+  it("reads item, property and metadata names in any case, as MSBuild does", () => {
+    const found = scan(
+      "dotnet",
+      {
+        "app/App.csproj": csproj(
+          '<ItemGroup><projectreference Include="..\\lib\\Lib.csproj" /><PACKAGEREFERENCE Include="Acme.Core" />' +
+            '<compile Include="..\\shared\\x.cs" /><Reference Include="Tool"><hintpath>..\\tool\\t.dll</hintpath></Reference></ItemGroup>'
+        ),
+        "lib/Lib.csproj": csproj(),
+        "core/Core.csproj": csproj("<PropertyGroup><packageid>Acme.Core</packageid></PropertyGroup>"),
+        "shared/Shared.csproj": csproj(),
+        "tool/Tool.csproj": csproj(),
+      },
+      ["app", "core", "lib", "shared", "tool"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(edgesOf(found), ["app>core", "app>lib", "app>shared", "app>tool"]);
+  });
+
+  it("reports a solution that is gone by the time it's read", () => {
+    const listed = { ...memoryReader({}), listFiles: (dir) => (dir === "" ? ["x.sln"] : []) };
+    assert.deepEqual(
+      scanAdapter("dotnet", listed).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      ["x.sln: the solution isn't there any more"]
+    );
+  });
+
+  it("detects solutions and project files at the root, and builds dotnet commands", () => {
+    assert.deepEqual(ADAPTERS.dotnet.detect(memoryReader({ "global.json": "{}" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+    assert.deepEqual(
+      ADAPTERS.dotnet.detect(
+        memoryReader({ "b.csproj": "", "a.slnx": "", "Directory.Packages.props": "", "global.json": "{}" })
+      ),
+      { detected: true, tools: ["dotnet"], evidence: ["a.slnx", "b.csproj", "global.json", "Directory.Packages.props"] }
+    );
+    const broken = {
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.deepEqual(ADAPTERS.dotnet.detect(broken), { detected: false, tools: [], evidence: [] });
+    assert.deepEqual(
+      scanAdapter("dotnet", broken).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [".: unreadable: boom"]
+    );
+    assert.deepEqual(ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "A", manifest: "a/A.fsproj" }]), {
+      a: {
+        build: "dotnet build a/A.fsproj",
+        lint: "dotnet format a/A.fsproj --verify-no-changes",
+        test: "dotnet test a/A.fsproj",
+      },
+    });
+    // A file name that isn't one plain shell word is quoted.
+    const quoted = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "a", name: "x", manifest: "a/My App's.csproj" }]);
+    assert.equal(quoted.a.build, "dotnet build 'a/My App'\\''s.csproj'");
+    // A root project file that starts with - would read as a switch: it gets ./ in front.
+    const dashed = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "-Tools", manifest: "-Tools.csproj" }]);
+    assert.deepEqual(dashed[""], {
+      build: "dotnet build ./-Tools.csproj",
+      lint: "dotnet format ./-Tools.csproj --verify-no-changes",
+      test: "dotnet test ./-Tools.csproj",
+    });
+    // One that starts with @ would read as a response file.
+    const at = ADAPTERS.dotnet.commands(memoryReader({}), [{ dir: "", name: "@Tools", manifest: "@Tools.csproj" }]);
+    assert.equal(at[""].build, "dotnet build ./@Tools.csproj");
+  });
+});
+
+describe("ruby adapter", () => {
+  const spec = (name, body = "") => `Gem::Specification.new do |s|\n  s.name = "${name}"\n${body}end\n`;
+  const edgesOf = (found) => found.edges.map((edge) => `${edge.from}>${edge.to}`);
+
+  it("tokenizes Ruby without evaluating it: heredocs, % literals, regular expressions, labels and symbols", () => {
+    const { tokens } = tokenizeRuby(
+      'a = <<~A + <<-\'B\'\n  x #{y}\n  A\n  raw #{z}\n  B\nx = c ? "a" : :b\ny = { path: "p", "k": 1, :s => 2 }\nz = a / b\nw = f(/re"/) % 3\n`ls`; %q(a(b)); %w[a b]; %r{x}i; %s(sym); ?c; $: << "lib"; @v; Foo::Bar\n=begin\ngem "hidden"\n=end\na.\n  b\nc\n  .d\n__END__\ngem "after"'
+    );
+    const strings = tokens.filter((token) => token.s !== undefined).map((token) => `${token.s}:${token.literal}`);
+    assert.deepEqual(strings, [
+      "  x #{y}\n:false",
+      "  raw #{z}\n:true",
+      "a:true",
+      "p:true",
+      "ls:false",
+      "a(b):true",
+      "a b:false",
+      "c:true",
+      "lib:true",
+    ]);
+    assert.deepEqual(
+      tokens
+        .filter((token) => token.key !== undefined || token.sym !== undefined)
+        .map((token) => token.key ?? `:${token.sym}`),
+      [":b", "path", "k", ":s", ":sym"]
+    );
+    assert.equal(tokens.filter((token) => token.re !== undefined).length, 2);
+    assert.ok(!tokens.some((token) => token.id === "gem"), "comments and __END__ are dropped");
+    assert.equal(tokens.filter((token) => token.nl).length, 8, "a trailing . or a leading . continues the line");
+    const errors = {
+      "foo /x/": /a \/ after a name/,
+      '"abc': /string/,
+      "'abc": /string/,
+      '"#{a': /string/,
+      "%q(abc": /% literal/,
+      "x = /abc": /regular expression/,
+      ':"abc': /symbol/,
+      "<<~X\nnope": /heredoc/,
+      "a = <<~X": /heredoc/,
+      "=begin\nx": /=begin/,
+    };
+    for (const [text, error] of Object.entries(errors)) {
+      assert.match(tokenizeRuby(text).error, error, text);
+    }
+    assert.deepEqual(tokenizeRuby("﻿a \\\nb\r\nc").tokens, [{ id: "a" }, { id: "b" }, { nl: true }, { id: "c" }]);
+    assert.deepEqual(
+      tokenizeRuby("a = <<~A, <<-B\n  gems/a\n  A\n  gems/b\n  B\n")
+        .tokens.filter((token) => token.s !== undefined)
+        .map((token) => `${JSON.stringify(token.s)}:${token.literal}`),
+      ['"  gems/a\\n":false', '"  gems/b\\n":true'],
+      "a <<~ body loses indentation ci-kit doesn't work out; every body keeps its newlines"
+    );
+    assert.deepEqual(tokenizeRuby("\"a\\\"b\\\\c\\#d\" 'e\\'f\\g'").tokens, [
+      { s: 'a"b\\c#d', literal: true },
+      { s: "e'f\\g", literal: true },
+    ]);
+  });
+
+  it("reads path gems, gemspec paths, path blocks, eval_gemfile, required files and applications", () => {
+    const found = scan(
+      "ruby",
+      {
+        Gemfile:
+          'source "https://rubygems.org"\ngem "a", path: "gems/a"\ngem("b", "~> 1", :path => "gems/b")\ngemspec path: "gems/c", name: "c"\npath "engines" do\n  gem "d"\nend\neval_gemfile "more.rb"\neval_gemfile "more.rb"\ngem "rails", github: "rails/rails"\ngem "x", require: false if true\n',
+        "more.rb": 'gem "e", path: "gems/e"\n',
+        "gems/a/a.gemspec": spec("a", '  s.add_dependency "B"\n'),
+        "gems/b/b.gemspec":
+          'require_relative "lib/b/version"\nrequire "b/extra"\nrequire "json"\nGem::Specification.new("b") { |s| s.version = B::VERSION }\n',
+        "gems/b/lib/b/version.rb": 'module B\n  VERSION = "1.0"\nend\n',
+        "gems/b/lib/b/extra.rb": "module B; end\n",
+        "gems/c/c.gemspec": spec("c", '  s.add_runtime_dependency("shared".freeze)\n'),
+        "gems/e/e.gemspec": spec("e", '  require_relative "../../shared/version"\n'),
+        "shared/version.rb": 'VERSION = "2"\n',
+        "shared/shared.gemspec": spec("shared"),
+        "engines/d/d.gemspec": spec("d"),
+        "engines/d/inner/inner.gemspec": spec("inner"),
+        "engines/group/f/f.gemspec": spec("f"),
+        "apps/web/Gemfile": 'gem "a", path: "../../gems/a"\n',
+        "apps/docs/README.md": "",
+      },
+      ["apps/*", "shared"]
+    );
+    assert.deepEqual(found.unknown, []);
+    assert.deepEqual(
+      found.components.map((component) => `${component.dir}=${component.name}`),
+      [
+        "apps/web=web",
+        "engines/d=d",
+        "engines/d/inner=inner",
+        "engines/group/f=f",
+        "gems/a=a",
+        "gems/b=b",
+        "gems/c=c",
+        "gems/e=e",
+        "shared=shared",
+      ]
+    );
+    assert.deepEqual(edgesOf(found), [
+      "apps/web>gems/a",
+      "engines/d>engines/d/inner",
+      "engines/d/inner>engines/d",
+      "gems/a>gems/b",
+      "gems/c>shared",
+      "gems/e>shared",
+    ]);
+    assert.deepEqual(
+      scan("ruby", { "root.gemspec": spec("root"), Gemfile: 'gemspec\ngem "a", path: "a"\n', "a/a.gemspec": spec("a") })
+        .edges,
+      [
+        { from: "", to: "a" },
+        { from: "a", to: "" },
+      ]
+    );
+  });
+
+  it("reports what it can't read as unknown", () => {
+    const cases = [
+      [{ Gemfile: "gem name\n" }, [], [/a gem whose name or version isn't a string/]],
+      [{ Gemfile: 'gem "a", version\n' }, [], [/a gem whose name or version/]],
+      [{ Gemfile: 'gem "a", path: dir\n' }, [], [/a gem path: that isn't a string/]],
+      [{ Gemfile: 'gem "a", path: "../a"\n' }, [], [/the gem path: "\.\.\/a" isn't a directory in the repository/]],
+      [{ Gemfile: 'gem "a", **opts\n' }, [], [/a gem whose name or version/]],
+      [{ Gemfile: 'gem "a", "#{k}" => "b"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", :"#{k}" => "a"\n' }, [], [/a gem option ci-kit can't read/]],
+      [{ Gemfile: 'gem "a", path: <<~P\n  a\n  P\n' }, [], [/a gem path: that isn't a string/]],
+      [
+        { Gemfile: 'gem "a", path: "a"\n', "a/a.gemspec": spec("b") },
+        [],
+        [/the gem "a" points at a, whose gemspec names "b"/],
+      ],
+      [{ Gemfile: 'gem "a", path: "a"\n', "a/Gemfile": "" }, ["a"], ["a: no gemspec where a Gemfile's path points"]],
+      // The requirement comes from a component read after apps/a, by a literal include or a glob.
+      ...[["apps/a", "apps/z"], ["apps/*"]].map((include) => [
+        { "apps/a/Gemfile": "", "apps/z/Gemfile": 'gem "a", path: "../a"\n' },
+        include,
+        ["apps/a: no gemspec where a Gemfile's path points"],
+      ]),
+      [
+        {
+          Gemfile: 'gem "a", path: "a"\neval_gemfile "a/Gemfile.shared"\n',
+          "a/a.gemspec": spec("a"),
+          "a/Gemfile.shared": "",
+        },
+        [],
+        [": it reads a/Gemfile.shared, inside the component a, and a change there reaches more than that component"],
+      ],
+      [
+        { Gemfile: 'eval_gemfile "a.rb"\n', "a.rb": 'eval_gemfile "Gemfile"\n' },
+        [],
+        [/a\.rb: eval_gemfile "Gemfile" evaluates a file that is still being evaluated/],
+      ],
+      [{ Gemfile: "", ".bundle/config": new Error("boom") }, [], [": unreadable: boom"]],
+      [{ Gemfile: 'gem "a", path: "a"\n' }, [], ["a: no gemspec where a Gemfile's path points"]],
+      [{ Gemfile: 'gemspec glob: "*.gemspec"\n' }, [], [/a gemspec call/]],
+      // Bundler's glob: picks a gemspec below the path, maybe not the one ci-kit reads.
+      [
+        { Gemfile: 'gem "a", path: "a", glob: "*/*.gemspec"\n', "a/a.gemspec": spec("a") },
+        [],
+        [/a gem path: with a glob: ci-kit doesn't resolve/],
+      ],
+      // gemspec name: must name the gemspec there; a matching name reads as before.
+      [
+        { Gemfile: 'gemspec path: "libs/a", name: "other"\n', "libs/a/a.gemspec": spec("a") },
+        [],
+        [/the gem "other" points at libs\/a, whose gemspec names "a"/],
+      ],
+      [{ Gemfile: 'gemspec path: "libs/a", name: "a"\n', "libs/a/a.gemspec": spec("a") }, [], []],
+      // Bundler compares the names exactly: one that differs only in case doesn't select it.
+      [
+        { Gemfile: 'gemspec path: "libs/a", name: "A"\n', "libs/a/a.gemspec": spec("a") },
+        [],
+        [/the gem "A" points at libs\/a, whose gemspec names "a"/],
+      ],
+      [
+        { Gemfile: 'gem "A", path: "a"\n', "a/a.gemspec": spec("a") },
+        [],
+        [/the gem "A" points at a, whose gemspec names "a"/],
+      ],
+      // Bundler's default glob also looks one directory below a path: for a gemspec of the name.
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/nested/a.gemspec": spec("A") },
+        [],
+        [/gems\/a: Bundler may take the gem "a" from gems\/a\/nested\/a\.gemspec, below gems\/a/],
+      ],
+      [
+        { Gemfile: "gemspec\n", "a.gemspec": spec("a"), "sub/a.gemspec": spec("a") },
+        [],
+        [': Bundler may take the gem "a" from sub/a.gemspec, below ., which ci-kit doesn\'t read for it'],
+      ],
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/n/x.gemspec": "spec name\n" },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
+      ],
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/n/x.gemspec": SYMLINK },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/n\/x\.gemspec/],
+      ],
+      // A link in the path may be a directory the glob reads through.
+      [
+        { Gemfile: 'gem "a", path: "gems/a"\n', "gems/a/a.gemspec": spec("a"), "gems/a/shared": SYMLINK },
+        [],
+        [/Bundler may take the gem "a" from gems\/a\/shared \(a symbolic link, which ci-kit doesn't follow\)/],
+      ],
+      // Another gem's gemspec below, or one in a dot directory, isn't a candidate.
+      [
+        {
+          Gemfile: 'gem "a", path: "gems/a"\n',
+          "gems/a/a.gemspec": spec("a"),
+          "gems/a/vendor/b.gemspec": spec("b"),
+          "gems/a/.git/a.gemspec": spec("a"),
+          "gems/a/.cache": SYMLINK,
+        },
+        [],
+        [],
+      ],
+      [{ Gemfile: 'gemspec path: "../x"\n' }, [], [/gemspec path:/]],
+      [{ Gemfile: "path dir do\nend\n" }, [], [/a path block/]],
+      [{ Gemfile: 'path "../x" do\nend\n' }, [], [/the path "\.\.\/x"/]],
+      [{ Gemfile: 'path "engines" do\nend\n' }, [], ["engines: no gemspec where a path block points"]],
+      [{ Gemfile: "eval_gemfile file\n" }, [], [/an eval_gemfile ci-kit can't read/]],
+      [{ Gemfile: 'eval_gemfile "x.rb"\n' }, [], [/no file where eval_gemfile "x\.rb" points/]],
+      [{ Gemfile: 'eval_gemfile "x.rb"\n', "x.rb": "gem name\n" }, [], [/x\.rb: a gem whose name/]],
+      [{ Gemfile: 'instance_eval File.read("x")\n' }, [], [/it calls instance_eval/]],
+      [{ Gemfile: 'send :gem, "a"\n' }, [], [/it calls send/]],
+      [{ Gemfile: 'require_relative "x"\n' }, [], [/no file where require_relative "x" points/]],
+      [{ Gemfile: 'require_relative "../x"\n' }, [], [/leaves the repository/]],
+      [{ Gemfile: "require name\n" }, [], [/a require ci-kit can't read/]],
+      // An explicit relative or absolute require is read from Ruby's working directory.
+      ...['"./shared/version"', '"../x"', '"/opt/x"', '"~/x"'].map((target) => [
+        { Gemfile: `require ${target}\n` },
+        [],
+        [`: the require ${target} names a path from Ruby's working directory`],
+      ]),
+      [{ Gemfile: 'require_relative "x"\n', "x.rb": 'gem "a"\n' }, [], [/x\.rb: it calls gem/]],
+      [{ Gemfile: 'require_relative "x"\n', "x.rb": '"abc' }, [], [/x\.rb: not Ruby ci-kit can read/]],
+      [{ Gemfile: '$LOAD_PATH.unshift "../other/lib"\n' }, [], [/a load path other than the gem's own lib/]],
+      [
+        { "a/a.gemspec": spec("a", '  $LOAD_PATH.unshift File.expand_path("../lib", __dir__)\n') },
+        ["a"],
+        [/a load path other than the gem's own lib/],
+      ],
+      [
+        { "a/a.gemspec": spec("a", '  lib = File.join(__dir__, "..", "b", "lib")\n  $: << lib\n') },
+        ["a"],
+        [/a load path other than the gem's own lib/],
+      ],
+      [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib", base)\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $: << File.join(dir)\n") }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $: << Dir.pwd\n") }, ["a"], [/a load path other/]],
+      // A relative path with no base is Ruby's working directory, which ci-kit can't know.
+      [{ "a/a.gemspec": spec("a", '  $: << File.expand_path("lib")\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  $: << File.join("lib")\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  $: << "lib"\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  here = "lib"\n  $: << here\n') }, ["a"], [/a load path other/]],
+      // A variable is accepted only when its assignment is the File call and nothing more.
+      ...[
+        '  here = File.join(__dir__, "lib") + "/../../b/lib"\n  $: << here\n',
+        '  here = File.join(__dir__, "lib"), "x"\n  $: << here\n',
+        '  here = File.join(__dir__, "lib").sub("a", "b")\n  $: << here\n',
+        '  a = File.join(__dir__, "lib")\n  $: << a + a\n',
+        "  $: << :lib\n",
+      ].map((body) => [{ "a/a.gemspec": spec("a", body) }, ["a"], [/a load path other/]]),
+      [{ "a/a.gemspec": spec("a", '  dir = ENV["X"]\n  $: << dir\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", '  dir ||= "lib"\n  $: << dir\n') }, ["a"], [/a load path other/]],
+      [{ "a/a.gemspec": spec("a", "  $LOAD_PATH.unshift(dir)\n") }, ["a"], [/a load path other/]],
+      [{ Gemfile: "foo /x/\n" }, [], [/not Ruby ci-kit can read: a \/ after a name/]],
+      [{ Gemfile: "", "gems.rb": "" }, [], [": Gemfile is in the same directory"]],
+      [{ Gemfile: "", ".bundle/config": '---\nBUNDLE_GEMFILE: "other/Gemfile"\n' }, [], [/BUNDLE_GEMFILE/]],
+      [{ "a.gemspec": "Gem::Specification.new do |s|\nend\n" }, [], [/no gem name ci-kit can read/]],
+      [{ "a.gemspec": "Gem::Specification.new do |s|\n  s.name = NAME\nend\n" }, [], [/the gem's name isn't a string/]],
+      [{ "a.gemspec": "Gem::Specification.new(name) do |s|\nend\n" }, [], [/the gem's name isn't a string/]],
+      [{ "a.gemspec": spec("a", '  s.name = "b"\n') }, [], [/more than one gem name/]],
+      [{ "a.gemspec": spec("-a") }, [], [/isn't one RubyGems takes/]],
+      [{ "a.gemspec": spec("a", "  s.add_dependency dep\n") }, [], [/a add_dependency whose name isn't a string/]],
+      [
+        { "a.gemspec": spec("a", '  s.dependencies << Gem::Dependency.new("b")\n') },
+        [],
+        [/it calls Dependency|it calls dependencies/],
+      ],
+      [{ "a.gemspec": "Gem::Specification.load('b.gemspec')\n" }, [], [/it calls load/]],
+      [{ "a.gemspec": "x", "b.gemspec": "y" }, [], [": a.gemspec is in the same directory"]],
+      [{ "a.gemspec": new Error("boom") }, [], [/unreadable: boom/]],
+      [{ "x/README.md": "" }, ["x"], ["x: no gemspec or Gemfile where the config's include points"]],
+      [{ Gemfile: 'gem "a", path: "we ird"\n' }, [], [/isn't a directory in the repository ci-kit can read/]],
+      [{ Gemfile: SYMLINK }, [], [": a symbolic link, which ci-kit doesn't follow"]],
+      [
+        { Gemfile: 'gem "a", path: "a"\n', "a/a.gemspec": SYMLINK },
+        [],
+        ["a: no gemspec where a Gemfile's path points", "a: a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [
+        { Gemfile: 'path "e" do\nend\n', "e/a/a.gemspec": SYMLINK },
+        [],
+        ["e/a: a symbolic link, which ci-kit doesn't follow"],
+      ],
+      [{ "x/Gemfile": SYMLINK }, ["x"], ["x: a symbolic link, which ci-kit doesn't follow"]],
+    ];
+    const listedButGone = {
+      ...memoryReader({ "a/x": "" }),
+      listFiles: (dir) => (dir === "a" ? ["a.gemspec", "Gemfile"] : []),
+    };
+    assert.deepEqual(
+      scanAdapter("ruby", listedButGone, { include: ["a"] }).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [
+        "a/Gemfile: listed in its directory, but there is no file to read",
+        "a/a.gemspec: listed in its directory, but there is no file to read",
+      ]
+    );
+    // A gemspec listed below a path but gone when read is still a candidate Bundler may take.
+    const base = memoryReader({
+      Gemfile: 'gem "a", path: "gems/a"\n',
+      "gems/a/a.gemspec": spec("a"),
+      "gems/a/n/keep": "",
+    });
+    const nestedGone = {
+      ...base,
+      listFiles: (dir) => (dir === "gems/a/n" ? ["x.gemspec"] : base.listFiles(dir)),
+    };
+    assert.deepEqual(
+      scanAdapter("ruby", nestedGone, {}).unknown.map((item) => item.reason),
+      ['Bundler may take the gem "a" from gems/a/n/x.gemspec, below gems/a, which ci-kit doesn\'t read for it']
+    );
+    assert.deepEqual(
+      unknownOf(
+        "ruby",
+        {
+          "a/a.gemspec": spec(
+            "a",
+            '  lib = File.join __dir__, "lib"\n  own = File.expand_path("lib", File.dirname(__FILE__))\n  $: << lib << own\n  $LOAD_PATH.unshift File.expand_path("lib", __dir__)\n  $: << File.expand_path("../lib", __FILE__)\n  $: << File.join(File.dirname(__FILE__), "lib")\n'
+          ),
+        },
+        ["a"]
+      ),
+      [],
+      "the gem's own lib, however it is spelled"
+    );
+    for (const [files, include, expected] of cases) {
+      const got = unknownOf("ruby", files, include);
+      assert.equal(got.length, expected.length, `${JSON.stringify(files)} → ${JSON.stringify(got)}`);
+      expected.forEach((want, at) =>
+        typeof want === "string" ? assert.equal(got[at], want) : assert.match(got[at], want)
+      );
+    }
+    let depth = {};
+    for (let at = 0; at < 12; at++) {
+      depth[`g${at}.rb`] = `eval_gemfile "g${at + 1}.rb"\n`;
+    }
+    assert.match(unknownOf("ruby", { Gemfile: 'eval_gemfile "g0.rb"\n', ...depth })[0], /nests too deep/);
+    depth = { Gemfile: 'path "e" do\nend\n', "e/a/a.gemspec": spec("a") };
+    const broken = {
+      ...memoryReader(depth),
+      listDirs: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.match(scanAdapter("ruby", broken).unknown[0].reason, /unreadable: boom/);
+  });
+
+  it("detects Bundler at the root, and builds conventional commands", () => {
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ ".ruby-version": "3.3" })), {
+      detected: false,
+      tools: [],
+      evidence: [],
+    });
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ "gems.rb": "", "a.gemspec": "", "gems.locked": "" })), {
+      detected: true,
+      tools: ["bundler"],
+      evidence: ["gems.rb", "a.gemspec", "gems.locked"],
+    });
+    assert.deepEqual(ADAPTERS.ruby.detect(memoryReader({ Gemfile: SYMLINK })), {
+      detected: true,
+      tools: ["bundler"],
+      evidence: ["Gemfile"],
+    });
+    const broken = {
+      read: () => null,
+      listDirs: () => [],
+      listFiles: () => {
+        throw new Error("boom");
+      },
+    };
+    assert.deepEqual(ADAPTERS.ruby.detect(broken), { detected: false, tools: [], evidence: [] });
+    assert.deepEqual(
+      scanAdapter("ruby", broken).unknown.map((item) => `${item.manifest}: ${item.reason}`),
+      [".: unreadable: boom"]
+    );
+    const reader = memoryReader({ "root.gemspec": "", "a/gems.rb": "" });
+    assert.deepEqual(
+      ADAPTERS.ruby.commands(reader, [
+        { dir: "", name: "root", manifest: "root.gemspec" },
+        { dir: "a", name: "a", manifest: "a/gems.rb" },
+      ]),
+      {
+        "": { build: "gem build ./root.gemspec", lint: "bundle exec rubocop .", test: "bundle exec rake test" },
+        a: {
+          lint: "BUNDLE_GEMFILE=a/gems.rb bundle exec rubocop ./a",
+          test: "BUNDLE_GEMFILE=a/gems.rb bundle exec rake -C ./a test",
+        },
+      }
+    );
+    assert.deepEqual(
+      ADAPTERS.ruby.commands(memoryReader({ "b/Gemfile": "" }), [{ dir: "b", name: "b", manifest: "b/it's.gemspec" }]),
+      {
+        b: {
+          build: "(cd ./b && gem build './it'\\''s.gemspec')",
+          lint: "BUNDLE_GEMFILE=b/Gemfile bundle exec rubocop ./b",
+          test: "BUNDLE_GEMFILE=b/Gemfile bundle exec rake -C ./b test",
+        },
+      }
+    );
+    const proto = ADAPTERS.ruby.commands(memoryReader({}), [
+      { dir: "-x", name: "x", manifest: "-x/-x.gemspec" },
+      { dir: "__proto__", name: "p", manifest: "__proto__/p.gemspec" },
+    ]);
+    assert.deepEqual(Object.keys(proto), ["-x", "__proto__"], "a directory named __proto__ is an own key");
+    assert.equal(Object.getPrototypeOf(proto), Object.prototype);
+    assert.deepEqual(proto["-x"], {
+      build: "(cd ./-x && gem build ./-x.gemspec)",
+      lint: "bundle exec rubocop ./-x",
+      test: "bundle exec rake -C ./-x test",
+    });
+  });
+});
+
 describe("component graphs in the plan", () => {
   const config = normalizeConfig({
     components: ["python"],
@@ -1559,8 +2529,8 @@ describe("the components config key", () => {
 
   it("refuses anything else", () => {
     const refuses = (value, message) => assert.throws(() => components(value), message);
-    refuses("go", /components must be a list of adapters \(go, jvm, node, python, rust\)/);
-    refuses(["ruby"], /components\[0\] isn't an adapter: use go, jvm, node, python, rust/);
+    refuses("go", /components must be a list of adapters \(dotnet, go, jvm, node, python, ruby, rust\)/);
+    refuses(["haskell"], /components\[0\] isn't an adapter: use dotnet, go, jvm, node, python, ruby, rust/);
     refuses([["go"]], /components\[0\] must be an adapter id/);
     refuses([{ adapter: "go", paths: [] }], /components\[0\] has unknown key "paths"/);
     refuses(["go", { adapter: "go" }], /the go adapter is listed twice/);

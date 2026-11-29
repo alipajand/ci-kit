@@ -1,0 +1,21 @@
+# frozen_string_literal: true
+
+source "https://rubygems.org"
+git_source(:github) { |repo| "https://github.com/#{repo}.git" }
+
+ruby file: ".ruby-version"
+
+gem "rake", "~> 13.2"
+gem "acme-core", path: "gems/acme-core"
+
+path "engines" do
+  gem "acme-billing"
+  gem "acme-admin"
+end
+
+group :development, :test do
+  gem "rubocop", require: false
+  gem "minitest", ">= 5.25"
+end
+
+eval_gemfile "gemfiles/tools.rb"

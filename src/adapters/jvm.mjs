@@ -31,181 +31,17 @@
  * included build with no manifest where it points, both the Groovy and the Kotlin form of one
  * file, and a directory two components claim. Settings plugins that add projects are not seen:
  * their files belong to no component (and plan full) or to a project above them. A `project(...)`
- * or accessor that names a project the settings don't include is unknown (an accessor may end in
- * one member of the dependency, such as `.path`), so a dependency on such a project can't drop its
- * dependents.
+ * or accessor that names a project the settings don't include is unknown (an accessor with
+ * anything after its project, even `.path`, may name a child a plugin adds), so a dependency on
+ * such a project can't drop its dependents.
  */
 
 import { ADAPTER_VERSION, dedupeEdges, expandSources, isPlainDir, joinPath, resolveRel } from "./patterns.mjs";
 import { tryRead } from "./reader.mjs";
+import { child, childrenOf, descendants, readXml, textOf } from "./xml.mjs";
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-// ---------------------------------------------------------------------------------------------
-// A minimal, strict XML reader for pom.xml.
-
-const ENTITIES = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
-const XML_NAME = /[A-Za-z_][\w.:-]*/y;
-const XML_ATTRIBUTE = /\s+([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
-const XML_TAG_END = /\s*(\/?)>/y;
-const MAX_XML_DEPTH = 200;
-
-/** Whether a character reference names a character XML allows (the Char production). */
-const isXmlChar = (code) =>
-  code === 0x9 ||
-  code === 0xa ||
-  code === 0xd ||
-  (code >= 0x20 && code <= 0xd7ff) ||
-  (code >= 0xe000 && code <= 0xfffd) ||
-  (code >= 0x10000 && code <= 0x10ffff);
-
-/** Text with its entity and character references decoded, or null for one XML doesn't define. */
-function decodeXml(text) {
-  let bad = false;
-  const out = text.replace(/&([^;\s&<]*)(;?)/g, (all, body, semi) => {
-    if (semi === ";" && Object.hasOwn(ENTITIES, body)) {
-      return ENTITIES[body];
-    }
-    const code = /^#[0-9]{1,7}$/.test(body)
-      ? parseInt(body.slice(1), 10)
-      : /^#x[0-9A-Fa-f]{1,6}$/.test(body)
-        ? parseInt(body.slice(2), 16)
-        : NaN;
-    if (semi === ";" && isXmlChar(code)) {
-      return String.fromCodePoint(code);
-    }
-    bad = true;
-    return "";
-  });
-  return bad ? null : out;
-}
-
-/**
- * A well-formed XML document as `{ root }`, its root element `{ name, children, text }` (`name`
- * without a namespace prefix, `text` the element's own character data), or `{ error }`. A DOCTYPE
- * (and so any entity it would define), an unknown entity, an unclosed construct or a mismatched
- * tag is an error.
- */
-export function readXml(text) {
-  const top = { qname: null, children: [], text: "" };
-  const stack = [top];
-  const fail = (error) => ({ error });
-  let at = text.startsWith("﻿") ? 1 : 0;
-  while (at < text.length) {
-    const lt = text.indexOf("<", at);
-    const chunk = text.slice(at, lt === -1 ? text.length : lt);
-    if (chunk.trim() !== "") {
-      if (stack.length === 1) {
-        return fail("text outside the root element");
-      }
-      const decoded = decodeXml(chunk);
-      if (decoded === null) {
-        return fail("an entity reference XML doesn't define");
-      }
-      stack.at(-1).text += decoded;
-    }
-    if (lt === -1) {
-      break;
-    }
-    const closed = (close, what) => {
-      const end = text.indexOf(close, lt + 2);
-      return end === -1 ? fail(`${what} that isn't closed`) : { end };
-    };
-    let next;
-    if (text.startsWith("<?", lt)) {
-      const got = closed("?>", "a processing instruction");
-      next = got.error ? got : got.end + 2;
-    } else if (text.startsWith("<!--", lt)) {
-      const got = closed("-->", "a comment");
-      next = got.error ? got : got.end + 3;
-    } else if (text.startsWith("<![CDATA[", lt)) {
-      const got = closed("]]>", "a CDATA section");
-      if (!got.error && stack.length === 1) {
-        return fail("text outside the root element");
-      }
-      if (!got.error) {
-        stack.at(-1).text += text.slice(lt + 9, got.end);
-      }
-      next = got.error ? got : got.end + 3;
-    } else if (text.startsWith("<!", lt)) {
-      return fail("a DOCTYPE or another declaration");
-    } else if (text.startsWith("</", lt)) {
-      XML_NAME.lastIndex = lt + 2;
-      const name = XML_NAME.exec(text)?.[0];
-      const end = text.indexOf(">", lt);
-      if (!name || end === -1 || text.slice(lt + 2 + name.length, end).trim() !== "") {
-        return fail("a closing tag ci-kit can't read");
-      }
-      if (stack.length === 1 || stack.at(-1).qname !== name) {
-        return fail(`</${name}> doesn't close the open element`);
-      }
-      stack.pop();
-      next = end + 1;
-    } else {
-      XML_NAME.lastIndex = lt + 1;
-      const name = XML_NAME.exec(text)?.[0];
-      if (!name) {
-        return fail("a tag ci-kit can't read");
-      }
-      let i = lt + 1 + name.length;
-      const attributes = new Set();
-      for (XML_ATTRIBUTE.lastIndex = i; ; XML_ATTRIBUTE.lastIndex = i) {
-        const attribute = XML_ATTRIBUTE.exec(text);
-        if (attribute === null) {
-          break;
-        }
-        // XML allows an attribute once per tag.
-        if (attributes.has(attribute[1])) {
-          return fail(`a <${name}> tag with an attribute twice`);
-        }
-        attributes.add(attribute[1]);
-        // The value isn't kept, but it must be well formed too.
-        if (decodeXml(attribute[2] ?? attribute[3]) === null) {
-          return fail("an entity reference XML doesn't define");
-        }
-        i = XML_ATTRIBUTE.lastIndex;
-      }
-      XML_TAG_END.lastIndex = i;
-      const tail = XML_TAG_END.exec(text);
-      if (!tail) {
-        return fail(`a <${name}> tag ci-kit can't read`);
-      }
-      if (stack.length === 1 && top.children.length > 0) {
-        return fail("more than one root element");
-      }
-      if (stack.length > MAX_XML_DEPTH) {
-        return fail("elements nested too deep");
-      }
-      const element = { name: name.slice(name.indexOf(":") + 1), qname: name, children: [], text: "" };
-      stack.at(-1).children.push(element);
-      if (tail[1] !== "/") {
-        stack.push(element);
-      }
-      next = XML_TAG_END.lastIndex;
-    }
-    if (typeof next !== "number") {
-      return next;
-    }
-    at = next;
-  }
-  if (stack.length !== 1) {
-    return fail(`the <${stack.at(-1).qname}> element isn't closed`);
-  }
-  return top.children.length === 1 ? { root: top.children[0] } : fail("no root element");
-}
-
-const child = (element, name) => element?.children.find((item) => item.name === name);
-const childrenOf = (element, name) => element?.children.filter((item) => item.name === name) ?? [];
-function descendants(element, names, out = []) {
-  for (const item of element.children) {
-    if (names.has(item.name)) {
-      out.push(item);
-    }
-    descendants(item, names, out);
-  }
-  return out;
-}
-const textOf = (element) => (element === undefined ? null : element.text.trim());
 const ARTIFACT = /^[A-Za-z0-9_.-]+$/;
 const REFERENCES = new Set(["dependency", "plugin", "extension", "parent"]);
 
@@ -393,8 +229,6 @@ const isLiteral = (token) => token?.s !== undefined && token.literal;
 const bare = (tokens, i) => !isP(tokens[i - 1], ".");
 const PROJECT_PATH = /^:?[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*$/;
 const QUOTED_PATH = /["'](:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*)["']/g;
-/** What may follow a type-safe project accessor: a member of the dependency it returns. */
-const DEPENDENCY_MEMBERS = new Set(["dependencyProject", "path", "name", "group", "version"]);
 const ACCESSOR = /\bprojects((?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)/g;
 const ROOT_PREFIX = /^\$(?:rootDir|\{(?:project\.|rootProject\.)?rootDir\}|\{rootProject\.projectDir\})\//;
 const PROJECT_PREFIX = /^\$(?:projectDir|\{(?:project\.)?projectDir\})\//;
@@ -996,9 +830,9 @@ function dependencies(reader, found) {
       }
     }
     for (const chain of build.accessors) {
-      // `projects.libs.core.dependencyProject` names `libs.core`: the longest known prefix, followed
-      // by at most one member of the dependency. Anything else after it, such as `projects.parent.feature`,
-      // may be a project a settings plugin adds, which ci-kit can't place.
+      // An accessor names its longest known prefix. Anything after it may be a child project a
+      // settings plugin adds, which ci-kit can't place: Gradle generates a getter for each child,
+      // so even a member's name (`projects.libs.dependencyProject`, `.path`) may be one.
       const parts = chain.split(".");
       let n = parts.length;
       let to;
@@ -1008,7 +842,7 @@ function dependencies(reader, found) {
       const rest = parts.slice(n + 1);
       if (to === undefined) {
         unplaced(build.dir, build.path, `an accessor projects.${chain} that names no project the settings include`);
-      } else if (rest.length > 1 || (rest.length === 1 && !DEPENDENCY_MEMBERS.has(rest[0]))) {
+      } else if (rest.length > 0) {
         unplaced(
           build.dir,
           build.path,

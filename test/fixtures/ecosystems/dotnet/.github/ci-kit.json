@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "dotnet", "include": ["tools/*"] }],
+  "jobs": {
+    "test-api": { "workspaces": ["Acme.Api", "Acme.Api.Tests"] },
+    "test-core": { "workspaces": ["Acme.Core"] },
+    "test-worker": { "workspaces": ["Acme.Worker"] },
+    "test-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}
