@@ -2,9 +2,10 @@
  * The `docker` adapter: images built from the repository, by Compose services and Dockerfiles.
  *
  * An image is a Compose service with a local `build` (in the root `compose.yaml`, `compose.yml`,
- * `docker-compose.yaml` or `docker-compose.yml`, or their `.override` files), named by its
- * service, or a directory an `include` pattern names that holds a `Dockerfile`, named by its
- * directory's name (`.` at the root). Its build context and Dockerfile are read; nothing is built.
+ * `docker-compose.yaml` or `docker-compose.yml`, merged with its `.override` file as Compose
+ * merges them; an override file alone only when there is no first file), named by its service,
+ * or a directory an `include` pattern names that holds a `Dockerfile`, named by its directory's
+ * name (`.` at the root). Its build context and Dockerfile are read; nothing is built.
  *
  * An image is one component for each directory its build reads, all under the image's name:
  * - its build context: every file there can reach the build, so the whole directory is the image's.
@@ -15,33 +16,40 @@
  *   that is the context itself (`COPY . .`) is every top-level directory;
  * - the Dockerfile's directory, when the Dockerfile is outside the context;
  * - each local named context (`additional_contexts`).
- * A file directly at the repository root belongs to no component, as for every adapter.
+ * A file directly at the repository root belongs to no component, as for every adapter: the root
+ * files a build reads are the image's inputs instead (its Compose files, a Dockerfile and
+ * `.dockerignore` at the root, and root files a context at the root copies), and an image that
+ * reads only root files is a component at the root, which owns no file.
  *
  * An image depends on the components nested in each directory it reads (whose files would
  * otherwise belong to them alone), on an image another service builds when a `FROM`, a
- * `COPY --from` or a `RUN --mount from` names that service's `image`, and on a service a
- * `service:` named context names. A stage, a remote image and a remote context (a URL or a git
- * repository) are no component and add no edge.
+ * `COPY --from` or a `RUN --mount from` (a bind or a cache mount) names that service's `image`,
+ * and on a service a `service:` named context names. A stage, a remote image and a remote context
+ * (a URL or a git repository) are no component and add no edge.
  *
- * Unknown, which plans `full`: a Compose file ci-kit can't read (see src/adapters/yaml.mjs), an
- * `include` or `extends` (which can bring in a build), a merge key or alias in a service, a
- * `dockerfile_inline`, a context, Dockerfile or named context with a variable (`$`) or outside
- * the repository or through a symbolic link, an image reference with a variable when a service
- * names the image it builds (it may be that one), a Dockerfile that isn't there or can't be read
- * (a symbolic link, too large), a `# syntax=` frontend other than Docker's own, a heredoc that
- * isn't closed, an instruction or instruction flag ci-kit doesn't know, an `ONBUILD` (which reads
- * a later build's context), and, with the context at the root, a source with a variable, a quote
- * or a symbolic link.
+ * Unknown, which plans `full`: a Compose file ci-kit can't read (see src/adapters/yaml.mjs), two
+ * override files, an `include` or `extends` (which can bring in a build), a merge key or alias in
+ * a service or a service that is one, a `dockerfile_inline`, a context, Dockerfile or named
+ * context with a variable (`$`) or outside the repository or through a symbolic link, a
+ * `service:` context with a variable, an image reference with a variable when a service names the
+ * image it builds (it may be that one), a Dockerfile that isn't there or can't be read (a symbolic
+ * link, too large), a `# syntax=` frontend other than Docker's own, a heredoc that isn't closed,
+ * an instruction or instruction flag ci-kit doesn't know, an `ONBUILD` (which reads a later
+ * build's context), a directory the reader can't list, and, with the context at the root, a source
+ * with a variable, a quote or a symbolic link.
  */
 
 import { posix } from "node:path";
 import {
   ADAPTER_VERSION,
   dedupeEdges,
+  dedupeInputs,
   expandSources,
+  guarded,
   isPlainDir,
   joinPath,
   linkOnPath,
+  operand,
   resolveRel,
   shellQuote,
 } from "./patterns.mjs";
@@ -59,6 +67,8 @@ export const COMPOSE_FILES = Object.freeze([
   "docker-compose.override.yaml",
   "docker-compose.override.yml",
 ]);
+const PRIMARY_FILES = COMPOSE_FILES.slice(0, 4);
+const OVERRIDE_FILES = COMPOSE_FILES.slice(4);
 
 /** Docker's own Dockerfile frontends, which read only the build's contexts. */
 const OFFICIAL_SYNTAX =
@@ -114,25 +124,36 @@ export function imageKey(ref) {
   if (colon > slash) {
     name = name.slice(0, colon);
   }
-  return name.replace(/^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\//, "").replace(/^library\//, "");
+  return bare(name);
 }
+
+/** A reference without Docker Hub's own registry spellings or `library/`. */
+const bare = (ref) =>
+  ref.replace(/^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\//i, "").replace(/^library\//i, "");
 
 /**
  * A test of image references for the image a service names: by `imageKey`, or, for a name with a
- * variable, by its literal parts, each variable standing for anything (a reference without a tag
- * is tried as `:latest`).
+ * variable, by its literal parts, each variable standing for anything. Docker Hub's spellings are
+ * one registry there too: a reference is tried without them and with `docker.io/` and
+ * `docker.io/library/`, each also as `:latest` (a reference without a tag), so
+ * `docker.io/acme/base:${TAG}` and `${REGISTRY}/acme/base` both match `FROM acme/base:1`.
  */
 function imageMatcher(name) {
   if (!name.includes("$")) {
     const key = imageKey(name);
     return (ref) => imageKey(ref) === key;
   }
-  const pattern = name
+  const pattern = bare(name)
     .split(/\$(?:\{[^}]*\}?|[A-Za-z_][A-Za-z0-9_]*|)/)
     .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join(".*");
   const re = new RegExp(`^${pattern}$`, "i");
-  return (ref) => re.test(ref) || re.test(`${ref}:latest`);
+  return (ref) => {
+    const short = bare(ref);
+    return [short, `docker.io/${short}`, `docker.io/library/${short}`].some(
+      (candidate) => re.test(candidate) || re.test(`${candidate}:latest`)
+    );
+  };
 }
 
 /** `--name=value` flags at the start of `words`: `{ flags: [[name, value]], rest }`. */
@@ -304,12 +325,10 @@ export function readDockerfile(text) {
         if (fields === null) {
           return { unknown: "a RUN --mount with a quote" };
         }
-        if ((fields.get("type") ?? "bind") !== "bind") {
-          continue;
-        }
         if (fields.has("from")) {
+          // A bind or cache mount from an image or stage reads that, not the context.
           named(fields.get("from"));
-        } else {
+        } else if ((fields.get("type") ?? "bind") === "bind") {
           sources.push(fields.get("source") ?? fields.get("src") ?? ".");
         }
       }
@@ -319,14 +338,18 @@ export function readDockerfile(text) {
 }
 
 /**
- * The directories below the root that sources read from a context at the root, or
- * `{ unknown }`. A source that is the root itself, or a wildcard in its first segment, is read as
- * the top-level directories it can match.
+ * What sources read from a context at the root: `{ dirs, files }`, the directories below the root
+ * and the files directly at it, or `{ unknown }`. A source that is the root itself, or a wildcard
+ * in its first segment, is read as the top-level directories (and, for a one-segment wildcard,
+ * the root files) it can match.
  */
 function rootSources(reader, sources) {
   const dirs = new Set();
+  const files = new Set();
   let top = null;
+  let rootFiles = null;
   const topDirs = () => (top ??= reader.listDirs("").filter((name) => name !== ".git"));
+  const topFiles = () => (rootFiles ??= reader.listFiles(""));
   for (const source of sources) {
     if (source.includes("$")) {
       return { unknown: `a source with a variable (${JSON.stringify(source)}) from a context at the root` };
@@ -347,6 +370,7 @@ function rootSources(reader, sources) {
     }
     if (path === "") {
       topDirs().forEach((dir) => dirs.add(dir));
+      topFiles().forEach((file) => files.add(file));
     } else if (wild === 0) {
       const segment = segments[0];
       const re = /[[\\]/.test(segment)
@@ -360,15 +384,23 @@ function rootSources(reader, sources) {
       topDirs()
         .filter((dir) => re.test(dir))
         .forEach((dir) => dirs.add(dir));
+      if (segments.length === 1) {
+        topFiles()
+          .filter((file) => re.test(file))
+          .forEach((file) => files.add(file));
+      }
     } else if (wild > 0) {
       dirs.add(segments.slice(0, wild).join("/"));
     } else if (reader.listDirs(dirOf(path)).includes(baseOf(path))) {
       dirs.add(path);
     } else if (dirOf(path) !== "") {
       dirs.add(dirOf(path));
+    } else {
+      // A file at the root, which no component owns: an input of the image.
+      files.add(path);
     }
   }
-  return { dirs: [...dirs] };
+  return { dirs: [...dirs], files: [...files] };
 }
 
 /** The value at `key` of a Compose mapping, or `{ unknown }` when it is opaque. */
@@ -378,14 +410,16 @@ const field = (map, key, where) => {
     ? { unknown: `${where}.${key} is ${value[Object.getOwnPropertySymbols(value)[0]]}` }
     : { value };
 };
-const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+/** A mapping, and not an opaque value (an alias or a tag), which reads as one. */
+const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value) && !isOpaque(value);
 
 /**
- * The images a root Compose file builds: `{ absent }`, `{ unknown }`, or `{ images: [{ name,
- * manifest, context, dockerfile, image, contexts, services }] }`, where `contexts` are the local
- * named contexts' directories and `services` the services `service:` contexts name.
+ * One root Compose file's services as written: `{ absent }`, `{ unknown }`, or `{ services }`, a
+ * Map of service name → `{ build, image }`, where `build` is null (no build) or `{ context,
+ * dockerfile, contexts }` as written (`contexts` the named contexts' `[name, value]` pairs) and
+ * `image` is the image the service names, or null.
  */
-function readCompose(reader, file) {
+function parseCompose(reader, file) {
   const got = tryRead(reader, file);
   if (got.absent || got.error) {
     return got.absent ? { absent: true } : { unknown: got.error };
@@ -407,33 +441,38 @@ function readCompose(reader, file) {
   if (services.unknown) {
     return services;
   }
+  const out = new Map();
   if (services.value === undefined || services.value === null) {
-    return { images: [] };
+    return { services: out };
   }
   if (!isMap(services.value)) {
     return { unknown: "services isn't a mapping" };
   }
-  const images = [];
-  for (const [name, service] of Object.entries(services.value)) {
+  for (const name of Object.keys(services.value)) {
     const where = `services.${name}`;
     if (!SERVICE_NAME.test(name)) {
       return { unknown: `the service name ${JSON.stringify(name)} isn't one ci-kit reads` };
     }
-    if (!isMap(service)) {
+    const service = field(services.value, name, "services");
+    if (service.unknown) {
+      return service;
+    }
+    if (!isMap(service.value)) {
       return { unknown: `${where} isn't a mapping` };
     }
     for (const key of ["extends", "<<"]) {
-      if (key in service) {
+      if (key in service.value) {
         return { unknown: `${where} has ${key}, which can bring in a build ci-kit doesn't see` };
       }
     }
-    const build = field(service, "build", where);
-    const image = field(service, "image", where);
+    const build = field(service.value, "build", where);
+    const image = field(service.value, "image", where);
     if (build.unknown || image.unknown) {
       return build.unknown ? build : image;
     }
     const imageName = typeof image.value === "string" && image.value !== "" ? image.value : null;
     if (build.value === undefined || build.value === null) {
+      out.set(name, { build: null, image: imageName });
       continue;
     }
     const spec = typeof build.value === "string" ? { context: build.value } : build.value;
@@ -451,26 +490,6 @@ function readCompose(reader, file) {
       }
       values[key] = got.value;
     }
-    const context = values.context ?? ".";
-    if (typeof context !== "string") {
-      return { unknown: `${where}.build.context isn't a string` };
-    }
-    if (REMOTE.test(context)) {
-      // Built from a remote repository: no file here is in its context.
-      continue;
-    }
-    const contextDir = localDir(context, "", `${where}.build.context`);
-    if (contextDir.unknown) {
-      return contextDir;
-    }
-    const dockerfile = values.dockerfile ?? "Dockerfile";
-    if (typeof dockerfile !== "string") {
-      return { unknown: `${where}.build.dockerfile isn't a string` };
-    }
-    const dockerfilePath = localDir(dockerfile, contextDir.dir, `${where}.build.dockerfile`);
-    if (dockerfilePath.unknown) {
-      return dockerfilePath;
-    }
     const extra = values.additional_contexts ?? [];
     let entries;
     if (Array.isArray(extra)) {
@@ -484,18 +503,84 @@ function readCompose(reader, file) {
     } else {
       return { unknown: `${where}.build.additional_contexts isn't a list or a mapping` };
     }
+    if (entries.some((entry) => entry === null || typeof entry[1] !== "string")) {
+      return { unknown: `${where}.build.additional_contexts has an entry ci-kit can't read` };
+    }
+    out.set(name, {
+      build: { context: values.context, dockerfile: values.dockerfile, contexts: entries },
+      image: imageName,
+    });
+  }
+  return { services: out };
+}
+
+/** A service from a later Compose file merged into the same service from earlier ones, as Compose does. */
+function mergeService(base, over) {
+  if (base === undefined) {
+    return over;
+  }
+  const build =
+    base.build && over.build
+      ? {
+          context: over.build.context ?? base.build.context,
+          dockerfile: over.build.dockerfile ?? base.build.dockerfile,
+          contexts: [...new Map([...base.build.contexts, ...over.build.contexts])],
+        }
+      : (over.build ?? base.build);
+  return { build, image: over.image ?? base.image };
+}
+
+/**
+ * The images one Compose project builds, its files' services merged in order: `{ images }` or
+ * `{ unknown }`. An image is `{ name, manifest, files, context, dockerfile, image, contexts,
+ * services }`: `manifest` is the project's first file and `files` all of them, `contexts` the
+ * local named contexts' directories, and `services` the services `service:` contexts name.
+ */
+function projectImages(files, parsed) {
+  const merged = new Map();
+  for (const file of files) {
+    for (const [name, service] of parsed.get(file)) {
+      merged.set(name, mergeService(merged.get(name), service));
+    }
+  }
+  const images = [];
+  for (const [name, service] of merged) {
+    const where = `services.${name}`;
+    if (service.build === null) {
+      continue;
+    }
+    const context = service.build.context ?? ".";
+    if (typeof context !== "string") {
+      return { unknown: `${where}.build.context isn't a string` };
+    }
+    if (REMOTE.test(context)) {
+      // Built from a remote repository: no file here is in its context.
+      continue;
+    }
+    const contextDir = localDir(context, "", `${where}.build.context`);
+    if (contextDir.unknown) {
+      return contextDir;
+    }
+    const dockerfile = service.build.dockerfile ?? "Dockerfile";
+    if (typeof dockerfile !== "string") {
+      return { unknown: `${where}.build.dockerfile isn't a string` };
+    }
+    const dockerfilePath = localDir(dockerfile, contextDir.dir, `${where}.build.dockerfile`);
+    if (dockerfilePath.unknown) {
+      return dockerfilePath;
+    }
     const contexts = [];
     const named = [];
-    for (const entry of entries) {
-      if (entry === null || typeof entry[1] !== "string" || isOpaque(entry[1])) {
-        return { unknown: `${where}.build.additional_contexts has an entry ci-kit can't read` };
-      }
-      const value = entry[1];
+    for (const [key, value] of service.build.contexts) {
       if (value.startsWith("service:")) {
-        named.push(value.slice("service:".length));
+        const target = value.slice("service:".length);
+        if (target.includes("$")) {
+          return { unknown: `${where}.build.additional_contexts.${key} names a service with a variable` };
+        }
+        named.push(target);
       } else if (!value.startsWith("docker-image://") && !REMOTE.test(value)) {
         // Compose resolves a named context from the project directory, as it does the context.
-        const dir = localDir(value, "", `${where}.build.additional_contexts.${entry[0]}`);
+        const dir = localDir(value, "", `${where}.build.additional_contexts.${key}`);
         if (dir.unknown) {
           return dir;
         }
@@ -504,10 +589,11 @@ function readCompose(reader, file) {
     }
     images.push({
       name,
-      manifest: file,
+      manifest: files[0],
+      files,
       context: contextDir.dir,
       dockerfile: dockerfilePath.dir,
-      image: imageName,
+      image: service.image,
       contexts,
       services: named,
     });
@@ -527,18 +613,57 @@ function localDir(value, base, where) {
   return isPlainDir(dir) ? { dir } : { unknown: `${where} isn't a path ci-kit reads` };
 }
 
-/** The images the root Compose files and the `include` directories build, and what's unknown. */
-function readImages(reader, include) {
-  const images = [];
+/** The root Compose files that are there (readable or not), in `COMPOSE_FILES` order. */
+const presentCompose = (reader) => COMPOSE_FILES.filter((file) => !tryRead(reader, file).absent);
+
+/**
+ * The images the root Compose files build, and what's unknown. Each first file (`compose.yaml`
+ * and the like) is a project, merged with the override file when there is one, as `docker
+ * compose` reads them; an override file is a project of its own only when no first file is there.
+ * Two override files are unknown: Compose reads one of them by default, and the other with `-f`.
+ */
+function composeImages(reader) {
+  const parsed = new Map();
   const unknown = [];
-  for (const file of COMPOSE_FILES) {
-    const got = readCompose(reader, file);
+  const present = presentCompose(reader);
+  for (const file of present) {
+    const got = parseCompose(reader, file);
     if (got.unknown) {
       unknown.push({ dir: "", manifest: file, reason: got.unknown });
-    } else if (got.images) {
+    } else {
+      parsed.set(file, got.services);
+    }
+  }
+  const primaries = present.filter((file) => PRIMARY_FILES.includes(file));
+  const overrides = present.filter((file) => OVERRIDE_FILES.includes(file));
+  if (overrides.length > 1) {
+    unknown.push({
+      dir: "",
+      manifest: overrides[1],
+      reason: `two Compose override files (${overrides.join(", ")}), of which Compose reads one`,
+    });
+    return { images: [], unknown };
+  }
+  const projects =
+    primaries.length > 0 ? primaries.map((file) => [file, ...overrides]) : overrides.map((file) => [file]);
+  const images = [];
+  for (const files of projects) {
+    if (!files.every((file) => parsed.has(file))) {
+      continue;
+    }
+    const got = projectImages(files, parsed);
+    if (got.unknown) {
+      unknown.push({ dir: "", manifest: files[files.length - 1], reason: got.unknown });
+    } else {
       images.push(...got.images);
     }
   }
+  return { images, unknown };
+}
+
+/** The images the root Compose files and the `include` directories build, and what's unknown. */
+function readImages(reader, include) {
+  const { images, unknown } = composeImages(reader);
   const members = expandSources(reader, [["the config's include", include]]);
   unknown.push(...members.unknown);
   const required = new Set(members.literal);
@@ -555,18 +680,22 @@ function readImages(reader, include) {
       }
       continue;
     }
-    images.push({
-      name: dir === "" ? "." : baseOf(dir),
-      manifest,
-      context: dir,
-      dockerfile: manifest,
-      image: null,
-      contexts: [],
-      services: [],
-    });
+    images.push(dockerfileImage(dir === "" ? "." : baseOf(dir), manifest));
   }
   return { images, unknown };
 }
+
+/** The image a Dockerfile builds with its own directory as the context. */
+const dockerfileImage = (name, manifest) => ({
+  name,
+  manifest,
+  files: [],
+  context: dirOf(manifest),
+  dockerfile: manifest,
+  image: null,
+  contexts: [],
+  services: [],
+});
 
 /** An image's Dockerfile, read: `{ dockerfile }` or `{ unknown }` with where. */
 function dockerfileOf(reader, image) {
@@ -580,25 +709,38 @@ function dockerfileOf(reader, image) {
   return { dockerfile: readDockerfile(got.text) };
 }
 
-/** The directories an image reads (see the module comment), or `{ unknown }`. */
+/**
+ * What an image reads (see the module comment): `{ dirs, inputs }`, its directories and the files
+ * at the repository root it reads (its Compose files, a Dockerfile or `.dockerignore` there, and
+ * root files a context at the root copies), or `{ unknown }`.
+ */
 function imageDirs(reader, image, dockerfile) {
   const dirs = new Set([image.context]);
+  const inputs = new Set(image.files);
   const dockerfileDir = dirOf(image.dockerfile);
-  if (image.context === "" || !within(image.context, image.dockerfile)) {
-    if (dockerfileDir !== "") {
-      dirs.add(dockerfileDir);
-    }
+  if (dockerfileDir === "") {
+    inputs.add(image.dockerfile);
+    inputs.add(`${image.dockerfile}.dockerignore`);
+  } else if (image.context === "" || !within(image.context, image.dockerfile)) {
+    dirs.add(dockerfileDir);
   }
   const whole = () => reader.listDirs("").filter((name) => name !== ".git");
   for (const dir of image.contexts) {
-    (dir === "" ? whole() : [dir]).forEach((item) => dirs.add(item));
+    if (dir === "") {
+      whole().forEach((item) => dirs.add(item));
+      reader.listFiles("").forEach((file) => inputs.add(file));
+    } else {
+      dirs.add(dir);
+    }
   }
   if (image.context === "") {
+    inputs.add(".dockerignore");
     const found = rootSources(reader, dockerfile.sources);
     if (found.unknown) {
       return found;
     }
     found.dirs.forEach((dir) => dirs.add(dir));
+    found.files.forEach((file) => inputs.add(file));
   }
   // A context at the repository root owns no file: its sources are the image's directories.
   dirs.delete("");
@@ -613,7 +755,7 @@ function imageDirs(reader, image, dockerfile) {
       return { unknown: `${link} is a symbolic link, which ci-kit doesn't follow` };
     }
   }
-  return { dirs: [...dirs].sort(compare) };
+  return { dirs: [...dirs].sort(compare), inputs: [...inputs].sort(compare) };
 }
 
 function detect(reader) {
@@ -640,7 +782,9 @@ function components(reader, { include = [] } = {}) {
       unknown.push({ ...where, reason: dirs.unknown });
       continue;
     }
-    for (const dir of dirs.dirs) {
+    // An image that reads only root files is a component at the root, which owns no file and
+    // carries them as inputs.
+    for (const dir of dirs.dirs.length > 0 ? dirs.dirs : dirs.inputs.length > 0 ? [""] : []) {
       found.push({ name: image.name, dir, manifest: image.manifest });
     }
   }
@@ -659,6 +803,7 @@ function components(reader, { include = [] } = {}) {
 
 function dependencies(reader, found) {
   const edges = [];
+  const inputs = [];
   const unknown = [];
   // A directory nested in another: the outer image's build reads the inner one's files too.
   for (const outer of found) {
@@ -670,21 +815,12 @@ function dependencies(reader, found) {
   }
   // An image built from another service's image, or with it as a named context.
   const names = new Set(found.map((component) => `${component.name}\0${component.manifest}`));
-  const images = [];
-  for (const file of COMPOSE_FILES) {
-    images.push(...(readCompose(reader, file).images ?? []));
-  }
+  const images = [...composeImages(reader).images];
+  const seenFiles = new Set();
   for (const component of found) {
-    if (!COMPOSE_FILES.includes(component.manifest)) {
-      images.push({
-        name: component.name,
-        manifest: component.manifest,
-        context: dirOf(component.manifest),
-        dockerfile: component.manifest,
-        image: null,
-        contexts: [],
-        services: [],
-      });
+    if (!COMPOSE_FILES.includes(component.manifest) && !seenFiles.has(component.manifest)) {
+      seenFiles.add(component.manifest);
+      images.push(dockerfileImage(component.name, component.manifest));
     }
   }
   const built = images.filter((image) => names.has(`${image.name}\0${image.manifest}`));
@@ -711,6 +847,11 @@ function dependencies(reader, found) {
     if (!parsed || parsed.unknown) {
       continue;
     }
+    const own = dirsOf(image);
+    const read = imageDirs(reader, image, parsed);
+    for (const path of read.inputs ?? []) {
+      own.forEach((dir) => inputs.push({ dir, path }));
+    }
     const variable = parsed.images.find((ref) => ref.includes("$"));
     if (variable !== undefined && named.length > 0) {
       unknown.push({
@@ -725,7 +866,6 @@ function dependencies(reader, found) {
         .flatMap((ref) => named.filter((item) => item.matches(ref)).flatMap((item) => item.dirs)),
       ...image.services.flatMap((service) => byService.get(service) ?? []),
     ];
-    const own = dirsOf(image);
     for (const from of own) {
       for (const to of targets) {
         if (!own.includes(to)) {
@@ -734,10 +874,14 @@ function dependencies(reader, found) {
       }
     }
   }
-  return { edges: dedupeEdges(edges), unknown };
+  return { edges: dedupeEdges(edges), inputs: dedupeInputs(inputs), unknown };
 }
 
 function commands(reader, found) {
+  // `docker compose` reads a first file with its override file, when there is one.
+  const overrides = presentCompose(reader).filter((file) => OVERRIDE_FILES.includes(file));
+  const filesOf = (manifest) =>
+    PRIMARY_FILES.includes(manifest) && overrides.length === 1 ? [manifest, overrides[0]] : [manifest];
   const byDir = new Map();
   for (const component of found) {
     if (!byDir.has(component.dir)) {
@@ -745,7 +889,7 @@ function commands(reader, found) {
     }
     byDir.get(component.dir).push(component);
   }
-  const out = {};
+  const out = new Map();
   for (const [dir, items] of byDir) {
     const lines = [];
     const services = new Map();
@@ -753,16 +897,19 @@ function commands(reader, found) {
       if (COMPOSE_FILES.includes(item.manifest)) {
         services.set(item.manifest, [...(services.get(item.manifest) ?? []), item.name]);
       } else {
-        const context = dirOf(item.manifest) || ".";
-        lines.push(`docker build -f ${shellQuote(item.manifest)} ${shellQuote(context)}`);
+        lines.push(`docker build -f ${shellQuote(item.manifest)} ${shellQuote(operand(dirOf(item.manifest) || "."))}`);
       }
     }
     for (const [file, names] of [...services].sort(([a], [b]) => compare(a, b))) {
-      lines.push(`docker compose -f ${file} build ${[...new Set(names)].sort(compare).map(shellQuote).join(" ")}`);
+      const flags = filesOf(file)
+        .map((name) => `-f ${name}`)
+        .join(" ");
+      lines.push(`docker compose ${flags} build ${[...new Set(names)].sort(compare).map(shellQuote).join(" ")}`);
     }
-    out[dir] = { build: lines.sort(compare).join(" && ") };
+    out.set(dir, { build: lines.sort(compare).join(" && ") });
   }
-  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => compare(a, b)));
+  // From entries, so a directory named `__proto__` stays a key of its own.
+  return Object.fromEntries([...out].sort(([a], [b]) => compare(a, b)));
 }
 
 export const dockerAdapter = Object.freeze({
@@ -782,7 +929,7 @@ export const dockerAdapter = Object.freeze({
     commands: ["build"],
   }),
   detect,
-  components,
-  dependencies,
+  components: guarded(components, "Dockerfile"),
+  dependencies: guarded(dependencies, "Dockerfile"),
   commands,
 });

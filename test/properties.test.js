@@ -548,10 +548,16 @@ describe("properties", () => {
               assert.ok(dir === "" || (isPlainDir(dir) && !dir.split("/").includes("..")), `${id}: ${dir}`);
             }
             for (const item of got.unknown) {
+              // Repository-relative: never absolute, never up. A name need not be plain (`a b`).
+              assert.ok(!item.dir.startsWith("/") && !/^[A-Za-z]:/.test(item.dir), `${id}: ${item.dir}`);
               assert.ok(!item.dir.split("/").includes(".."), `${id}: ${item.dir}`);
             }
             for (const edge of got.edges) {
               assert.ok(dirs.has(edge.from) && dirs.has(edge.to), `${id}: ${JSON.stringify(edge)}`);
+            }
+            for (const input of got.inputs ?? []) {
+              // An input is a file at the root that a component reads.
+              assert.ok(dirs.has(input.dir) && input.path !== "" && !input.path.includes("/"), `${id}: ${input.path}`);
             }
           }),
           RUNS

@@ -248,3 +248,29 @@ export function dedupeEdges(edges) {
     return { from, to };
   });
 }
+
+/** Inputs `{ dir, path }` (a component directory and a root file it reads), sorted and without repeats. */
+export function dedupeInputs(inputs) {
+  return sortedUnique(inputs.map((input) => `${input.dir}\0${input.path}`)).map((key) => {
+    const [dir, path] = key.split("\0");
+    return { dir, path };
+  });
+}
+
+/**
+ * An adapter's `components` or `dependencies`, with an error the reader throws (a directory it
+ * can't list, say) as an unknown at the root, which plans `full`: it proves nothing about the
+ * repository, so it can't count as no component or no edge.
+ */
+export const guarded =
+  (fn, manifest) =>
+  (...args) => {
+    try {
+      return fn(...args);
+    } catch (error) {
+      return { components: [], edges: [], unknown: [{ dir: "", manifest, reason: `unreadable: ${error.message}` }] };
+    }
+  };
+
+/** A directory as a command's operand: `./` before one that starts with `-`, which reads as a flag. */
+export const operand = (dir) => (dir.startsWith("-") ? `./${dir}` : dir);

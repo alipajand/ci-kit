@@ -66,6 +66,40 @@
       "to": "images/base"
     }
   ],
+  "inputs": [
+    {
+      "dir": "images/base",
+      "path": "compose.yaml"
+    },
+    {
+      "dir": "libs/core",
+      "path": ".dockerignore"
+    },
+    {
+      "dir": "libs/core",
+      "path": "compose.yaml"
+    },
+    {
+      "dir": "libs/ui",
+      "path": "compose.yaml"
+    },
+    {
+      "dir": "services/api",
+      "path": ".dockerignore"
+    },
+    {
+      "dir": "services/api",
+      "path": "compose.yaml"
+    },
+    {
+      "dir": "services/worker",
+      "path": "compose.yaml"
+    },
+    {
+      "dir": "web",
+      "path": "compose.yaml"
+    }
+  ],
   "commands": {
     "images/base": {
       "build": "docker compose -f compose.yaml build base"

@@ -61,6 +61,7 @@ export const SKIPPED_DIRS = Object.freeze([
   ".pnpm-store",
   ".pytest_cache",
   ".svn",
+  ".terraform",
   ".tox",
   ".turbo",
   ".venv",
@@ -1521,16 +1522,19 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
   // Terraform and OpenTofu: each directory with configuration files is a module, named by its
   // directory. A `.terraform` directory is `terraform init`'s copy of remote modules: not this
   // repository's.
-  const terraformFiles = listed.filter((file) => TERRAFORM.test(file) && !file.split("/").includes(".terraform"));
-  for (const dir of unique(terraformFiles.map(dirOf))) {
-    const here = terraformFiles.filter((file) => dirOf(file) === dir);
-    const tofu = here.some((file) => /\.tofu(?:\.json)?$/.test(file));
+  const terraformByDir = new Map();
+  for (const file of listed.filter((item) => TERRAFORM.test(item) && !item.split("/").includes(".terraform"))) {
+    terraformByDir.set(dirOf(file), [...(terraformByDir.get(dirOf(file)) ?? []), file]);
+  }
+  const isTofu = (dir) => (terraformByDir.get(dir) ?? []).some((file) => /\.tofu(?:\.json)?$/.test(file));
+  for (const [dir, here] of terraformByDir) {
+    const tofu = isTofu(dir);
     addTool("terraform", tofu ? "tofu" : "terraform");
     const manifest = [inDir(dir, "main.tf"), inDir(dir, "main.tofu")].find((path) => here.includes(path)) ?? here[0];
     components.push(component({ ecosystem: "terraform", dir, manifest, name: dir || ".", confidence: "inferred" }));
   }
   for (const path of named(".terraform.lock.hcl").filter((file) => !file.split("/").includes(".terraform"))) {
-    const tofu = terraformFiles.some((file) => dirOf(file) === dirOf(path) && /\.tofu(?:\.json)?$/.test(file));
+    const tofu = isTofu(dirOf(path));
     lockfiles.push({ path, ecosystem: "terraform", manager: tofu ? "tofu" : "terraform" });
     addTool("terraform", tofu ? "tofu" : "terraform");
   }

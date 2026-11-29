@@ -93,8 +93,8 @@ export function readWorkspacesAtCommit(root, sha, patterns) {
 
 /**
  * One graph from several (a pull request's base and its checkout). A workspace in either is kept,
- * under each name it has, with the dependencies it has in each, and remembers which graphs it came
- * from (`graphs`, their indexes). Planning with the union means a pull request can't shrink its own
+ * under each name it has, with the dependencies (and `inputs`) it has in each, and remembers which
+ * graphs it came from (`graphs`, their indexes). Planning with the union means a pull request can't shrink its own
  * impact by renaming a workspace, dropping a dependency or removing a manifest: whatever either
  * graph says is affected, is. Components from an ecosystem adapter (src/adapters/) carry an
  * `ecosystem`, which is part of their identity.
@@ -108,7 +108,14 @@ export function mergeWorkspaces(...graphs) {
       seen.set(
         key,
         known
-          ? { ...known, deps: [...new Set([...known.deps, ...ws.deps])].sort(), graphs: [...known.graphs, index] }
+          ? {
+              ...known,
+              deps: [...new Set([...known.deps, ...ws.deps])].sort(),
+              ...(known.inputs || ws.inputs
+                ? { inputs: [...new Set([...(known.inputs ?? []), ...(ws.inputs ?? [])])].sort() }
+                : {}),
+              graphs: [...known.graphs, index],
+            }
           : { ...ws, graphs: [index] }
       );
     }

@@ -7,13 +7,14 @@
  * one-line flow sequences and mappings of scalars, comments, an anchor before a value (`&name`,
  * which only labels it), and a leading `---`.
  *
- * Opaque: an alias (`*name`), a tag (`!x`), a block scalar (`|`, `>`), and a nested flow
- * collection. A merge key (`<<`) is kept under its name, so the adapter can see that a mapping
- * takes keys from elsewhere.
+ * Opaque: an alias (`*name`) or a tag (`!x`), as a block value or a flow collection's entry, a
+ * block scalar (`|`, `>`), and a nested flow collection. A merge key (`<<`) is kept under its
+ * name, so the adapter can see that a mapping takes keys from elsewhere.
  *
- * An error: a tab in indentation, a second document, a directive, a complex key (`?`), a
- * duplicate key, a quoted scalar or flow collection spanning lines, a multi-line plain scalar, a
- * double-quoted escape it doesn't know, or indentation that doesn't fit.
+ * An error: a tab in indentation, a second document (a second `---`, even after an empty one), a
+ * directive, a complex key (`?`), a duplicate key, an alias, tag or anchor as a flow mapping key,
+ * a quoted scalar or flow collection spanning lines, a multi-line plain scalar, a double-quoted
+ * escape it doesn't know, or indentation that doesn't fit.
  */
 
 /** The key under which an opaque value says why it is opaque. */
@@ -141,6 +142,31 @@ function flowItems(body, line) {
   return items;
 }
 
+/**
+ * A flow collection's entry, read as a block value would be: an anchor only labels it, an alias
+ * or a tag is opaque, and nothing is null. A quoted `"*x"` stays a string.
+ */
+function flowScalar(text, line) {
+  let value = text;
+  if (value.startsWith("&")) {
+    const anchor = value.match(/^&[^\s[\]{},]+(?:\s+|$)/);
+    if (!anchor) {
+      fail(line, "an anchor ci-kit can't read");
+    }
+    value = value.slice(anchor[0].length);
+  }
+  if (value === "") {
+    return null;
+  }
+  if (value.startsWith("*")) {
+    return opaque("an alias");
+  }
+  if (value.startsWith("!")) {
+    return opaque("a tag");
+  }
+  return scalar(value, line);
+}
+
 /** A value written after `key:` or `- ` on one line ("" when nothing follows). */
 function inlineValue(text, line) {
   let value = text;
@@ -173,7 +199,7 @@ function inlineValue(text, line) {
       return { value: opaque("a nested flow collection") };
     }
     if (close === "]") {
-      return { value: items.map((item) => scalar(item, line)) };
+      return { value: items.map((item) => flowScalar(item, line)) };
     }
     const map = Object.create(null);
     for (const item of items) {
@@ -181,12 +207,15 @@ function inlineValue(text, line) {
       if (colon === -1) {
         fail(line, "a flow mapping entry without a value");
       }
-      const key = scalar(item.slice(0, colon).trim(), line);
+      const keyText = item.slice(0, colon).trim();
+      if (/^[*!&]/.test(keyText)) {
+        fail(line, "an alias, tag or anchor as a flow mapping key");
+      }
+      const key = scalar(keyText, line);
       if (Object.hasOwn(map, key)) {
         fail(line, `the key ${JSON.stringify(key)} is given twice`);
       }
-      const raw = item.slice(colon + 1).trim();
-      map[key] = raw === "" ? null : scalar(raw, line);
+      map[key] = flowScalar(item.slice(colon + 1).trim(), line);
     }
     return { value: map };
   }
@@ -217,6 +246,7 @@ function keyColon(text, line) {
  */
 export function readYaml(text) {
   const lines = [];
+  let marked = false;
   const raw = text.replace(/^﻿/, "").split(/\r?\n/);
   for (let index = 0; index < raw.length; index++) {
     const source = raw[index];
@@ -229,9 +259,10 @@ export function readYaml(text) {
       return { error: `line ${index + 1}: a tab in indentation` };
     }
     if (indentText === "" && (rest === "---" || rest.startsWith("--- "))) {
-      if (lines.length > 0) {
+      if (lines.length > 0 || marked) {
         return { error: `line ${index + 1}: a second document` };
       }
+      marked = true;
       if (stripCommentSafe(rest.slice(3)) !== "") {
         return { error: `line ${index + 1}: content after ---` };
       }

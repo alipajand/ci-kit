@@ -15,6 +15,7 @@
       ".pnpm-store",
       ".pytest_cache",
       ".svn",
+      ".terraform",
       ".tox",
       ".turbo",
       ".venv",
@@ -26,12 +27,12 @@
       "vendor",
       "venv"
     ],
-    "files": 9,
+    "files": 8,
     "bytesRead": 0,
-    "entries": 17,
+    "entries": 14,
     "truncated": false,
     "symlinks": 0,
-    "dirsSkipped": 0,
+    "dirsSkipped": 1,
     "dirsTooDeep": 0,
     "dirsUnreadable": 0
   },

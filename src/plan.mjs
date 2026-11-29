@@ -166,7 +166,8 @@ const describeUnknown = (item) => printable(`${item.manifest} (${item.reason})`)
  * reaches. `unknown` lists what an ecosystem adapter couldn't read (`{ ecosystem, dir, manifest,
  * reason }`): a changed file in its directory reaches it, and so does a change that affects any
  * component of its ecosystem, since what depends on that component isn't known. A component with
- * `placesFiles: false` (declared only by the pull request) owns files but doesn't place them.
+ * `placesFiles: false` (declared only by the pull request) owns files but doesn't place them, and
+ * a component's `inputs` (root files it reads) affect it without placing them.
  */
 export function selectJobs(config, changedFiles, workspaces = [], unknown = []) {
   const owners = new Set();
@@ -179,6 +180,13 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     for (const owner of ownersOf(workspaces, path)) {
       owners.add(owner.name);
       placed ||= owner.placesFiles !== false;
+    }
+    // A root file a component reads (its `inputs`) affects it, but places nothing: a file no
+    // component owns still plans full unless the config maps it.
+    for (const ws of workspaces) {
+      if (ws.inputs?.includes(path)) {
+        owners.add(ws.name);
+      }
     }
     for (const item of unknown) {
       if (item.dir === "" || path.startsWith(`${item.dir}/`)) {

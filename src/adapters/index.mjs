@@ -9,9 +9,11 @@
  * - `detect(reader)`: `{ detected, tools, evidence }`, whether the repository root declares the
  *   ecosystem.
  * - `components(reader, { include })`: `{ components: [{ name, dir, manifest }], unknown }`.
- * - `dependencies(reader, components)`: `{ edges: [{ from, to }], unknown }`, by directory. Several
- *   components may share a directory (a Docker image's components under different images): an
- *   edge then joins every component at `from` to every component at `to`.
+ * - `dependencies(reader, components)`: `{ edges: [{ from, to }], unknown }`, by directory, and
+ *   optionally `inputs: [{ dir, path }]`, files directly at the repository root (which no
+ *   component owns) that the components at `dir` read: a change to one affects them, though it
+ *   still places no file. Several components may share a directory (a Docker image's components
+ *   under different images): an edge or an input then applies to every component at `dir`.
  * - `commands(reader, components)`: component directory → task → command line.
  *
  * Every function is pure: it reads only through the injected reader (src/adapters/reader.mjs),
@@ -69,6 +71,7 @@ export function scanAdapter(id, reader, { include = [], withCommands = true } = 
     version: adapter.version,
     components: found.components,
     edges: edges.edges,
+    ...(edges.inputs?.length > 0 ? { inputs: edges.inputs } : {}),
     commands: withCommands ? adapter.commands(cached, found.components) : {},
     unknown: sortUnknown([...found.unknown, ...edges.unknown]),
   };
@@ -88,7 +91,8 @@ const sortUnknown = (items) => {
 /**
  * The component graph `selection` (the normalized `components` config) reads through `reader`:
  * `{ components, unknown }`, where each component is `{ ecosystem, name, dir, deps }` (the names
- * it depends on), the shape src/workspaces.mjs and src/plan.mjs use.
+ * it depends on), with `inputs` (the root files it reads) when it has any: the shape
+ * src/workspaces.mjs and src/plan.mjs use.
  */
 export function readComponents(reader, selection) {
   const components = [];
@@ -106,13 +110,19 @@ export function readComponents(reader, selection) {
       }
       depsOf.get(edge.from).push(...(namesAt.get(edge.to) ?? []));
     }
+    const inputsOf = new Map();
+    for (const input of scan.inputs ?? []) {
+      inputsOf.set(input.dir, [...(inputsOf.get(input.dir) ?? []), input.path]);
+    }
     for (const component of scan.components) {
       const deps = depsOf.get(component.dir) ?? [];
+      const inputs = inputsOf.get(component.dir) ?? [];
       components.push({
         ecosystem: adapter,
         name: component.name,
         dir: component.dir,
         deps: [...new Set(deps)].sort(compare),
+        ...(inputs.length > 0 ? { inputs: [...new Set(inputs)].sort(compare) } : {}),
       });
     }
     unknown.push(...scan.unknown.map((item) => ({ ecosystem: adapter, ...item })));

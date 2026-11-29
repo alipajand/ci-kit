@@ -9,29 +9,38 @@
  * A module depends on:
  * - each module a local `source` (`./x`, `../x`) points at;
  * - the module whose directory holds a path it reads outside its own: a string that starts with
- *   `${path.module}`, read from its directory, or with `${path.root}`, `${path.cwd}`, `./` or
- *   `../`, read from its directory and from every module that calls it (any of them may be the
- *   working directory), as is a file function's (`file`, `templatefile`, `fileset` and the like)
- *   plain relative argument. A path that reaches modules nested below it depends on each of them.
+ *   `${path.module}`, read from its directory, or with `${path.root}`, `./` or `../`, read from
+ *   its directory and from every module that calls it (any of them may be the root module), as is
+ *   a file function's (`file`, `templatefile`, `fileset` and the like) plain relative argument; a
+ *   `${path.cwd}` path is also read from the repository root, where Terraform may start before a
+ *   `-chdir`. A path that reaches modules nested below it, or a nested module's directory itself,
+ *   depends on each of them.
+ * A file directly at the repository root that a module reads is its input: no module owns it.
  * A registry, git, HTTP or other remote `source` is outside the repository: no edge, and no claim.
  *
  * The files are read with an HCL tokenizer and never evaluated. Unknown, which plans `full`:
  * HCL it can't read (an unclosed string, heredoc, comment or bracket), a `module` block whose
  * `source` isn't one string literal or that has none, a local source that leaves the repository,
- * uses `\`, or points at a directory with no `.tf` or `.tofu` file, a JSON configuration file
- * (`.tf.json`, `.tofu.json`), a module file that is a symbolic link or can't be read, a path read
- * through a symbolic link, a file function whose path isn't a string ci-kit can read
- * (`file(var.x)`), `path.root` or `path.cwd` outside a string, and a path read outside every
- * module (whose files no module owns): the plan then runs everything when that directory changes.
+ * uses `\`, is an absolute path or points at a directory with no `.tf` or `.tofu` file, a JSON
+ * configuration file (`.tf.json`, `.tofu.json`), a module file that is a symbolic link or can't be
+ * read, a directory the reader can't list, a path read through a symbolic link, a file function
+ * whose path isn't a string ci-kit can read (`file(var.x)`), a path with a template sequence
+ * after its literal start (`${path.module}/${var.file}` may climb anywhere), a `fileset` pattern
+ * that isn't a string literal or is absolute or has a `..` segment, `path.root` or `path.cwd`
+ * outside a string, and a path read outside every module (whose files no module owns): the plan
+ * then runs everything when that directory changes.
  */
 
 import {
   ADAPTER_VERSION,
   dedupeEdges,
+  dedupeInputs,
   expandSources,
+  guarded,
   isPlainDir,
   joinPath,
   linkOnPath,
+  operand,
   resolveRel,
   shellQuote,
 } from "./patterns.mjs";
@@ -368,8 +377,12 @@ function moduleBlocks(tokens) {
 /** A module source: `{ local: dir }` (resolved from `dir`), `{ remote: true }` or `{ unknown }`. */
 function sourceOf(dir, source) {
   if (!(source === "." || source === ".." || source.startsWith("./") || source.startsWith("../"))) {
-    return source.startsWith(".\\") || source.startsWith("..\\")
-      ? { unknown: `the module source ${JSON.stringify(source)} uses \\` }
+    if (source.startsWith(".\\") || source.startsWith("..\\")) {
+      return { unknown: `the module source ${JSON.stringify(source)} uses \\` };
+    }
+    // A local path Terraform reads as it is, which may be this checkout or anywhere.
+    return /^(?:[/\\]|[A-Za-z]:)/.test(source)
+      ? { unknown: `the module source ${JSON.stringify(source)} is an absolute path` }
       : { remote: true };
   }
   if (source.includes("\\")) {
@@ -387,8 +400,9 @@ function sourceOf(dir, source) {
 /**
  * The module in `dir`: `{ absent }`, `{ unknown, manifest }`, or `{ manifest, files, tools,
  * sources: [{ dir, manifest }], strings: [{ manifest, token, before }], bare, calls }`: `bare` are
- * `path.root` and `path.cwd` outside strings and file functions, and `calls` the file functions
- * whose path isn't a string (`from` is `module`, `root` or `cwd` for `fn(path.x, ...)`, else null).
+ * `path.root` and `path.cwd` outside strings and file functions, `calls` the file functions
+ * whose path isn't a string (`from` is `module`, `root` or `cwd` for `fn(path.x, ...)`, else null),
+ * and `unbounded` the `fileset` patterns that may leave their base (`{ manifest, line, reason }`).
  */
 function readModule(reader, dir) {
   const files = reader.listFiles(dir);
@@ -412,6 +426,7 @@ function readModule(reader, dir) {
   const strings = [];
   const bare = [];
   const calls = [];
+  const unbounded = [];
   for (const name of config) {
     const manifest = manifestOf(name);
     const got = tryRead(reader, manifest);
@@ -451,10 +466,18 @@ function readModule(reader, dir) {
           continue;
         }
         const arg = tokens[i + 2];
+        const ends = (token) => token?.value === ")" || token?.value === ",";
+        if (tokens[i].value === "fileset") {
+          // fileset(base, pattern) joins the two: a pattern can climb out of its base.
+          const comma = arg?.type === "string" ? i + 3 : isPath(i + 2) ? i + 5 : -1;
+          const why = comma === -1 || tokens[comma]?.value !== "," ? null : patternProblem(tokens[comma + 1]);
+          if (why !== null) {
+            unbounded.push({ manifest, line: tokens[i].line, reason: why });
+          }
+        }
         if (arg?.type === "string") {
           continue;
         }
-        const ends = (token) => token?.value === ")" || token?.value === ",";
         if (isPath(i + 2) && ends(tokens[i + 5])) {
           used.add(i + 2);
           calls.push({ manifest, line: arg.line, fn: tokens[i].value, from: tokens[i + 4].value });
@@ -479,7 +502,22 @@ function readModule(reader, dir) {
     strings,
     bare,
     calls,
+    unbounded,
   };
+}
+
+/**
+ * Why a `fileset` pattern may match outside its base, or null: one that isn't a string literal, or
+ * that is absolute or has a `..` segment.
+ */
+function patternProblem(token) {
+  if (token?.type !== "string" || !token.literal) {
+    return "a fileset pattern that isn't a string literal";
+  }
+  const text = token.parts.map((part) => part.text).join("");
+  return /^[/\\]|^[A-Za-z]:/.test(text) || text.split(/[/\\]/).includes("..")
+    ? `a fileset pattern that leaves its base (${JSON.stringify(text)})`
+    : null;
 }
 
 function detect(reader) {
@@ -555,9 +593,10 @@ function components(reader, { include = [] } = {}) {
 }
 
 /**
- * Where a string reads a path from, when it is one: `{ bases: "module" | "cwd", rel, open }`,
- * with `rel` its literal start (from `./` or `../`) and `open` whether a template sequence follows
- * it; `{ dynamic }` for a file function's argument ci-kit can't read; or null.
+ * Where a string reads a path from, when it is one: `{ bases: "module" | "root" | "cwd", rel,
+ * open }`, with `rel` its literal start (from `./` or `../`) and `open` whether a template
+ * sequence follows it; `{ dynamic }` for a file function's argument ci-kit can't read; or null. A
+ * relative path is read from the directory Terraform runs in (`root`, after any `-chdir`).
  */
 function pathOf({ token, before }) {
   const parts = token.parts;
@@ -581,10 +620,10 @@ function pathOf({ token, before }) {
     const expr = first.expr.replace(/^~/, "").replace(/~$/, "").trim();
     const anchor = /^path\s*\.\s*(module|root|cwd)$/.exec(expr);
     if (anchor && parts[1] && "text" in parts[1] && /^[/\\]/.test(parts[1].text)) {
-      return { bases: anchor[1] === "module" ? "module" : "cwd", ...literalStart(1, ".") };
+      return { bases: anchor[1], ...literalStart(1, ".") };
     }
     if (anchor && parts.length === 1) {
-      return { bases: anchor[1] === "module" ? "module" : "cwd", rel: ".", open: false };
+      return { bases: anchor[1], rel: ".", open: false };
     }
     return argument && token.type === "string" ? { dynamic: true } : null;
   }
@@ -593,10 +632,10 @@ function pathOf({ token, before }) {
   }
   const text = first?.text ?? "";
   if (text === "." || text === ".." || text.startsWith("./") || text.startsWith("../")) {
-    return { bases: "cwd", ...literalStart(0, "") };
+    return { bases: "root", ...literalStart(0, "") };
   }
   if (argument && !text.startsWith("/") && !/^[A-Za-z]:/.test(text)) {
-    return { bases: "cwd", ...literalStart(0, "./") };
+    return { bases: "root", ...literalStart(0, "./") };
   }
   return null;
 }
@@ -604,6 +643,7 @@ function pathOf({ token, before }) {
 function dependencies(reader, found) {
   const byDir = new Map(found.map((component) => [component.dir, component]));
   const edges = [];
+  const inputs = [];
   const unknown = [];
   const modules = new Map();
   for (const component of found) {
@@ -641,15 +681,29 @@ function dependencies(reader, found) {
     return [...out].sort(compare);
   };
   const dirs = found.map((component) => component.dir).filter((dir) => dir !== "");
-  // The components a path read from module `dir` reaches, as edges; unknown when it reaches files
-  // no module owns.
+  // The directories a path is read from: `path.module` its module's; `path.root` and a relative
+  // path the root module's, which may be the module or any module that calls it; and `path.cwd`
+  // those or the directory Terraform started in before a `-chdir` (the repository root, say).
+  const basesOf = (dir, bases) =>
+    bases === "module" ? [dir] : bases === "root" ? cwdOf(dir) : [...new Set([...cwdOf(dir), ""])].sort(compare);
+  // The components a path read from module `dir` reaches, as edges, and the root files it reads,
+  // as inputs; unknown when it reaches files no module owns, or when a template sequence after its
+  // literal start may lead anywhere (`${path.module}/${var.file}` can be `../elsewhere`).
   const reach = (dir, path, manifest, line) => {
     if (path.rel.includes("\\")) {
       unknown.push({ dir: "", manifest, reason: `line ${line}: a path with \\` });
       return;
     }
+    if (path.open) {
+      unknown.push({
+        dir: "",
+        manifest,
+        reason: `line ${line}: a path whose template sequence may lead outside ${JSON.stringify(path.rel)}`,
+      });
+      return;
+    }
     const prefix = /(?:^|\/)\.{1,2}$/.test(path.rel) || path.rel.endsWith("/");
-    for (const base of path.bases === "module" ? [dir] : cwdOf(dir)) {
+    for (const base of basesOf(dir, path.bases)) {
       const target = resolveRel(base, path.rel.replace(/\/+$/, "") || ".");
       if (target === null) {
         // Outside the repository: no file the pull request can change.
@@ -662,14 +716,15 @@ function dependencies(reader, found) {
         continue;
       }
       const isDir = target === "" || reader.listDirs(dirOf(target)).includes(baseOf(target));
-      // The directory whose files the path may read: a prefix's own, else a file's (or a partial
-      // name's) directory.
-      const reads = prefix || (isDir && !path.open) ? target : dirOf(target);
+      // The directory whose files the path may read: a prefix's own, else a file's directory.
+      const reads = prefix || isDir ? target : dirOf(target);
       if (reads === "" && !prefix && !isDir) {
-        // A file at the repository root, which no component places.
+        // A file at the repository root, which no component owns: an input of the module.
+        inputs.push({ dir, path: target });
         continue;
       }
-      const nested = dirs.filter((other) => other !== dir && other !== reads && within(reads, other));
+      // The modules nested in what it reads, the directory itself among them.
+      const nested = dirs.filter((other) => other !== dir && within(reads, other));
       if (dir !== "" && base === dir && within(dir, reads)) {
         // Inside its own directory, which it owns, though a nested module may own part of it.
         nested.forEach((to) => edges.push({ from: dir, to }));
@@ -687,6 +742,9 @@ function dependencies(reader, found) {
     }
   };
   for (const [dir, module] of modules) {
+    for (const { manifest, line, reason } of module.unbounded) {
+      unknown.push({ dir: "", manifest, reason: `line ${line}: ${reason}` });
+    }
     for (const { manifest, line, which } of module.bare) {
       unknown.push({ dir: "", manifest, reason: `line ${line}: path.${which} outside a string ci-kit reads` });
     }
@@ -694,7 +752,7 @@ function dependencies(reader, found) {
       if (from === null) {
         unknown.push({ dir: "", manifest, reason: `line ${line}: a ${fn} path that isn't a string ci-kit reads` });
       } else {
-        reach(dir, { bases: from === "module" ? "module" : "cwd", rel: ".", open: true }, manifest, line);
+        reach(dir, { bases: from, rel: ".", open: false }, manifest, line);
       }
     }
     for (const item of module.strings) {
@@ -711,21 +769,28 @@ function dependencies(reader, found) {
       }
     }
   }
-  return { edges: dedupeEdges(edges), unknown };
+  return { edges: dedupeEdges(edges), inputs: dedupeInputs(inputs), unknown };
 }
 
 function commands(reader, found) {
-  const out = {};
+  const out = new Map();
   for (const component of found) {
-    const tool = reader.listFiles(component.dir).some((name) => name.endsWith(".tofu")) ? "tofu" : "terraform";
-    const dir = shellQuote(component.dir === "" ? "." : component.dir);
-    out[component.dir] = {
+    let tofu = false;
+    try {
+      tofu = reader.listFiles(component.dir).some((name) => name.endsWith(".tofu"));
+    } catch {
+      // A command is a convention, which the plan doesn't run: `terraform` then.
+    }
+    const tool = tofu ? "tofu" : "terraform";
+    const dir = shellQuote(operand(component.dir === "" ? "." : component.dir));
+    out.set(component.dir, {
       lint: `${tool} fmt -check ${dir}`,
       test: `${tool} -chdir=${dir} test`,
       validate: `${tool} -chdir=${dir} init -backend=false -input=false && ${tool} -chdir=${dir} validate`,
-    };
+    });
   }
-  return out;
+  // From entries, so a directory named `__proto__` stays a key of its own.
+  return Object.fromEntries(out);
 }
 
 export const terraformAdapter = Object.freeze({
@@ -739,7 +804,7 @@ export const terraformAdapter = Object.freeze({
     commands: ["lint", "test", "validate"],
   }),
   detect,
-  components,
-  dependencies,
+  components: guarded(components, "main.tf"),
+  dependencies: guarded(dependencies, "main.tf"),
   commands,
 });
