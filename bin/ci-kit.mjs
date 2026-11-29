@@ -26,12 +26,33 @@ const USAGE =
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--json]";
 
+class UsageError extends Error {}
+
+/** An option's value: the fallback when the option is absent, an error when its value is. */
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
-  return index === -1 ? fallback : (args[index + 1] ?? fallback);
+  if (index === -1) {
+    return fallback;
+  }
+  if (index + 1 >= args.length) {
+    throw new UsageError(`--${name} needs a value`);
+  }
+  return args[index + 1];
 }
 
 async function main(argv) {
+  try {
+    return await run(argv);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      process.stderr.write(`ci-kit: ${error.message}\n${USAGE}\n`);
+      return 2;
+    }
+    throw error;
+  }
+}
+
+async function run(argv) {
   const [command, ...args] = argv;
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
