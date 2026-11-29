@@ -141,6 +141,9 @@ describe("discovery scan bounds", () => {
     );
     assert.equal(document.scan.symlinks, 3);
     assert.deepEqual(reasons(document), [".: 3 symbolic links weren't followed"]);
+    // A link it didn't follow could be a package.json: no workspace suggestion from this scan.
+    assert.equal(document.suggestion.workspaces, null);
+    assert.match(document.suggestion.basis, /symbolic links it didn't follow/);
   });
 
   it("skips dependency and VCS directories", () => {
@@ -168,9 +171,59 @@ describe("discovery scan bounds", () => {
       ["top"]
     );
     assert.deepEqual(reasons(shallow), [".: 1 directories below the depth limit weren't read"]);
+    // The root has two entries and the budget one: it isn't listed in part, in whatever order the
+    // file system returns entries, but not at all.
     const truncated = discoverRepository(root, { limits: { ...LIMITS, maxEntries: 1 } });
     assert.equal(truncated.scan.truncated, true);
-    assert.deepEqual(reasons(truncated), [".: the scan stopped at 1 entries: findings may be incomplete"]);
+    assert.equal(truncated.scan.entries, 0);
+    assert.deepEqual(truncated.components, []);
+    assert.deepEqual(reasons(truncated), [".: the scan stopped at 0 entries: findings may be incomplete"]);
+    assert.equal(truncated.suggestion.workspaces, null);
+    assert.match(truncated.suggestion.basis, /^the scan is incomplete \(the entry limit\)/);
+  });
+
+  it("reads a directory only as far as the entry budget, and lists one that fits whole", () => {
+    const root = tree({ "package.json": '{"name":"top"}', "a/x": "", "a/y": "", "a/z": "" });
+    const listing = listRepository(root, { ...LIMITS, maxEntries: 3 });
+    assert.deepEqual(listing.files, ["package.json"]);
+    assert.equal(listing.scan.entries, 2);
+    assert.equal(listing.scan.truncated, true);
+    const fits = listRepository(root, { ...LIMITS, maxEntries: 5 });
+    assert.deepEqual(fits.files, ["a/x", "a/y", "a/z", "package.json"]);
+    assert.equal(fits.scan.truncated, false);
+  });
+
+  it("fails on a root it can't list, and notes a directory below it that it can't", () => {
+    // EACCES is injected rather than made with chmod, so the test holds when it runs as root.
+    const root = tree({ "package.json": '{"name":"top"}', "locked/package.json": '{"name":"locked"}' });
+    const fs = createRequire(import.meta.url)("node:fs");
+    const original = fs.opendirSync;
+    const denied = new Set([join(root, "locked")]);
+    fs.opendirSync = function (path, ...rest) {
+      if (denied.has(path)) {
+        throw Object.assign(new Error(`EACCES: permission denied, opendir '${path}'`), { code: "EACCES" });
+      }
+      return original.call(this, path, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      const document = discoverRepository(root);
+      assert.equal(document.scan.dirsUnreadable, 1);
+      assert.deepEqual(
+        document.components.map((item) => item.name),
+        ["top"]
+      );
+      assert.equal(document.suggestion.workspaces, null);
+      assert.match(document.suggestion.basis, /directories it couldn't list/);
+      denied.add(root);
+      assert.throws(() => listRepository(root), { code: "EACCES" });
+      const lines = [];
+      assert.equal(runDiscover({ root, out: (line) => lines.push(line) }), 2);
+      assert.deepEqual(lines, ["::error::ci-kit discover: can't read the root directory (EACCES)."]);
+    } finally {
+      fs.opendirSync = original;
+      syncBuiltinESMExports();
+    }
   });
 
   it("never parses a file over the size cap, and stops at the byte budget, shallowest first", () => {
@@ -199,7 +252,71 @@ describe("discovery scan bounds", () => {
     assert.deepEqual(read("../secret.json"), { skipped: "not listed" });
     rmSync(join(root, "package.json"));
     symlinkSync(join(outside, "secret.json"), join(root, "package.json"));
-    assert.deepEqual(read("package.json"), { skipped: "unreadable" });
+    assert.deepEqual(read("package.json"), { skipped: "a symbolic link now" });
+    rmSync(join(root, "package.json"));
+    mkdirSync(join(root, "package.json"));
+    assert.deepEqual(read("package.json"), { skipped: "not a regular file" });
+  });
+
+  it("opens a FIFO swapped in after the listing without blocking, and doesn't read it", (t) => {
+    const root = tree({ "package.json": "{}" });
+    rmSync(join(root, "package.json"));
+    if (spawnSync("mkfifo", [join(root, "package.json")]).status !== 0) {
+      t.skip("no mkfifo here");
+      return;
+    }
+    const { read } = createReader(root, ["package.json"]);
+    assert.deepEqual(read("package.json"), { skipped: "not a regular file" });
+  });
+
+  it("doesn't read a file removed or replaced just after the open", () => {
+    const root = tree({ "package.json": '{"name":"inside"}', "other.json": "{}" });
+    const { read } = createReader(root, ["package.json", "other.json"]);
+    const fs = createRequire(import.meta.url)("node:fs");
+    const original = fs.openSync;
+    fs.openSync = function (path, ...rest) {
+      const fd = original.call(this, path, ...rest);
+      if (path === join(root, "package.json")) {
+        rmSync(path);
+      } else if (path === join(root, "other.json")) {
+        rmSync(path);
+        writeFileSync(path, '{"name":"new"}');
+      }
+      return fd;
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(read("package.json"), { skipped: "replaced while it was opened" });
+      assert.deepEqual(read("other.json"), { skipped: "replaced while it was opened" });
+    } finally {
+      fs.openSync = original;
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("doesn't read a file swapped for a link between the check and the open, without O_NOFOLLOW", () => {
+    // Where the platform has no O_NOFOLLOW (Windows), the open follows a link that appears after
+    // the check; the opened file then isn't the one checked, and isn't read.
+    const outside = tree({ "secret.json": '{"name":"secret"}' });
+    const root = tree({ "package.json": '{"name":"inside"}' });
+    const { read } = createReader(root, ["package.json"]);
+    const fs = createRequire(import.meta.url)("node:fs");
+    const original = fs.openSync;
+    fs.openSync = function (path, flags, ...rest) {
+      if (path === join(root, "package.json")) {
+        rmSync(path);
+        symlinkSync(join(outside, "secret.json"), path);
+        return original.call(this, path, flags & ~(fs.constants.O_NOFOLLOW ?? 0), ...rest);
+      }
+      return original.call(this, path, flags, ...rest);
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(read("package.json"), { skipped: "replaced while it was opened" });
+    } finally {
+      fs.openSync = original;
+      syncBuiltinESMExports();
+    }
   });
 
   it("doesn't read through a listed directory swapped for a link after the listing", () => {
@@ -215,23 +332,28 @@ describe("discovery scan bounds", () => {
     const outside = tree({ "package.json": '{"name":"outside"}' });
     const root = tree({ "a/package.json": '{"name":"a"}', "package.json": '{"name":"top"}' });
     const fs = createRequire(import.meta.url)("node:fs");
-    const original = fs.readdirSync;
+    const original = fs.opendirSync;
     let swapped = false;
-    fs.readdirSync = function (path, ...rest) {
-      const entries = original.call(this, path, ...rest);
+    fs.opendirSync = function (path, ...rest) {
+      const handle = original.call(this, path, ...rest);
       if (!swapped && path === root) {
-        swapped = true;
-        renameSync(join(root, "a"), join(root, "a.moved"));
-        symlinkSync(outside, join(root, "a"));
+        // Once the root's entries are read (`a` is a directory then), swap `a` for a link.
+        const close = handle.closeSync.bind(handle);
+        handle.closeSync = () => {
+          close();
+          swapped = true;
+          renameSync(join(root, "a"), join(root, "a.moved"));
+          symlinkSync(outside, join(root, "a"));
+        };
       }
-      return entries;
+      return handle;
     };
     syncBuiltinESMExports();
     let document;
     try {
       document = discoverRepository(root);
     } finally {
-      fs.readdirSync = original;
+      fs.opendirSync = original;
       syncBuiltinESMExports();
     }
     assert.ok(swapped);
@@ -271,6 +393,13 @@ describe("discovery manifest readers", () => {
     assert.equal(readPnpmWorkspace("packages: &anchor\n  - a\n").unsupported, "packages isn't a plain list");
     assert.equal(readPnpmWorkspace("packages:\n  - *alias\n").unsupported, "packages isn't a plain list");
     assert.equal(readPnpmWorkspace("packages:\n  key: value\n").unsupported, "packages isn't a plain list");
+    // A quoted key is the same key; a packages key it can't read is never an empty list.
+    assert.deepEqual(readPnpmWorkspace('"packages": ["apps/*"]\n'), { packages: ["apps/*"], unsupported: null });
+    assert.deepEqual(readPnpmWorkspace("'packages':\n  - a\n"), { packages: ["a"], unsupported: null });
+    for (const text of ["{packages: [a]}\n", "? packages\n: [a]\n", '"pack\\x61ges": [a]\n', "packages : [a]\n"]) {
+      const read = readPnpmWorkspace(text);
+      assert.ok(read.packages === null || read.packages.length > 0, text);
+    }
   });
 
   it("TOML: strings and string lists, and says which keys it couldn't read", () => {
@@ -299,11 +428,65 @@ describe("discovery manifest readers", () => {
     assert.ok(readToml("x = 'a' 'b'").unsupported.has("x"));
   });
 
+  it("TOML: decodes every escape TOML 1.0 has, and leaves any other unread instead of changing it", () => {
+    const { values, unsupported } = readToml(
+      [
+        'a = "cli\\u002Dapp"',
+        'b = "\\U0001F600 \\b\\t\\n\\f\\r\\"\\\\"',
+        "c = [\"x\\u0041\", '\\u0041']",
+        'd = "\\x41"',
+        'e = "\\e"',
+        'f = "\\uD800"',
+        'g = "\\u12"',
+        'h = ["ok", "\\q"]',
+      ].join("\n")
+    );
+    assert.equal(values.get("a"), "cli-app");
+    assert.equal(values.get("b"), '\u{1F600} \b\t\n\f\r"\\');
+    assert.deepEqual(values.get("c"), ["xA", "\\u0041"]);
+    assert.deepEqual(sortedSet(unsupported), ["d", "e", "f", "g", "h"]);
+  });
+
+  it("TOML: a multi-line array, quoted brackets and all", () => {
+    const { values } = readToml('[workspace]\nmembers = [\n  "a]", # one\n  "[b",\n  \'c\',\n]\nafter = "x"\n');
+    assert.deepEqual(values.get("workspace.members"), ["a]", "[b", "c"]);
+    assert.equal(values.get("workspace.after"), "x");
+  });
+
   it("go.mod and go.work", () => {
     assert.deepEqual(readGoMod("// c\nmodule example.com/x // trailing\n"), { module: "example.com/x" });
     assert.deepEqual(readGoWork('use ./one\nuse (\n  ./two\n  "./three"\n)\n'), {
       uses: ["./one", "./two", "./three"],
+      unsupported: [],
     });
+    // The inline and block forms read their argument the same way: quoted, with spaces, or raw.
+    assert.deepEqual(
+      readGoWork('go 1.22\nuse "./my lib" // c\nuse(\n  `./raw dir`\n  "./q\\"x" // c\n)\nuse ./a//b\n'),
+      { uses: ["./my lib", "./raw dir", './q"x', "./a"], unsupported: [] }
+    );
+    assert.deepEqual(readGoWork('use "./open\nuse a b\nuse "\\x"\nuse (\n  a b\n  "c\n)\n').unsupported, [
+      "a use line discovery can't read",
+      "a use line discovery can't read",
+      "a use line discovery can't read",
+      "a use line discovery can't read",
+      "a use line discovery can't read",
+    ]);
+  });
+
+  it("go.work: whitespace other than a space or a tab makes the line unsupported, and never hangs", () => {
+    // A vertical tab, a form feed or a no-break space between two arguments used to stop the
+    // bare-word tokenizer without moving it forward.
+    const started = Date.now();
+    for (const space of ["\u000b", "\f", " ", " "]) {
+      assert.deepEqual(readGoWork(`use ./a${space}./b\n`), {
+        uses: [],
+        unsupported: ["a use line discovery can't read"],
+      });
+      assert.deepEqual(readGoWork(`use (\n  ./a${space}./b\n)\n`).unsupported, ["a use line discovery can't read"]);
+    }
+    assert.ok(Date.now() - started < 1000);
+    // Spaces, tabs and quoted paths read as before.
+    assert.deepEqual(readGoWork('use\t./a\nuse "./b c"\n'), { uses: ["./a", "./b c"], unsupported: [] });
   });
 
   it("Gradle settings: literal includes in Groovy and Kotlin; anything else is unsupported", () => {
@@ -311,12 +494,19 @@ describe("discovery manifest readers", () => {
       name: "r",
       projects: [":a", ":b:c", ":d"],
       unsupported: [],
+      relocated: [],
+      relocatedAll: false,
     });
     const dynamic = readGradleSettings(
       'include(":a")\nproject(":a").projectDir = file("x")\nval s = "//not a comment"\n'
     );
     assert.deepEqual(dynamic.projects, [":a"]);
     assert.deepEqual(dynamic.unsupported, ["a projectDir override"]);
+    assert.deepEqual([dynamic.relocated, dynamic.relocatedAll], [["a"], false]);
+    const every = readGradleSettings(
+      "include 'a'\nrootProject.children.each { it.projectDir = file(\"x/${it.name}\") }\n"
+    );
+    assert.deepEqual([every.relocated, every.relocatedAll], [[], true]);
     assert.equal(
       readGradleSettings('include("$name")').unsupported[0],
       "an include whose projects aren't string literals"
@@ -356,6 +546,7 @@ describe("discovery manifest readers", () => {
       () => readPnpmWorkspace(`packages:\n  - a${fill(" ")}x\n`),
       () => readPnpmWorkspace(`packages: ${fill(" ")}x`),
       () => readToml(fill("a = [")),
+      () => readToml(`members = [\n${fill('"a",\n')}]`),
     ];
     for (const parse of cases) {
       const started = process.hrtime.bigint();
@@ -420,6 +611,76 @@ describe("discovery manifest readers", () => {
     assert.deepEqual(document.components[0].commands, {});
     assert.equal(document.unknown.length, 2);
   });
+
+  it("checks every competing workspace declaration, and compares member lists exactly", () => {
+    const run = (files) => discover({ files: Object.keys(files), read: (path) => ({ text: files[path] }) });
+    // The member lists agree, but package.json has a pattern ci-kit can't read.
+    const hidden = run({
+      "package.json": '{"workspaces":["apps/*","{libs,tools}/*"]}',
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "apps/web/package.json": '{"name":"web"}',
+    });
+    assert.deepEqual(hidden.suggestion, {
+      workspaces: null,
+      confidence: "unknown",
+      basis: "package.json has patterns ci-kit can't read",
+    });
+    // `a`, `b` and `a<LF>b` are three directories: ["a", "b"] isn't ["a\nb"].
+    const lf = run({
+      "package.json": '{"workspaces":["a","b"]}',
+      "pnpm-workspace.yaml": 'packages:\n  - "a*b"\n',
+      "a/package.json": '{"name":"a"}',
+      "b/package.json": '{"name":"b"}',
+      "a\nb/package.json": '{"name":"ab"}',
+    });
+    assert.equal(lf.suggestion.workspaces, null);
+    assert.equal(lf.suggestion.basis, "conflicting workspace declarations");
+  });
+
+  it("withholds the default directory of a Gradle project a projectDir override may move", () => {
+    const files = {
+      "settings.gradle": "include ':app', ':lib'\nproject(':app').projectDir = file('custom/app')\n",
+      "app/build.gradle": "",
+      "lib/build.gradle": "",
+      "custom/app/build.gradle": "",
+    };
+    const document = discover({ files: Object.keys(files), read: (path) => ({ text: files[path] }) });
+    assert.deepEqual(document.workspaces[0].members, ["lib"]);
+    assert.ok(
+      reasons(document).includes(
+        `settings.gradle: project ":app" may have a projectDir override: its directory isn't known`
+      )
+    );
+  });
+
+  it("finds the configured workflow in the listing, even one too big to read", () => {
+    const files = {
+      ".github/ci-kit.json": JSON.stringify({ jobs: { test: { paths: ["**"] } } }),
+      ".github/workflows/ci.yml": "",
+    };
+    const read = (path) => (path.endsWith(".yml") ? { skipped: "larger than 1 bytes" } : { text: files[path] });
+    const document = discover({ files: Object.keys(files), read });
+    assert.equal(document.config.status, "valid");
+    assert.equal(document.config.workflowFound, true);
+    assert.ok(reasons(document).includes(".github/workflows/ci.yml: not read: larger than 1 bytes"));
+    const missing = discover({ files: [".github/ci-kit.json"], read });
+    assert.equal(missing.config.workflowFound, false);
+  });
+
+  it("withholds the suggestion when the scan is incomplete, and keeps it for a complete one", () => {
+    const scan = { entries: 1, truncated: false, symlinks: 0, dirsSkipped: 0, dirsTooDeep: 0, dirsUnreadable: 0 };
+    const read = () => ({ skipped: "unreadable" });
+    assert.deepEqual(discover({ files: [], read, scan }).suggestion, {
+      workspaces: [],
+      confidence: "declared",
+      basis: "no JavaScript workspaces are declared",
+    });
+    for (const omission of [{ truncated: true }, { dirsTooDeep: 1 }, { dirsUnreadable: 1 }, { symlinks: 1 }]) {
+      const suggestion = discover({ files: [], read, scan: { ...scan, ...omission } }).suggestion;
+      assert.equal(suggestion.workspaces, null, JSON.stringify(omission));
+      assert.match(suggestion.basis, /^the scan is incomplete/);
+    }
+  });
 });
 
 const sortedSet = (set) => [...set].sort();
@@ -452,6 +713,20 @@ describe("ci-kit discover", () => {
       assert.match(line, /^(discover:|ecosystem|component|workspace|workflow|config|suggest|unknown) /);
     }
     assert.ok(lines.includes("component node . ?::error::injected??"));
+  });
+
+  it("prints no `##[` command marker from a manifest, as text or as JSON", () => {
+    const name = "x##[warning]y###[group]z";
+    const root = tree({ "package.json": JSON.stringify({ name }) });
+    const text = [];
+    runDiscover({ root, out: (line) => text.push(line) });
+    const json = [];
+    runDiscover({ root, json: true, out: (line) => json.push(line) });
+    for (const output of [text.join("\n"), json.join("\n")]) {
+      assert.ok(!output.includes("##["), output);
+    }
+    assert.ok(text.includes("component node . x#?[warning]y##?[group]z"));
+    assert.equal(JSON.parse(json.join("\n")).components[0].name, name);
   });
 
   it("fails when an option is given without its value", () => {
@@ -586,7 +861,8 @@ describe("discovery bound properties", () => {
             try {
               mkdirSync(dir, { recursive: true });
               if (entry.kind === "file") {
-                writeFileSync(path, entry.content);
+                // Exclusive: never write through a link an earlier entry put here.
+                writeFileSync(path, entry.content, { flag: "wx" });
               } else if (entry.kind === "link-out") {
                 symlinkSync(join(outside, "package.json"), path);
               } else if (entry.kind === "link-in") {

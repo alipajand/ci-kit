@@ -10,10 +10,12 @@
  *   nothing outside the root is ever listed. `createReader` reads only listed files, refuses one
  *   over the size cap and stops at a total byte budget.
  * - Both recheck, just before they touch a directory or file, that no part of its path has become
- *   a symbolic link since the listing (its real path must be the path itself), and a file is opened
- *   with `O_NOFOLLOW`. Node has no descriptor-relative directory walk, so a concurrent writer in
- *   the tree still has the short window between that check and the `readdir` or `open`. Discovery
- *   is meant for a checkout nobody else is writing to.
+ *   a symbolic link since the listing (its real path must be the path itself). A file must still
+ *   be a regular file, not a link, just before it is opened (with `O_NOFOLLOW` where the platform
+ *   has it), and the opened file must be that same file (device and inode). Node has no
+ *   descriptor-relative directory walk, so a concurrent writer in the tree still has the short
+ *   window between the directory check and the `opendir` or `open`. Discovery is meant for a
+ *   checkout nobody else is writing to.
  * - `discover` is pure: a file listing and a read function in, the `ci-kit.discovery/v1`
  *   document out. Every list in it is sorted, so the same tree gives the same bytes.
  *
@@ -22,7 +24,17 @@
  * Anything the minimal readers can't be sure of is reported as unknown, never guessed.
  */
 
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  opendirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
 import { globToRegExp } from "./glob.mjs";
@@ -77,7 +89,10 @@ const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
 
 /**
  * Every regular file under `root`, breadth first, within the limits. Symbolic links are counted
- * and never followed, so the listing can't leave the root.
+ * and never followed, so the listing can't leave the root. A directory is read one entry at a
+ * time and only as far as the entry budget allows: one with more entries than the budget has
+ * left isn't listed at all (so the result doesn't depend on the order the file system returns
+ * entries in) and the scan stops there, truncated. A root that can't be listed is an error.
  */
 export function listRepository(root, limits = LIMITS) {
   const base = realpathSync(root);
@@ -88,24 +103,37 @@ export function listRepository(root, limits = LIMITS) {
     const dir = queue[next];
     const depth = dir === "" ? 0 : dir.split("/").length;
     const full = dir ? join(base, dir) : base;
-    let entries;
+    const room = limits.maxEntries - scan.entries;
+    const entries = [];
+    let handle = null;
     try {
       if (dir && realpathSync(full) !== full) {
         // Listed as a directory, but a part of its path is a link now: don't descend.
         scan.symlinks++;
         continue;
       }
-      entries = readdirSync(full, { withFileTypes: true });
-    } catch {
+      handle = opendirSync(full);
+      for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+        if (entries.length >= room) {
+          scan.truncated = true;
+          break;
+        }
+        entries.push(entry);
+      }
+    } catch (error) {
+      if (dir === "") {
+        throw error;
+      }
       scan.dirsUnreadable++;
       continue;
+    } finally {
+      handle?.closeSync();
+    }
+    if (scan.truncated) {
+      break;
     }
     entries.sort((a, b) => compare(a.name, b.name));
     for (const entry of entries) {
-      if (scan.entries >= limits.maxEntries) {
-        scan.truncated = true;
-        break;
-      }
       scan.entries++;
       const path = inDir(dir, entry.name);
       if (entry.isSymbolicLink()) {
@@ -128,9 +156,12 @@ export function listRepository(root, limits = LIMITS) {
 
 /**
  * A read function over the listed files: `{ text }`, or `{ skipped }` with why. A file over
- * `maxFileBytes`, or one that would pass the `maxTotalBytes` budget, isn't read. It opens with
- * `O_NOFOLLOW` and checks it got a regular file, so a file swapped for a link after the listing
- * isn't followed either.
+ * `maxFileBytes`, or one that would pass the `maxTotalBytes` budget, isn't read. The file is
+ * opened first, with `O_NOFOLLOW` and `O_NONBLOCK` where the platform has them, and every check
+ * is made after the open: the descriptor must be a regular file, its parent directory must not
+ * be a link, and the path must still name the file that was opened. So a file or a directory
+ * swapped for a link after the listing isn't read, even where `O_NOFOLLOW` doesn't exist
+ * (Windows), and a FIFO never blocks the open.
  */
 export function createReader(root, files, limits = LIMITS) {
   const base = realpathSync(root);
@@ -143,18 +174,28 @@ export function createReader(root, files, limits = LIMITS) {
     const full = join(base, path);
     let fd;
     try {
-      const parent = dirname(full);
-      if (realpathSync(parent) !== parent) {
-        return { skipped: "a parent directory is a symbolic link now" };
-      }
-      fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    } catch {
-      return { skipped: "unreadable" };
+      fd = openSync(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    } catch (error) {
+      // With O_NOFOLLOW, a link opens as ELOOP (EMLINK on FreeBSD).
+      return { skipped: error.code === "ELOOP" || error.code === "EMLINK" ? "a symbolic link now" : "unreadable" };
     }
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile()) {
         return { skipped: "not a regular file" };
+      }
+      const parent = dirname(full);
+      let now;
+      try {
+        if (realpathSync(parent) !== parent) {
+          return { skipped: "a parent directory is a symbolic link now" };
+        }
+        now = lstatSync(full);
+      } catch {
+        return { skipped: "replaced while it was opened" };
+      }
+      if (now.isSymbolicLink() || now.dev !== stat.dev || now.ino !== stat.ino) {
+        return { skipped: "replaced while it was opened" };
       }
       if (stat.size > limits.maxFileBytes) {
         return { skipped: `larger than ${limits.maxFileBytes} bytes` };
@@ -201,22 +242,28 @@ const unquote = (value) => {
   return match ? (match[1] ?? match[2]) : value;
 };
 
+const PNPM_KEY = /^(?:packages|"packages"|'packages')\s*:/;
+
 /**
  * `pnpm-workspace.yaml`: the `packages` list, as a block list of scalars or a one-line flow
- * list. Anything else under `packages` (anchors, aliases, nested values) makes it unsupported.
+ * list, under a plain or quoted `packages` key. Anything else under `packages` (anchors, aliases,
+ * nested values), or a top-level line that names `packages` some other way or opens a flow
+ * mapping, makes it unsupported: it never reads as an empty list.
  */
 export function readPnpmWorkspace(text) {
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^packages\s*:/.test(line));
+  const start = lines.findIndex((line) => PNPM_KEY.test(line));
   if (start === -1) {
-    // A quoted, explicit (`? packages`) or flow-mapping key is valid YAML ci-kit doesn't read: say
-    // so rather than read no packages.
-    const other = lines.some((line) => /^\s*(?:"packages"|'packages'|packages)\s*:|^\s*\?|^\s*\{/.test(yamlCode(line)));
+    // Another spelling of the key: `packages` in some other form, a flow mapping, a complex key,
+    // or a double-quoted key with an escape (`"pack\x61ges"`).
+    const other = lines.some(
+      (line) => /^[^\s#]/.test(line) && (line.includes("packages") || /^[{?]/.test(line) || /^"[^"]*\\/.test(line))
+    );
     return other
-      ? { packages: null, unsupported: "packages is written in a form ci-kit doesn't read" }
+      ? { packages: null, unsupported: "packages isn't a key discovery can read" }
       : { packages: [], unsupported: null };
   }
-  const inline = yamlCode(lines[start].replace(/^packages\s*:/, ""));
+  const inline = yamlCode(lines[start].replace(PNPM_KEY, ""));
   if (inline.startsWith("[")) {
     const raw = /^\[[^[\]{}]*\]$/.test(inline)
       ? inline
@@ -285,10 +332,11 @@ function tomlCode(line) {
   return line;
 }
 
-/** Brackets opened and not closed in `text`, outside strings. */
-function openBrackets(text) {
-  let depth = 0;
-  let quote = "";
+/**
+ * The bracket depth and open quote after `text`, outside strings, carried on from `state`, so a
+ * multi-line array is scanned once, a row at a time.
+ */
+function bracketState(text, { depth, quote }) {
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
     if (quote) {
@@ -305,7 +353,7 @@ function openBrackets(text) {
       depth--;
     }
   }
-  return depth;
+  return { depth, quote };
 }
 
 /** A dotted TOML key (`a.b`, `"a".b`) as `a.b`, or null. */
@@ -325,16 +373,35 @@ function tomlKey(text) {
 }
 
 const TOML_STRING = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/;
-const BASIC_ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b" };
-/** A basic string's escapes decoded in one pass; `\\uXXXX` and `\\UXXXXXXXX` name a Unicode scalar. */
-const unescapeBasic = (text) =>
-  text.replace(/\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))/g, (_, short, long, char) => {
-    if (char !== undefined) {
-      return BASIC_ESCAPES[char] ?? char;
+const TOML_ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+
+/** A TOML basic string's body, decoded in one pass, or UNSUPPORTED for an escape TOML 1.0 lacks. */
+function unescapeBasic(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "\\") {
+      out += text[i];
+      continue;
     }
-    const code = parseInt(short ?? long, 16);
-    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
-  });
+    const char = text[++i];
+    if (Object.hasOwn(TOML_ESCAPES, char)) {
+      out += TOML_ESCAPES[char];
+      continue;
+    }
+    const size = char === "u" ? 4 : char === "U" ? 8 : 0;
+    const hex = text.slice(i + 1, i + 1 + size);
+    if (size === 0 || !new RegExp(`^[0-9A-Fa-f]{${size}}$`).test(hex)) {
+      return UNSUPPORTED;
+    }
+    const code = Number.parseInt(hex, 16);
+    if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+      return UNSUPPORTED;
+    }
+    out += String.fromCodePoint(code);
+    i += size;
+  }
+  return out;
+}
 
 /** A string or a list of strings; anything else is UNSUPPORTED. */
 function tomlValue(raw) {
@@ -346,6 +413,7 @@ function tomlValue(raw) {
     }
     return match[1] !== undefined ? unescapeBasic(match[1]) : match[2];
   }
+
   if (!text.startsWith("[") || !text.endsWith("]")) {
     return UNSUPPORTED;
   }
@@ -356,7 +424,11 @@ function tomlValue(raw) {
     if (!match) {
       return UNSUPPORTED;
     }
-    items.push(match[1] !== undefined ? unescapeBasic(match[1]) : match[2]);
+    const item = match[1] !== undefined ? unescapeBasic(match[1]) : match[2];
+    if (item === UNSUPPORTED) {
+      return UNSUPPORTED;
+    }
+    items.push(item);
     rest = rest.slice(match[0].length).trim();
     if (rest.startsWith(",")) {
       rest = rest.slice(1).trim();
@@ -418,8 +490,15 @@ export function readToml(text, { inlineTables = false } = {}) {
       unsupported.add(full);
       continue;
     }
-    while (raw.startsWith("[") && openBrackets(raw) > 0 && i + 1 < lines.length) {
-      raw += ` ${tomlCode(lines[++i]).trim()}`;
+    if (raw.startsWith("[")) {
+      const rows = [raw];
+      let state = bracketState(raw, { depth: 0, quote: "" });
+      while (state.depth > 0 && i + 1 < lines.length) {
+        const row = tomlCode(lines[++i]).trim();
+        rows.push(row);
+        state = bracketState(row, state);
+      }
+      raw = rows.join(" ");
     }
     if (inlineTables) {
       tomlRich(raw, full, values, unsupported, tables);
@@ -537,30 +616,106 @@ export function readGoMod(text) {
   return { module: null };
 }
 
-/** `go.work`: the `use` directories, single-line or in a `use ( ... )` block. */
+/**
+ * The tokens of a `go.work` line, up to a `//` comment: bare words, parentheses, `"quoted"`
+ * strings (with `\\` and `\"` escapes) and `` `raw` `` strings. Null when it can't be read.
+ */
+function goArgs(line) {
+  const args = [];
+  let i = 0;
+  while (i < line.length) {
+    const char = line[i];
+    if (char === " " || char === "\t") {
+      i++;
+    } else if (char === "/" && line[i + 1] === "/") {
+      break;
+    } else if (char === "`") {
+      const end = line.indexOf("`", i + 1);
+      if (end === -1) {
+        return null;
+      }
+      args.push(line.slice(i + 1, end));
+      i = end + 1;
+    } else if (char === '"') {
+      let value = "";
+      for (i++; i < line.length && line[i] !== '"'; i++) {
+        if (line[i] === "\\") {
+          const next = line[++i];
+          if (next !== "\\" && next !== '"') {
+            return null;
+          }
+          value += next;
+        } else {
+          value += line[i];
+        }
+      }
+      if (i >= line.length) {
+        return null;
+      }
+      args.push(value);
+      i++;
+    } else if (char === "(" || char === ")") {
+      // As in Go's own lexer, a parenthesis is always a token of its own.
+      args.push(char);
+      i++;
+    } else if (/\s/.test(char)) {
+      // Whitespace other than a space or a tab (a vertical tab, a form feed, a Unicode space):
+      // read it as Go would or not at all, so the line is one discovery can't read.
+      return null;
+    } else {
+      let end = i;
+      while (end < line.length && !/[\s"`()]/.test(line[end]) && !line.startsWith("//", end)) {
+        end++;
+      }
+      if (end === i) {
+        // A token that consumes nothing would loop forever: fail closed instead.
+        return null;
+      }
+      args.push(line.slice(i, end));
+      i = end;
+    }
+  }
+  return args;
+}
+
+/**
+ * `go.work`: the `use` directories, single-line or in a `use ( ... )` block, read the same way
+ * in both forms. A `use` argument it can't read is listed in `unsupported`.
+ */
 export function readGoWork(text) {
   const uses = [];
+  const unsupported = [];
   let block = false;
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\/\/.*$/, "").trim();
+    const args = goArgs(raw.trim());
     if (block) {
-      if (line === ")") {
+      if (args?.length === 1 && args[0] === ")") {
         block = false;
-      } else if (line !== "") {
-        uses.push(unquote(line));
+      } else if (args === null || args.length > 1) {
+        unsupported.push("a use line discovery can't read");
+      } else if (args.length === 1) {
+        uses.push(args[0]);
       }
       continue;
     }
-    if (/^use\s*\($/.test(line)) {
-      block = true;
-    } else {
-      const match = line.match(/^use\s+(\S+)$/);
-      if (match) {
-        uses.push(unquote(match[1]));
+    if (args === null) {
+      if (/^use\b/.test(raw.trim())) {
+        unsupported.push("a use line discovery can't read");
       }
+      continue;
+    }
+    if (args[0] !== "use") {
+      continue;
+    }
+    if (args.length === 2 && args[1] === "(") {
+      block = true;
+    } else if (args.length === 2) {
+      uses.push(args[1]);
+    } else {
+      unsupported.push("a use line discovery can't read");
     }
   }
-  return { uses };
+  return { uses, unsupported };
 }
 
 /** Removes `//` and block comments from Gradle (Groovy or Kotlin) code, leaving strings alone. */
@@ -599,6 +754,8 @@ function stripCode(text) {
  * `settings.gradle(.kts)`: `rootProject.name` and the projects `include` names with string
  * literals. An `include` with anything but literals, a `projectDir` override or an
  * `includeBuild` is unsupported: the project directories can't be told without running Gradle.
+ * `relocated` names the projects a `project(":x").projectDir` override moves; `relocatedAll` is
+ * true when an override names no project that way, so any project may have moved.
  */
 export function readGradleSettings(text) {
   const code = stripCode(text);
@@ -619,13 +776,23 @@ export function readGradleSettings(text) {
       projects.push(item[1] ?? item[2]);
     }
   }
-  if (/\bprojectDir\b/.test(code)) {
+  const overrides = code.match(/\bprojectDir\b/g)?.length ?? 0;
+  const relocated = [...code.matchAll(/\bproject\s*\(\s*(?:"([^"$\\]*)"|'([^'$\\]*)')\s*\)\s*\.\s*projectDir\b/g)].map(
+    (match) => (match[1] ?? match[2]).replace(/^:/, "")
+  );
+  if (overrides > 0) {
     unsupported.push("a projectDir override");
   }
   if (/\bincludeBuild\b/.test(code)) {
     unsupported.push("an includeBuild (composite build)");
   }
-  return { name: name ? (name[1] ?? name[2]) : null, projects, unsupported };
+  return {
+    name: name ? (name[1] ?? name[2]) : null,
+    projects,
+    unsupported,
+    relocated: unique(relocated),
+    relocatedAll: overrides > relocated.length,
+  };
 }
 
 const MAVEN_NESTED = [
@@ -1093,8 +1260,11 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
     if (text === undefined) {
       continue;
     }
-    const { uses } = readGoWork(text);
+    const { uses, unsupported } = readGoWork(text);
     addTool("go", "go");
+    for (const reason of unsupported) {
+      note(path, reason);
+    }
     const { members, problems } = expandMembers({
       base: dirOf(path),
       patterns: uses,
@@ -1250,10 +1420,20 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
     for (const reason of parsed.unsupported) {
       note(path, `${reason}: the project directories aren't certain`);
     }
-    const dirs = parsed.projects.map((project) => project.replace(/^:/, "").replace(/:/g, "/"));
+    // A project a projectDir override may have moved has no known directory: withhold its default.
+    const relocated = new Set(parsed.relocated);
+    const kept = [];
+    for (const project of parsed.projects) {
+      const bare = project.replace(/^:/, "");
+      if (parsed.relocatedAll || relocated.has(bare)) {
+        note(path, `project ${JSON.stringify(project)} may have a projectDir override: its directory isn't known`);
+      } else {
+        kept.push(bare.replace(/:/g, "/"));
+      }
+    }
     const found = expandMembers({
       base: dir,
-      patterns: dirs,
+      patterns: kept,
       candidates: gradleBuildDirs,
       manifest: "build.gradle(.kts)",
       globs: false,
@@ -1340,10 +1520,17 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
     ...nodeUnread,
     ...[...named("package.json"), ...named("pnpm-workspace.yaml")].filter((path) => !texts.has(path)),
   ];
+  const omissions = scanOmissions(scan);
   const suggestion = unreadNode.length
     ? { workspaces: null, confidence: "unknown", basis: `${sorted(new Set(unreadNode)).join(", ")} couldn't be read` }
-    : suggestWorkspaces({ roots: nodeWorkspaceRoots, nodeMembers, packageNames, note });
-  const config = readCiKitConfig({ listedSet, textOf, workflows, suggestion });
+    : omissions.length
+      ? {
+          workspaces: null,
+          confidence: "unknown",
+          basis: `the scan is incomplete (${omissions.join(", ")}): it may have missed a workspace declaration`,
+        }
+      : suggestWorkspaces({ roots: nodeWorkspaceRoots, nodeMembers, packageNames, note });
+  const config = readCiKitConfig({ listedSet, textOf, suggestion });
 
   // Ecosystems, from everything above.
   const confidenceOf = (id) =>
@@ -1381,6 +1568,19 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
     suggestion,
     unknown: dedupe([...scanUnknowns(scan), ...unknown]),
   };
+}
+
+/** What the scan left out that could hold a manifest: the reasons a suggestion can't be complete. */
+function scanOmissions(scan) {
+  if (!scan) {
+    return [];
+  }
+  return [
+    scan.truncated && "the entry limit",
+    scan.dirsTooDeep > 0 && "the depth limit",
+    scan.dirsUnreadable > 0 && "directories it couldn't list",
+    scan.symlinks > 0 && "symbolic links it didn't follow",
+  ].filter(Boolean);
 }
 
 function scanUnknowns(scan) {
@@ -1442,15 +1642,18 @@ function suggestWorkspaces({ roots, nodeMembers, packageNames, note }) {
     return { workspaces: null, confidence: "unknown", basis: "workspace roots below the repository root" };
   }
   const found = top.map((root) => ({ root, ...nodeMembers.get(root.manifest) }));
-  const sets = new Set(found.map((item) => item.members.join("\n")));
+  // Every declaration must be readable before equal member lists count as agreement.
+  const unreadable = found.filter((item) => item.problems.length > 0);
+  if (unreadable.length > 0) {
+    const manifests = unreadable.map((item) => item.root.manifest).join(" and ");
+    return { workspaces: null, confidence: "unknown", basis: `${manifests} has patterns ci-kit can't read` };
+  }
+  const sets = new Set(found.map((item) => JSON.stringify(item.members)));
   if (sets.size > 1) {
     note(".", `${found.map((item) => item.root.manifest).join(" and ")} declare different workspaces`);
     return { workspaces: null, confidence: "unknown", basis: "conflicting workspace declarations" };
   }
   const chosen = found.find((item) => item.root.declaredBy === "pnpm") ?? found[0];
-  if (chosen.problems.length > 0) {
-    return { workspaces: null, confidence: "unknown", basis: `${chosen.root.manifest} has patterns ci-kit can't read` };
-  }
   for (const dir of chosen.members) {
     if (packageNames.get(dir) === null) {
       note(inDir(dir, "package.json"), "a workspace without a name: ci-kit skips it");
@@ -1468,7 +1671,7 @@ function suggestWorkspaces({ roots, nodeMembers, packageNames, note }) {
 }
 
 /** `.github/ci-kit.json`: absent, unread, invalid (with the validation message) or valid. */
-function readCiKitConfig({ listedSet, textOf, workflows, suggestion }) {
+function readCiKitConfig({ listedSet, textOf, suggestion }) {
   const path = DEFAULT_CONFIG_PATH;
   if (!listedSet.has(path)) {
     return { path, status: "absent" };
@@ -1484,12 +1687,15 @@ function readCiKitConfig({ listedSet, textOf, workflows, suggestion }) {
     return { path, status: "invalid", reason: error instanceof SyntaxError ? "not valid JSON" : error.message };
   }
   const matches =
-    suggestion.workspaces === null ? null : sorted(config.workspaces).join("\n") === suggestion.workspaces.join("\n");
+    suggestion.workspaces === null
+      ? null
+      : JSON.stringify(sorted(config.workspaces)) === JSON.stringify(suggestion.workspaces);
   return {
     path,
     status: "valid",
     workflow: config.workflow,
-    workflowFound: workflows.some((workflow) => workflow.path === config.workflow),
+    // Presence is the listing's to say; a workflow too big to read is still found (and noted).
+    workflowFound: listedSet.has(config.workflow),
     jobs: sorted(Object.keys(config.jobs)),
     workspaces: config.workspaces,
     workspacesMatchSuggestion: matches,

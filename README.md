@@ -8,14 +8,15 @@
 
 Change-aware CI for GitHub Actions. ci-kit decides which jobs a pull request needs, and checks at the end that every job ran as planned. This makes one required check, **CI result**, safe to lean on: a job skipped by mistake can't pass as "not needed".
 
-It ships as four JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
+It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
 
-| Action                  | What it does                                                                                                         |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `ci-kit/plan`           | Reads the change, prints a plan: a `mode`, a `reason`, and `jobs` (planned job id → true/false).                     |
-| `ci-kit/result`         | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check.  |
-| `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed.     |
-| `ci-kit/lint`           | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
+| Action                  | What it does                                                                                                                                                                                                                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci-kit/plan`           | Reads the change, prints a plan: a `mode`, a `reason`, and `jobs` (planned job id → true/false).                                                                                                                                                                        |
+| `ci-kit/result`         | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check.                                                                                                                                                     |
+| `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed.                                                                                                                                                        |
+| `ci-kit/lint`           | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow.                                                                                                                                                    |
+| `ci-kit/verify`         | The protected verifier. Runs after CI from the default branch, judges the run against the base's policy through the API, and posts the `ci-kit verify` check run. Not independently trusted until set up as [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) describes. |
 
 ## Why actions, not a reusable workflow
 
@@ -58,7 +59,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 
 ## Adopting ci-kit
 
-This is the quick start: six steps from nothing to one required check.
+This is the quick start: six steps from nothing to one required check, and a seventh that makes the verdict independent of the pull request's own workflow.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
 2. Pin every `alipajand/ci-kit/*@…` reference to a release commit SHA, keeping the tag as a comment (`@<sha> # v1.0.0`). Dependabot's `github-actions` ecosystem then proposes upgrades.
@@ -72,6 +73,7 @@ This is the quick start: six steps from nothing to one required check.
 4. Run `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` (or the `lint` action) until it's clean.
 5. In branch protection or a ruleset, make **CI result** the only required check of each protected branch. Remove the job-level required checks, because a skipped job counts as passing.
 6. Protect the policy files: list `.github/` (the workflows and `ci-kit.json`) and the agent instruction files in CODEOWNERS, and turn on **Require review from Code Owners**. `config-source: base` keeps a pull request from editing its config, but the workflow file itself still comes from the pull request.
+7. Add the [protected verifier](#protected-verifier): follow [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) to create its own GitHub App and environments, copy [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml) and pin it. Only after an end-to-end test, make **ci-kit verify** a required check pinned to that App, next to or in place of CI result. A solo maintainer who can't require a second reviewer can lean on it instead of step 6, but it isn't a review ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#solo-maintainers)).
 
 ### Versions
 
@@ -84,12 +86,83 @@ gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit
 gh release verify v1.3.2 --repo alipajand/ci-kit
 ```
 
+From the first release that includes this workflow (planned for 1.4.0; 1.3.2 and earlier have none), each release also carries a CycloneDX SBOM (`alipajand-ci-kit-<version>.cdx.json`, from `npm sbom`, without the dev dependencies: it lists no components, because ci-kit has no runtime dependencies) and a signed SBOM attestation for the tarball. The release workflow publishes nothing unless the tarball is reproducible: it packs it twice, and a separate job packs the tag again on a fresh runner, and all three SHA-256 digests must match. To check the SBOM attestation:
+
+```bash
+gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
+```
+
+You can rebuild a release yourself and compare it with the published tarball. `npm pack` writes fixed timestamps and file modes, so the same tree packed by the same npm version gives the same bytes; the release notes name the Node and npm versions the release was packed with. In a clean checkout of the tag:
+
+```bash
+gh release download v<version> --repo alipajand/ci-kit --pattern SHA256SUMS
+node scripts/pack-check.mjs --sums SHA256SUMS
+```
+
+[scripts/pack-check.mjs](scripts/pack-check.mjs) needs Node and npm only: it packs twice with `npm pack --ignore-scripts`, fails if the packs differ, then compares the digest with `SHA256SUMS` (or `--expect <sha256>`). For a release older than the script, the same check by hand:
+
+```bash
+npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
+```
+
+`v1.3.0` packed with npm 12.2.1 on Node 24.22.1 reproduces the released `ci-kit-1.3.0.tgz`: `d2d1b68573771e1cdb5fd8bde2e0b45301466778cad7ef8137e1165c20c71847`.
+
+### Install and verify
+
+| Channel                                                                     | Status                                                                                        |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| The four actions, pinned to a release commit SHA                            | the supported way to run ci-kit in CI                                                         |
+| The CLI, run from GitHub at a pinned commit                                 | available                                                                                     |
+| The release tarball on each GitHub release                                  | available from 1.2.1: `ci-kit-<version>.tgz`, and `alipajand-ci-kit-<version>.tgz` from 1.4.0 |
+| npm: [`@alipajand/ci-kit`](https://www.npmjs.com/package/@alipajand/ci-kit) | prepared for 1.4.0, not yet published                                                         |
+| GitHub Marketplace, through a separate listing repository                   | prepared for 1.4.0, not yet listed                                                            |
+
+The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
+
+**Actions.** Resolve the tag to its commit, check that the release is signed and immutable, and pin that SHA:
+
+```bash
+gh api repos/alipajand/ci-kit/commits/v1.3.2 --jq .sha
+gh release verify v1.3.2 --repo alipajand/ci-kit
+```
+
+**CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
+
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
+```
+
+**Release tarball.** Download it, verify the checksum and the build provenance, then run the CLI from the file. The commands are chained with `&&`, so a failed check stops the run before the tarball is executed. From 1.4.0 the file is `alipajand-ci-kit-<version>.tgz`:
+
+```bash
+gh release download v1.3.2 --repo alipajand/ci-kit --pattern '*.tgz' --pattern SHA256SUMS &&
+  sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
+  gh attestation verify ci-kit-1.3.2.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
+  npm exec --yes --package="$PWD/ci-kit-1.3.2.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
+```
+
+**npm, from 1.4.0.** The release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
+
+Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them at the root of the project that will use ci-kit. The install adds the package as an exact dev dependency, changing package.json and the lockfile: `npm audit signatures` checks the project's declared dependencies, and would skip a package installed with `--no-save`. `npx --no` refuses to fetch anything that isn't installed:
+
+```bash
+VERSION=1.4.0   # the release you adopt
+npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
+  npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
+  npm audit signatures &&
+  npx --no ci-kit lint
+```
+
+`--ignore-scripts` skips the install scripts of every package the command installs, not only ci-kit's (it has none). If it also installed a dependency of your project that needs its install script, a native module say, run `npm rebuild` at the project root before you build.
+
 ## Configuration
 
 `.github/ci-kit.json`. Unknown keys are errors. Any configuration error fails the plan, and CI result then requires every job.
 
 | Key               | Default                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ----------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$schema`         | none                       | For editors: `https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json`, or a path to `schema/ci-kit.config.v1.json` in a pinned checkout of ci-kit. ci-kit doesn't fetch it.                                                                                                                                                                                                                                                                                                                                               |
+| `version`         | none (legacy 1)            | Available in 1.5.0. The configuration contract, `1`. Without it the config is read as legacy version 1, exactly as before. With it, the config is also held to [the schema](schema/ci-kit.config.v1.json) where the legacy reading is lenient. Any other value fails the plan, so every job runs.                                                                                                                                                                                                                                                       |
 | `workflow`        | `.github/workflows/ci.yml` | The planned workflow, checked by `lint`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `planJob`         | `changes`                  | The job that runs `ci-kit/plan`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `exactPlan`       | `false`                    | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -108,6 +181,20 @@ gh release verify v1.3.2 --repo alipajand/ci-kit
 | `release`         | `{ "jobs": [] }`           | Jobs that run only on a ready pull request into a full branch, such as e2e or a release gate. They are required there and optional elsewhere.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `manual`          | `false`                    | `{ "event": "workflow_dispatch", "jobs": [release jobs], "pinnedSha": true }`: a manual entry point that runs some release jobs. With `pinnedSha`, the run fails unless its checkout matches the `sha` input given to `ci-kit/result`.                                                                                                                                                                                                                                                                                                                  |
 | `lint.ignore`     | `{}`                       | Rule → workflow globs where that rule is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+### Schemas and contracts
+
+ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of every release and of the package `npx github:alipajand/ci-kit#<sha>` installs:
+
+| File                       | What it describes                                                                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci-kit.config.v1.json`    | `.github/ci-kit.json`, version 1 (JSON Schema 2020-12).                                                                                                    |
+| `ci-kit.actions.v1.json`   | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
+| `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12).                                                                |
+
+The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
+
+Compatibility: an additive change (a new optional key, a new input with a default, a new output) stays in version 1. Removing something or changing what it means needs version 2, with its own schema file and a migration. A ci-kit older than 1.5.0 rejects `version` as an unknown key, so its plan fails and every job runs: add `version` after upgrading.
 
 ### Trusted config
 
@@ -150,6 +237,42 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
+## Protected verifier
+
+> **Not independently trusted yet.** Until the required check is pinned to the verifier's own GitHub App and the policy-change procedure is in place ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md)), anyone whose workflow can post a check of the same name can forge its verdict. ci-kit's own repository doesn't require it yet.
+
+Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a step the pull request can edit. The protected verifier, [templates/.github/workflows/ci-kit-verify.yml](templates/.github/workflows/ci-kit-verify.yml), runs after each CI run on `workflow_run` (`types: [completed]`), from the default branch's copy of the file, and checks out nothing. The `verify` action reads everything through the API with a token from the verifier's App: the run and its jobs, the pull request and its changed files, the base branch's tip with its config, workflow and workspace manifests, and the head's workspace manifests (as data). It then:
+
+- **checks the run's identity.** The run id, `pull_request` event, workflow path and ref, head commit, head repository and branch must all be the pull request's, and the event's copy of the run must match the API's (another attempt is a stale event). The head must contain the base branch's current tip, so the run tested what would merge now. A fork's pull request is found by its owner and branch;
+- **takes the job inventory.** Every job of the base's workflow, and every leg of each matrix job that ran, must be in the run exactly once (a skipped matrix job is listed once, by name), and the run must have no job the workflow doesn't define;
+- **recomputes the plan** from the base's policy, with both workspace graphs merged as the plan merges them, and judges the run's job results the way CI result does;
+- **posts the ci-kit verify check run** on the head: it creates it in progress, reads back which App posted it and every check of that name on the head, and only then completes it with the verdict. A check whose completion fails stays in progress, which doesn't pass.
+
+It fails, and so blocks the merge, when:
+
+- the run isn't a completed `pull_request` run of the planned workflow, its identity doesn't match the pull request's, the pull request's head has moved on (a stale run), the event names another attempt (a stale event), the run was re-run while it was verified, or the run can't be tied to exactly one open pull request;
+- the head doesn't contain the base branch's tip: update the branch and run CI again;
+- the base has no `.github/ci-kit.json` (a bootstrap: there is no trusted policy);
+- the pull request changes a workflow, a local action, an `action.yml` or the config: that run executed the pull request's own policy. Only the audited approval passes it ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md#changing-the-policy)). The changed files are those of the head commit itself, from the comparison of the base's tip with the head (or, at 300 files or more, the difference of the two commits' git trees), so a push and a push back can't swap in another revision's list. It also fails when they can't all be listed (a truncated tree), since such a change couldn't be ruled out;
+- the inventory doesn't match: a missing job or matrix leg, an extra or duplicated one, a matrix whose legs can't be counted from the workflow (`include`, `exclude`, an expression), a job that calls a reusable workflow, or a `name:` with an expression;
+- a job the recomputed plan requires didn't succeed, or the result job or the run didn't;
+- another App posted a check of the same name on the head, or the token isn't the App the `app-id` input names. The verifier then completes its own check as a failure;
+- anything can't be read or decided, an API error included. The failure is posted as the check.
+
+Without `app-id`, or with `github.token`, the check's title starts with `UNPINNED` and says it isn't independently trusted. A title without it doesn't show that the ruleset pins the check to the App: the verifier doesn't read the ruleset, so check the pin yourself ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md), step 4). It never plans `remerge` (it has no clone), so with remerge on, a re-merge's skipped jobs fail it: turn remerge off where it's required.
+
+A label in a `fullLabels` setting ([#52](https://github.com/alipajand/ci-kit/issues/52)) requires the full job set. A verifier release that doesn't know the setting fails closed on it.
+
+| Input                        | Default               | Meaning                                                                                                                                                  |
+| ---------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `token`                      | `github.token`        | The verifier App's installation token: `checks: write`, `actions: read`, `contents: read`, `pull-requests: read`                                         |
+| `app-id`                     | empty                 | The verifier App's id. Empty leaves the check UNPINNED                                                                                                   |
+| `check-name`                 | `ci-kit verify`       | The check run's name                                                                                                                                     |
+| `approve-policy`, `head-sha` | empty                 | A policy-change approval of that pull request at that head, from a `workflow_dispatch` on the default branch in the `ci-kit-policy-approval` environment |
+| `config`                     | `.github/ci-kit.json` | Read from the base branch's tip                                                                                                                          |
+
+docs/TRUST_MODEL.md, "Protected verifier", has what a passing check does and doesn't guarantee. It is not a substitute for independent human review.
+
 ## Settings check
 
 CI result can only be as strong as the repository settings around it: if nothing requires a pull request, or "CI result" isn't a required check, or a pull request can edit the workflow that judges it without anyone's review, a passing verdict doesn't stop a merge. `ci-kit settings` reads those settings and reports them. It only reads (GET requests, nothing is changed), and a setting the token can't read is reported as unknown, never as compliant.
@@ -158,16 +281,16 @@ CI result can only be as strong as the repository settings around it: if nothing
 GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> settings --repository owner/name [--branch main] [--check "CI result"]
 ```
 
-| Setting                        | Level       | Holds when                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pull-request`                 | required    | A ruleset or branch protection requires a pull request                                                                                                                                                                                                                                                                                                                   |
-| `required-check`               | required    | The result job's check (its `name:` in the workflow, or `--check`) is a required status check. A `name:` with an expression needs `--check`.                                                                                                                                                                                                                             |
-| `code-owner-review`            | required    | Pull requests need a code owner's approval (any rule that applies to the branch)                                                                                                                                                                                                                                                                                         |
-| `codeowners`                   | required    | CODEOWNERS gives an owner GitHub can assign (it exists and can write, per GitHub's CODEOWNERS errors) to the workflow, the config, every root agent instruction file (whether or not it exists yet: a pull request can add one; one the checkout names in another case, as it is named) and itself. A 404 counts as no file only once the branch's contents are readable |
-| `checkout`                     | required    | The checkout's workflow and config are the branch's: the report reads the workflow, the config and the check name from the checkout (`--root`), so run it on a checkout of `--branch`                                                                                                                                                                                    |
-| `no-force-push`, `no-deletion` | required    | Force pushes and deleting the branch are blocked                                                                                                                                                                                                                                                                                                                         |
-| `up-to-date`, `signed-commits` | recommended | The branch must be up to date before merging; commits must be signed                                                                                                                                                                                                                                                                                                     |
-| `bypass`, `maintainers`        | note        | Who can bypass the rulesets, and whether one person maintains the repository alone                                                                                                                                                                                                                                                                                       |
+| Setting                        | Level       | Holds when                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pull-request`                 | required    | A ruleset or branch protection requires a pull request                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `required-check`               | required    | The result job's check (its `name:` in the workflow, or `--check`) is a required status check. A `name:` with an expression needs `--check`.                                                                                                                                                                                                                                                                                                                                     |
+| `code-owner-review`            | required    | Pull requests need a code owner's approval (any rule that applies to the branch)                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `codeowners`                   | required    | CODEOWNERS gives an owner GitHub can assign (it exists and can write, per GitHub's CODEOWNERS errors) to the workflow, the config, every root agent instruction file (whether or not it exists yet: a pull request can add one; one the checkout names in another case, as it is named), itself, and each CODEOWNERS location GitHub reads before it (a pull request that adds one there would replace it). A 404 counts as no file only once the branch's contents are readable |
+| `checkout`                     | required    | The checkout's workflow and config are the branch's: the report reads the workflow, the config and the check name from the checkout (`--root`), so run it on a checkout of `--branch`                                                                                                                                                                                                                                                                                            |
+| `no-force-push`, `no-deletion` | required    | Force pushes and deleting the branch are blocked                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `up-to-date`, `signed-commits` | recommended | The branch must be up to date before merging; commits must be signed                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `bypass`, `maintainers`        | note        | Who can bypass the rulesets, and whether one person maintains the repository alone                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Rulesets and classic branch protection both count. A setting fails only when both were read and neither holds it; when either couldn't be read, it's unknown. The command exits 0 only when every required setting was read and holds, 1 otherwise, and 2 on bad input (an expression in the result job's `name:` without `--check`, too). Error messages are escaped as workflow commands expect, so text from the config stays on one line. Classic branch protection can only be read with admin access (`administration: read` for a fine-grained token, which a workflow's `GITHUB_TOKEN` can't get), and the collaborator list needs push access. With less, those answers are unknown and the report says so; settings held by rulesets, which any token that can read the repository sees, still pass. Organization-required workflows aren't read.
 
@@ -175,7 +298,7 @@ The report doesn't change what CI result checks, and a compliant report isn't a 
 
 ## Repository discovery
 
-`ci-kit discover` reports what a repository is made of, from its files alone: its ecosystems, components, workspaces, lockfiles, the test and build commands its manifests declare, its workflows and its `.github/ci-kit.json`. It's read-only and static. It runs no package manager or repository code, makes no network request and writes nothing, and it doesn't change what the plan or CI result do.
+`ci-kit discover` reports what a repository is made of, from its files alone: its ecosystems, components, workspaces, lockfiles, the test and build commands its manifests declare, its workflows and its `.github/ci-kit.json`. The text output is a summary (ecosystems, components, workspaces, workflows, the config, the suggestion and what's unknown); lockfiles and the declared test and build commands are only in the `--json` output. It's read-only and static. It runs no package manager or repository code, makes no network request and writes nothing, and it doesn't change what the plan or CI result do.
 
 ```bash
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> discover [--root .] [--json]
@@ -189,13 +312,13 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> discover [--root .] [--j
 | `python`                      | `pyproject.toml` (`[project]`, `[tool.poetry]`), `setup.py`/`setup.cfg`, the lockfiles by name | `[tool.uv.workspace] members` and `exclude`                                        |
 | `jvm` (Java, Kotlin)          | `settings.gradle(.kts)`, `build.gradle(.kts)`, `pom.xml`                                       | Gradle `include` with string literals, Maven `<modules>`                           |
 
-`--json` prints a `ci-kit.discovery/v1` document with every list sorted, so the same tree gives the same output. Lockfiles, `setup.py` and `setup.cfg` are noted by name and never parsed. Each finding says how it's known: `declared` (a manifest says so) or `inferred` (a file's presence suggests it, such as a lockfile); a workspace's `toolConfidence` is `unknown` when neither `packageManager` nor a lockfile names the tool. What discovery can't be sure of goes in `unknown` with the file and the reason, and is never guessed: an invalid or oversized manifest, a workspace pattern it can't read the way the tool does, two lockfiles for different managers, a Gradle `include` that isn't a string literal, Maven modules inside a profile.
+`--json` prints a `ci-kit.discovery/v1` document. Its lists are sorted, except the ones that repeat a declaration: a workspace's `patterns` and the config's `workspaces` keep the order they're written in, since that order can matter (a later negation undoes an earlier pattern). The same tree gives the same output. Lockfiles, `setup.py` and `setup.cfg` are noted by name and never parsed. Each finding says how it's known: `declared` (a manifest says so) or `inferred` (a file's presence suggests it, such as a lockfile); a workspace's `toolConfidence` is `unknown` when neither `packageManager` nor a lockfile names the tool. What discovery can't be sure of goes in `unknown` with the file and the reason, and is never guessed: an invalid or oversized manifest, a workspace pattern it can't read the way the tool does, two lockfiles for different managers, a Gradle `include` that isn't a string literal, a Gradle project a `projectDir` override may move (its default directory isn't reported as a member), a TOML string escape TOML 1.0 doesn't have, a `go.work` `use` line it can't read, Maven modules inside a profile.
 
-`suggestion.workspaces` is a value for the config's `workspaces` key, from the root's JavaScript workspaces: their `<dir>` and `<dir>/*` patterns as they are, or the member directories they match today when a pattern is one ci-kit doesn't read (`**`, a negation). It's `null` when discovery can't tell: workspace roots below the repository root, two declarations that disagree, an unreadable manifest, or `package.json` files below the root with no workspaces declared. With a valid config, `config.workspacesMatchSuggestion` says whether the two agree.
+`suggestion.workspaces` is a value for the config's `workspaces` key, from the root's JavaScript workspaces: their `<dir>` and `<dir>/*` patterns as they are, or the member directories they match today when a pattern is one ci-kit doesn't read (`**`, a negation). It's `null` when discovery can't tell: workspace roots below the repository root, two declarations that disagree or either of which has a pattern it can't read, an unreadable manifest, `package.json` files below the root with no workspaces declared, or a scan that left something out (a limit, a directory it couldn't list, a symbolic link it didn't follow) where a declaration could be. With a valid config, `config.workspacesMatchSuggestion` says whether the two agree.
 
 Discovery is a report. What the plan selects by comes from the config: `workspaces` for package workspaces, and `components` for the ecosystem adapters ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)).
 
-The scan is bounded: directories more than 12 levels down aren't entered, it stops after 50,000 entries, a file over 512 KiB isn't parsed and it reads at most 16 MiB in all. It never follows a symbolic link, so it can't read outside the root: just before it lists a directory or opens a file, it checks again that no part of the path has become a link. A process writing to the tree at the same moment still has the short window between that check and the read (Node can't walk directories by descriptor), so run it on a checkout nobody else is changing. It skips `node_modules`, `.git`, `vendor`, `target`, virtual environments and build caches (`scan.skip` lists them). A limit that cuts the scan short is reported in `unknown`.
+The scan is bounded: directories more than 12 levels down aren't entered, it stops after 50,000 entries, a file over 512 KiB isn't parsed and it reads at most 16 MiB in all. A directory is read an entry at a time, only as far as the entries left allow; one with more isn't listed at all and the scan stops there, so the result doesn't depend on the order the file system returns entries in. A root it can't list is an error (exit 2), not an empty report. It never follows a symbolic link, so it can't read outside the root: just before it lists a directory it checks again that no part of the path has become a link, and it opens a file first (never following a link, never blocking on a FIFO) and then checks that the opened file is a regular file, that no directory above it has become a link and that the path still names the file it opened. A process writing to the tree at the same moment still has the short window between the directory check and the read (Node can't walk directories by descriptor), so run it on a checkout nobody else is changing. Neither output prints a `##[` marker from a manifest: text shows it as `#?[`, JSON writes `\u0023#[`, which parses to the same value. It skips `node_modules`, `.git`, `vendor`, `target`, virtual environments and build caches (`scan.skip` lists them). A limit that cuts the scan short is reported in `unknown`.
 
 ## Agent checks
 
@@ -215,7 +338,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
-`settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check), and `discover` in [Repository discovery](#repository-discovery). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 
@@ -226,6 +349,8 @@ npm ci --ignore-scripts
 npm run test:coverage
 npm run format:check
 ```
+
+`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests.
 
 The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. A failing property prints its seed; `FC_SEED=<seed> npm test` replays it. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
 
