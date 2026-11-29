@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.upgrade.v1.json",
+  "title": "ci-kit upgrade --json, version 1",
+  "description": "What ci-kit upgrade verified and moved. ok is true exactly when every check passed and the pins were moved (or, with --dry-run, would be), or there was nothing to move (exit 0). A failed check exits 1 and an unverified one 4; then files is empty and nothing was written. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "dryRun", "tag", "repository", "commit", "checks", "files", "other", "notes"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.upgrade/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "dryRun": {
+      "type": "boolean"
+    },
+    "tag": {
+      "description": "The release asked for (--to).",
+      "type": "string",
+      "pattern": "^v[0-9]"
+    },
+    "repository": {
+      "description": "The ci-kit repository whose pins move, <owner>/<name>; null when no workflow pins one.",
+      "type": ["string", "null"]
+    },
+    "commit": {
+      "description": "The commit the tag points at; null when it wasn't read.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "checks": {
+      "description": "One entry per old pin that vouched for the release (upgradeVerify), or a single entry with from null (releaseVerify with --signers, or the tag lookup).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "files": {
+      "description": "The workflows rewritten (or, with --dry-run, that would be); empty unless every check passed.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "other": {
+      "description": "Pins of another repository named ci-kit, left alone.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "line", "repository"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "line": {
+            "type": "integer"
+          },
+          "repository": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["from", "results"],
+      "properties": {
+        "from": {
+          "description": "The old pin that vouched, or null.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/result"
+          }
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["id", "title", "status", "detail"],
+      "properties": {
+        "id": {
+          "description": "A check id of release verify or verify-upgrade (the README's tables), or to-tag.",
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "description": "unknown is \"not verified\": the check couldn't run.",
+          "enum": ["pass", "fail", "unknown", "note"]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "required": ["path", "action", "diff", "written"],
+      "properties": {
+        "path": {
+          "description": "Relative to the root, /-separated.",
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "description": "overwrite: a workflow whose pins move. unchanged: the rewrite gave the same bytes.",
+          "enum": ["create", "unchanged", "overwrite", "kept"]
+        },
+        "diff": {
+          "description": "A unified diff of the workflow from the old pins to the new.",
+          "type": "string"
+        },
+        "written": {
+          "description": "Whether this run wrote the file (never with --dry-run).",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
