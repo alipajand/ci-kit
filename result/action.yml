@@ -9,6 +9,38 @@ inputs:
     description: Path of the ci-kit config, relative to the workspace.
     required: false
     default: .github/ci-kit.json
+  config-source:
+    description: >-
+      Where the config comes from. workspace (the default) reads the checkout. base reads it from
+      a pull request's base commit, so the pull request can't edit the policy that plans and
+      judges it; other events read the checkout. Give plan and result the same value.
+    required: false
+    default: workspace
+  token:
+    description: >-
+      Token for reading the base's config with config-source base (contents: read). A shallow
+      checkout doesn't hold the base commit, so the judge asks the API.
+    required: false
+    default: ${{ github.token }}
+  plan-evidence:
+    description: >-
+      How far the judge checks the plan beyond its outputs' shape. off (the default) checks the
+      outputs against the event only. verify also requires the plan's evidence output and checks
+      that it names this run, workflow, event, commit, pull request and config. recompute also
+      replans from this job's own checkout (full tree, fetch-depth 2 or more) and requires the plan
+      to select at least as much. A plan that fails a check is unusable, so every planned job must
+      have succeeded. These are consistency checks inside a workflow the pull request can edit, not
+      proof that a trusted planner ran (docs/TRUST_MODEL.md).
+    required: false
+    default: "off"
+  bootstrap:
+    description: >-
+      With config-source base and no config on the base yet (the adoption pull request), every
+      job in needs must succeed, and the jobs the base's copy of this workflow made this job need
+      must all be there. allow (the default) passes, with a note, when the base has no such job to
+      compare with; require-inventory fails then.
+    required: false
+    default: allow
   sha:
     description: A manual run's pinned commit input, when manual.pinnedSha is on.
     required: false

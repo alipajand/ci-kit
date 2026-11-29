@@ -3,18 +3,29 @@
 import { resolve } from "node:path";
 import { runLint, runMergeConflict, runPlan, runResult } from "./commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
-import { eventPayload, input } from "./github.mjs";
+import { errorText, escapeData, eventPayload, input } from "./github.mjs";
 
 export function runAction(command) {
   const root = resolve(process.env.GITHUB_WORKSPACE || process.cwd());
   const configPath = input("config", DEFAULT_CONFIG_PATH);
   const token = input("token", process.env.GITHUB_TOKEN ?? "");
+  const configSource = input("config-source", "workspace");
   const run = async () => {
     switch (command) {
       case "plan":
-        return runPlan({ root, configPath, token, payload: eventPayload() });
+        return runPlan({ root, configPath, configSource, token, payload: eventPayload() });
       case "result":
-        return runResult({ root, configPath, needsJson: input("needs"), sha: input("sha"), payload: eventPayload() });
+        return runResult({
+          root,
+          configPath,
+          configSource,
+          token,
+          needsJson: input("needs"),
+          sha: input("sha"),
+          planEvidence: input("plan-evidence", "off"),
+          bootstrap: input("bootstrap", "allow"),
+          payload: eventPayload(),
+        });
       case "merge-conflict":
         return runMergeConflict({ token, fail: input("fail", "true") === "true", payload: eventPayload() });
       case "lint":
@@ -28,7 +39,9 @@ export function runAction(command) {
       process.exitCode = code;
     },
     (error) => {
-      process.stdout.write(`::error::${error instanceof Error ? error.message : String(error)}\n`);
+      process.stdout.write(
+        `::error::${escapeData(errorText(error instanceof Error ? error.message : String(error)))}\n`
+      );
       process.exitCode = 1;
     }
   );

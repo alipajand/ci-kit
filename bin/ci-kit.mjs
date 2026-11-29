@@ -4,43 +4,74 @@
  * prefer a pinned checkout of ci-kit over `uses:`.
  *
  *   ci-kit lint   [--root <dir>] [--config <path>]
- *   ci-kit plan   [--root <dir>] [--config <path>]          (reads the Actions environment)
- *   ci-kit result [--root <dir>] [--config <path>] [--sha <sha>]  (NEEDS='${{ toJSON(needs) }}')
+ *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source workspace|base]
+ *                                                           (reads the Actions environment)
+ *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
+ *                 [--plan-evidence off|verify|recompute] [--bootstrap allow|require-inventory]
+ *                                                           (NEEDS='${{ toJSON(needs) }}')
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
+ *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
+ *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult } from "../src/commands.mjs";
+import { runLint, runMergeConflict, runPlan, runResult, runSettings } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
-import { eventPayload } from "../src/github.mjs";
+import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 
-const USAGE = "usage: ci-kit lint|plan|result|merge-conflict [--root <dir>] [--config <path>] [--sha <sha>] [--fail]";
+const USAGE =
+  "usage: ci-kit lint|plan|result|merge-conflict|settings [--root <dir>] [--config <path>] " +
+  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
+  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
+  "[--repository <owner/name>] [--branch <name>] [--check <name>]";
 
+/** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
-  return index === -1 ? fallback : (args[index + 1] ?? fallback);
+  if (index === -1) {
+    return fallback;
+  }
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith("--")) {
+    throw new Error(`ci-kit: --${name} needs a value`);
+  }
+  return value;
 }
 
 async function main(argv) {
   const [command, ...args] = argv;
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
+  const configSource = arg(args, "config-source", "workspace");
   const token = process.env.GITHUB_TOKEN ?? "";
   switch (command) {
     case "lint":
       return runLint({ root, configPath });
     case "plan":
-      return runPlan({ root, configPath, token, payload: eventPayload() });
+      return runPlan({ root, configPath, configSource, token, payload: eventPayload() });
     case "result":
       return runResult({
         root,
         configPath,
+        configSource,
+        token,
         needsJson: process.env.NEEDS,
         sha: arg(args, "sha", process.env.PINNED_SHA ?? ""),
+        planEvidence: arg(args, "plan-evidence", "off"),
+        bootstrap: arg(args, "bootstrap", "allow"),
         payload: eventPayload(),
       });
     case "merge-conflict":
       return runMergeConflict({ token, fail: args.includes("--fail"), payload: eventPayload() });
+    case "settings":
+      return runSettings({
+        root,
+        configPath,
+        repository: arg(args, "repository", process.env.GITHUB_REPOSITORY ?? ""),
+        branch: arg(args, "branch", "main"),
+        check: arg(args, "check", ""),
+        token,
+      });
     default:
       process.stderr.write(`${USAGE}\n`);
       return 2;
@@ -52,7 +83,7 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (error) => {
-    process.stdout.write(`::error::${error instanceof Error ? error.message : String(error)}\n`);
+    process.stdout.write(`::error::${escapeData(errorText(error instanceof Error ? error.message : String(error)))}\n`);
     process.exitCode = 1;
   }
 );

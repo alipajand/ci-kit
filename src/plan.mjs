@@ -37,20 +37,38 @@ const list = (paths) => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", 
 
 /**
  * Agent instruction files. They are Markdown, but an agent acts on them, so a change to one is
- * never Markdown-only: the always-run jobs (where the agent checks live) still run.
+ * never Markdown-only: the always-run jobs (where the agent checks live) still run. Matched
+ * without regard to case (`isAgentInstruction`): a case-insensitive file system or tool reads
+ * `Agents.md` as `AGENTS.md`, and treating too many files as instructions only runs more.
  */
 export const AGENT_INSTRUCTIONS = [
   "**/AGENTS.md",
+  "**/AGENT.md",
   "**/CLAUDE.md",
   "**/CLAUDE.local.md",
   "**/GEMINI.md",
   ".github/copilot-instructions.md",
   ".github/instructions/",
   ".github/prompts/",
+  ".github/agents/",
+  ".github/chatmodes/",
   ".claude/",
   ".cursor/",
   ".windsurf/",
+  ".gemini/",
+  ".junie/",
+  ".kiro/",
+  ".clinerules/",
+  ".roo/",
+  ".codex/",
+  ".amazonq/",
+  ".continue/",
 ];
+
+const AGENT_INSTRUCTIONS_LOWER = AGENT_INSTRUCTIONS.map((glob) => glob.toLowerCase());
+
+/** Whether `path` is an agent instruction file, ignoring case. */
+export const isAgentInstruction = (path) => matchesAny(AGENT_INSTRUCTIONS_LOWER, path.toLowerCase());
 
 /** Whether `changedFiles` is a non-empty list of Markdown files the configuration lets skip CI. */
 export function isMarkdownOnly(config, changedFiles) {
@@ -58,8 +76,7 @@ export function isMarkdownOnly(config, changedFiles) {
     return false;
   }
   return changedFiles.every(
-    (path) =>
-      MARKDOWN.test(path) && !matchesAny(AGENT_INSTRUCTIONS, path) && !matchesAny(config.markdownOnly.exclude, path)
+    (path) => MARKDOWN.test(path) && !isAgentInstruction(path) && !matchesAny(config.markdownOnly.exclude, path)
   );
 }
 
@@ -67,17 +84,31 @@ export function isMarkdownOnly(config, changedFiles) {
  * @param {object} config normalised configuration
  * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
  *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
- *   labels?: string[] }} input
+ *   labels?: string[], untrusted?: string }} input
+ *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
+ *   reason why, and the plan is then `full` whatever the change.
  * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
  */
 export function planJobs(config, input) {
-  const { event, baseRef = "", draft = false, conflict = false, changedFiles, workspaces = [], labels = [] } = input;
+  const {
+    event,
+    baseRef = "",
+    draft = false,
+    conflict = false,
+    changedFiles,
+    workspaces = [],
+    labels = [],
+    untrusted = "",
+  } = input;
   const pullRequest = event === "pull_request";
   if (pullRequest && draft) {
     return { mode: "draft", reason: "draft pull request", jobs: allJobs(config, false) };
   }
   if (pullRequest && conflict) {
     return { mode: "conflict", reason: "merge conflict", jobs: allJobs(config, false) };
+  }
+  if (untrusted) {
+    return { mode: "full", reason: untrusted, jobs: allJobs(config, true) };
   }
   const label = pullRequest ? fullLabelOf(config, labels) : "";
   if (label) {

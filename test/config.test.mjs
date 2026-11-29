@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { knownJobs, loadConfig, normalizeConfig } from "../src/config.mjs";
+import { knownJobs, loadConfig, normalizeConfig, parseConfig, repositoryPath } from "../src/config.mjs";
 import { CONFIG } from "./helpers.mjs";
 
 const base = { jobs: { test: { paths: ["src/**"] } } };
@@ -66,5 +66,35 @@ describe("config", () => {
     mkdirSync(join(dir, ".github"));
     writeFileSync(join(dir, ".github/ci-kit.json"), "{ nope");
     assert.throws(() => loadConfig(dir), /not valid JSON/);
+  });
+
+  it("parses config text, naming its origin in errors", () => {
+    assert.deepEqual(parseConfig(JSON.stringify(base)).jobs, normalizeConfig(base).jobs);
+    assert.throws(
+      () => parseConfig("{", "x.json at the base commit abc"),
+      /x\.json at the base commit abc is not valid JSON/
+    );
+  });
+
+  it("accepts only plain repository paths for a config read from another commit", () => {
+    assert.equal(repositoryPath(".github/ci-kit.json"), ".github/ci-kit.json");
+    assert.equal(repositoryPath("./.github/ci-kit.json"), ".github/ci-kit.json");
+    assert.equal(repositoryPath("config/ci_kit-1.json"), "config/ci_kit-1.json");
+    for (const bad of [
+      "",
+      null,
+      "/abs.json",
+      "../x.json",
+      "a/../b.json",
+      "a/./b.json",
+      "a//b.json",
+      "a/",
+      "a:b",
+      "-c.json",
+      "a b.json",
+      "a\\b.json",
+    ]) {
+      assert.throws(() => repositoryPath(bad), /plain path inside the repository/, String(bad));
+    }
   });
 });

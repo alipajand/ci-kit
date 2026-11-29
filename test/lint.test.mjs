@@ -99,6 +99,10 @@ describe("lint rules", () => {
     assert.deepEqual(rules(GOOD.replace("persist-credentials: false", "persist-credentials: true")), [
       "checkout-credentials",
     ]);
+    // The same text inside another input's value isn't the input.
+    const hidden = "ref: |\n            persist-credentials: false";
+    assert.deepEqual(rules(GOOD.replace("persist-credentials: false", hidden)), ["checkout-credentials"]);
+    assert.deepEqual(rules(GOOD.replace("persist-credentials: false", 'persist-credentials: "false" # q')), []);
   });
 
   it("requires ready_for_review when drafts are skipped", () => {
@@ -173,6 +177,131 @@ describe("plan wiring", () => {
       ).join(),
       /result-job: .*`e2e`/
     );
+  });
+
+  it("requires the plan and result steps to read the config from the same source", () => {
+    assert.match(
+      broken("          config-source: base\n          needs:", "          needs:").join(),
+      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
+    );
+    assert.match(
+      broken(
+        "          config-source: base\n          needs:",
+        "          config-source: workspace\n          needs:"
+      ).join(),
+      /config-source: .*from `base` and the result step from `workspace`/
+    );
+    assert.match(
+      broken(
+        "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+        ""
+      ).join(),
+      /config-source: The plan step reads the config from `workspace` and the result step from `base`/
+    );
+    const quoted = broken(
+      "          config-source: base\n          needs:",
+      '          config-source: "base" # quoted\n          needs:'
+    );
+    assert.deepEqual(quoted, []);
+    // A `config-source:` line inside another input's value isn't the input.
+    const hidden = broken(
+      "          config-source: base\n          needs:",
+      "          note: |\n            config-source: base\n          needs:"
+    );
+    assert.match(
+      hidden.join(),
+      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
+    );
+    // The runner trims an input, so a padded value reads as the same source.
+    const padded = broken(
+      "          config-source: base\n          needs:",
+      '          config-source: " base "\n          needs:'
+    );
+    assert.deepEqual(padded, []);
+  });
+
+  it("reads config-source from ci-kit's plan step, not a local action whose path ends in plan", () => {
+    const local = broken(
+      "      - name: Plan the jobs\n",
+      "      - name: Our own planning\n        uses: ./tools/plan\n\n      - name: Plan the jobs\n"
+    );
+    assert.deepEqual(
+      local.filter((f) => f.startsWith("config-source:")),
+      []
+    );
+  });
+
+  it("requires the plan's evidence as a plan job output when the result step checks it (#26)", () => {
+    const output =
+      "      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check\n";
+    assert.match(
+      broken(output, "").join(),
+      /plan-evidence: The result step checks the plan's evidence \(`plan-evidence: recompute`\), but plan job `changes` doesn't expose/
+    );
+    assert.deepEqual(broken("          plan-evidence: recompute", "          plan-evidence: off"), []);
+    const verify = lintWorkflow(
+      "t.yml",
+      TEMPLATE.replace(output, "").replace("plan-evidence: recompute", 'plan-evidence: "verify"'),
+      TEMPLATE_CONFIG
+    );
+    assert.deepEqual(
+      verify.map((f) => f.rule),
+      ["plan-evidence"]
+    );
+    // The output must be the plan step's, not another step's (empty) output.
+    assert.match(
+      broken(output, output.replace("steps.plan.", "steps.other.")).join(),
+      /plan-evidence: .*doesn't expose `evidence: \$\{\{ steps\.plan\.outputs\.evidence \}\}` from its plan step/
+    );
+    // An expression is a value the lint can't read: it isn't `off`, so the output is required.
+    const expression = lintWorkflow(
+      "t.yml",
+      TEMPLATE.replace(output, "").replace("plan-evidence: recompute", "plan-evidence: ${{ 'recompute' }}"),
+      TEMPLATE_CONFIG
+    );
+    assert.deepEqual(
+      expression.map((f) => f.rule),
+      ["plan-evidence"]
+    );
+    assert.deepEqual(broken("          plan-evidence: recompute", "          plan-evidence: ${{ 'recompute' }}"), []);
+  });
+
+  it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
+    const plan = "      - name: Plan the jobs\n        id: plan\n";
+    assert.match(
+      broken(plan, "      - name: Install\n        run: npm ci\n\n" + plan).join(),
+      /plan-isolation: Step `Install` runs in `changes` before the plan/
+    );
+    assert.match(
+      broken(plan, "      - uses: actions/setup-node@0000000000000000000000000000000000000000 # v1\n\n" + plan).join(),
+      /plan-isolation: Step `actions\/setup-node@0{40}` runs in `changes` before the plan/
+    );
+    assert.match(broken(plan, "      - run: ./tamper.sh\n" + plan).join(), /plan-isolation: Step `run` runs/);
+    // A local action named plan isn't ci-kit's plan, and a `uses:` line inside a multiline name
+    // isn't the step's action.
+    const local = "      - uses: ./tools/plan\n      - name: Install\n        run: npm ci\n\n";
+    assert.match(
+      broken(plan, local + plan).join(),
+      /plan-isolation: Step `\.\/tools\/plan`.*plan-isolation: Step `Install`/s
+    );
+    const named =
+      "      - name: |\n          uses: actions/checkout@0000000000000000000000000000000000000000\n" +
+      "          persist-credentials: false\n        run: npm ci\n\n";
+    assert.match(broken(plan, named + plan).join(), /plan-isolation: Step `run` runs/);
+    const unclosed =
+      '      - name: "Checkout\n        uses: actions/checkout@0000000000000000000000000000000000000000"\n';
+    assert.match(broken(plan, unclosed + "        run: npm ci\n\n" + plan).join(), /plan-isolation: Step `run` runs/);
+    const ignored = broken(
+      plan,
+      "      # ci-kit-ignore: plan-isolation reads nothing the plan uses\n      - name: Install\n        run: npm ci\n" +
+        plan
+    );
+    assert.deepEqual(ignored, []);
+    const after = broken(
+      "          config-source: base\n\n  # Always-run",
+      "          config-source: base\n\n      - name: After\n        run: echo done\n\n  # Always-run"
+    );
+    assert.deepEqual(after, []);
   });
 
   it("requires every configured job to exist", () => {

@@ -36,6 +36,7 @@ jobs:
       pull-requests: read # the merge-conflict check
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check
       test-api: ${{ fromJSON(steps.plan.outputs.jobs)['test-api'] }}
       test-web: ${{ fromJSON(steps.plan.outputs.jobs)['test-web'] }}
       migrations: ${{ fromJSON(steps.plan.outputs.jobs)['migrations'] }}
@@ -49,6 +50,10 @@ jobs:
       - name: Plan the jobs
         id: plan
         uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        with:
+          # Read .github/ci-kit.json from the pull request's base commit, so a pull request can't
+          # edit the policy that plans it. CI result must use the same source.
+          config-source: base
 
   # Always-run: lint, typecheck, build and the repository's own guards. Skipped on a draft and on a
   # Markdown-only plan; runs whenever the plan failed.
@@ -222,15 +227,23 @@ jobs:
     needs: [changes, build, agents, test-api, test-web, migrations, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
-      # The judge reads the config; nothing else of the checkout runs.
+      # On a pull request the judge reads the config from the base commit; on every other event,
+      # from the commit it runs on. With plan-evidence: recompute it also replans from this
+      # checkout, so it needs the full history and tree. Nothing of the checkout runs.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github
+          fetch-depth: 0
 
       - name: Check every job against the plan
         uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
         with:
+          config-source: base
           needs: ${{ toJSON(needs) }}
+          # The plan's evidence must name this run, commit and config, and select at least what
+          # the judge's own plan selects. A consistency check, not proof (docs/TRUST_MODEL.md).
+          plan-evidence: recompute

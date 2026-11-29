@@ -25,15 +25,15 @@ A reusable workflow renames every check to `caller / job`, which breaks required
 
 `plan` picks the first mode that applies, in this order:
 
-| Mode       | When                                                                                                                                                                                                                   | Planned jobs                                          |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `draft`    | A draft pull request.                                                                                                                                                                                                  | none. CI result fails, so a draft can't merge.        |
-| `conflict` | The pull request conflicts with its base.                                                                                                                                                                              | none. CI result fails until the conflict is resolved. |
-| `full`     | A ready pull request with a label in `fullLabels`, a pull request into or a push to a branch in `fullBranches`, any other event, or a pull request with no usable comparison base.                                     | all                                                   |
-| `remerge`  | Never, since 1.3.2: see [remerge is disabled](#remerge-is-disabled). A `remerge` plan from an older plan action is unusable, so every job is required.                                                                 | —                                                     |
-| `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file (AGENTS.md, CLAUDE.md, GEMINI.md, Copilot instructions and prompts, `.claude/`, `.cursor/`, `.windsurf/`). | none, and the always-run jobs are skipped too.        |
-| `full`     | A changed file sits outside every workspace, job path, `noImpact` glob and `alwaysRunPaths` glob.                                                                                                                      | all                                                   |
-| `impact`   | Otherwise.                                                                                                                                                                                                             | the jobs whose workspaces or paths the change affects |
+| Mode       | When                                                                                                                                                                                                                                                                                                                                                                 | Planned jobs                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `draft`    | A draft pull request.                                                                                                                                                                                                                                                                                                                                                | none. CI result fails, so a draft can't merge.        |
+| `conflict` | The pull request conflicts with its base.                                                                                                                                                                                                                                                                                                                            | none. CI result fails until the conflict is resolved. |
+| `full`     | A ready pull request with a label in `fullLabels`, a pull request into or a push to a branch in `fullBranches`, any other event, or a pull request with no usable comparison base.                                                                                                                                                                                   | all                                                   |
+| `remerge`  | Never, since 1.3.2: see [remerge is disabled](#remerge-is-disabled). A `remerge` plan from an older plan action is unusable, so every job is required.                                                                                                                                                                                                               | —                                                     |
+| `markdown` | (`markdownOnly` on) Every changed file is Markdown, none is excluded, and none is an agent instruction file, in any case: AGENTS.md, AGENT.md, CLAUDE.md, GEMINI.md, Copilot instructions, prompts, agents and chat modes, and `.claude/`, `.cursor/`, `.windsurf/`, `.gemini/`, `.junie/`, `.kiro/`, `.clinerules/`, `.roo/`, `.codex/`, `.amazonq/`, `.continue/`. | none, and the always-run jobs are skipped too.        |
+| `full`     | A changed file sits outside every workspace, job path, `noImpact` glob and `alwaysRunPaths` glob.                                                                                                                                                                                                                                                                    | all                                                   |
+| `impact`   | Otherwise.                                                                                                                                                                                                                                                                                                                                                           | the jobs whose workspaces or paths the change affects |
 
 Anything ci-kit can't decide plans everything, and a plan that failed counts as "run everything". Only `impact` and `markdown` can skip work, and only on a ready pull request into a branch outside `fullBranches` that carries no `fullLabels` label.
 
@@ -58,7 +58,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 
 ## Adopting ci-kit
 
-This is the quick start: five steps from nothing to one required check.
+This is the quick start: six steps from nothing to one required check.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
 2. Pin every `alipajand/ci-kit/*@…` reference to a release commit SHA, keeping the tag as a comment (`@<sha> # v1.0.0`). Dependabot's `github-actions` ecosystem then proposes upgrades.
@@ -66,9 +66,12 @@ This is the quick start: five steps from nothing to one required check.
    - the plan job exposes `mode` and one output per planned job: `<job>: ${{ fromJSON(steps.plan.outputs.jobs)['<job>'] }}`;
    - a planned job `needs` the plan job and runs `if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false') }}`. This is fail-open: a failed or skipped plan runs the job;
    - an always-run job skips only on a Markdown-only plan: `needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown'`;
-   - the result job runs `if: always()`, `needs` every other job, and passes `needs: ${{ toJSON(needs) }}` to `ci-kit/result`.
+   - the result job runs `if: always()`, `needs` every other job, and passes `needs: ${{ toJSON(needs) }}` to `ci-kit/result`;
+   - nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`, so no pull request code can change what the plan reads;
+   - the plan and result steps both set `config-source: base`, so a pull request is planned and judged by the config on its base branch ([Trusted config](#trusted-config)).
 4. Run `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` (or the `lint` action) until it's clean.
 5. In branch protection or a ruleset, make **CI result** the only required check of each protected branch. Remove the job-level required checks, because a skipped job counts as passing.
+6. Protect the policy files: list `.github/` (the workflows and `ci-kit.json`) and the agent instruction files in CODEOWNERS, and turn on **Require review from Code Owners**. `config-source: base` keeps a pull request from editing its config, but the workflow file itself still comes from the pull request.
 
 ### Versions
 
@@ -105,18 +108,69 @@ gh release verify v1.3.2 --repo alipajand/ci-kit
 | `manual`          | `false`                    | `{ "event": "workflow_dispatch", "jobs": [release jobs], "pinnedSha": true }`: a manual entry point that runs some release jobs. With `pinnedSha`, the run fails unless its checkout matches the `sha` input given to `ci-kit/result`.                                                                                                            |
 | `lint.ignore`     | `{}`                       | Rule → workflow globs where that rule is off.                                                                                                                                                                                                                                                                                                     |
 
+### Trusted config
+
+On a `pull_request` run, the checkout is the pull request's own merge commit. With the default `config-source: workspace`, the plan and the judge read `.github/ci-kit.json` from it, so a pull request can narrow a job's paths or add its own files to `noImpact`, and CI result then passes without that job. Set `config-source: base` on both `ci-kit/plan` and `ci-kit/result` to read the config from the pull request's base commit (`pull_request.base.sha`) instead:
+
+- A pull request that changes the config is planned and judged by the base's copy. The plan logs a notice, and the change applies once it's merged.
+- The base commit is read with git when the clone has it, and otherwise through the contents API, which needs `contents: read` (the default `token` input has it).
+- If the base has no config yet (the pull request that adopts ci-kit), the plan runs every job and CI result requires every job in `needs` to succeed, release jobs included, since nothing trusted says which branches are full. Adopt ci-kit with a pull request into the default branch, where the release jobs run anyway, and let other branches pick the config up from there. That `needs` check covers the jobs the workflow lists, not that the list is complete, so CI result also compares it with two inventories: the `needs` of this same job in the base's copy of the running workflow (trusted, from the base commit), and the jobs the checkout's config names (self-declared). A job either one has and `needs` lacks fails. With no trusted inventory (the workflow or the job is new), CI result says so, and `bootstrap: require-inventory` fails it.
+- Anything else that goes wrong (no base SHA in the event, an unreadable or invalid base config, an API error) fails the plan, so every job runs, and fails CI result.
+- Every other event (`push`, `merge_group`, `workflow_dispatch`) reads the checkout, which is already the branch it runs for.
+
+`ci-kit lint` fails (`config-source`) when the plan and result steps read from different sources. `workspace` stays the default in 1.x so upgrading changes nothing; the template uses `base`.
+
+### Plan evidence
+
+The plan step also writes `evidence`: canonical JSON of what it saw and decided (the run, the workflow, the event, the commit it checked out and compared, the pull request's base and head, the config's origin and `sha256` digest, a digest of the changed files, the mode and the jobs), and `evidence-digest`. Forward it as a plan job output (`evidence: ${{ steps.plan.outputs.evidence }}`) and set `plan-evidence` on `ci-kit/result`:
+
+| `plan-evidence`     | The judge checks                                                                                                                                                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off` (the default) | The outputs fit the event, as in 1.3                                                                                                                                                                                              |
+| `verify`            | Also that the evidence is present, canonical, and names this run, workflow, commit, pull request, ci-kit version and config, and agrees with the outputs                                                                          |
+| `recompute`         | Also that its own plan, from its own checkout and config, selects nothing the plan skipped, over the same changed files. The result job then needs the full tree and enough history for the comparison (`fetch-depth: 2` or more) |
+
+A plan that fails a check is unusable: every planned job must have succeeded, and with `exactPlan` CI result fails. `ci-kit lint` fails (`plan-evidence`) when the result step checks evidence the plan job doesn't forward. The template uses `recompute`; the default stays `off` in 1.x.
+
+These are consistency checks. `verify` checks identity and agreement: it catches a plan made from another config, or from another run or commit. A plan step that was replaced or fed other inputs can still write evidence that is consistent with this run, and `verify` accepts it; `recompute` checks coverage and catches such a plan when it selects less than the judge's own. Neither proves a trusted planner ran: on a pull request the result step is part of the same workflow the pull request can edit. [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) covers what has to enforce policy from outside it.
+
 Globs are anchored at the repository root: `*` stays within one path segment, `**` crosses segments, `?` matches one character, and a trailing `/` means everything below.
 
 ## What CI result requires
 
-- **Plan job**: if it didn't succeed, or its outputs don't fit the event, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, or `remerge`, which is disabled since 1.3.2.
+- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, or `remerge`, which is disabled since 1.3.2.
 - **Always-run jobs**: success, except on a `markdown` plan or a draft.
 - **Planned jobs**: success when the plan says true. A job the plan didn't need may be skipped or succeed. With no usable plan, all of them are required. If `exactPlan` is enabled, an unusable plan fails the result even if every job succeeded, and a deselected planned job must report `skipped`. This option covers the plan and the `jobs` group.
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.
 - **Any other job in `needs`**: success.
 - A `draft` or `conflict` plan always fails.
+- **No trusted config** (`config-source: base` and the base has none): every job in `needs` must succeed, every job the base's copy of this workflow made this job need must be in `needs`, every job the checkout's config names must be in `needs`, and a draft or a `draft`/`conflict` plan fails. With `bootstrap: require-inventory`, a run with no trusted inventory fails too.
+- With `config-source: base`, a base config that can't be read or parsed fails the result.
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
+
+## Settings check
+
+CI result can only be as strong as the repository settings around it: if nothing requires a pull request, or "CI result" isn't a required check, or a pull request can edit the workflow that judges it without anyone's review, a passing verdict doesn't stop a merge. `ci-kit settings` reads those settings and reports them. It only reads (GET requests, nothing is changed), and a setting the token can't read is reported as unknown, never as compliant.
+
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> settings --repository owner/name [--branch main] [--check "CI result"]
+```
+
+| Setting                        | Level       | Holds when                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pull-request`                 | required    | A ruleset or branch protection requires a pull request                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `required-check`               | required    | The result job's check (its `name:` in the workflow, or `--check`) is a required status check. A `name:` with an expression needs `--check`.                                                                                                                                                                                                                                                                                                                                     |
+| `code-owner-review`            | required    | Pull requests need a code owner's approval (any rule that applies to the branch)                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `codeowners`                   | required    | CODEOWNERS gives an owner GitHub can assign (it exists and can write, per GitHub's CODEOWNERS errors) to the workflow, the config, every root agent instruction file (whether or not it exists yet: a pull request can add one; one the checkout names in another case, as it is named), itself, and each CODEOWNERS location GitHub reads before it (a pull request that adds one there would replace it). A 404 counts as no file only once the branch's contents are readable |
+| `checkout`                     | required    | The checkout's workflow and config are the branch's: the report reads the workflow, the config and the check name from the checkout (`--root`), so run it on a checkout of `--branch`                                                                                                                                                                                                                                                                                            |
+| `no-force-push`, `no-deletion` | required    | Force pushes and deleting the branch are blocked                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `up-to-date`, `signed-commits` | recommended | The branch must be up to date before merging; commits must be signed                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `bypass`, `maintainers`        | note        | Who can bypass the rulesets, and whether one person maintains the repository alone                                                                                                                                                                                                                                                                                                                                                                                               |
+
+Rulesets and classic branch protection both count. A setting fails only when both were read and neither holds it; when either couldn't be read, it's unknown. The command exits 0 only when every required setting was read and holds, 1 otherwise, and 2 on bad input (an expression in the result job's `name:` without `--check`, too). Error messages are escaped as workflow commands expect, so text from the config stays on one line. Classic branch protection can only be read with admin access (`administration: read` for a fine-grained token, which a workflow's `GITHUB_TOKEN` can't get), and the collaborator list needs push access. With less, those answers are unknown and the report says so; settings held by rulesets, which any token that can read the repository sees, still pass. Organization-required workflows aren't read.
+
+The report doesn't change what CI result checks, and a compliant report isn't a guarantee: it says the settings that docs/TRUST_MODEL.md relies on are in place today. A solo maintainer who requires code-owner review blocks their own pull requests; docs/TRUST_MODEL.md, "Solo maintainers", has the options.
 
 ## Agent checks
 
@@ -136,7 +190,9 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
 
-`plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check). `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+
+`plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
 
 ## Developing
 
@@ -146,7 +202,7 @@ npm run test:coverage
 npm run format:check
 ```
 
-The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
+The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client. A failing property prints its seed; `FC_SEED=<seed> npm test` replays it. CI fails below 80% line, branch or function coverage, and when [Prettier](https://prettier.io) would reformat a file. fast-check and Prettier are the only dev dependencies.
 
 ```bash
 node bin/ci-kit.mjs lint

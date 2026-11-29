@@ -6,9 +6,17 @@ inputs:
     description: Path of the ci-kit config, relative to the workspace.
     required: false
     default: .github/ci-kit.json
+  config-source:
+    description: >-
+      Where the config comes from. workspace (the default) reads the checkout. base reads it from
+      a pull request's base commit, so the pull request can't edit the policy that plans and
+      judges it; other events read the checkout. Give plan and result the same value.
+    required: false
+    default: workspace
   token:
     description: >-
-      Token for the merge-conflict lookup. Needs pull-requests: read.
+      Token for the merge-conflict lookup, and for reading the base's config when the clone
+      lacks the base commit. Needs pull-requests: read and contents: read.
     required: false
     default: ${{ github.token }}
 outputs:
@@ -20,6 +28,13 @@ outputs:
     description: >-
       JSON object of planned job id → true/false. Expose each to the workflow as a job output:
       `test` reads `fromJSON(steps.plan.outputs.jobs)['test']` (see README.md).
+  evidence:
+    description: >-
+      Canonical JSON of what the plan saw and decided: the run, the event, the commits, the config
+      digest, the changed files' digest, the mode and the jobs. Expose it as a plan job output for
+      ci-kit/result with plan-evidence verify or recompute.
+  evidence-digest:
+    description: The sha256 digest of the evidence, for logs and summaries.
 runs:
   using: node24
   main: index.mjs

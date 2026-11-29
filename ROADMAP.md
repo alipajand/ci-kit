@@ -15,62 +15,62 @@ These hold for every item, in every phase:
 
 ## Phase 1: security and correctness (v1.4.0)
 
-| Issue | Item | Priority | Depends on | Status |
-| --- | --- | --- | --- | --- |
-| [#13](https://github.com/alipajand/ci-kit/issues/13) | Fix the flaky fail-closed property test | P0 | — | PR [#35](https://github.com/alipajand/ci-kit/pull/35) |
-| [#14](https://github.com/alipajand/ci-kit/issues/14) | R1: Trusted policy and configuration resolution (`config-source: base`) | P0 | — | PR [#36](https://github.com/alipajand/ci-kit/pull/36) |
-| [#15](https://github.com/alipajand/ci-kit/issues/15) | R2: Adversarial CI bypass test suite, and the bypasses it finds | P0 | #14 | PR [#38](https://github.com/alipajand/ci-kit/pull/38) |
-| [#39](https://github.com/alipajand/ci-kit/issues/39) | R13a: Plan evidence: bind the plan to its run, commit and config; the bootstrap inventory | P0 | #14, #15 | In progress |
-| [#40](https://github.com/alipajand/ci-kit/issues/40) | R11a: Workflow trust: a protected verifier and a read-only settings check | P0 | #39 | Planned |
-| [#32](https://github.com/alipajand/ci-kit/issues/32) | R19: Release readiness: reproducible package, SBOM, version and changelog checks, provenance, a read-only readiness command | P1 | — | Planned |
+| Issue                                                | Item                                                                                                                        | Priority | Depends on | Status                                                                                                                                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#13](https://github.com/alipajand/ci-kit/issues/13) | Fix the flaky fail-closed property test                                                                                     | P0       | —          | Done: [#35](https://github.com/alipajand/ci-kit/pull/35)                                                                                                  |
+| [#14](https://github.com/alipajand/ci-kit/issues/14) | R1: Trusted policy and configuration resolution (`config-source: base`)                                                     | P0       | —          | Done: [#36](https://github.com/alipajand/ci-kit/pull/36)                                                                                                  |
+| [#15](https://github.com/alipajand/ci-kit/issues/15) | R2: Adversarial CI bypass test suite, and the bypasses it finds                                                             | P0       | #14        | Done: [#38](https://github.com/alipajand/ci-kit/pull/38)                                                                                                  |
+| [#39](https://github.com/alipajand/ci-kit/issues/39) | R13a: Plan evidence: bind the plan to its run, commit and config; the bootstrap inventory                                   | P0       | #14, #15   | Done: [#41](https://github.com/alipajand/ci-kit/pull/41), [#42](https://github.com/alipajand/ci-kit/pull/42)                                              |
+| [#40](https://github.com/alipajand/ci-kit/issues/40) | R11a: Workflow trust: a protected verifier and a read-only settings check                                                   | P0       | #39        | Settings check done: [#43](https://github.com/alipajand/ci-kit/pull/43). Protected verifier in review: [#50](https://github.com/alipajand/ci-kit/pull/50) |
+| [#32](https://github.com/alipajand/ci-kit/issues/32) | R19: Release readiness: reproducible package, SBOM, version and changelog checks, provenance, a read-only readiness command | P1       | —          | In review: [#45](https://github.com/alipajand/ci-kit/pull/45), [#51](https://github.com/alipajand/ci-kit/pull/51)                                         |
 
 v1.4.0 makes the verdict hard to steer from inside a pull request. It doesn't make it impossible: while the pull request's own workflow runs the judge, the guarantee still depends on repository settings or a required workflow ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md)). The release notes will say so.
 
 ## Phase 2: contracts, discovery and onboarding (v1.5.0)
 
-| Issue | Item | Priority | Depends on |
-| --- | --- | --- | --- |
-| [#16](https://github.com/alipajand/ci-kit/issues/16) | R3: Versioned configuration schemas and machine-readable contracts | P1 | — |
-| [#17](https://github.com/alipajand/ci-kit/issues/17) | R4: Repository discovery | P1 | #16 |
-| [#18](https://github.com/alipajand/ci-kit/issues/18) | R5: Ecosystem adapters: JavaScript/TypeScript, Python and Go first | P1 | #17 |
-| [#21](https://github.com/alipajand/ci-kit/issues/21) | R8: CLI `detect`, `init`, `validate`, `doctor`, `plan`, `explain` | P1 | #16, #17 |
-| [#22](https://github.com/alipajand/ci-kit/issues/22) | R9: Merge queue support (`merge_group` planned from the queued changes) | P1 | #14 |
+| Issue                                                | Item                                                                    | Priority | Depends on | Status                                                        |
+| ---------------------------------------------------- | ----------------------------------------------------------------------- | -------- | ---------- | ------------------------------------------------------------- |
+| [#16](https://github.com/alipajand/ci-kit/issues/16) | R3: Versioned configuration schemas and machine-readable contracts      | P1       | —          | In review: [#47](https://github.com/alipajand/ci-kit/pull/47) |
+| [#17](https://github.com/alipajand/ci-kit/issues/17) | R4: Repository discovery                                                | P1       | #16        | In review: [#49](https://github.com/alipajand/ci-kit/pull/49) |
+| [#18](https://github.com/alipajand/ci-kit/issues/18) | R5: Ecosystem adapters: JavaScript/TypeScript, Python and Go first      | P1       | #17        | In review: [#54](https://github.com/alipajand/ci-kit/pull/54) |
+| [#21](https://github.com/alipajand/ci-kit/issues/21) | R8: CLI `detect`, `init`, `validate`, `doctor`, `plan`, `explain`       | P1       | #16, #17   | Planned                                                       |
+| [#22](https://github.com/alipajand/ci-kit/issues/22) | R9: Merge queue support (`merge_group` planned from the queued changes) | P1       | #14        | Planned                                                       |
 
 ## Phase 3: planning across ecosystems (v1.6.0)
 
-| Issue | Item | Priority | Depends on |
-| --- | --- | --- | --- |
-| [#18](https://github.com/alipajand/ci-kit/issues/18) | R5: Rust, Java/Kotlin, .NET, Docker and Terraform/OpenTofu adapters | P2 | #17 |
-| [#19](https://github.com/alipajand/ci-kit/issues/19) | R6: Cross-language dependency graphs | P2 | #18 |
-| [#20](https://github.com/alipajand/ci-kit/issues/20) | R7: Workflow generation | P2 | #16, #17, #18 |
-| [#21](https://github.com/alipajand/ci-kit/issues/21) | R8: CLI `generate`, `diff`, `migrate`, `upgrade` | P2 | #20 |
-| [#23](https://github.com/alipajand/ci-kit/issues/23) | R10: Draft verification profiles | P2 | #16 |
+| Issue                                                | Item                                                                | Priority | Depends on    | Status                                                                                                                                                                                                                                               |
+| ---------------------------------------------------- | ------------------------------------------------------------------- | -------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#18](https://github.com/alipajand/ci-kit/issues/18) | R5: Rust, Java/Kotlin, .NET, Docker and Terraform/OpenTofu adapters | P2       | #17           | In review: [#55](https://github.com/alipajand/ci-kit/pull/55) (Rust), [#58](https://github.com/alipajand/ci-kit/pull/58) (JVM), [#59](https://github.com/alipajand/ci-kit/pull/59) (.NET), [#60](https://github.com/alipajand/ci-kit/pull/60) (Ruby) |
+| [#19](https://github.com/alipajand/ci-kit/issues/19) | R6: Cross-language dependency graphs                                | P2       | #18           | Planned                                                                                                                                                                                                                                              |
+| [#20](https://github.com/alipajand/ci-kit/issues/20) | R7: Workflow generation                                             | P2       | #16, #17, #18 | Planned                                                                                                                                                                                                                                              |
+| [#21](https://github.com/alipajand/ci-kit/issues/21) | R8: CLI `generate`, `diff`, `migrate`, `upgrade`                    | P2       | #20           | Planned                                                                                                                                                                                                                                              |
+| [#23](https://github.com/alipajand/ci-kit/issues/23) | R10: Draft verification profiles                                    | P2       | #16           | Planned                                                                                                                                                                                                                                              |
 
 ## Phase 4: governance, diagnostics and evidence (v1.7.0)
 
-| Issue | Item | Priority | Depends on |
-| --- | --- | --- | --- |
-| [#24](https://github.com/alipajand/ci-kit/issues/24) | R11: Repository governance engine, beyond the #40 foundation | P2 | #16, #40 |
-| [#25](https://github.com/alipajand/ci-kit/issues/25) | R12: CI failure diagnostics | P2 | — |
-| [#26](https://github.com/alipajand/ci-kit/issues/26) | R13: Verification evidence contracts, beyond the #39 foundation (attestations, other jobs, export) | P1 | #16, #39 |
+| Issue                                                | Item                                                                                               | Priority | Depends on |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- | -------- | ---------- |
+| [#24](https://github.com/alipajand/ci-kit/issues/24) | R11: Repository governance engine, beyond the #40 foundation                                       | P2       | #16, #40   |
+| [#25](https://github.com/alipajand/ci-kit/issues/25) | R12: CI failure diagnostics                                                                        | P2       | —          |
+| [#26](https://github.com/alipajand/ci-kit/issues/26) | R13: Verification evidence contracts, beyond the #39 foundation (attestations, other jobs, export) | P1       | #16, #39   |
 
 ## Phase 5: AI contribution and MCP, as optional extensions (v1.8.0 to v1.9.0)
 
 None of these run in normal CI, and none needs a model to plan or judge.
 
-| Issue | Item | Priority | Depends on |
-| --- | --- | --- | --- |
-| [#27](https://github.com/alipajand/ci-kit/issues/27) | R14: AI contribution planning | P3 | #17, #19, #24, #26 |
-| [#28](https://github.com/alipajand/ci-kit/issues/28) | R15: Agent capability and authorization engine | P3 | #24 |
-| [#29](https://github.com/alipajand/ci-kit/issues/29) | R16: Draft contribution generation | P3 | #27, #28 |
-| [#30](https://github.com/alipajand/ci-kit/issues/30) | R17: Provider-independent MCP server | P3 | #17, #24, #26, #27, #28 |
+| Issue                                                | Item                                           | Priority | Depends on              |
+| ---------------------------------------------------- | ---------------------------------------------- | -------- | ----------------------- |
+| [#27](https://github.com/alipajand/ci-kit/issues/27) | R14: AI contribution planning                  | P3       | #17, #19, #24, #26      |
+| [#28](https://github.com/alipajand/ci-kit/issues/28) | R15: Agent capability and authorization engine | P3       | #24                     |
+| [#29](https://github.com/alipajand/ci-kit/issues/29) | R16: Draft contribution generation             | P3       | #27, #28                |
+| [#30](https://github.com/alipajand/ci-kit/issues/30) | R17: Provider-independent MCP server           | P3       | #17, #24, #26, #27, #28 |
 
 ## Continuous
 
-| Issue | Item | Priority |
-| --- | --- | --- |
-| [#31](https://github.com/alipajand/ci-kit/issues/31) | R18: Open-source repository maintenance | P2 |
-| [#33](https://github.com/alipajand/ci-kit/issues/33) | R20: Distribution and documentation | P2 |
+| Issue                                                | Item                                    | Priority | Status                                                                                                                            |
+| ---------------------------------------------------- | --------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| [#31](https://github.com/alipajand/ci-kit/issues/31) | R18: Open-source repository maintenance | P2       | In review: [#46](https://github.com/alipajand/ci-kit/pull/46)                                                                     |
+| [#33](https://github.com/alipajand/ci-kit/issues/33) | R20: Distribution and documentation     | P2       | In review: [#48](https://github.com/alipajand/ci-kit/pull/48), [#56](https://github.com/alipajand/ci-kit/pull/56) (not published) |
 
 ## Decisions
 

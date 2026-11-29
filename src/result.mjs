@@ -7,8 +7,8 @@
  * - every always-run job succeeded (skipped is accepted under a usable `markdown` plan, and on a
  *   draft, which fails anyway);
  * - every job the plan selected succeeded, and every other planned job was skipped or succeeded;
- * - without a usable plan (the plan job didn't succeed, or its outputs are malformed or contradict
- *   the event), every planned job succeeded;
+ * - without a usable plan (the plan job didn't succeed, its outputs are malformed or contradict
+ *   the event, or its evidence doesn't match the run), every planned job succeeded;
  * - when exactPlan is enabled, the plan is usable and each deselected planned job was skipped;
  * - the release jobs succeeded on a ready pull request into a full branch, and were skipped
  *   everywhere else; on a manual run the `manual.jobs` succeeded and the other release jobs were
@@ -29,9 +29,12 @@ export const PINNED_SHA = /^[0-9a-f]{40}$/;
  * @param {Record<string, { result?: string, outputs?: Record<string, string> }>} needs
  *   `toJSON(needs)` of the result job
  * @param {{ event: string, baseRef: string, draft: boolean, sha?: string, runSha?: string }} context
+ * @param {{ planProblems?: string[] }} [options] `planProblems`: problems found outside the
+ *   outputs themselves (the plan evidence, `plan-evidence` in commands.mjs); any makes the plan
+ *   unusable, as a malformed output does.
  * @returns {{ ok: boolean, lines: string[] }}
  */
-export function verifyResults(config, needs, context) {
+export function verifyResults(config, needs, context, { planProblems: extra = [] } = {}) {
   const lines = [];
   let ok = true;
   const pullRequest = context.event === "pull_request";
@@ -63,7 +66,7 @@ export function verifyResults(config, needs, context) {
   if (planJob?.result !== "success") {
     lines.push(`Plan (${config.planJob}): ${planJob?.result ?? "missing"}; every job had to run.`);
   } else {
-    const problems = planProblems(config, planJob.outputs, context);
+    const problems = [...planProblems(config, planJob.outputs, context), ...extra];
     if (problems.length > 0) {
       lines.push(`Plan: unusable (${problems.join("; ")}); every job had to run.`);
     } else {
@@ -131,6 +134,79 @@ export function verifyResults(config, needs, context) {
     lines.push("FAIL merge conflict: no job ran. Push the resolution, or re-run if the base cleared it.");
   }
   if (isDraft) {
+    ok = false;
+    lines.push("FAIL draft: CI runs once the pull request is marked ready for review.");
+  }
+  return { ok, lines };
+}
+
+/**
+ * The judge without a trusted config (`config-source: base` and the base has none yet, as on the
+ * adoption pull request): every job in `needs` must have succeeded, and a draft fails. That
+ * proves the listed jobs passed, not that the list is complete, since the same pull request
+ * writes the workflow that lists them. Two inventories narrow the gap:
+ * - `trusted`: the jobs the base's copy of this workflow made this same job need. Each must be in
+ *   `needs` and have succeeded. Read from the base commit, so the pull request can't shorten it.
+ * - `declared`: the jobs the pull request's own config names (self-declared). Each must be in
+ *   `needs`, which catches a config and a workflow that disagree.
+ * With no trusted inventory the verdict says so; `requireTrusted` then fails it.
+ *
+ * @param {Record<string, { result?: string }>} needs
+ * @param {{ event: string, draft: boolean }} context
+ * @param {string} why the line that explains why there is no trusted config
+ * @param {{ trusted?: { where: string, jobs: string[] } | null, untrusted?: string,
+ *   declared?: { where: string, jobs: string[] } | null, requireTrusted?: boolean }} [inventory]
+ * @returns {{ ok: boolean, lines: string[] }}
+ */
+export function verifyAllSucceeded(needs, context, why, inventory = {}) {
+  const { trusted = null, untrusted = "", declared = null, requireTrusted = false } = inventory;
+  if (!needs || typeof needs !== "object" || Array.isArray(needs)) {
+    return { ok: false, lines: ["FAIL the job results (needs) are missing or not an object."] };
+  }
+  const lines = [why, "Every job in needs had to succeed."];
+  let ok = true;
+  const jobs = Object.keys(needs);
+  if (jobs.length === 0) {
+    ok = false;
+    lines.push("FAIL no job results: the result job needs no jobs.");
+  }
+  for (const job of jobs) {
+    const result = needs[job]?.result ?? "missing";
+    if (result !== "success") {
+      ok = false;
+    }
+    lines.push(`${result === "success" ? "ok  " : "FAIL"} ${job}: ${result} (required, no trusted config)`);
+    // Whichever job planned, a draft or conflict plan fails, as it does with a config.
+    const mode = needs[job]?.outputs?.mode;
+    if (mode === "draft" || mode === "conflict") {
+      ok = false;
+      lines.push(`FAIL ${job} planned \`${mode}\`: the pull request can't merge as it is.`);
+    }
+  }
+  if (trusted) {
+    const missing = trusted.jobs.filter((job) => !Object.hasOwn(needs, job));
+    lines.push(
+      `Trusted job inventory: ${trusted.jobs.length} job${trusted.jobs.length === 1 ? "" : "s"} from ${trusted.where}.`
+    );
+    for (const job of missing) {
+      ok = false;
+      lines.push(`FAIL ${job}: missing (${trusted.where} needs it, this workflow doesn't)`);
+    }
+  } else {
+    lines.push(
+      `${requireTrusted ? "FAIL" : "NOTE"} no trusted job inventory (${untrusted || "unknown"}): only the jobs this workflow lists were checked.`
+    );
+    if (requireTrusted) {
+      ok = false;
+    }
+  }
+  if (declared) {
+    for (const job of declared.jobs.filter((name) => !Object.hasOwn(needs, name))) {
+      ok = false;
+      lines.push(`FAIL ${job}: missing (${declared.where} names it, this workflow doesn't need it)`);
+    }
+  }
+  if (context.event === "pull_request" && context.draft) {
     ok = false;
     lines.push("FAIL draft: CI runs once the pull request is marked ready for review.");
   }

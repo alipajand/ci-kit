@@ -198,6 +198,17 @@ export function normalizeConfig(raw) {
   return config;
 }
 
+/** Parses and validates configuration text. `where` names its origin in error messages. */
+export function parseConfig(text, where = DEFAULT_CONFIG_PATH) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    fail(`${where} is not valid JSON (${error.message})`);
+  }
+  return normalizeConfig(raw);
+}
+
 /** Reads and validates the configuration at `path`, relative to `root`. */
 export function loadConfig(root, path = DEFAULT_CONFIG_PATH) {
   let text;
@@ -206,13 +217,27 @@ export function loadConfig(root, path = DEFAULT_CONFIG_PATH) {
   } catch (error) {
     fail(`cannot read ${path} (${error.code ?? error.message})`);
   }
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch (error) {
-    fail(`${path} is not valid JSON (${error.message})`);
+  return parseConfig(text, path);
+}
+
+const PATH_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
+/**
+ * The config path as a plain repository-relative path (`a/b.json`), or a thrown error. It reaches
+ * `git cat-file` and an API URL when the config is read from another commit, so only plain
+ * segments are allowed: no absolute path, no `.` or `..`, no `:`, no option-like prefix.
+ */
+export function repositoryPath(path) {
+  const clean = String(path ?? "").replace(/^(\.\/)+/, "");
+  const segments = clean.split("/");
+  if (
+    clean === "" ||
+    clean.startsWith("-") ||
+    segments.some((segment) => !PATH_SEGMENT.test(segment) || segment === "." || segment === "..")
+  ) {
+    fail("the config path must be a plain path inside the repository, such as .github/ci-kit.json");
   }
-  return normalizeConfig(raw);
+  return clean;
 }
 
 /** Every job id the configuration knows, in a stable order. */

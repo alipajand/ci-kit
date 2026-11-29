@@ -58,6 +58,14 @@ describe("plan", () => {
     assert.deepEqual(selected(["tools/new.ts"]), { mode: "full", jobs: PLANNED });
   });
 
+  it("runs everything without a trusted config, after the draft and conflict checks", () => {
+    const untrusted = "no trusted config: .github/ci-kit.json isn't on the base yet";
+    assert.deepEqual(selected(["docs/a.md"], { untrusted }), { mode: "full", jobs: PLANNED });
+    assert.equal(planJobs(CONFIG, { event: "pull_request", changedFiles: [], untrusted }).reason, untrusted);
+    assert.equal(selected(["docs/a.md"], { untrusted, draft: true }).mode, "draft");
+    assert.equal(selected(["docs/a.md"], { untrusted, conflict: true }).mode, "conflict");
+  });
+
   it("runs everything on a release, a push, any other event or without a base", () => {
     assert.deepEqual(selected(["docs/a.md"], { baseRef: "main" }), { mode: "full", jobs: PLANNED });
     assert.equal(selected(["docs/a.md"], { event: "push", baseRef: "develop" }).mode, "full");
@@ -117,6 +125,30 @@ describe("plan", () => {
         assert.notEqual(selected(["docs/guide.md", path]).mode, "markdown", path);
       }
       assert.equal(isMarkdownOnly(CONFIG, ["docs/AGENTS-guide.md"]), true);
+    });
+
+    it("counts the newer agent tools' files, in any case, as agent instructions (#15)", () => {
+      for (const path of [
+        "AGENT.md",
+        "Agents.md",
+        "apps/api/claude.md",
+        "docs/Gemini.md",
+        ".github/agents/reviewer.md",
+        ".github/chatmodes/plan.chatmode.md",
+        ".github/Copilot-Instructions.md",
+        ".gemini/styleguide.md",
+        ".junie/guidelines.md",
+        ".kiro/steering/product.md",
+        ".clinerules/rules.md",
+        ".roo/rules/style.md",
+        ".codex/instructions.md",
+        ".amazonq/rules/style.md",
+        ".continue/rules/style.md",
+        ".Claude/commands/review.md",
+      ]) {
+        assert.equal(isMarkdownOnly(CONFIG, ["docs/guide.md", path]), false, path);
+        assert.notEqual(selected(["docs/guide.md", path]).mode, "markdown", path);
+      }
     });
 
     it("is off unless configured", () => {
