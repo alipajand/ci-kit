@@ -398,6 +398,89 @@ describe("settings", () => {
     assert.match(output.join("\n"), /FAIL codeowners: .*gives no owner to agents\.md$/m);
   });
 
+  it("requires an owner for each CODEOWNERS location GitHub reads before the one in use", async () => {
+    const policy = "/.github/workflows/ @ci\n/.github/ci-kit.json @ci\n";
+    const at = (path, text, errors = []) =>
+      assessSettings(
+        {
+          ...{ rules: { value: [] }, classic: { value: null }, rulesets: { value: [] }, writers: { value: 1 } },
+          codeowners: { value: { path, text } },
+          codeownersErrors: { value: { errors } },
+        },
+        EXPECT
+      );
+    const detail = (report) => report.findings.find((f) => f.id === "codeowners").detail;
+    assert.match(detail(at("CODEOWNERS", `${policy}/CODEOWNERS @a\n`)), /gives no owner to \.github\/CODEOWNERS$/);
+    assert.match(
+      detail(at("docs/CODEOWNERS", `${policy}/docs/CODEOWNERS @a\n`)),
+      /gives no owner to \.github\/CODEOWNERS, CODEOWNERS$/
+    );
+    assert.equal(statusOf(at(".github/CODEOWNERS", `${policy}/.github/CODEOWNERS @a\n`), "codeowners"), "pass");
+    assert.equal(statusOf(at("CODEOWNERS", "* @a\n"), "codeowners"), "pass");
+    // An error GitHub places on no line may be about a policy file's line.
+    assert.equal(statusOf(at(".github/CODEOWNERS", "* @a\n", [{ kind: "Unknown owner" }]), "codeowners"), "unknown");
+    assert.equal(statusOf(at(".github/CODEOWNERS", "* @a\n", [{ line: "1" }]), "codeowners"), "unknown");
+  });
+
+  it("normalizes the config and workflow paths, and refuses a workflow that isn't a plain path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
+    const write = (config) => writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify(config));
+    writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
+    write({ workflow: "./.github/workflows/ci.yml", ...JOBS });
+    const output = [];
+    const out = (line) => output.push(line);
+    const { get, asked } = fakeApi({
+      ...GOOD,
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(readFileSync(join(root, ".github/ci-kit.json"), "utf8")),
+      [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(workflow),
+    });
+    const code = await runSettings({
+      root,
+      configPath: "./.github/ci-kit.json",
+      repository: "o/r",
+      branch: "main",
+      get,
+      out,
+    });
+    assert.equal(code, 0, output.join("\n"));
+    assert.ok(!asked.some((path) => path.includes("/./")), "no dot segment reaches the API");
+    for (const bad of ["missing\n::stop-commands::marker\nx", "../ci.yml", ".github/../x.yml"]) {
+      write({ workflow: bad, ...JOBS });
+      output.length = 0;
+      const refused = fakeApi(GOOD);
+      assert.equal(
+        await runSettings({ root, repository: "o/r", branch: "main", get: refused.get, out, check: "CI result" }),
+        2
+      );
+      assert.match(output.join("\n"), /the config's workflow isn't a plain path/);
+      assert.ok(!output.join("\n").includes("stop-commands"), "the bad path isn't echoed");
+      assert.deepEqual(refused.asked, []);
+    }
+  });
+
+  it("keeps each report line on one line, whatever the API answers", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github"), { recursive: true });
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify(JOBS));
+    const output = [];
+    const { get } = fakeApi({
+      ...GOOD,
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(JSON.stringify(JOBS)),
+      [`${REPO}/rulesets/1`]: { id: 1, bypass_actors: [{ actor_type: "a\n::add-mask::b", actor_id: 5 }] },
+    });
+    await runSettings({ root, repository: "o/r", branch: "main", check: "CI result", get, out: (l) => output.push(l) });
+    assert.ok(
+      output.every((line) => !/[\r\n]/.test(line)),
+      output.join("|")
+    );
+    assert.ok(
+      output.some((line) => line.includes("a ::add-mask::b")),
+      "the text stays readable on its line"
+    );
+  });
+
   it("reads a 404 as a missing file only once the branch's contents are readable", async () => {
     const files = [".github/ci-kit.json"];
     for (const top of [httpError(404, "Not Found"), httpError(403), { type: "file" }]) {
