@@ -1,0 +1,6 @@
+<project>
+  <dependencies>
+    <dependency><artifactId>junit</artifactId></dependency>
+  </dependencies>
+  <artifactId>module-a</artifactId>
+</project>

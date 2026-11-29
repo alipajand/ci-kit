@@ -1,0 +1,124 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 6,
+    "bytesRead": 303,
+    "entries": 12,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "node",
+      "confidence": "declared",
+      "tools": [
+        "pnpm"
+      ],
+      "components": 4
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "name": "pnpm-root",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "node",
+      "dir": "apps/site",
+      "manifest": "apps/site/package.json",
+      "name": "site",
+      "confidence": "declared",
+      "commands": {
+        "build": "astro build"
+      }
+    },
+    {
+      "ecosystem": "node",
+      "dir": "libs/core/util",
+      "manifest": "libs/core/util/package.json",
+      "name": "@pnpm/util",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "node",
+      "dir": "libs/legacy",
+      "manifest": "libs/legacy/package.json",
+      "name": "@pnpm/legacy",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "pnpm-workspace.yaml",
+      "tool": "pnpm",
+      "toolConfidence": "declared",
+      "patterns": [
+        "apps/*",
+        "libs/**",
+        "!libs/legacy"
+      ],
+      "members": [
+        "apps/site",
+        "libs/core/util"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "pnpm-lock.yaml",
+      "ecosystem": "node",
+      "manager": "pnpm"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [
+      "apps/site",
+      "libs/core/util"
+    ],
+    "confidence": "inferred",
+    "basis": "the directories pnpm-workspace.yaml matches"
+  },
+  "unknown": []
+}

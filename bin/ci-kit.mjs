@@ -18,22 +18,32 @@
  *   ci-kit release verify [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>] [--signers <file>]
  *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>]
  *                                                           (GITHUB_TOKEN optional, gh; read-only)
+ *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runRelease, runResult, runSettings, runVerify } from "../src/commands.mjs";
+import {
+  runDiscover,
+  runLint,
+  runMergeConflict,
+  runPlan,
+  runRelease,
+  runResult,
+  runSettings,
+  runVerify,
+} from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "../src/config.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
-  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>]";
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
 
 /** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
@@ -84,6 +94,8 @@ async function main(argv) {
       });
     case "release":
       return runRelease({ argv: args, root: process.cwd() });
+    case "discover":
+      return runDiscover({ root, json: args.includes("--json") });
     case "verify":
       return runVerify({
         configPath,

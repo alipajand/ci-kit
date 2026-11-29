@@ -1,0 +1,3 @@
+def modules = ['a', 'b']
+include modules as String[]
+includeBuild 'build-logic'

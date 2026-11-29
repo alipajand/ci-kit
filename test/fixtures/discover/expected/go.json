@@ -1,0 +1,102 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 4,
+    "bytesRead": 234,
+    "entries": 7,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "go",
+      "confidence": "declared",
+      "tools": [
+        "go"
+      ],
+      "components": 2
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "go",
+      "dir": "lib",
+      "manifest": "lib/go.mod",
+      "name": "example.com/shop/lib",
+      "confidence": "declared",
+      "commands": {}
+    },
+    {
+      "ecosystem": "go",
+      "dir": "services/api",
+      "manifest": "services/api/go.mod",
+      "name": "example.com/shop/api",
+      "confidence": "declared",
+      "commands": {}
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "go",
+      "dir": ".",
+      "manifest": "go.work",
+      "tool": "go",
+      "toolConfidence": "declared",
+      "patterns": [
+        "./services/api",
+        "./lib"
+      ],
+      "members": [
+        "lib",
+        "services/api"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "services/api/go.sum",
+      "ecosystem": "go",
+      "manager": "go"
+    }
+  ],
+  "workflows": [],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "absent"
+  },
+  "suggestion": {
+    "workspaces": [],
+    "confidence": "declared",
+    "basis": "no JavaScript workspaces are declared"
+  },
+  "unknown": []
+}

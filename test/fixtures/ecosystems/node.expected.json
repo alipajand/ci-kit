@@ -1,0 +1,85 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "pnpm"
+    ],
+    "evidence": [
+      "pnpm-workspace.yaml"
+    ]
+  },
+  "adapter": "node",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "acme",
+      "dir": "",
+      "manifest": "package.json"
+    },
+    {
+      "name": "api",
+      "dir": "apps/api",
+      "manifest": "apps/api/package.json"
+    },
+    {
+      "name": "web",
+      "dir": "apps/web",
+      "manifest": "apps/web/package.json"
+    },
+    {
+      "name": "@acme/shared",
+      "dir": "packages/shared",
+      "manifest": "packages/shared/package.json"
+    },
+    {
+      "name": "@acme/cli",
+      "dir": "packages/tools/cli",
+      "manifest": "packages/tools/cli/package.json"
+    },
+    {
+      "name": "@acme/ui",
+      "dir": "packages/ui",
+      "manifest": "packages/ui/package.json"
+    }
+  ],
+  "edges": [
+    {
+      "from": "apps/api",
+      "to": "packages/shared"
+    },
+    {
+      "from": "apps/web",
+      "to": "packages/ui"
+    },
+    {
+      "from": "packages/tools/cli",
+      "to": "packages/shared"
+    },
+    {
+      "from": "packages/ui",
+      "to": "packages/shared"
+    }
+  ],
+  "commands": {
+    "": {
+      "lint": "pnpm run lint"
+    },
+    "apps/api": {
+      "build": "pnpm --filter api run build",
+      "test": "pnpm --filter api run test"
+    },
+    "apps/web": {
+      "build": "pnpm --filter web run build",
+      "lint": "pnpm --filter web run lint",
+      "test": "pnpm --filter web run test"
+    },
+    "packages/shared": {
+      "test": "pnpm --filter @acme/shared run test",
+      "typecheck": "pnpm --filter @acme/shared run typecheck"
+    },
+    "packages/tools/cli": {
+      "test": "pnpm --filter @acme/cli run test"
+    }
+  },
+  "unknown": []
+}

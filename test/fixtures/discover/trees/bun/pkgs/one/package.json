@@ -1,0 +1,1 @@
+{ "name": "bun-one", "scripts": { "test": "bun test" } }

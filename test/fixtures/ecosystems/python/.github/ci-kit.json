@@ -1,0 +1,12 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "python", "include": ["tools/*"] }],
+  "jobs": {
+    "test-api": { "workspaces": ["acme-api"] },
+    "test-core": { "workspaces": ["acme-core"] },
+    "test-report": { "workspaces": ["report"] },
+    "test-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}

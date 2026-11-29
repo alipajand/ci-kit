@@ -1,0 +1,6 @@
+{
+  "name": "web",
+  "private": true,
+  "scripts": { "build": "vite build", "lint": "eslint .", "test": "vitest run" },
+  "dependencies": { "@acme/ui": "workspace:^" }
+}

@@ -1,0 +1,1 @@
+{ "name": "@npm/ui", "scripts": { "test": "node --test" } }

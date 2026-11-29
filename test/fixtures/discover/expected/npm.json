@@ -1,0 +1,146 @@
+{
+  "version": "ci-kit.discovery/v1",
+  "scan": {
+    "maxDepth": 12,
+    "maxEntries": 50000,
+    "maxFileBytes": 524288,
+    "maxTotalBytes": 16777216,
+    "skip": [
+      ".git",
+      ".gradle",
+      ".hg",
+      ".mypy_cache",
+      ".next",
+      ".nox",
+      ".pnpm-store",
+      ".pytest_cache",
+      ".svn",
+      ".tox",
+      ".turbo",
+      ".venv",
+      ".yarn",
+      "__pycache__",
+      "bower_components",
+      "node_modules",
+      "target",
+      "vendor",
+      "venv"
+    ],
+    "files": 6,
+    "bytesRead": 946,
+    "entries": 12,
+    "truncated": false,
+    "symlinks": 0,
+    "dirsSkipped": 0,
+    "dirsTooDeep": 0,
+    "dirsUnreadable": 0
+  },
+  "ecosystems": [
+    {
+      "id": "node",
+      "confidence": "declared",
+      "tools": [
+        "npm"
+      ],
+      "components": 3
+    }
+  ],
+  "components": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "name": "npm-root",
+      "confidence": "declared",
+      "commands": {
+        "lint": "eslint .",
+        "test": "npm test --workspaces"
+      }
+    },
+    {
+      "ecosystem": "node",
+      "dir": "apps/web",
+      "manifest": "apps/web/package.json",
+      "name": "@npm/web",
+      "confidence": "declared",
+      "commands": {
+        "build": "vite build",
+        "test": "vitest run"
+      }
+    },
+    {
+      "ecosystem": "node",
+      "dir": "packages/ui",
+      "manifest": "packages/ui/package.json",
+      "name": "@npm/ui",
+      "confidence": "declared",
+      "commands": {
+        "test": "node --test"
+      }
+    }
+  ],
+  "workspaces": [
+    {
+      "ecosystem": "node",
+      "dir": ".",
+      "manifest": "package.json",
+      "tool": "npm",
+      "toolConfidence": "declared",
+      "patterns": [
+        "apps/*",
+        "packages/*"
+      ],
+      "members": [
+        "apps/web",
+        "packages/ui"
+      ],
+      "confidence": "declared"
+    }
+  ],
+  "lockfiles": [
+    {
+      "path": "package-lock.json",
+      "ecosystem": "node",
+      "manager": "npm"
+    }
+  ],
+  "workflows": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "jobs": [
+        "changes",
+        "result",
+        "ui",
+        "web"
+      ],
+      "triggers": [
+        "pull_request",
+        "push"
+      ]
+    }
+  ],
+  "config": {
+    "path": ".github/ci-kit.json",
+    "status": "valid",
+    "workflow": ".github/workflows/ci.yml",
+    "workflowFound": true,
+    "jobs": [
+      "ui",
+      "web"
+    ],
+    "workspaces": [
+      "apps/*",
+      "packages/*"
+    ],
+    "workspacesMatchSuggestion": true
+  },
+  "suggestion": {
+    "workspaces": [
+      "apps/*",
+      "packages/*"
+    ],
+    "confidence": "declared",
+    "basis": "package.json"
+  },
+  "unknown": []
+}

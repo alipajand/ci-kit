@@ -1,0 +1,13 @@
+[project]
+name = "Acme_Utils"
+version = "0.1.0"
+dependencies = [
+  "acme-core",  # the workspace's own
+  "requests>=2.31",
+]
+
+[tool.uv.sources]
+acme-core = { workspace = true }
+
+[tool.ruff]
+line-length = 100

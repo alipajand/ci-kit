@@ -1,0 +1,5 @@
+{
+  "name": "ambiguous",
+  "packageManager": "yarn",
+  "scripts": { "test": "first\nsecond", "build": "tsc" }
+}

@@ -1,0 +1,10 @@
+[project]
+name = "acme-api"
+version = "0.1.0"
+dependencies = ["acme-utils", "fastapi>=0.110"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "httpx"]
+
+[tool.uv.sources]
+acme-utils = { workspace = true }

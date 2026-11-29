@@ -1,0 +1,72 @@
+{
+  "detect": {
+    "detected": true,
+    "tools": [
+      "go"
+    ],
+    "evidence": [
+      "go.work"
+    ]
+  },
+  "adapter": "go",
+  "version": "adapter/v1",
+  "components": [
+    {
+      "name": "example.com/acme/server",
+      "dir": "cmd/server",
+      "manifest": "cmd/server/go.mod"
+    },
+    {
+      "name": "example.com/acme/auth",
+      "dir": "pkg/auth",
+      "manifest": "pkg/auth/go.mod"
+    },
+    {
+      "name": "example.com/acme/store",
+      "dir": "pkg/store",
+      "manifest": "pkg/store/go.mod"
+    },
+    {
+      "name": "example.com/acme/gen",
+      "dir": "tools/gen",
+      "manifest": "tools/gen/go.mod"
+    }
+  ],
+  "edges": [
+    {
+      "from": "cmd/server",
+      "to": "pkg/auth"
+    },
+    {
+      "from": "cmd/server",
+      "to": "tools/gen"
+    },
+    {
+      "from": "pkg/auth",
+      "to": "pkg/store"
+    }
+  ],
+  "commands": {
+    "cmd/server": {
+      "build": "go -C cmd/server build ./...",
+      "lint": "go -C cmd/server vet ./...",
+      "test": "go -C cmd/server test ./..."
+    },
+    "pkg/auth": {
+      "build": "go -C pkg/auth build ./...",
+      "lint": "go -C pkg/auth vet ./...",
+      "test": "go -C pkg/auth test ./..."
+    },
+    "pkg/store": {
+      "build": "go -C pkg/store build ./...",
+      "lint": "go -C pkg/store vet ./...",
+      "test": "go -C pkg/store test ./..."
+    },
+    "tools/gen": {
+      "build": "go -C tools/gen build ./...",
+      "lint": "go -C tools/gen vet ./...",
+      "test": "go -C tools/gen test ./..."
+    }
+  },
+  "unknown": []
+}
