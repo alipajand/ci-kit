@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { DOCUMENT, generate, workflowFacts } from "./compatibility.mjs";
+import { cell, DOCUMENT, generate, workflowFacts } from "./compatibility.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -24,6 +24,12 @@ describe("compatibility matrix", () => {
       assert.ok(text.includes(`| ${event} | \`full\` | all |`), event);
     }
     assert.ok(text.includes("| **`needs`**,") || text.includes("**`needs`**"), "result's required input");
+  });
+
+  it("escapes a table cell's pipes and backslashes", () => {
+    assert.equal(cell("a | b"), "a \\| b");
+    assert.equal(cell("a \\| b"), "a \\\\\\| b");
+    assert.equal(cell("C:\\path"), "C:\\\\path");
   });
 
   it("reads a Node matrix", () => {

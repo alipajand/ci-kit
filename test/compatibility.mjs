@@ -22,6 +22,8 @@ const WORKFLOWS = [".github/workflows/ci.yml", ".github/workflows/release.yml"];
 
 const read = (path) => readFileSync(join(ROOT, path), "utf8");
 const code = (text) => `\`${text}\``;
+/** A table cell's text: a pipe would end the cell and a backslash would escape what follows, so both are escaped. */
+export const cell = (text) => text.replace(/[\\|]/g, "\\$&");
 const row = (cells) => `| ${cells.join(" | ")} |`;
 const table = (head, rows) => [row(head), row(head.map(() => "---")), ...rows.map(row)].join("\n");
 
@@ -121,7 +123,7 @@ export function generate() {
         : Object.values(plan.jobs).some(Boolean)
           ? "some"
           : "none";
-      return [label, code(plan.mode), run, plan.reason.replace(/\|/g, "\\|")];
+      return [label, code(plan.mode), run, cell(plan.reason)];
     })
   );
 

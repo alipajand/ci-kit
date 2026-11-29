@@ -57,6 +57,7 @@ export function anchorsOf(text) {
     const slug = heading[1]
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/<[^>]+>/g, "")
+      .replace(/[<>]/g, "") // what a nested or unclosed tag leaves; GitHub's anchors never hold either
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M}\- _]/gu, "")
       .replace(/ /g, "-");
@@ -175,6 +176,11 @@ describe("link checker", () => {
     assert.equal(checkLink("README.md", "."), null);
     assert.equal(checkLink("README.md", "./"), null);
     assert.equal(checkLink("docs/ARCHITECTURE.md", "../"), null);
+  });
+
+  it("leaves no angle bracket from an HTML tag in an anchor", () => {
+    const anchors = anchorsOf("# The <code>plan</code> action\n# Nested <<b>b>tags\n# Unclosed <b tag\n");
+    assert.deepEqual([...anchors], ["the-plan-action", "nested-btags", "unclosed-b-tag"]);
   });
 
   it("takes explicit anchors from prose only", () => {
