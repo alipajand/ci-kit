@@ -66,6 +66,15 @@ export function setOutputs(outputs) {
   }
 }
 
+/**
+ * A workflow command's message, escaped as the runner unescapes it: a CR or LF in an error or a
+ * path can't start a line of its own, and so can't be read as another workflow command.
+ */
+export const escapeData = (text) => String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+
+/** A workflow command's property value (`file=`, `title=`), escaped as the runner expects. */
+export const escapeProperty = (text) => escapeData(text).replace(/:/g, "%3A").replace(/,/g, "%2C");
+
 /** Appends Markdown to the job summary, when there is one. */
 export function summary(markdown) {
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -81,7 +90,7 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * request.
  */
 export async function api(path, token = process.env.GITHUB_TOKEN) {
-  if (!API_PATH.test(path) || path.includes("..")) {
+  if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
@@ -228,10 +237,20 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
   }
   const git = (...args) => gitRead(root, args);
   if (git("cat-file", "-e", `${sha}^{commit}`).status === 0) {
-    if (git("cat-file", "-e", `${sha}:${path}`).status !== 0) {
+    // Absent only when the tree lookup succeeds and lists nothing: a missing tree or blob object
+    // is an error, not "no file".
+    const entry = git("ls-tree", "-z", "--full-tree", sha, "--", path);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't read the tree of ${sha.slice(0, 9)}`);
+    }
+    if (entry.stdout === "") {
       return null;
     }
-    const blob = git("cat-file", "blob", `${sha}:${path}`);
+    const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
+    if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+      throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+    }
+    const blob = git("cat-file", "blob", oid);
     if (blob.status !== 0) {
       throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
     }
@@ -245,10 +264,13 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
   try {
     body = await api(`/repos/${repository}/contents/${encoded}?ref=${sha}`, token);
   } catch (error) {
-    if (error.status === 404) {
-      return null;
+    if (error.status !== 404) {
+      throw error;
     }
-    throw error;
+    // The contents API answers 404 for a missing file and for a commit it can't see alike: only
+    // a commit it does see makes the 404 mean "no file". Any error here throws.
+    await api(`/repos/${repository}/commits/${sha}`, token);
+    return null;
   }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
@@ -266,7 +288,7 @@ export const isPlainBranch = (name) => BRANCH.test(name ?? "") && !name.split("/
  * with `token`. Read-only GETs. Each answer is `{ value }`, or `{ unknown: why }` when the token
  * couldn't read it; nothing is guessed. `get` is the API call, for tests.
  */
-export async function readSettings({ repository, branch, token, get = api }) {
+export async function readSettings({ repository, branch, token, get = api, files = [] }) {
   if (!REPOSITORY.test(repository ?? "")) {
     throw new Error("the repository must look like owner/name");
   }
@@ -285,8 +307,11 @@ export async function readSettings({ repository, branch, token, get = api }) {
   };
   const repo = `/repos/${repository}`;
   let rules = await read(`${repo}/rules/branches/${branch}?per_page=100`);
-  if (rules.value && (!Array.isArray(rules.value) || rules.value.length >= 100)) {
-    rules = { unknown: Array.isArray(rules.value) ? "more than one page of rules" : "an unexpected answer" };
+  const isRule = (rule) => rule !== null && typeof rule === "object" && typeof rule.type === "string";
+  if (!rules.unknown && (!Array.isArray(rules.value) || !rules.value.every(isRule))) {
+    rules = { unknown: "an unexpected answer" };
+  } else if (!rules.unknown && rules.value.length >= 100) {
+    rules = { unknown: "more than one page of rules" };
   }
   const classic = await read(`${repo}/branches/${branch}/protection`, {
     absent: (error) => error.githubMessage === "Branch not protected",
@@ -306,17 +331,26 @@ export async function readSettings({ repository, branch, token, get = api }) {
     rulesets = { unknown: rules.unknown };
   }
 
+  // The contents API answers 404 for a missing file and for a repository or ref the token can't
+  // see alike. A 404 means "no file" only once the branch's top directory has been read.
+  const top = branch.includes("/")
+    ? { unknown: "a branch name with a /" }
+    : await read(`${repo}/contents?ref=${branch}`);
+  const seen = Array.isArray(top.value);
+  const isBase64File = (body) =>
+    body?.type === "file" && body.encoding === "base64" && typeof body.content === "string";
+
   let codeowners = { value: null };
   for (const path of ["/.github/CODEOWNERS", "/CODEOWNERS", "/docs/CODEOWNERS"]) {
     const query = branch.includes("/") ? "" : `?ref=${branch}`;
-    const found = await read(`${repo}/contents${path}${query}`, { absent: () => true });
+    const found = await read(`${repo}/contents${path}${query}`, { absent: () => seen });
     if (found.unknown) {
       codeowners = found;
       break;
     }
     if (found.value) {
-      if (found.value.type !== "file" || found.value.encoding !== "base64") {
-        codeowners = { unknown: `${path.slice(1)} isn't a file` };
+      if (!isBase64File(found.value)) {
+        codeowners = { unknown: `${path.slice(1)} isn't a base64 file` };
       } else {
         codeowners = {
           value: { path: path.slice(1), text: Buffer.from(found.value.content, "base64").toString("utf8") },
@@ -329,6 +363,37 @@ export async function readSettings({ repository, branch, token, get = api }) {
     codeowners = { unknown: "CODEOWNERS is read from the default branch only for a branch name with a /" };
   }
 
+  // GitHub's own check of CODEOWNERS: an owner that doesn't exist or can't write is reported here,
+  // and GitHub assigns no review to them.
+  let codeownersErrors = { unknown: "no CODEOWNERS to check" };
+  if (codeowners.value) {
+    codeownersErrors = await read(`${repo}/codeowners/errors?ref=${branch}`);
+    if (codeownersErrors.value && !Array.isArray(codeownersErrors.value.errors)) {
+      codeownersErrors = { unknown: "an unexpected answer" };
+    }
+  }
+
+  // The branch's copies of `files`, to compare with the checkout's: null for a file it doesn't have.
+  let branchFiles = { value: {} };
+  for (const path of files) {
+    if (branch.includes("/") || !/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(path)) {
+      branchFiles = {
+        unknown: `can't read ${branch.includes("/") ? "a branch name with a /" : "that path"} through the API`,
+      };
+      break;
+    }
+    const found = await read(`${repo}/contents/${path}?ref=${branch}`, { absent: () => seen });
+    if (found.unknown) {
+      branchFiles = found;
+      break;
+    }
+    if (found.value && !isBase64File(found.value)) {
+      branchFiles = { unknown: `${path} isn't a base64 file` };
+      break;
+    }
+    branchFiles.value[path] = found.value ? Buffer.from(found.value.content, "base64").toString("utf8") : null;
+  }
+
   const collaborators = await read(`${repo}/collaborators?permission=push&affiliation=all&per_page=100`);
   const writers = collaborators.unknown
     ? collaborators
@@ -336,5 +401,5 @@ export async function readSettings({ repository, branch, token, get = api }) {
       ? { value: collaborators.value.length }
       : { unknown: "more than one page of collaborators" };
 
-  return { rules, classic, rulesets, codeowners, writers };
+  return { rules, classic, rulesets, codeowners, codeownersErrors, branchFiles, writers };
 }
