@@ -889,16 +889,39 @@ describe("ruby components on a pull request", () => {
     assert.match(core.outputs.reason, /gems\/acme-core \(no gemspec where a Gemfile's path points/);
   });
 
+  // A dependency in gemfiles/<gem>.rb, which the gem's own Gemfile evaluates: the file belongs to
+  // no component (test-gemfiles covers it), so editing it selects no workspace job by itself, and
+  // an edge is the only reason a dependent's job runs.
+  const JOBS = JSON.parse(fixture(".github/ci-kit.json")).jobs;
+  const DEPS = (gem) => `gemfiles/${gem}.rb`;
+  const deps = (name) => (name ? `gem "${name}"\n` : "# No dependencies.\n");
+  const throughGemfile = (dir, gem, name, gemspec = {}) => ({
+    ".github/ci-kit.json": withConfig({ jobs: { ...JOBS, "test-gemfiles": { paths: ["gemfiles/**"] } } }),
+    [`${dir}/Gemfile`]: `source "https://rubygems.org"\n\ngemspec\neval_gemfile "../../${DEPS(gem)}"\n`,
+    [DEPS(gem)]: deps(name),
+    ...gemspec,
+  });
+  // acme-billing's gemspec no longer names acme-core: only gemfiles/billing.rb can.
+  const BILLING_NO_CORE = {
+    [BILLING_SPEC]: fixture(BILLING_SPEC).replace('  s.add_dependency "acme-core", "~> 1.4"\n', ""),
+  };
+
   it("still runs the dependents' jobs when the pull request drops the dependencies while changing the gem", () => {
-    const dropped = plan({
-      ...CORE,
-      [BILLING_SPEC]: fixture(BILLING_SPEC).replace('  s.add_dependency "acme-core", "~> 1.4"\n', ""),
-      [ADMIN_GEMFILE]: 'source "https://rubygems.org"\n\ngemspec\n',
-      "engines/admin/acme-admin.gemspec": fixture("engines/admin/acme-admin.gemspec").replace("acme-billing", "rack"),
-    });
+    const onBase = throughGemfile("engines/billing", "billing", "acme-core", BILLING_NO_CORE);
+    // Editing the dependencies alone selects no workspace job: acme-billing's own files don't change.
+    const alone = plan({ [DEPS("billing")]: deps() }, { onBase });
+    assert.equal(alone.outputs.mode, "impact", alone.outputs.reason);
+    assert.equal(alone.jobs["test-billing"], false, alone.outputs.reason);
+    const dropped = plan({ ...CORE, [DEPS("billing")]: deps() }, { onBase });
     assert.equal(dropped.outputs.mode, "impact", dropped.outputs.reason);
-    assert.equal(dropped.jobs["test-billing"], true, "acme-billing depends on acme-core on the base");
-    assert.equal(dropped.jobs["test-web"], true, "web reaches acme-core through acme-admin on the base");
+    assert.equal(dropped.jobs["test-billing"], true, "acme-billing depends on acme-core on the base, and only there");
+    // Without the dependency on the base, the same change leaves test-billing out.
+    const never = plan(
+      { ...CORE, [DEPS("billing")]: `${deps()}\n` },
+      { onBase: throughGemfile("engines/billing", "billing", undefined, BILLING_NO_CORE) }
+    );
+    assert.equal(never.outputs.mode, "impact", never.outputs.reason);
+    assert.equal(never.jobs["test-billing"], false, never.outputs.reason);
   });
 
   it("still runs test-core when the pull request adds a gem inside acme-core", () => {
@@ -915,15 +938,14 @@ describe("ruby components on a pull request", () => {
   });
 
   it("adds a gem's jobs when the pull request adds a dependency on it", () => {
-    const added = plan({
-      ...BILLING,
-      "gems/acme-core/acme-core.gemspec": fixture("gems/acme-core/acme-core.gemspec").replace(
-        '  spec.require_paths = ["lib"]\n',
-        '  spec.require_paths = ["lib"]\n  spec.add_dependency "acme-billing"\n'
-      ),
-    });
+    // acme-core evaluates gemfiles/core.rb, so the new dependency leaves acme-core's files alone.
+    const onBase = throughGemfile("gems/acme-core", "core");
+    const before = plan(BILLING, { onBase });
+    assert.equal(before.outputs.mode, "impact", before.outputs.reason);
+    assert.equal(before.jobs["test-core"], false, before.outputs.reason);
+    const added = plan({ ...BILLING, [DEPS("core")]: deps("acme-billing") }, { onBase });
     assert.equal(added.outputs.mode, "impact", added.outputs.reason);
-    assert.equal(added.jobs["test-core"], true, "acme-core now depends on acme-billing");
+    assert.equal(added.jobs["test-core"], true, "acme-core now depends on acme-billing, and only on the head");
   });
 
   it("plans full for a gem only the pull request declares, or a root Bundler file", () => {

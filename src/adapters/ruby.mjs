@@ -749,6 +749,11 @@ function requiresOf(reader, tokens, file) {
     if (target === null || onObject(tokens, at)) {
       return { unknown: `a ${name} ci-kit can't read` };
     }
+    if (name === "require" && /^(\.{1,2}\/|\/|~)/.test(target)) {
+      // Ruby reads `require "./x"` from its working directory, not the load path: a directory
+      // ci-kit doesn't know.
+      return { unknown: `the require ${JSON.stringify(target)} names a path from Ruby's working directory` };
+    }
     const withRb = /\.rb$/.test(target) ? target : `${target}.rb`;
     const from = name === "require" ? joinPath(dirOf(file), "lib") : dirOf(file);
     const path = resolveRel(from, withRb);
@@ -888,6 +893,10 @@ function readGemfile(reader, path, depth = 0, seen = new Set(), active = new Set
       gemfile.names.add(nameKey(name));
       if (options.has("path")) {
         const target = optionString("path");
+        if (options.has("glob")) {
+          // `glob:` picks a gemspec below the path, which may not be the one ci-kit reads.
+          return { unknown: "a gem path: with a glob: ci-kit doesn't resolve" };
+        }
         if (target === null) {
           return { unknown: "a gem path: that isn't a string ci-kit can read" };
         }
@@ -905,6 +914,10 @@ function readGemfile(reader, path, depth = 0, seen = new Set(), active = new Set
       const reason = pointAt(target, "gemspec path:");
       if (reason !== null) {
         return { unknown: reason };
+      }
+      if (options.has("name")) {
+        // Bundler selects the gemspec with this name: it must be the one ci-kit reads there.
+        gemfile.pathGems.push({ dir: gemfile.points[gemfile.points.length - 1], name: nameKey(optionString("name")) });
       }
     } else if (call === "path") {
       if (positional.length !== 1 || positional[0] === null || options.has("glob")) {

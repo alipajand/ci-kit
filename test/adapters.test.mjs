@@ -2159,6 +2159,19 @@ describe("ruby adapter", () => {
       [{ Gemfile: "", ".bundle/config": new Error("boom") }, [], [": unreadable: boom"]],
       [{ Gemfile: 'gem "a", path: "a"\n' }, [], ["a: no gemspec where a Gemfile's path points"]],
       [{ Gemfile: 'gemspec glob: "*.gemspec"\n' }, [], [/a gemspec call/]],
+      // Bundler's glob: picks a gemspec below the path, maybe not the one ci-kit reads.
+      [
+        { Gemfile: 'gem "a", path: "a", glob: "*/*.gemspec"\n', "a/a.gemspec": spec("a") },
+        [],
+        [/a gem path: with a glob: ci-kit doesn't resolve/],
+      ],
+      // gemspec name: must name the gemspec there; a matching name reads as before.
+      [
+        { Gemfile: 'gemspec path: "libs/a", name: "other"\n', "libs/a/a.gemspec": spec("a") },
+        [],
+        [/the gem "other" points at libs\/a, whose gemspec names "a"/],
+      ],
+      [{ Gemfile: 'gemspec path: "libs/a", name: "A"\n', "libs/a/a.gemspec": spec("a") }, [], []],
       [{ Gemfile: 'gemspec path: "../x"\n' }, [], [/gemspec path:/]],
       [{ Gemfile: "path dir do\nend\n" }, [], [/a path block/]],
       [{ Gemfile: 'path "../x" do\nend\n' }, [], [/the path "\.\.\/x"/]],
@@ -2171,6 +2184,12 @@ describe("ruby adapter", () => {
       [{ Gemfile: 'require_relative "x"\n' }, [], [/no file where require_relative "x" points/]],
       [{ Gemfile: 'require_relative "../x"\n' }, [], [/leaves the repository/]],
       [{ Gemfile: "require name\n" }, [], [/a require ci-kit can't read/]],
+      // An explicit relative or absolute require is read from Ruby's working directory.
+      ...['"./shared/version"', '"../x"', '"/opt/x"', '"~/x"'].map((target) => [
+        { Gemfile: `require ${target}\n` },
+        [],
+        [`: the require ${target} names a path from Ruby's working directory`],
+      ]),
       [{ Gemfile: 'require_relative "x"\n', "x.rb": 'gem "a"\n' }, [], [/x\.rb: it calls gem/]],
       [{ Gemfile: 'require_relative "x"\n', "x.rb": '"abc' }, [], [/x\.rb: not Ruby ci-kit can read/]],
       [{ Gemfile: '$LOAD_PATH.unshift "../other/lib"\n' }, [], [/a load path other than the gem's own lib/]],
