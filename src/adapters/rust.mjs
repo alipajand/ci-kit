@@ -31,9 +31,27 @@ const TABLES = "(?:dependencies|dev-dependencies|dev_dependencies|build-dependen
 const DEPENDENCY = new RegExp(`^(?:target\\..+\\.)?${TABLES}\\.(${CRATE})(?:\\.(${CRATE}))?$`);
 const WORKSPACE_DEPENDENCY = new RegExp(`^workspace\\.dependencies\\.(${CRATE})(?:\\.(${CRATE}))?$`);
 const PATCH_PATH = new RegExp(`^patch\\..+\\.(${CRATE})\\.path$`);
-const REPLACE_PATH = new RegExp(`^replace\\.(${CRATE})(?::[^.]*(?:\\.[^.]*)*)?\\.path$`);
+/** A `[replace]` path: `replace.<package ID spec>.path`, the spec possibly holding dots. */
+const REPLACE_PATH = /^replace\.(.+)\.path$/;
+/** A spec's name: `name`, `name@version` or `name:version`. */
+const SPEC_NAME = new RegExp(`^(${CRATE})(?:[@:][^#/@:]+)?$`);
+/** A source fragment's name (`<url>#name@version`); a bare version names no crate it can read. */
+const FRAGMENT_NAME = new RegExp(`^(?:(${CRATE})[@:][^#/@:]+|([A-Za-z_][A-Za-z0-9_-]*))$`);
 const WORKSPACE_HEADER = /^\s*\[\s*workspace\s*\]\s*(?:#.*)?$/m;
 const PACKAGE_HEADER = /^\s*\[\s*package\s*\]\s*(?:#.*)?$/m;
+
+/**
+ * The crate a `[replace]` package ID spec names, or null when ci-kit can't tell: a source URL
+ * without a `#name` fragment, or a fragment that is only a version.
+ */
+function replacedCrate(spec) {
+  const hash = spec.lastIndexOf("#");
+  if (hash === -1) {
+    return spec.match(SPEC_NAME)?.[1] ?? null;
+  }
+  const fragment = spec.slice(hash + 1).match(FRAGMENT_NAME);
+  return fragment ? (fragment[1] ?? fragment[2]) : null;
+}
 
 /** How names compare: crates.io treats case, `-` and `_` as the same. */
 export const crateKey = (name) => name.toLowerCase().replace(/-/g, "_");
@@ -58,7 +76,7 @@ function readCrate(reader, dir) {
   if (got.error) {
     return { unknown: got.error };
   }
-  const { values, unsupported, malformed } = readToml(got.text, { inlineTables: true });
+  const { values, unsupported, malformed, tables } = readToml(got.text, { inlineTables: true });
   if (malformed) {
     return { unknown: "not TOML ci-kit can read" };
   }
@@ -112,21 +130,33 @@ function readCrate(reader, dir) {
       }
       continue;
     }
-    const patch = key.match(PATCH_PATH) ?? key.match(REPLACE_PATH);
-    if (patch) {
+    const patch = key.match(PATCH_PATH);
+    const replace = patch ? null : key.match(REPLACE_PATH);
+    if (patch || replace) {
+      const crate = patch ? patch[1] : replacedCrate(replace[1]);
+      if (crate === null) {
+        // Its path would go undiscovered, and dependents of the crate unlinked.
+        return { unknown: "a [replace] key isn't a package ID ci-kit can read" };
+      }
       const target = resolve(key, value, dir);
       if (target.bad) {
         return { unknown: target.bad };
       }
       if (target.dir !== undefined) {
-        patches.push({ name: crateKey(patch[1]), dir: target.dir });
+        patches.push({ name: crateKey(crate), dir: target.dir });
       }
     }
   }
   const lists = {};
   for (const key of ["workspace.members", "workspace.exclude"]) {
     const list = values.get(key);
-    if (list !== undefined && !Array.isArray(list)) {
+    // A table (`[workspace.members]`, `[[workspace.members]]`, `members = {}`, `members.x = ...`)
+    // reads as no value: without this it would list no members.
+    const table =
+      tables.has(key) ||
+      tables.has(`[[${key}]]`) ||
+      [...values.keys()].some((other) => other.startsWith(`${key}.`) || other.startsWith(`[[${key}]].`));
+    if (table || (list !== undefined && !Array.isArray(list))) {
       return { unknown: `${key} isn't a list of strings` };
     }
     lists[key] = list ?? [];
@@ -166,16 +196,16 @@ function components(reader, { include = [] } = {}) {
   const unknown = [];
   const found = [];
   const root = readCrate(reader, "");
-  const sources = [["the config's include", include]];
+  const included = expandSources(reader, [["the config's include", include]]);
+  let members = { literal: [], globbed: [], unknown: [] };
   let excluded = [];
   if (root.unknown) {
     unknown.push({ dir: "", manifest: "Cargo.toml", reason: root.unknown });
   } else if (root.crate?.workspace) {
-    sources.push(["Cargo.toml", root.crate.members]);
+    members = expandSources(reader, [["Cargo.toml", root.crate.members]]);
     excluded = root.crate.exclude.map((path) => resolveRel("", path)).filter((dir) => dir !== null);
   }
-  const members = expandSources(reader, sources);
-  unknown.push(...members.unknown);
+  unknown.push(...included.unknown, ...members.unknown);
   const isExcluded = (dir) => excluded.some((path) => path === "" || dir === path || dir.startsWith(`${path}/`));
 
   // Breadth first from the root and the members: `required` directories must hold a package.
@@ -194,8 +224,10 @@ function components(reader, { include = [] } = {}) {
     }
   };
   enqueue("", false);
-  members.literal.forEach((dir) => enqueue(dir, true));
-  members.globbed.filter((dir) => !isExcluded(dir)).forEach((dir) => enqueue(dir, false));
+  [...included.literal, ...members.literal].forEach((dir) => enqueue(dir, true));
+  // `exclude` takes directories out of the workspace's globbed members, not out of the config's
+  // include, which adds directories the manifests don't list.
+  [...included.globbed, ...members.globbed.filter((dir) => !isExcluded(dir))].forEach((dir) => enqueue(dir, false));
   for (let at = 0; at < queue.length; at++) {
     const dir = queue[at];
     const manifest = joinPath(dir, "Cargo.toml");
