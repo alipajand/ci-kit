@@ -33,6 +33,14 @@ inputs:
       proof that a trusted planner ran (docs/TRUST_MODEL.md).
     required: false
     default: "off"
+  bootstrap:
+    description: >-
+      With config-source base and no config on the base yet (the adoption pull request), every
+      job in needs must succeed, and the jobs the base's copy of this workflow made this job need
+      must all be there. allow (the default) passes, with a note, when the base has no such job to
+      compare with; require-inventory fails then.
+    required: false
+    default: allow
   sha:
     description: A manual run's pinned commit input, when manual.pinnedSha is on.
     required: false

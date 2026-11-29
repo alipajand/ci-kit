@@ -4,7 +4,9 @@
  * the safe direction (a failed plan makes the judge require every job).
  */
 
-import { loadConfig } from "./config.mjs";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { knownJobs, loadConfig } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import {
   PLAN_EVIDENCE,
@@ -15,14 +17,87 @@ import {
   evidenceProblems,
   parseEvidence,
 } from "./evidence.mjs";
-import { api, changedFilesBetween, revParse, runContext, setOutputs, summary } from "./github.mjs";
+import { api, changedFilesBetween, readFileAtCommit, revParse, runContext, setOutputs, summary } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
+import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
+
+/** How CI result treats a bootstrap with no trusted job inventory: note it, or fail. */
+export const BOOTSTRAP = ["allow", "require-inventory"];
+
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+const JOB_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+/**
+ * The running workflow's path, from `GITHUB_WORKFLOW_REF` (`<owner>/<repo>/<path>@<ref>`, which
+ * GitHub sets), or "" when it isn't a plain workflow path of this repository.
+ */
+export function workflowPathOf(ref = "", repository = "") {
+  const prefix = `${repository}/`;
+  if (!repository || !ref.startsWith(prefix)) {
+    return "";
+  }
+  const path = ref.slice(prefix.length).split("@")[0];
+  return WORKFLOW_PATH.test(path) ? path : "";
+}
+
+/**
+ * The job inventories for a bootstrap verdict (verifyAllSucceeded). `trusted` is the \`needs\` of
+ * this same job (GITHUB_JOB) in the base's copy of this workflow (GITHUB_WORKFLOW_REF): both names
+ * come from GitHub, and the file from the base, so the pull request can't shorten the list. An
+ * error reading the base throws, which fails CI result. `declared` is what the checkout's config
+ * names, when the checkout has one.
+ */
+export async function bootstrapInventory({
+  root,
+  configPath,
+  source,
+  env,
+  repository,
+  token,
+  readAt = readFileAtCommit,
+}) {
+  let declared = null;
+  // No config in this job's checkout: nothing self-declared to compare. One that is there but
+  // doesn't load throws, which fails CI result: a broken config can't drop the jobs it names.
+  if (existsSync(join(root, configPath))) {
+    const own = loadConfig(root, configPath);
+    declared = {
+      where: `${configPath} in the checkout`,
+      jobs: knownJobs(own).filter((job) => job !== own.resultJob && job !== env.GITHUB_JOB),
+    };
+  }
+  const path = workflowPathOf(env.GITHUB_WORKFLOW_REF, repository);
+  const job = env.GITHUB_JOB ?? "";
+  if (!path || !JOB_ID.test(job)) {
+    return { declared, trusted: null, untrusted: "the run doesn't name its workflow file and job" };
+  }
+  const found = await readAt({ root, sha: source.sha, path, repository, token });
+  if (found === null) {
+    return { declared, trusted: null, untrusted: `${path} isn't on the base` };
+  }
+  const wf = readWorkflow(found.text);
+  const base = wf.jobs.find((entry) => entry.id === job);
+  if (!base) {
+    return { declared, trusted: null, untrusted: `the base's ${path} has no job \`${job}\`` };
+  }
+  const unreadable = unreadableJob(wf, base);
+  if (unreadable) {
+    return { declared, trusted: null, untrusted: `in the base's ${path}, ${unreadable}` };
+  }
+  return {
+    declared,
+    trusted: {
+      where: `${path} at the base commit ${source.sha.slice(0, 9)}`,
+      jobs: needsList(base.keys.get("needs")),
+    },
+  };
+}
 
 async function conflictOf(context, token, attempts = 20, intervalMs = 3000) {
   if (context.event !== "pull_request" || !context.prNumber || !context.repository) {
@@ -220,10 +295,14 @@ export async function runResult({
   sha,
   payload,
   planEvidence = "off",
+  bootstrap = "allow",
   env = process.env,
 }) {
   if (!PLAN_EVIDENCE.includes(planEvidence)) {
     throw new Error(`ci-kit: plan-evidence must be ${PLAN_EVIDENCE.join(", ")}`);
+  }
+  if (!BOOTSTRAP.includes(bootstrap)) {
+    throw new Error(`ci-kit: bootstrap must be ${BOOTSTRAP.join(" or ")}`);
   }
   const context = runContext(env, payload);
   const source = await resolveConfig({
@@ -246,9 +325,23 @@ export async function runResult({
   if (source.config && planEvidence !== "off") {
     checked = await planEvidenceProblems({ mode: planEvidence, root, source, needs, context, payload, token, env });
   }
-  const verdict = source.config
-    ? verifyResults(source.config, needs, { ...context, sha }, { planProblems: checked.problems })
-    : verifyAllSucceeded(needs, context, describeSource(source));
+  let verdict;
+  if (source.config) {
+    verdict = verifyResults(source.config, needs, { ...context, sha }, { planProblems: checked.problems });
+  } else {
+    const inventory = await bootstrapInventory({
+      root,
+      configPath,
+      source,
+      env,
+      repository: context.repository,
+      token,
+    });
+    verdict = verifyAllSucceeded(needs, context, describeSource(source), {
+      ...inventory,
+      requireTrusted: bootstrap === "require-inventory",
+    });
+  }
   const result = source.config
     ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
     : verdict;

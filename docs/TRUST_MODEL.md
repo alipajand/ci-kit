@@ -45,7 +45,16 @@ A repository with one maintainer can't require an approving review from someone 
 
 ## Bootstrap
 
-With `config-source: base` and no config on the base yet (the pull request that adopts ci-kit), there is no trusted policy. The plan runs every job and CI result requires every job in `needs` to succeed. That proves the listed jobs passed, not that the list is complete: the same pull request writes the workflow that makes the list. Review the adoption pull request as a policy change.
+With `config-source: base` and no config on the base yet (the pull request that adopts ci-kit), there is no trusted policy. The plan runs every job and CI result requires every job in `needs` to succeed. That proves the listed jobs passed, not that the list is complete: the same pull request writes the workflow that makes the list.
+
+CI result narrows that gap with two inventories:
+
+| Inventory | Source | Trusted? | Check |
+| --- | --- | --- | --- |
+| The `needs` of this job (`GITHUB_JOB`) in the base's copy of this workflow (`GITHUB_WORKFLOW_REF`) | The base commit; the names come from GitHub | Yes | Each job must be in `needs`, and so succeed |
+| The jobs the checkout's `.github/ci-kit.json` names | The pull request | No, self-declared | Each must be in `needs`: the config and the workflow must agree |
+
+When the base has no copy of the workflow, no job of that id, or a job ci-kit can't read as plain block YAML (a whole-job alias such as `result: *gate`, a merge key, an alias in `needs`), there is no trusted inventory. A config in the checkout that is there but doesn't load fails CI result rather than dropping the jobs it names. The verdict says so (`NOTE no trusted job inventory`), and `bootstrap: require-inventory` fails it. Bootstrap verification is weaker than a trusted config in every case: review the adoption pull request as a policy change, with code-owner review or a maintainer's approval.
 
 ## Recompute requirements
 

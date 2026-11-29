@@ -23,6 +23,7 @@ export function runAction(command) {
           needsJson: input("needs"),
           sha: input("sha"),
           planEvidence: input("plan-evidence", "off"),
+          bootstrap: input("bootstrap", "allow"),
           payload: eventPayload(),
         });
       case "merge-conflict":

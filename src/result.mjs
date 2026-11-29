@@ -142,15 +142,24 @@ export function verifyResults(config, needs, context, { planProblems: extra = []
 
 /**
  * The judge without a trusted config (`config-source: base` and the base has none yet, as on the
- * adoption pull request): every job in `needs` must have succeeded, and a draft fails. No
- * configuration can be stricter, so the head's config doesn't matter.
+ * adoption pull request): every job in `needs` must have succeeded, and a draft fails. That
+ * proves the listed jobs passed, not that the list is complete, since the same pull request
+ * writes the workflow that lists them. Two inventories narrow the gap:
+ * - `trusted`: the jobs the base's copy of this workflow made this same job need. Each must be in
+ *   `needs` and have succeeded. Read from the base commit, so the pull request can't shorten it.
+ * - `declared`: the jobs the pull request's own config names (self-declared). Each must be in
+ *   `needs`, which catches a config and a workflow that disagree.
+ * With no trusted inventory the verdict says so; `requireTrusted` then fails it.
  *
  * @param {Record<string, { result?: string }>} needs
  * @param {{ event: string, draft: boolean }} context
  * @param {string} why the line that explains why there is no trusted config
+ * @param {{ trusted?: { where: string, jobs: string[] } | null, untrusted?: string,
+ *   declared?: { where: string, jobs: string[] } | null, requireTrusted?: boolean }} [inventory]
  * @returns {{ ok: boolean, lines: string[] }}
  */
-export function verifyAllSucceeded(needs, context, why) {
+export function verifyAllSucceeded(needs, context, why, inventory = {}) {
+  const { trusted = null, untrusted = "", declared = null, requireTrusted = false } = inventory;
   if (!needs || typeof needs !== "object" || Array.isArray(needs)) {
     return { ok: false, lines: ["FAIL the job results (needs) are missing or not an object."] };
   }
@@ -172,6 +181,29 @@ export function verifyAllSucceeded(needs, context, why) {
     if (mode === "draft" || mode === "conflict") {
       ok = false;
       lines.push(`FAIL ${job} planned \`${mode}\`: the pull request can't merge as it is.`);
+    }
+  }
+  if (trusted) {
+    const missing = trusted.jobs.filter((job) => !Object.hasOwn(needs, job));
+    lines.push(
+      `Trusted job inventory: ${trusted.jobs.length} job${trusted.jobs.length === 1 ? "" : "s"} from ${trusted.where}.`
+    );
+    for (const job of missing) {
+      ok = false;
+      lines.push(`FAIL ${job}: missing (${trusted.where} needs it, this workflow doesn't)`);
+    }
+  } else {
+    lines.push(
+      `${requireTrusted ? "FAIL" : "NOTE"} no trusted job inventory (${untrusted || "unknown"}): only the jobs this workflow lists were checked.`
+    );
+    if (requireTrusted) {
+      ok = false;
+    }
+  }
+  if (declared) {
+    for (const job of declared.jobs.filter((name) => !Object.hasOwn(needs, name))) {
+      ok = false;
+      lines.push(`FAIL ${job}: missing (${declared.where} names it, this workflow doesn't need it)`);
     }
   }
   if (context.event === "pull_request" && context.draft) {
