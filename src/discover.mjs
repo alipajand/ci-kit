@@ -209,7 +209,12 @@ export function readPnpmWorkspace(text) {
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex((line) => /^packages\s*:/.test(line));
   if (start === -1) {
-    return { packages: [], unsupported: null };
+    // A quoted, explicit (`? packages`) or flow-mapping key is valid YAML ci-kit doesn't read: say
+    // so rather than read no packages.
+    const other = lines.some((line) => /^\s*(?:"packages"|'packages'|packages)\s*:|^\s*\?|^\s*\{/.test(yamlCode(line)));
+    return other
+      ? { packages: null, unsupported: "packages is written in a form ci-kit doesn't read" }
+      : { packages: [], unsupported: null };
   }
   const inline = yamlCode(lines[start].replace(/^packages\s*:/, ""));
   if (inline.startsWith("[")) {
@@ -320,8 +325,16 @@ function tomlKey(text) {
 }
 
 const TOML_STRING = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/;
+const BASIC_ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b" };
+/** A basic string's escapes decoded in one pass; `\\uXXXX` and `\\UXXXXXXXX` name a Unicode scalar. */
 const unescapeBasic = (text) =>
-  text.replace(/\\(["\\nt])/g, (_, char) => ({ n: "\n", t: "\t" })[char] ?? char).replace(/\\u[0-9A-Fa-f]{4}/g, "?");
+  text.replace(/\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))/g, (_, short, long, char) => {
+    if (char !== undefined) {
+      return BASIC_ESCAPES[char] ?? char;
+    }
+    const code = parseInt(short ?? long, 16);
+    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+  });
 
 /** A string or a list of strings; anything else is UNSUPPORTED. */
 function tomlValue(raw) {
@@ -363,11 +376,14 @@ function tomlValue(raw) {
  * With `inlineTables` (the ecosystem adapters), booleans, plain numbers and one-line inline
  * tables are read too, an inline table as dotted keys (`dep = { path = "../x" }` gives
  * `dep.path`), and the result has `malformed`: true when a line is neither a header nor a
- * `key = value`, so a file that isn't TOML can't read as one with nothing in it.
+ * `key = value`, so a file that isn't TOML can't read as one with nothing in it, and `tables`: the
+ * keys that are tables (a `[header]` or an inline table, `{}` included), so a caller can tell a
+ * table from a list it expects.
  */
 export function readToml(text, { inlineTables = false } = {}) {
   const values = new Map();
   const unsupported = new Set();
+  const tables = new Set();
   let malformed = false;
   const lines = text.split(/\r?\n/);
   let table = "";
@@ -381,6 +397,7 @@ export function readToml(text, { inlineTables = false } = {}) {
       const key = tomlKey(header[2]);
       table = key === null ? "\0" : header[1] ? `[[${key}]]` : key;
       malformed ||= key === null;
+      tables.add(table);
       continue;
     }
     const eq = code.indexOf("=");
@@ -405,7 +422,7 @@ export function readToml(text, { inlineTables = false } = {}) {
       raw += ` ${tomlCode(lines[++i]).trim()}`;
     }
     if (inlineTables) {
-      tomlRich(raw, full, values, unsupported);
+      tomlRich(raw, full, values, unsupported, tables);
       continue;
     }
     const value = tomlValue(raw);
@@ -415,7 +432,7 @@ export function readToml(text, { inlineTables = false } = {}) {
       values.set(full, value);
     }
   }
-  return inlineTables ? { values, unsupported, malformed } : { values, unsupported };
+  return inlineTables ? { values, unsupported, malformed, tables } : { values, unsupported };
 }
 
 /** The index of the first `char` in `text` outside strings, or -1. */
@@ -470,7 +487,7 @@ function splitInline(body) {
 }
 
 /** A value with booleans, numbers and inline tables read too (`readToml` with `inlineTables`). */
-function tomlRich(raw, key, values, unsupported) {
+function tomlRich(raw, key, values, unsupported, tables) {
   const text = raw.trim();
   if (text === "true" || text === "false") {
     values.set(key, text === "true");
@@ -486,6 +503,7 @@ function tomlRich(raw, key, values, unsupported) {
       unsupported.add(key);
       return;
     }
+    tables.add(key);
     for (const part of parts) {
       const eq = indexOutside(part, "=");
       const sub = eq > 0 ? tomlKey(part.slice(0, eq)) : null;
@@ -493,7 +511,7 @@ function tomlRich(raw, key, values, unsupported) {
         unsupported.add(key);
         return;
       }
-      tomlRich(part.slice(eq + 1), `${key}.${sub}`, values, unsupported);
+      tomlRich(part.slice(eq + 1), `${key}.${sub}`, values, unsupported, tables);
     }
     return;
   }
