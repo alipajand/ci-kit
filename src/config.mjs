@@ -17,6 +17,7 @@ const DEFAULTS = {
   resultJob: "result",
   exactPlan: false,
   fullBranches: ["main"],
+  fullLabels: [],
   workspaces: [],
   components: [],
   workspaceInputs: {},
@@ -110,6 +111,12 @@ export function normalizeConfig(raw) {
     fail("exactPlan must be a boolean");
   }
   stringList(config.fullBranches, "fullBranches");
+  // GitHub label names: at most 50 characters. Checked before anything echoes one.
+  if (
+    stringList(config.fullLabels, "fullLabels").some((name) => name.length > 50 || /[\u0000-\u001f\u007f]/.test(name))
+  ) {
+    fail("fullLabels must be label names of at most 50 printable characters");
+  }
   globList(config.workspaces, "workspaces");
   globList(config.noImpact, "noImpact");
   stringList(config.alwaysRun, "alwaysRun");
