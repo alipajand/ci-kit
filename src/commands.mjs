@@ -527,13 +527,23 @@ export async function runSettings({
   return report.compliant ? 0 : 1;
 }
 
-/** Control characters (and Unicode line separators) shown as `?` in a human-readable line. */
-const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
+/**
+ * Control characters (and Unicode line separators) shown as `?` in a human-readable line, and
+ * the runner's legacy `##[` command marker, which it matches anywhere in a line, broken up.
+ */
+const printable = (value) =>
+  String(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
+    .replace(/##\[/g, "#?[");
+
+/** JSON with each `##[` written `\u0023#[`: the same value to a parser, no command marker in a line. */
+const jsonWithoutMarkers = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
 
 /**
  * The read-only static discovery report (#17): with `json`, the `ci-kit.discovery/v1` document;
  * otherwise one line per finding, each starting with a fixed word so no manifest value can start
- * a line (and so a workflow command). Exits 0 when the scan ran, 2 when the root can't be read.
+ * a line (and so a `::` workflow command). Neither form prints a `##[` marker from a manifest.
+ * Exits 0 when the scan ran, 2 when the root can't be read.
  */
 export function runDiscover({ root, json = false, limits, out = log }) {
   let document;
@@ -546,7 +556,7 @@ export function runDiscover({ root, json = false, limits, out = log }) {
     return 2;
   }
   if (json) {
-    out(JSON.stringify(document, null, 2));
+    out(jsonWithoutMarkers(document));
     return 0;
   }
   const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
