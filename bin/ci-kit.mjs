@@ -22,9 +22,17 @@ const USAGE =
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail]";
 
+/** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
   const index = args.indexOf(`--${name}`);
-  return index === -1 ? fallback : (args[index + 1] ?? fallback);
+  if (index === -1) {
+    return fallback;
+  }
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith("--")) {
+    throw new Error(`ci-kit: --${name} needs a value`);
+  }
+  return value;
 }
 
 async function main(argv) {
