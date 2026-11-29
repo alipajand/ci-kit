@@ -948,6 +948,19 @@ describe("jvm adapter", () => {
     assert.deepEqual(long.unknown, []);
     assert.match(testOf(long, 6), / -P java17,third test$/);
     assert.equal(testOf(long, 24), undefined);
+    // Sets a clash rejects count against the budget too: 999 root profiles list agg, and the one
+    // agg needs for leaf is the root's thousandth, so every reaching set clashes. It stops early.
+    const wide = Array.from({ length: 999 }, (_, at) => profile(`w${at}`, ["agg"])).join("");
+    const started = performance.now();
+    const clashing = scan("jvm", {
+      "pom.xml": pom("r", `<profiles>${wide}${profile("last", ["other"])}</profiles>`),
+      "agg/pom.xml": pom("agg", `<profiles>${profile("last", ["leaf"])}</profiles>`),
+      "agg/leaf/pom.xml": pom("leaf"),
+      "other/pom.xml": pom("other"),
+    });
+    assert.equal(clashing.commands["agg/leaf"], undefined);
+    assert.equal(clashing.commands.agg.test, "mvn -pl agg -am -P w0 test");
+    assert.ok(performance.now() - started < 2000, "the profile search stays within its budget");
     assert.deepEqual(unknownOf("jvm", { "pom.xml": pom("r", `<profiles>${profile("${env}", ["a"])}</profiles>`) }), [
       ": a profile with modules whose id isn't a literal name",
     ]);
