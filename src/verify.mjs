@@ -1,0 +1,924 @@
+/**
+ * The protected verifier (#40): a second judge of a pull request's CI run that the pull request
+ * can't edit.
+ *
+ * Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a
+ * step the pull request can rewrite. The verifier runs instead from a workflow on the default
+ * branch, with ci-kit pinned at a trusted revision, and reads everything through the API: the run,
+ * the pull request, its changed files, the base branch's tip and its config, workflow and
+ * workspace manifests. It never checks out or executes the pull request's code; from the pull
+ * request's tree it reads only its list of changed files and, as data, its workspace manifests
+ * (and, when a person approves a policy change, its workflow file). It then:
+ *
+ * 1. ties the run to exactly one open pull request and checks its identity: the run id, event,
+ *    workflow path and ref, head commit, head repository and branch must all be the pull
+ *    request's, and the head must contain the base branch's current tip, so the run tested what
+ *    would merge now;
+ * 2. fails if the pull request changes a workflow, a local action or the config: the run executed
+ *    those files from the pull request, so its job results say nothing without a human review
+ *    (`approval` is the audited procedure for that review, below);
+ * 3. recomputes the plan with the base's config and the base's and head's workspace graphs;
+ * 4. takes the run's inventory: every job of the workflow, and every leg of each matrix, must be
+ *    in the run exactly once, and the run must have no job the workflow doesn't define;
+ * 5. judges the results with `verifyResults`, as CI result would with a trusted plan.
+ *
+ * Anything it can't answer (an API error, a truncated list, an unexpected value, a stale or
+ * mismatched run) fails. The caller (`runVerify` in commands.mjs) posts the verdict as a check run
+ * on the head and checks that no other App reports a check of the same name.
+ *
+ * With `approval`, a person who passed the protected environment's review (docs/TRUST_MODEL.md,
+ * "Changing the policy") approves one policy change at one head commit. The verifier then requires
+ * a policy change (an approval never stands in for the automatic verdict), plans every job, and
+ * takes the inventory from the head's workflow, which is what the run executed.
+ */
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseConfig, repositoryPath } from "./config.mjs";
+import { matchesAny } from "./glob.mjs";
+import { checkMergeConflict } from "./merge-conflict.mjs";
+import { planJobs } from "./plan.mjs";
+import { verifyResults } from "./result.mjs";
+import { readWorkflow, usesLines } from "./workflow.mjs";
+import { mergeWorkspaces, readWorkspaces } from "./workspaces.mjs";
+
+export const DEFAULT_CHECK_NAME = "ci-kit verify";
+
+const SHA = /^[0-9a-f]{40,64}$/;
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+const SEGMENT = /^[A-Za-z0-9_.-]+$/;
+const BRANCH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
+const POSITIVE = (value) => Number.isSafeInteger(value) && value > 0;
+
+/** The most changed files a comparison lists; at the cap the list may be incomplete. */
+export const COMPARE_FILES_CAP = 300;
+
+/** The most workspace manifests the verifier reads; past it, the plan runs every job. */
+const MANIFESTS_CAP = 300;
+
+/** A value from an API answer, safe for a log line: no control characters, no backticks, short. */
+export function printable(value, max = 200) {
+  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/g, "?");
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Changes the run executed from the pull request: workflows, local actions and the config. */
+export function policyPatterns(configPath, workflowText) {
+  const patterns = [".github/workflows/", ".github/actions/", "**/action.yml", "**/action.yaml", configPath];
+  for (const { ref } of usesLines(workflowText.split("\n"))) {
+    // `./dir` and `$/dir` run this repository's action at the run's commit: the pull request's.
+    const local = ref.match(/^(?:\.\/|\$\/)([^@\s]*)/)?.[1]?.replace(/\/+$/, "");
+    if (local !== undefined) {
+      patterns.push(local === "" || local === "." ? "**" : `${local}/`);
+    }
+  }
+  return [...new Set(patterns.map((pattern) => pattern.toLowerCase()))];
+}
+
+/** The changed files `patterns` cover, compared without regard to case. */
+export const policyChanges = (patterns, changedFiles) =>
+  changedFiles.filter((path) => matchesAny(patterns, path.toLowerCase()));
+
+/**
+ * The first of the config's `fullLabels` (#52) among the pull request's labels, or "". A config
+ * without the key requests nothing. The verdict names the label; `planJobs` reads the labels too.
+ */
+export function fullLabelRequested(config, labels) {
+  const wanted = Array.isArray(config?.fullLabels) ? config.fullLabels : [];
+  return wanted.find((name) => typeof name === "string" && labels.includes(name)) ?? "";
+}
+
+const indentOf = (line) => line.length - line.trimStart().length;
+const isBlank = (line) => line.trim() === "" || line.trimStart().startsWith("#");
+
+/**
+ * `value` without a trailing comment: a `#` after whitespace, outside a quoted scalar (so
+ * `["api # preview", cli] # legs` keeps the quoted `#`). An unterminated quote keeps the rest,
+ * which the list counts then refuse.
+ */
+function stripComment(value) {
+  let quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "#" && i > 0 && /\s/.test(value[i - 1])) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+/**
+ * The index of the `]` that closes a flow list starting at `from`, skipping quoted scalars (so
+ * `['a, [b]', c]` closes after `c`), or -1 when there is none.
+ */
+function closingBracket(text, from) {
+  let quote = "";
+  for (let i = from; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        i++;
+      } else if (char === quote) {
+        quote = "";
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (char === "]") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The number of items in a flow list's inside (`a, "b,c", 'd'`), or null for anything but
+ * scalars. A comma inside a quoted scalar is part of it; an unterminated quote is null.
+ */
+function flowCount(inside) {
+  const items = [];
+  let item = "";
+  let quote = "";
+  for (let i = 0; i < inside.length; i++) {
+    const char = inside[i];
+    if (quote) {
+      if (char === "\\" && quote === '"') {
+        item += char + (inside[++i] ?? "");
+        continue;
+      }
+      if (char === quote) {
+        quote = "";
+      }
+      item += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      item += char;
+    } else if ("[]{}".includes(char)) {
+      return null;
+    } else if (char === ",") {
+      items.push(item.trim());
+      item = "";
+    } else {
+      item += char;
+    }
+  }
+  if (quote) {
+    return null;
+  }
+  items.push(item.trim());
+  const values = items.filter(Boolean);
+  return values.length > 0 ? values.length : null;
+}
+
+/**
+ * The changed files of `sha` against the base's tip `baseSha`, which `sha` contains, so this is
+ * what the pull request adds and what would merge. Both lists name the two commits, never the
+ * pull request (whose files API lists whatever its head is when asked, so a push and a push back
+ * between two reads could swap in another revision's list):
+ * - the comparison's own files, already read with `compared`, when it lists fewer than its cap;
+ * - otherwise the difference of the two commits' git trees, path by path.
+ * Renames name both paths. A list that may be incomplete (a truncated tree) or an answer of an
+ * unexpected shape is a problem: a workflow change in the missing part couldn't be ruled out.
+ *
+ * @returns {Promise<{ files: string[], source: string } | { problem: string }>}
+ */
+async function changedFiles(api, compared, baseSha, sha) {
+  const unknown = {
+    problem:
+      `the changed files between ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} couldn't all be listed; without the ` +
+      "full list a workflow change can't be ruled out, so this needs a human review",
+  };
+  if (!Array.isArray(compared?.files)) {
+    return unknown;
+  }
+  if (compared.files.length < COMPARE_FILES_CAP) {
+    const files = [];
+    for (const entry of compared.files) {
+      for (const name of [entry?.filename, entry?.previous_filename]) {
+        if (typeof name === "string" && name !== "") {
+          files.push(name);
+        }
+      }
+    }
+    return { files, source: "from the comparison" };
+  }
+  const [base, head] = [await api.tree(baseSha), await api.tree(sha)];
+  const entries = (tree) => {
+    if (tree?.truncated !== false || !Array.isArray(tree?.tree)) {
+      return null;
+    }
+    const map = new Map();
+    for (const entry of tree.tree) {
+      if (entry?.type !== "tree" && typeof entry?.path === "string" && entry.path !== "") {
+        map.set(entry.path, `${entry.type} ${entry.mode} ${entry.sha}`);
+      }
+    }
+    return map;
+  };
+  const before = entries(base);
+  const after = entries(head);
+  if (!before || !after) {
+    return unknown;
+  }
+  const files = [...new Set([...before.keys(), ...after.keys()])]
+    .filter((path) => before.get(path) !== after.get(path))
+    .sort();
+  return { files, source: `from the git trees (the comparison lists ${COMPARE_FILES_CAP} or more) of` };
+}
+
+/**
+ * The number of legs a job's `strategy:` makes: the product of its matrix axes, each a list of
+ * literal values (`os: [a, b]`, or a block list). Null when it can't be told without running the
+ * workflow: an expression, `include` or `exclude`, a list of mappings, or a shape this reader
+ * doesn't know. A null count fails the inventory of a job that ran.
+ */
+export function matrixLegs(strategy) {
+  if (!strategy || strategy.inline !== "" || strategy.block.includes("${{")) {
+    return null;
+  }
+  const lines = strategy.block.split("\n");
+  const own = lines.find((line) => !isBlank(line));
+  const at = lines.findIndex((line) => /^\s*matrix:/.test(line) && indentOf(line) === indentOf(own ?? ""));
+  if (at < 0) {
+    return null;
+  }
+  const indent = indentOf(lines[at]);
+  const inline = stripComment(lines[at].trimStart().slice("matrix:".length));
+  const counts = [];
+  if (inline !== "") {
+    if (!inline.startsWith("{") || !inline.endsWith("}")) {
+      return null;
+    }
+    let rest = inline.slice(1, -1).trim();
+    while (rest !== "") {
+      const key = rest.match(/^([A-Za-z_][\w-]*)\s*:\s*\[/);
+      if (!key || key[1] === "include" || key[1] === "exclude") {
+        return null;
+      }
+      const end = closingBracket(rest, key[0].length);
+      const after = end < 0 ? null : rest.slice(end + 1).match(/^\s*(?:,\s*|$)/);
+      const count = after ? flowCount(rest.slice(key[0].length, end)) : null;
+      if (count === null) {
+        return null;
+      }
+      counts.push(count);
+      rest = rest.slice(end + 1 + after[0].length);
+    }
+  } else {
+    const body = [];
+    for (const line of lines.slice(at + 1)) {
+      if (!isBlank(line) && indentOf(line) <= indent) {
+        break;
+      }
+      if (!isBlank(line)) {
+        body.push(line);
+      }
+    }
+    const axis = body.length > 0 ? indentOf(body[0]) : -1;
+    for (let i = 0; i < body.length; i++) {
+      const key = indentOf(body[i]) === axis && body[i].trim().match(/^([A-Za-z_][\w-]*):(?:\s+(.*))?$/);
+      if (!key || key[1] === "include" || key[1] === "exclude") {
+        return null;
+      }
+      const value = stripComment(key[2] ?? "");
+      if (value !== "") {
+        const count = value.startsWith("[") && value.endsWith("]") ? flowCount(value.slice(1, -1)) : null;
+        if (count === null) {
+          return null;
+        }
+        counts.push(count);
+        continue;
+      }
+      let count = 0;
+      const item = i + 1 < body.length ? indentOf(body[i + 1]) : -1;
+      while (i + 1 < body.length && indentOf(body[i + 1]) > axis) {
+        const entry = stripComment(body[i + 1].trim());
+        if (indentOf(body[i + 1]) !== item || !/^- \S/.test(entry) || /^- [[{]|: |:$/.test(entry)) {
+          return null;
+        }
+        count++;
+        i++;
+      }
+      if (count === 0) {
+        return null;
+      }
+      counts.push(count);
+    }
+  }
+  return counts.length > 0 ? counts.reduce((product, count) => product * count, 1) : null;
+}
+
+/**
+ * The display name GitHub gives each job of `workflowText`: its `name:` or its id. A name with an
+ * expression is unknown (null), since only the run knows what it expanded to. `legs` is the number
+ * of matrix legs (1 without a matrix; null when it can't be counted).
+ *
+ * @returns {{ id: string, name: string | null, matrix: boolean, legs: number | null, reusable: boolean }[]}
+ */
+export function jobNames(workflowText) {
+  return readWorkflow(workflowText).jobs.map((job) => {
+    const entry = job.keys.get("name");
+    let name = job.id;
+    if (entry) {
+      const inline = entry.inline.replace(/^(["'])(.*)\1$/, "$2");
+      name = entry.block || inline === "" || inline.includes("${{") ? null : inline;
+    }
+    const strategy = job.keys.get("strategy");
+    return {
+      id: job.id,
+      name,
+      matrix: Boolean(strategy),
+      legs: strategy ? matrixLegs(strategy) : 1,
+      reusable: job.keys.has("uses"),
+    };
+  });
+}
+
+/** A job of the jobs API as a `needs` result: GitHub's conclusion, or its status while unfinished. */
+function resultOf(job) {
+  if (job?.status !== "completed") {
+    return /^[a-z_]{1,30}$/.test(job?.status ?? "") ? job.status : "unknown";
+  }
+  const conclusion = job.conclusion ?? "";
+  if (conclusion === "timed_out") {
+    return "failure";
+  }
+  return /^[a-z_]{1,30}$/.test(conclusion) ? conclusion : "unknown";
+}
+
+/** One result for a job that ran as several matrix legs. */
+function combine(results) {
+  if (results.every((result) => result === results[0])) {
+    return results[0];
+  }
+  const bad = results.find((result) => result !== "success" && result !== "skipped");
+  return bad ?? "mixed";
+}
+
+/**
+ * The run's inventory against the workflow's, and its jobs (from the jobs API) as `needs`, keyed
+ * by the workflow's job ids. Every problem fails the verdict:
+ * - a job the run lists that the workflow doesn't define, or a name two jobs share;
+ * - a job of the workflow the run doesn't list, or lists more than once;
+ * - a matrix job that ran with another number of legs than its matrix makes, two legs of one
+ *   name, or a matrix whose legs can't be counted (a skipped matrix job is listed once, by name);
+ * - a job whose name has an expression, or one that calls a reusable workflow: the run's names
+ *   for those can't be checked against the workflow.
+ *
+ * @returns {{ needs: Record<string, { result: string }>, problems: string[] }}
+ */
+export function mapRunJobs(workflowText, runJobs) {
+  const problems = [];
+  const declared = jobNames(workflowText);
+  for (const job of declared) {
+    if (job.name === null) {
+      problems.push(`job "${job.id}"'s name has an expression, so its result can't be told from the run`);
+    } else if (job.reusable) {
+      problems.push(`job "${job.id}" calls a reusable workflow, whose jobs the verifier can't take the inventory of`);
+    }
+  }
+  const byName = new Map();
+  for (const job of declared.filter((entry) => entry.name !== null)) {
+    byName.set(job.name, byName.has(job.name) ? "ambiguous" : job);
+  }
+  for (const [name, job] of byName) {
+    if (job === "ambiguous") {
+      problems.push(`two jobs are named ${JSON.stringify(printable(name))}, so their results can't be told apart`);
+    }
+  }
+  const place = (name) => {
+    const exact = byName.get(name);
+    if (exact && exact !== "ambiguous") {
+      return { job: exact, leg: false };
+    }
+    const matrix = name.match(/^(.+) \(.+\)$/);
+    const parent = matrix && byName.get(matrix[1]);
+    if (parent && parent !== "ambiguous" && parent.matrix) {
+      return { job: parent, leg: true };
+    }
+    return null;
+  };
+  const seen = new Map();
+  for (const entry of runJobs) {
+    const name = typeof entry?.name === "string" ? entry.name : "";
+    const found = place(name);
+    if (!found) {
+      problems.push(`the run has a job named ${JSON.stringify(printable(name))} that the workflow doesn't define`);
+      continue;
+    }
+    const list = seen.get(found.job.id) ?? { whole: [], legs: [] };
+    (found.leg ? list.legs : list.whole).push({ name, result: resultOf(entry) });
+    seen.set(found.job.id, list);
+  }
+  const needs = {};
+  for (const job of declared) {
+    if (job.name === null || byName.get(job.name) === "ambiguous") {
+      continue;
+    }
+    const { whole, legs } = seen.get(job.id) ?? { whole: [], legs: [] };
+    const label = `job "${job.id}"${job.name === job.id ? "" : ` (${printable(job.name, 80)})`}`;
+    if (whole.length + legs.length === 0) {
+      problems.push(`${label} is missing from the run`);
+      continue;
+    }
+    if (whole.length > 1 || (whole.length === 1 && legs.length > 0)) {
+      problems.push(`the run lists ${label} more than once`);
+    } else if (legs.length > 0) {
+      if (new Set(legs.map((leg) => leg.name)).size !== legs.length) {
+        problems.push(`the run lists a matrix leg of ${label} more than once`);
+      } else if (job.legs === null) {
+        problems.push(
+          `the legs of ${label}'s matrix can't be counted from the workflow, so its inventory can't be checked`
+        );
+      } else if (legs.length !== job.legs) {
+        problems.push(`the run has ${legs.length} of ${label}'s ${job.legs} matrix legs`);
+      }
+    }
+    needs[job.id] = { result: combine([...whole, ...legs].map((entry) => entry.result)) };
+  }
+  return { needs, problems };
+}
+
+/**
+ * The workspace graph at commit `sha` (`which`: "base" or "head"), read through the API: the
+ * manifests are written to a temporary directory and read there by `readWorkspaces`, so the graph
+ * is built exactly as the plan builds it. The manifests are data: nothing in them is run. Returns
+ * `{ workspaces }` or `{ untrusted: why }`, which plans every job.
+ */
+async function workspacesAt(api, sha, patterns, which) {
+  if (patterns.length === 0) {
+    return { workspaces: [] };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "ci-kit-verify-"));
+  try {
+    let read = 0;
+    const copy = async (path) => {
+      if (++read > MANIFESTS_CAP) {
+        throw new Error(`more than ${MANIFESTS_CAP} workspace manifests`);
+      }
+      const found = await api.file(sha, `${path}/package.json`);
+      mkdirSync(join(dir, path), { recursive: true });
+      if (found) {
+        writeFileSync(join(dir, path, "package.json"), found.text);
+      }
+    };
+    // The plan reads any path and any directory name; the API reader only plain segments. A path it
+    // can't read makes the graph untrusted rather than smaller, since a skipped workspace could be
+    // a dependent the plan would select.
+    const readable = (parts) => parts.every((part) => SEGMENT.test(part) && part !== "." && part !== "..");
+    for (const pattern of patterns) {
+      const clean = pattern.replace(/\/+$/, "");
+      const parts = clean.split("/");
+      if (!clean.includes("*")) {
+        if (!readable(parts)) {
+          throw new Error("a workspace path isn't one the verifier can read through the API");
+        }
+        await copy(clean);
+        continue;
+      }
+      const parent = parts.slice(0, -1);
+      if (parts.at(-1) !== "*") {
+        continue; // readWorkspaces refuses the pattern below, as it would in the plan.
+      }
+      if (!readable(parent)) {
+        throw new Error("a workspace pattern's directory isn't one the verifier can read through the API");
+      }
+      const entries = await api.directory(sha, parent.join("/"));
+      if (entries === null) {
+        continue;
+      }
+      if (entries.length >= 1000) {
+        throw new Error(`${parent.join("/") || "the root"} lists 1000 entries or more`);
+      }
+      for (const entry of entries) {
+        if (entry?.type !== "dir") {
+          continue;
+        }
+        if (typeof entry.name !== "string" || !readable([entry.name])) {
+          throw new Error(
+            `${parent.join("/") || "the root"} has a directory whose name the verifier can't read through the API`
+          );
+        }
+        await copy([...parent, entry.name].join("/"));
+      }
+    }
+    return { workspaces: readWorkspaces(dir, patterns) };
+  } catch (error) {
+    return { untrusted: `the ${which}'s workspace graph couldn't be read (${printable(error.message, 120)})` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The run's workflow path and ref: `path` may carry `@<ref>`. */
+function workflowOf(run) {
+  const raw = typeof run?.path === "string" ? run.path : "";
+  const at = raw.indexOf("@");
+  return at < 0 ? { path: raw, ref: "" } : { path: raw.slice(0, at), ref: raw.slice(at + 1) };
+}
+
+/**
+ * Problems with the run as the pull request's run: anything that doesn't match fails. `eventRun`
+ * is the `workflow_run` the event carried, when there is one: it must name the same run, attempt
+ * and commit as the API's answer, so a delayed or replayed event can't stand for a later run.
+ */
+function runMismatches(run, { runId, eventRun, sha, number, pull, repository, workflow }) {
+  const problems = [];
+  if (!POSITIVE(run?.id) || (runId && run.id !== runId)) {
+    return ["the API returned another run"];
+  }
+  if (run.event !== "pull_request") {
+    problems.push(`the run is a ${printable(run.event ?? "unknown", 40)} run; only pull_request runs are verified`);
+  }
+  if (run.status !== "completed") {
+    problems.push(
+      `the run isn't completed (${printable(run.status ?? "unknown", 30)}); a later run is verified when it is`
+    );
+  }
+  if (run.head_sha !== sha) {
+    problems.push("the run's head commit isn't the pull request's head");
+  }
+  const { path, ref } = workflowOf(run);
+  if (path !== workflow) {
+    problems.push(`the run is of ${printable(path || "an unknown workflow", 80)}, not the planned ${workflow}`);
+  }
+  const refs = [`refs/pull/${number}/merge`, `refs/pull/${number}/head`, `refs/heads/${pull.head.ref}`, pull.head.ref];
+  if (ref !== "" && !refs.includes(ref)) {
+    problems.push(`the run's workflow ref ${printable(ref, 80)} isn't the pull request's`);
+  }
+  if (run.head_branch !== pull.head.ref || run.head_repository?.full_name !== pull.head.repo.full_name) {
+    problems.push("the run's head branch and repository aren't the pull request's");
+  }
+  if (run.repository && run.repository.full_name !== repository) {
+    problems.push("the run belongs to another repository");
+  }
+  const listed = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+  if (listed.length > 0) {
+    const own = listed.find((entry) => entry?.number === number);
+    if (!own) {
+      problems.push(`the run names other pull requests, not #${number}`);
+    } else if (own.head?.sha !== sha || own.base?.ref !== pull.base.ref) {
+      problems.push(`the run's record of #${number} has another head or base`);
+    }
+  }
+  if (eventRun) {
+    const same =
+      eventRun.id === run.id &&
+      eventRun.head_sha === run.head_sha &&
+      eventRun.path === run.path &&
+      eventRun.event === run.event &&
+      (eventRun.run_attempt === undefined || eventRun.run_attempt === run.run_attempt);
+    if (!same) {
+      problems.push("the event's run isn't the run the API returns now (another attempt or commit): stale event");
+    }
+  }
+  return problems;
+}
+
+/**
+ * Verifies one completed run of the planned workflow.
+ *
+ * Without `approval`, `runId` names the run (and `eventRun` is the event's copy of it). With
+ * `approval` (`{ number, headSha, actor }`), the run is the newest completed run of the planned
+ * workflow on that head, and only a pull request that changes policy can pass.
+ *
+ * @param {{ api: ReturnType<import("./github.mjs").verifierApi>, repository: string, runId?: number,
+ *   eventRun?: object | null, approval?: { number: number, headSha: string, actor: string } | null,
+ *   configPath?: string, conflictAttempts?: number, conflictIntervalMs?: number,
+ *   progress?: { sha?: string } }} input
+ *   `progress.sha` is set as soon as the head commit is known, so a caller can post a failure on
+ *   it when a later step throws.
+ * @returns {Promise<{ ok: boolean, lines: string[], sha: string, summary: string }>}
+ *   `sha` is the head commit the check belongs on ("" when it couldn't be told), and `summary` one
+ *   short line for the check's title.
+ */
+export async function verifyRun({
+  api,
+  repository,
+  runId = 0,
+  eventRun = null,
+  approval = null,
+  configPath = ".github/ci-kit.json",
+  conflictAttempts = 10,
+  conflictIntervalMs = 3000,
+  progress = {},
+}) {
+  const lines = [];
+  let sha = "";
+  const fail = (why) => ({ ok: false, lines: [...lines, `FAIL ${why}`], sha, summary: why });
+
+  // 1. The pull request, and the run's claim to be its run.
+  let run = null;
+  let number = 0;
+  if (approval) {
+    number = approval.number;
+    sha = SHA.test(approval.headSha ?? "") ? approval.headSha : "";
+    progress.sha = sha;
+    if (!POSITIVE(number) || !sha) {
+      return fail("an approval needs a pull request number and a full head SHA");
+    }
+    lines.push(`Policy-change approval of #${number} at ${sha}, dispatched by ${printable(approval.actor, 40)}.`);
+  } else {
+    run = await api.run(runId);
+    if (run?.id !== runId) {
+      return fail("the API returned another run");
+    }
+    sha = SHA.test(run.head_sha ?? "") ? run.head_sha : "";
+    progress.sha = sha;
+    if (!sha) {
+      return fail("the run's head commit isn't a full SHA");
+    }
+    const event = /^[a-z_]{1,40}$/.test(run.event ?? "") ? run.event : "unknown";
+    lines.push(
+      `Run ${runId} (${event}, attempt ${Number.isSafeInteger(run.run_attempt) ? run.run_attempt : "?"}) on ${sha}.`
+    );
+    if (event !== "pull_request") {
+      return fail(`the run is a ${event} run; only pull_request runs are verified`);
+    }
+    if (run.status !== "completed") {
+      return fail(
+        `the run isn't completed (${printable(run.status ?? "unknown", 30)}); a later run is verified when it is`
+      );
+    }
+    const headRepository = run.head_repository?.full_name ?? "";
+    const headBranch = typeof run.head_branch === "string" ? run.head_branch : "";
+    if (!REPOSITORY.test(headRepository) || headBranch === "" || headBranch.length > 255) {
+      return fail("the run doesn't name its head repository and branch");
+    }
+    // A fork's run lists no pull requests, so ask by the head's owner and branch.
+    const listed = await api.pullsForHead(headRepository.split("/")[0], headBranch);
+    const fromHead = listed.items.filter(
+      (pull) => pull?.head?.repo?.full_name === headRepository && pull?.base?.repo?.full_name === repository
+    );
+    const matching = fromHead.filter((pull) => pull.head.sha === sha);
+    if (matching.length === 0) {
+      const moved = fromHead.find((pull) => SHA.test(pull.head?.sha ?? ""));
+      return fail(
+        moved
+          ? `stale run: the pull request's head is now ${moved.head.sha}, the run tested ${sha}`
+          : "no open pull request has this run's head"
+      );
+    }
+    if (!listed.complete) {
+      return fail("the API didn't list every open pull request from this head");
+    }
+    if (matching.length > 1) {
+      return fail("more than one open pull request has this head, so the run can't be tied to one of them");
+    }
+    number = matching[0].number;
+    if (!POSITIVE(number)) {
+      return fail("the pull request number isn't a positive integer");
+    }
+  }
+  const pull = await api.pull(number);
+  if (pull?.number !== number || pull.state !== "open") {
+    return fail(`pull request #${number} isn't open`);
+  }
+  if (pull.head?.sha !== sha) {
+    const now = SHA.test(pull.head?.sha ?? "") ? pull.head.sha : "unknown";
+    return fail(`stale: the head of #${number} is now ${now}, not ${sha}`);
+  }
+  const headRepository = REPOSITORY.test(pull.head?.repo?.full_name ?? "") ? pull.head.repo.full_name : "";
+  const baseRef = BRANCH.test(pull.base?.ref ?? "") ? pull.base.ref : "";
+  if (!headRepository || typeof pull.head.ref !== "string" || pull.head.ref === "") {
+    return fail(`#${number}'s head isn't a plain branch of a repository`);
+  }
+  if (!baseRef || pull.base?.repo?.full_name !== repository) {
+    return fail(`#${number}'s base isn't a plain branch of ${repository}`);
+  }
+  const draft = pull.draft === true;
+  lines.push(
+    `Pull request #${number}${headRepository === repository ? "" : ` from ${headRepository}`} into ${baseRef}.`
+  );
+
+  // 2. The base: its branch's current tip, which the head must contain. Then the run's merge
+  // commit, whatever base it was made with, has the head's tree, which is what would merge now.
+  const branch = await api.branch(baseRef);
+  const baseSha = branch?.name === baseRef && SHA.test(branch?.commit?.sha ?? "") ? branch.commit.sha : "";
+  if (!baseSha) {
+    return fail(`the API didn't return the tip of ${baseRef}`);
+  }
+  const compared = await api.compare(baseSha, sha);
+  const contains =
+    (compared?.status === "ahead" || compared?.status === "identical") && compared?.merge_base_commit?.sha === baseSha;
+  if (!contains) {
+    return fail(
+      `the head doesn't contain ${baseRef}'s tip ${baseSha}: the run didn't test what would merge now; ` +
+        "update the branch and run CI again"
+    );
+  }
+
+  // 3. The policy, from the base's tip only.
+  const path = repositoryPath(configPath);
+  const configFile = await api.file(baseSha, path);
+  if (configFile === null) {
+    return fail(`no ${path} on the base commit ${baseSha.slice(0, 9)}: there is no trusted policy to verify against`);
+  }
+  const config = parseConfig(configFile.text, `${path} at the base commit ${baseSha.slice(0, 9)}`);
+  if (!WORKFLOW_PATH.test(config.workflow)) {
+    return fail("the base config's workflow isn't a plain .github/workflows/ path");
+  }
+  const workflowFile = await api.file(baseSha, config.workflow);
+  if (workflowFile === null) {
+    return fail(`${config.workflow} isn't on the base commit ${baseSha.slice(0, 9)}`);
+  }
+  lines.push(`Policy: ${path} and ${config.workflow} from ${baseRef} at ${baseSha}.`);
+
+  // 4. The run, when an approval names only the head: the newest completed run of the workflow.
+  if (approval) {
+    const runs = await api.runsForHead(sha);
+    if (!runs.complete) {
+      return fail("the API didn't list every run on this head");
+    }
+    const candidates = runs.items.filter(
+      (entry) =>
+        POSITIVE(entry?.id) &&
+        entry.head_sha === sha &&
+        workflowOf(entry).path === config.workflow &&
+        entry.head_repository?.full_name === headRepository
+    );
+    if (candidates.length === 0) {
+      return fail(`no completed ${config.workflow} run on ${sha}`);
+    }
+    run = candidates.reduce((newest, entry) => (entry.id > newest.id ? entry : newest));
+    runId = run.id;
+    lines.push(`Run ${runId} (attempt ${Number.isSafeInteger(run.run_attempt) ? run.run_attempt : "?"}), the newest.`);
+  }
+  const mismatches = runMismatches(run, {
+    runId,
+    eventRun,
+    sha,
+    number,
+    pull,
+    repository,
+    workflow: config.workflow,
+  });
+  if (mismatches.length > 0) {
+    return fail(mismatches.join("; "));
+  }
+
+  // 5. The changed files, complete, and whether any of them is policy the run executed.
+  const changed = await changedFiles(api, compared, baseSha, sha);
+  if (changed.problem) {
+    return fail(changed.problem);
+  }
+  const files = changed.files;
+  lines.push(`Changed files: ${files.length}, ${changed.source} ${baseSha.slice(0, 9)}...${sha.slice(0, 9)}.`);
+  const edited = policyChanges(policyPatterns(path, workflowFile.text), files);
+  const shown = edited.slice(0, 5).map((file) => printable(file, 80));
+  const named = `${shown.join(", ")}${edited.length > 5 ? ", …" : ""}`;
+  let inventoryText = workflowFile.text;
+  if (!approval && edited.length > 0) {
+    return fail(
+      `#${number} changes ${named}: the run executed the pull request's own workflow, actions or config, so ` +
+        'its job results can\'t be trusted without a human review (docs/TRUST_MODEL.md, "Changing the policy")'
+    );
+  }
+  if (approval) {
+    if (edited.length === 0) {
+      return fail(
+        `#${number} changes no workflow, action or config: an approval only covers a policy change, and never ` +
+          "stands in for the automatic verdict"
+      );
+    }
+    // The run executed the head's workflow: its jobs are the inventory. The file is read as data.
+    const headWorkflow = await api.file(sha, config.workflow);
+    if (headWorkflow === null) {
+      return fail(`${config.workflow} isn't on the head ${sha.slice(0, 9)}`);
+    }
+    inventoryText = headWorkflow.text;
+    lines.push(`Policy change: ${named}. Every job is required; the inventory is the head's ${config.workflow}.`);
+  }
+
+  // 6. The plan, recomputed from the base's config and both workspace graphs.
+  const labels = (Array.isArray(pull.labels) ? pull.labels : [])
+    .map((label) => label?.name)
+    .filter((name) => typeof name === "string" && name.length <= 50 && !/[\u0000-\u001f\u007f]/.test(name));
+  let conflict = false;
+  if (!draft) {
+    const found = await checkMergeConflict({
+      attempts: conflictAttempts,
+      intervalMs: conflictIntervalMs,
+      fetchPull: () => api.pull(number),
+    });
+    conflict = found.conflict;
+    if (!found.known) {
+      lines.push(`NOTE couldn't tell whether #${number} conflicts (${printable(found.detail, 80)}); planned as usual.`);
+    }
+  }
+  // The base's graph and the head's, merged as the plan merges them (GHSA-22rh-jppg-7h4h): the
+  // pull request's manifests can only add to a change's impact, never take from it.
+  const baseGraph = await workspacesAt(api, baseSha, config.workspaces, "base");
+  const headGraph = baseGraph.untrusted ? baseGraph : await workspacesAt(api, sha, config.workspaces, "head");
+  const graph = headGraph.untrusted
+    ? headGraph
+    : { workspaces: mergeWorkspaces(baseGraph.workspaces, headGraph.workspaces) };
+  const label = fullLabelRequested(config, labels);
+  const untrusted = approval
+    ? `a policy change, approved at ${sha.slice(0, 9)}: every job is required`
+    : label
+      ? `label ${printable(label, 50)} requests full verification`
+      : (graph.untrusted ?? "");
+  const plan = planJobs(config, {
+    event: "pull_request",
+    baseRef,
+    draft,
+    conflict,
+    changedFiles: files,
+    workspaces: graph.workspaces ?? [],
+    labels,
+    untrusted,
+  });
+  lines.push(`Plan (recomputed): ${plan.mode} (${plan.reason}).`);
+
+  // 7. The run's inventory and results, by the workflow's job ids.
+  const jobs = await api.jobs(runId);
+  if (!jobs.complete || jobs.total === null || jobs.items.length !== jobs.total) {
+    return fail(`the API listed ${jobs.items.length} of the run's ${jobs.total ?? "?"} jobs`);
+  }
+  // The jobs are the latest attempt's: the run must still be the attempt whose conclusion is judged.
+  // (A partial re-run keeps jobs of earlier attempts, so only a later attempt is refused.)
+  const again = await api.run(runId);
+  const newer = jobs.items.some(
+    (entry) => Number.isSafeInteger(entry?.run_attempt) && entry.run_attempt > run.run_attempt
+  );
+  if (
+    again?.id !== runId ||
+    again.run_attempt !== run.run_attempt ||
+    again.status !== "completed" ||
+    again.conclusion !== run.conclusion ||
+    newer
+  ) {
+    return fail("the run was re-run while it was verified: its jobs and conclusion may be of different attempts");
+  }
+  const mapped = mapRunJobs(inventoryText, jobs.items);
+  const needs = { ...mapped.needs };
+  // An approval requires every job of the run to have succeeded, the planner's own result
+  // included, before the recomputed plan stands in for its outputs. The one exception is the
+  // policy's own: release jobs run only into a full branch.
+  const approvalProblems = [];
+  const exempt = [];
+  if (approval) {
+    const releaseSkips = config.fullBranches.includes(baseRef) ? [] : config.release.jobs;
+    for (const [job, { result }] of Object.entries(mapped.needs)) {
+      if (result === "success") {
+        continue;
+      }
+      if (result === "skipped" && releaseSkips.includes(job)) {
+        exempt.push(job);
+      } else {
+        approvalProblems.push(`${job}: ${result} (an approval requires every job of the run to succeed)`);
+      }
+    }
+  }
+  const resultJob = needs[config.resultJob];
+  delete needs[config.resultJob];
+  const outputs = { mode: plan.mode, reason: plan.reason };
+  for (const [job, runs] of Object.entries(plan.jobs)) {
+    outputs[job] = String(runs);
+  }
+  needs[config.planJob] = { result: "success", outputs };
+
+  // 8. The verdict.
+  const verdict = verifyResults(config, needs, { event: "pull_request", baseRef, draft, labels });
+  let ok = verdict.ok && mapped.problems.length === 0;
+  // The judge's "Plan:" line repeats the recomputed plan; any other line, an unusable plan's
+  // included, stays.
+  const judged = verdict.lines.filter((line) => !line.startsWith(`Plan: ${plan.mode} (`));
+  for (const problem of [...mapped.problems, ...approvalProblems]) {
+    judged.push(`FAIL ${problem}`);
+  }
+  if (approvalProblems.length > 0) {
+    ok = false;
+  }
+  for (const job of exempt) {
+    judged.push(
+      `NOTE ${job}: skipped, a release job, which runs only into ${config.fullBranches.join(", ")}; the approval doesn't cover it`
+    );
+  }
+  const own = resultJob?.result ?? "missing";
+  judged.push(`${own === "success" ? "ok  " : "FAIL"} ${config.resultJob}: ${own} (the workflow's own verdict)`);
+  if (own !== "success") {
+    ok = false;
+  }
+  if (run.conclusion !== "success") {
+    ok = false;
+    judged.push(`FAIL the run concluded ${printable(run.conclusion ?? "without a conclusion", 30)}`);
+  }
+  const first = judged.find((line) => line.startsWith("FAIL "));
+  const passed = approval
+    ? `Policy change approved, and every job of run ${runId} passed${exempt.length > 0 ? ` but release jobs ${exempt.join(", ")}` : ""}`
+    : `Every job ran as the base's policy requires (${plan.mode})`;
+  // The run judged, so the caller can read it again right before it records the verdict.
+  const judgedRun = { id: runId, attempt: run.run_attempt, conclusion: run.conclusion, sha };
+  return { ok, lines: [...lines, ...judged], sha, summary: ok ? passed : first.slice(5), run: judgedRun };
+}

@@ -1,0 +1,124 @@
+# Template for the GitHub Marketplace listing repository (docs/DISTRIBUTION.md, option B).
+# Not an action here: the file isn't named action.yml, so `uses:` can't load it from this
+# repository. For each ci-kit release, the owner renders it into that repository's root
+# action.yml, replacing CI_KIT_SHA with the release's 40-character commit SHA and CI_KIT_VERSION
+# with its tag:
+#
+#   sed -e "s/CI_KIT_SHA/$sha/g" -e "s/CI_KIT_VERSION/$tag/g" action.template.yml > action.yml
+#
+# test/marketplace.test.mjs keeps it in step with the four actions: every input with the same
+# default, every output, and one pinned step per command.
+name: ci-kit change-aware CI
+description: Change-aware CI for GitHub Actions. Plans the jobs a change needs and fails closed at the end.
+author: alipajand
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  command:
+    description: plan, result, merge-conflict or lint. Any other value fails the step.
+    required: true
+  config:
+    description: (plan, result, lint) Path of the ci-kit config, relative to the workspace.
+    required: false
+    default: .github/ci-kit.json
+  config-source:
+    description: (plan, result) workspace or base. Give plan and result the same value.
+    required: false
+    default: workspace
+  token:
+    description: (plan, result, merge-conflict) Token for the GitHub API lookups. See each command's permissions in the ci-kit README.
+    required: false
+    default: ${{ github.token }}
+  needs:
+    description: (result, required there) The workflow's needs context, serialized with toJSON.
+    required: false
+    default: ""
+  plan-evidence:
+    description: (result) off, verify or recompute.
+    required: false
+    default: "off"
+  bootstrap:
+    description: (result) allow or require-inventory.
+    required: false
+    default: allow
+  sha:
+    description: (result) A manual run's pinned commit input, when manual.pinnedSha is on.
+    required: false
+    default: ""
+  fail:
+    description: (merge-conflict) Fail the step on a conflict (true) or only set the output (false).
+    required: false
+    default: "true"
+outputs:
+  mode:
+    description: (plan) draft, conflict, remerge, markdown, full or impact.
+    value: ${{ steps.plan.outputs.mode }}
+  reason:
+    description: (plan) One line on why.
+    value: ${{ steps.plan.outputs.reason }}
+  jobs:
+    description: (plan) JSON object of planned job id to true or false.
+    value: ${{ steps.plan.outputs.jobs }}
+  evidence:
+    description: (plan) Canonical JSON of what the plan saw and decided.
+    value: ${{ steps.plan.outputs.evidence }}
+  evidence-digest:
+    description: (plan) The sha256 digest of the evidence.
+    value: ${{ steps.plan.outputs.evidence-digest }}
+  conflict:
+    description: (merge-conflict) true when the pull request has a merge conflict.
+    value: ${{ steps.merge-conflict.outputs.conflict }}
+runs:
+  using: composite
+  steps:
+    # Fail closed: an unknown command would otherwise match no step and pass.
+    - name: Check the command
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+      run: |
+        case "$COMMAND" in
+          plan | result | merge-conflict | lint) ;;
+          *)
+            echo "::error::command must be plan, result, merge-conflict or lint."
+            exit 1
+            ;;
+        esac
+
+    - name: ci-kit plan
+      id: plan
+      if: inputs.command == 'plan'
+      uses: alipajand/ci-kit/plan@CI_KIT_SHA # CI_KIT_VERSION
+      with:
+        config: ${{ inputs.config }}
+        config-source: ${{ inputs.config-source }}
+        token: ${{ inputs.token }}
+
+    - name: ci-kit result
+      id: result
+      if: inputs.command == 'result'
+      uses: alipajand/ci-kit/result@CI_KIT_SHA # CI_KIT_VERSION
+      with:
+        needs: ${{ inputs.needs }}
+        config: ${{ inputs.config }}
+        config-source: ${{ inputs.config-source }}
+        token: ${{ inputs.token }}
+        plan-evidence: ${{ inputs.plan-evidence }}
+        bootstrap: ${{ inputs.bootstrap }}
+        sha: ${{ inputs.sha }}
+
+    - name: ci-kit merge conflict
+      id: merge-conflict
+      if: inputs.command == 'merge-conflict'
+      uses: alipajand/ci-kit/merge-conflict@CI_KIT_SHA # CI_KIT_VERSION
+      with:
+        fail: ${{ inputs.fail }}
+        token: ${{ inputs.token }}
+
+    - name: ci-kit lint
+      id: lint
+      if: inputs.command == 'lint'
+      uses: alipajand/ci-kit/lint@CI_KIT_SHA # CI_KIT_VERSION
+      with:
+        config: ${{ inputs.config }}

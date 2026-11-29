@@ -1,9 +1,9 @@
 /** Shared entry for the JavaScript actions: runs one command with the action's inputs. */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult } from "./commands.mjs";
+import { runLint, runMergeConflict, runPlan, runResult, runVerify } from "./commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
-import { escapeData, eventPayload, input } from "./github.mjs";
+import { errorText, escapeData, eventPayload, input } from "./github.mjs";
 
 export function runAction(command) {
   const root = resolve(process.env.GITHUB_WORKSPACE || process.cwd());
@@ -30,6 +30,16 @@ export function runAction(command) {
         return runMergeConflict({ token, fail: input("fail", "true") === "true", payload: eventPayload() });
       case "lint":
         return runLint({ root, configPath });
+      case "verify":
+        return runVerify({
+          configPath,
+          token,
+          payload: eventPayload(),
+          checkName: input("check-name", "ci-kit verify"),
+          appId: input("app-id", ""),
+          approve: input("approve-policy", ""),
+          headSha: input("head-sha", ""),
+        });
       default:
         throw new Error(`unknown command ${command}`);
     }
@@ -39,7 +49,9 @@ export function runAction(command) {
       process.exitCode = code;
     },
     (error) => {
-      process.stdout.write(`::error::${escapeData(error instanceof Error ? error.message : String(error))}\n`);
+      process.stdout.write(
+        `::error::${escapeData(errorText(error instanceof Error ? error.message : String(error)))}\n`
+      );
       process.exitCode = 1;
     }
   );
