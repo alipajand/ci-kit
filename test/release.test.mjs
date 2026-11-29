@@ -15,6 +15,7 @@ import {
   checkPackFiles,
   entryCovers,
   isCalendarDate,
+  isReleaseTag,
   loadSigners,
   parseReleaseArgs,
   readOnlyGit,
@@ -175,6 +176,14 @@ describe("release check arguments", () => {
     assert.match(parseReleaseArgs([]).error, /the release commands are/);
     assert.match(parseReleaseArgs(["tag"]).error, /the release commands are/);
     assert.match(parseReleaseArgs(["publish"]).error, /the release commands are/);
+    // Inherited names aren't subcommands: `constructor` would otherwise reach Object.prototype.
+    for (const inherited of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      assert.match(parseReleaseArgs([inherited, "x"]).error, /the release commands are/, inherited);
+    }
+    // Build metadata isn't a release tag: GitHub's API paths can't carry the `+`.
+    assert.match(parseReleaseArgs(["verify", "--tag", "v1.4.0+build.7"]).error, /vX\.Y\.Z/);
+    assert.equal(isReleaseTag("v1.4.0+build.7"), false);
+    assert.equal(isReleaseTag("v1.4.0-rc.1"), true);
     assert.match(parseReleaseArgs(["check", "--no-runtime-deps", "--no-runtime-deps"]).error, /given twice/);
     assert.match(parseReleaseArgs(["check", "--repository", "o/r"]).error, /unknown argument/);
     assert.match(parseReleaseArgs(["verify", "--only", "assets"]).error, /unknown argument/);
@@ -748,6 +757,16 @@ describe("the read-only git runner", () => {
     for (const sub of ["tag", "commit", "push", "update-ref", "fetch", "checkout", "reset", "stash", "config"]) {
       assert.throws(() => git([sub]), /doesn't run git/);
     }
+  });
+
+  it("runs git with optional locks, prompts and lazy fetches off", () => {
+    let env;
+    const git = readOnlyGit(tmpdir(), { run: (cmd, args, opts) => ((env = opts.env), { status: 0, stdout: "" }) });
+    git(["status", "--porcelain"]);
+    assert.equal(env.GIT_OPTIONAL_LOCKS, "0");
+    assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+    // A partial clone's promisor remote is never contacted: status fails rather than fetching.
+    assert.equal(env.GIT_NO_LAZY_FETCH, "1");
   });
 
   it("allows config only as a single --get", () => {
