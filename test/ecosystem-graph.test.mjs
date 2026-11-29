@@ -1,6 +1,6 @@
 /**
  * Threat: with the `components` key, the component graph comes from manifests the pull request
- * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml). Renaming a
+ * can edit (package.json and pnpm-workspace.yaml, pyproject.toml, go.mod and go.work, Cargo.toml, pom.xml and the Gradle build files). Renaming a
  * component, deleting its manifest, dropping a dependency edge, nesting a manifest inside another
  * component, declaring a new component, or breaking a manifest could take a change away from the
  * jobs that select a component by name. This is test/workspace-graph.test.mjs (GHSA-22rh-jppg-7h4h)
@@ -472,5 +472,186 @@ describe("rust components on a pull request", () => {
     isFull(
       plan({ ...SERVER, "apps/server/Cargo.toml": '[package]\nname = "server"\n[dependencies]\nx = """\n1\n"""\n' })
     );
+  });
+});
+
+describe("jvm components on a pull request", () => {
+  const { plan, withConfig } = planner("jvm");
+  const CORE = { "libs/core/src/main/kotlin/acme/Greeting.kt": 'package acme\n\nfun greeting() = "hi"\n' };
+  const MODEL = {
+    "legacy/model/src/main/java/acme/Model.java": "package acme;\n\npublic final class Model { int v; }\n",
+  };
+  const pom = (artifact, body = "") =>
+    `<project><parent><artifactId>legacy-parent</artifactId></parent><artifactId>${artifact}</artifactId>${body}</project>\n`;
+  const SERVICE = pom(
+    "legacy-service",
+    "<dependencies><dependency><artifactId>legacy-model</artifactId></dependency></dependencies>"
+  );
+
+  it("plans a change by its component and every component that depends on it, in Gradle and Maven", () => {
+    const core = plan(CORE);
+    assert.equal(core.outputs.mode, "impact", core.outputs.reason);
+    assert.deepEqual(core.jobs, {
+      "test-app": true,
+      "test-api": true,
+      "test-core": true,
+      "test-legacy": false,
+      "test-rest": true,
+    });
+    const model = plan(MODEL);
+    assert.equal(model.outputs.mode, "impact", model.outputs.reason);
+    assert.deepEqual(model.jobs, {
+      "test-app": false,
+      "test-api": false,
+      "test-core": false,
+      "test-legacy": true,
+      "test-rest": true,
+    });
+    const logic = plan({
+      "build-logic/src/main/kotlin/acme.kotlin.gradle.kts": 'plugins {\n    kotlin("jvm")\n    `maven-publish`\n}\n',
+    });
+    assert.equal(logic.outputs.mode, "impact", logic.outputs.reason);
+    assert.deepEqual(
+      logic.jobs,
+      { "test-app": true, "test-api": true, "test-core": true, "test-legacy": false, "test-rest": true },
+      "every project depends on the included build"
+    );
+  });
+
+  it("still runs test-legacy when the pull request renames the artifact", () => {
+    const renamed = plan({
+      "legacy/service/src/main/java/acme/Service.java": "package acme;\n\npublic final class Service { int v; }\n",
+      "legacy/service/pom.xml": SERVICE.replace("legacy-service", "legacy-service2"),
+    });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-legacy"], true, "the base's graph still calls legacy/service legacy-service");
+  });
+
+  it("still runs test-legacy when the pull request renames the model it depends on, leaving the service alone", () => {
+    const renamed = plan({ "legacy/model/pom.xml": pom("legacy-model2") });
+    assert.equal(renamed.outputs.mode, "impact", renamed.outputs.reason);
+    assert.equal(renamed.jobs["test-legacy"], true, "on the base, legacy-service depends on legacy-model");
+  });
+
+  it("plans full for a change under a project only a settings plugin adds, which the app depends on", () => {
+    // :libs:feature isn't in the settings: its files belong to :libs, and the app's dependency on
+    // it can't be placed. The change must not select :libs alone and skip the app.
+    const APP_BUILD =
+      'plugins {\n    id("acme.kotlin")\n    application\n}\n\ndependencies {\n    implementation(projects.libs.core)\n    implementation(project(":api"))\n    implementation(project(":libs:feature"))\n}\n';
+    const feature = plan(
+      { "libs/feature/src/main/kotlin/acme/Feature.kt": "package acme\n\nfun feature() = 2\n" },
+      { onBase: { "app/build.gradle.kts": APP_BUILD } }
+    );
+    isFull(feature);
+    assert.match(feature.outputs.reason, /:libs:feature, a project the settings don't include/);
+    // The same through a type-safe accessor: projects.libs.feature isn't projects.libs.
+    const accessed = plan(
+      { "libs/feature/src/main/kotlin/acme/Feature.kt": "package acme\n\nfun feature() = 2\n" },
+      { onBase: { "app/build.gradle.kts": APP_BUILD.replace('project(":libs:feature")', "projects.libs.feature") } }
+    );
+    isFull(accessed);
+    assert.match(accessed.outputs.reason, /projects\.libs\.feature that names a project the settings don't include/);
+  });
+
+  it("plans full when the pull request edits the root settings file or a root build file", () => {
+    isFull(plan({ ...CORE, "settings.gradle.kts": 'include(":app", ":libs:util-io", ":api")\n' }));
+    isFull(plan({ "gradle/libs.versions.toml": '[versions]\nkotlin = "2.1.10"\n' }));
+  });
+
+  it("still runs test-legacy when the pull request deletes the pom or the module", () => {
+    isFull(plan({ ...MODEL, "legacy/model/pom.xml": null }));
+    const pointed = plan({ "legacy/model": null });
+    isFull(pointed);
+    assert.match(pointed.outputs.reason, /legacy\/model\/pom\.xml \(no pom\.xml where a Maven module or parent points/);
+    const gone = plan({
+      "legacy/model": null,
+      "legacy/pom.xml":
+        "<project><artifactId>legacy-parent</artifactId><modules><module>service</module></modules></project>\n",
+      "legacy/service/pom.xml": pom("legacy-service"),
+    });
+    assert.equal(gone.outputs.mode, "impact", gone.outputs.reason);
+    assert.equal(gone.jobs["test-legacy"], true, "legacy-service depends on legacy-model on the base");
+  });
+
+  it("reads an applied script's dependencies into the project that applies it", () => {
+    const APP = { "app/src/main/kotlin/acme/Main.kt": "package acme\n\nfun main() = Unit\n" };
+    const SCRIPT = "libs/util-io/version.gradle";
+    const applied = plan(APP, {
+      onBase: { [SCRIPT]: "ext.v = '1'\ndependencies { implementation project(':app') }\n" },
+    });
+    assert.equal(applied.outputs.mode, "impact", applied.outputs.reason);
+    assert.equal(applied.jobs["test-api"], true, "services/api applies a script that depends on :app");
+    assert.equal(plan(APP).jobs["test-api"], false, "without that script line, the api doesn't use the app");
+    isFull(plan({ ...APP, [SCRIPT]: null }));
+  });
+
+  it("still runs test-core when the pull request deletes its build file", () => {
+    const deleted = plan({ ...CORE, "libs/core/build.gradle.kts": null });
+    assert.equal(deleted.outputs.mode, "impact", deleted.outputs.reason);
+    assert.equal(deleted.jobs["test-core"], true, "a Gradle project needs no build file");
+    assert.equal(deleted.jobs["test-app"], true);
+  });
+
+  it("still runs the dependents' jobs when the pull request drops the edges while changing the dependency", () => {
+    const gradle = plan({
+      ...CORE,
+      "app/build.gradle.kts": "plugins {\n    application\n}\n",
+      "services/api/build.gradle.kts": "plugins {\n    `java-library`\n}\n",
+      "libs/util-io/build.gradle": "",
+      "libs/build.gradle.kts": "",
+    });
+    assert.equal(gradle.outputs.mode, "impact", gradle.outputs.reason);
+    assert.equal(gradle.jobs["test-app"], true, "the app depends on core on the base");
+    assert.equal(gradle.jobs["test-api"], true, "the api depends on core on the base");
+    const maven = plan({ ...MODEL, "legacy/service/pom.xml": pom("legacy-service") });
+    assert.equal(maven.jobs["test-legacy"], true, "legacy-service depends on legacy-model on the base");
+  });
+
+  it("still runs test-app when the pull request adds a pom inside the app project", () => {
+    const config = withConfig({ components: [{ adapter: "jvm", include: ["legacy", "app/plugins/*"] }] });
+    const nested = plan(
+      {
+        "app/plugins/decoy/pom.xml": "<project><artifactId>decoy</artifactId></project>\n",
+        "app/plugins/decoy/src/Decoy.java": "class Decoy { int v; }\n",
+      },
+      { onBase: { ".github/ci-kit.json": config, "app/plugins/decoy/src/Decoy.java": "class Decoy {}\n" } }
+    );
+    assert.equal(nested.outputs.mode, "impact", nested.outputs.reason);
+    assert.equal(nested.jobs["test-app"], true, "on the base, app/plugins/decoy is part of :app");
+  });
+
+  it("adds a component's jobs when the pull request adds a dependency on it", () => {
+    const added = plan({
+      "services/api/src/main/java/acme/Api.java": "package acme;\n\npublic final class Api { int v; }\n",
+      "libs/core/build.gradle.kts": 'dependencies {\n    implementation(project(":api"))\n}\n',
+    });
+    assert.equal(added.outputs.mode, "impact", added.outputs.reason);
+    assert.equal(added.jobs["test-core"], true, "core now depends on the api");
+  });
+
+  it("plans full for a component only the pull request declares", () => {
+    const config = withConfig({ components: [{ adapter: "jvm", include: ["legacy", "tools/*"] }] });
+    isFull(
+      plan(
+        { "tools/gen/pom.xml": "<project><artifactId>gen</artifactId></project>\n", "tools/gen/src/Gen.java": "" },
+        { onBase: { ".github/ci-kit.json": config } }
+      )
+    );
+  });
+
+  it("plans full when the base's pom doesn't parse, even if the pull request fixes it", () => {
+    const broken = plan(
+      { ...MODEL, "legacy/service/pom.xml": SERVICE },
+      { onBase: { "legacy/service/pom.xml": "<project>\n" } }
+    );
+    isFull(broken);
+    assert.match(broken.outputs.reason, /legacy\/service\/pom\.xml \(not XML ci-kit can read/);
+  });
+
+  it("plans full when the pull request's manifests hold what ci-kit can't read", () => {
+    const doctype = '<!DOCTYPE project [<!ENTITY m "legacy-model">]>\n' + SERVICE.replace("legacy-model", "&m;");
+    isFull(plan({ ...MODEL, "legacy/service/pom.xml": doctype }));
+    isFull(plan({ ...CORE, "app/build.gradle.kts": "dependencies {\n    implementation(project(name))\n}\n" }));
+    isFull(plan({ ...CORE, "app/build.gradle": "" }));
   });
 });

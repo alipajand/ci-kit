@@ -3,7 +3,7 @@
  * dependencies between them and their conventional commands, for the config's `components` key.
  *
  * An adapter is a frozen object with:
- * - `id`: the ecosystem (`node`, `python`, `go`, `rust`), and `version`: `adapter/v1`.
+ * - `id`: the ecosystem (`node`, `python`, `go`, `rust`, `jvm`), and `version`: `adapter/v1`.
  * - `capabilities`: what it reads (`manifests`, `tools`, `members`, `dependencies`, `commands`).
  * - `detect(reader)`: `{ detected, tools, evidence }`, whether the repository root declares the
  *   ecosystem.
@@ -25,6 +25,7 @@
 
 import { mergeWorkspaces } from "../workspaces.mjs";
 import { goAdapter } from "./go.mjs";
+import { jvmAdapter } from "./jvm.mjs";
 import { nodeAdapter } from "./node.mjs";
 import { ADAPTER_IDS, ADAPTER_VERSION } from "./patterns.mjs";
 import { pythonAdapter } from "./python.mjs";
@@ -35,7 +36,13 @@ export { ADAPTER_IDS, ADAPTER_VERSION };
 export { checkoutReader, commitReader, memoryReader } from "./reader.mjs";
 
 /** The adapters by id. */
-export const ADAPTERS = Object.freeze({ go: goAdapter, node: nodeAdapter, python: pythonAdapter, rust: rustAdapter });
+export const ADAPTERS = Object.freeze({
+  go: goAdapter,
+  jvm: jvmAdapter,
+  node: nodeAdapter,
+  python: pythonAdapter,
+  rust: rustAdapter,
+});
 
 /**
  * One adapter's scan: its components, edges, commands and unknowns, sorted. This is what the

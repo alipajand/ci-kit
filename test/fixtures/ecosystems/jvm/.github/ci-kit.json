@@ -1,0 +1,13 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "jvm", "include": ["legacy"] }],
+  "jobs": {
+    "test-app": { "workspaces": [":app"] },
+    "test-api": { "workspaces": [":api"] },
+    "test-core": { "workspaces": [":libs:core"] },
+    "test-legacy": { "workspaces": ["legacy-service"] },
+    "test-rest": { "workspaces": ["*"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}
