@@ -104,10 +104,16 @@ export async function api(path, token = process.env.GITHUB_TOKEN) {
   return response.json();
 }
 
+/**
+ * Leads every git command: ignore `refs/replace/*`, which would let anything that wrote to the
+ * clone before the plan swap one object (a config blob, a commit) for another.
+ */
+export const GIT = ["--no-replace-objects"];
+
 /** `git rev-parse`, or "" when the revision doesn't exist (a shallow checkout). */
 export function revParse(root, rev) {
   try {
-    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], {
+    return execFileSync("git", [...GIT, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`], {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -122,6 +128,8 @@ const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
 /**
  * The files changed between two commits, or null when either is unknown or isn't a full commit
  * SHA (the values come from the event payload, so nothing else reaches git's command line).
+ * Names come back verbatim (`-z`): without it git quotes a name with non-ASCII characters, a
+ * tab or a newline (`"\303\244.ts"`), and no glob for the real name matches it.
  * `threeDot` compares `head` with its merge base with `base`, as a pull request's "Files changed"
  * does.
  */
@@ -131,14 +139,13 @@ export function changedFilesBetween(root, base, head, { threeDot = false } = {})
   }
   const range = threeDot ? [`${base}...${head}`] : [base, head];
   try {
-    return execFileSync("git", ["diff", "--name-only", "--no-renames", ...range], {
+    return execFileSync("git", [...GIT, "diff", "--name-only", "-z", "--no-renames", ...range], {
       cwd: root,
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
     })
-      .split("\n")
-      .map((line) => line.trim())
+      .split("\0")
       .filter(Boolean);
   } catch {
     return null;
@@ -146,7 +153,7 @@ export function changedFilesBetween(root, base, head, { threeDot = false } = {})
 }
 
 const gitRead = (root, args) =>
-  spawnSync("git", ["--no-replace-objects", ...args], {
+  spawnSync("git", [...GIT, ...args], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
