@@ -2,14 +2,20 @@
 
 Versions follow semantic versioning. Consumers pin a release commit SHA, with the tag as a comment.
 
-## Unreleased
+## 1.3.2 (2026-11-29)
 
+A security release. Upgrade every `alipajand/ci-kit/*` pin to the 1.3.2 release commit SHA, plan and result together.
+
+- Security ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)): `remerge` is disabled. It skipped every job when a pull request's head re-merged an earlier head that had passed, but the earlier run doesn't establish what it verified: it may have run under a different workflow, ci-kit configuration, dependency set or base branch, and the combined merge candidate never ran. So CI result could pass a change whose jobs never ran under its own verification definition. The plan no longer produces `remerge`, and CI result rejects a `remerge` plan and requires every job.
+- Compatibility impact of the fix:
+  - The `remerge` key is still accepted and validated. The plan ignores it and logs a warning; remove it.
+  - Pull requests that `remerge` skipped now run the jobs their changes select.
+  - The plan job no longer needs `actions: read`.
+  - A plan action older than 1.3.2 that reports `remerge` fails CI result 1.3.2, which requires every job. Upgrade both pins together.
 - Fresh verification of the merge candidate (#52):
-  - New `fullLabels` config key. A ready pull request carrying one of these labels plans `full`. CI result treats a skipping plan (`impact`, `remerge`, `markdown`) on such a pull request as unusable and requires every job. Drafts stay blocked. Add `labeled` and `unlabeled` to the workflow's `pull_request` types so adding the label re-runs CI on the current merge candidate.
-  - `exactPlan` now turns `remerge` off. The plan ignores it, and CI result rejects a `remerge` plan.
-  - The starter template now ships with `remerge` off, and its plan job no longer requests `actions: read`. Existing configurations are unchanged.
+  - New `fullLabels` config key. A ready pull request carrying one of these labels plans `full`. CI result treats a skipping plan (`impact`, `markdown`) on such a pull request as unusable and requires every job. Drafts stay blocked. Add `labeled` and `unlabeled` to the workflow's `pull_request` types so adding the label re-runs CI on the current merge candidate.
+  - The starter template ships with `remerge` off, and its plan job no longer requests `actions: read`.
   - ci-kit's own CI turns `remerge` off, drops `actions: read` and uses the `ci:full` label.
-  - README: the limitations of `remerge` (it never tests the combined merge candidate), and the plan to turn it off by default in 2.0.
 
 ## 1.3.1 (2026-11-28)
 

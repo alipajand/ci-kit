@@ -1,7 +1,8 @@
-// Fresh verification of the merge candidate (#52): forced full verification by label, no remerge
-// under exactPlan, and remerge off in ci-kit's own repository and the starter template.
+// Fresh verification of the merge candidate (#52): forced full verification by label, and no
+// remerge (off in ci-kit's own repository and the starter template, and disabled since 1.3.2).
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -76,12 +77,13 @@ describe("fresh verification of the merge candidate", () => {
   });
 
   describe("earlier parents that passed, with a failing combined tree", () => {
-    it("is skipped only by remerge, and remerge never applies under exactPlan", () => {
+    it("is verified whatever remerge or exactPlan say (remerge is disabled since 1.3.2)", () => {
       const remerge = { previous, edited: [] };
-      assert.equal(plan(CONFIG, { remerge }).mode, "remerge", "the documented 1.x trade-off");
-      const strict = plan(exact, { remerge });
-      assert.equal(strict.mode, "impact");
-      assert.deepEqual(selected(strict.jobs), ["test-api", "test-web"]);
+      for (const config of [CONFIG, exact]) {
+        const candidate = plan(config, { remerge });
+        assert.equal(candidate.mode, "impact");
+        assert.deepEqual(selected(candidate.jobs), ["test-api", "test-web"]);
+      }
     });
 
     it("is verified in full when the pull request carries a full label", () => {
@@ -93,15 +95,19 @@ describe("fresh verification of the merge candidate", () => {
   });
 
   describe("stale verification", () => {
-    it("rejects a remerge plan under exactPlan, so the judge requires every job", () => {
-      assert.match(planProblems(exact, outputs("remerge"), READY).join(), /remerge, but exactPlan is on/);
-      assert.equal(verifyResults(exact, needs("remerge", []), READY).ok, false);
-      assert.equal(verifyResults(CONFIG, needs("remerge", []), READY).ok, true, "1.x behaviour kept without it");
+    it("rejects a remerge plan (from an older plan action, say), so the judge requires every job", () => {
+      for (const config of [CONFIG, exact]) {
+        assert.match(planProblems(config, outputs("remerge"), READY).join(), /remerge is disabled since 1\.3\.2/);
+        assert.equal(verifyResults(config, needs("remerge", []), READY).ok, false);
+      }
+      assert.equal(verifyResults(CONFIG, needs("remerge", [], ran(PLANNED)), READY).ok, true, "every job ran");
     });
 
     it("rejects an earlier run whose tests were skipped as evidence for a labeled candidate", () => {
       for (const mode of ["remerge", "markdown", "impact"]) {
-        assert.match(planProblems(labeled, outputs(mode), LABELED).join(), /labeled ci:full that must run every job/);
+        const expected =
+          mode === "remerge" ? /remerge is disabled since 1\.3\.2/ : /labeled ci:full that must run every job/;
+        assert.match(planProblems(labeled, outputs(mode), LABELED).join(), expected);
         assert.equal(verifyResults(labeled, needs(mode, []), LABELED).ok, false, mode);
       }
     });
@@ -169,8 +175,23 @@ describe("fresh verification of the merge candidate", () => {
       const again = run("plan", root, { payload: pr(base, head), env: PR_ENV });
       assert.equal(first.outputs.mode, "impact");
       assert.deepEqual(again.outputs, first.outputs);
-      assert.match(first.stdout, /remerge is ignored: exactPlan verifies every merge candidate/);
+      assert.match(first.stdout, /"remerge" is disabled since ci-kit 1\.3\.2/);
       assert.equal(JSON.parse(first.outputs.jobs)["test-api"], true);
+    });
+
+    it("plans a re-merge of an earlier head from its own diff, with remerge configured", () => {
+      const { root, base, head } = pullRequestCheckout(
+        { "apps/api/a.ts": "a\n" },
+        { onBase: { ".github/ci-kit.json": configWith({ remerge: { workflow: "ci.yml" } }) } }
+      );
+      // GitHub's default checkout: the merge of the pull request's head into the base.
+      const merge = execFileSync("git", ["rev-parse", "HEAD^2"], { cwd: root, encoding: "utf8" }).trim();
+      assert.equal(merge, head, "the checkout merges the pull request's head");
+      const result = run("plan", root, { payload: pr(base, head), env: PR_ENV });
+      assert.equal(result.status, 0, result.stdout);
+      assert.equal(result.outputs.mode, "impact");
+      assert.equal(JSON.parse(result.outputs.jobs)["test-api"], true);
+      assert.match(result.stdout, /"remerge" is disabled since ci-kit 1\.3\.2/);
     });
 
     it("plans a candidate that changes dependencies or unmapped files from its own diff", () => {

@@ -32,7 +32,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      # actions: read # only with "remerge" on: whether CI passed on an earlier head
       contents: read
       pull-requests: read # the merge-conflict check
     outputs:
