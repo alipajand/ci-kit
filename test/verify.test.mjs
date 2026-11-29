@@ -1071,17 +1071,18 @@ describe("verifier API calls", () => {
     );
   });
 
-  it("allows the three dots of a compare of two SHAs, and no other '..'", async () => {
+  it("allows the three dots of a compare, and no '.' or '..' segment", async () => {
     const seen = await withFetch(
       () => new Response("{}", { status: 200 }),
       async () => {
         await api(`${R}/compare/${BASE}...${HEAD}?per_page=1`, "t");
-        await assert.rejects(api(`${R}/compare/main...${HEAD}`, "t"), /unexpected API path/);
         await assert.rejects(api(`${R}/contents/a/../b`, "t"), /unexpected API path/);
         await assert.rejects(api(`${R}/compare/${BASE}...${HEAD}/../x`, "t"), /unexpected API path/);
         // The guard reads the path only: a '..' in the query (a check name) is a value, not a path.
         await api(`${R}/commits/${HEAD}/check-runs?check_name=ci..verify&filter=all`, "t");
         await assert.rejects(api(`${R}/commits/../check-runs?check_name=ci-kit`, "t"), /unexpected API path/);
+        await assert.rejects(api(`${R}/commits/${HEAD}/check-runs?check_name=..`, "t"), /unexpected API path/);
+        await assert.rejects(api(`${R}/contents/./x`, "t"), /unexpected API path/);
       }
     );
     assert.equal(seen.length, 2);

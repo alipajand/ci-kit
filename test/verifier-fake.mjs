@@ -161,6 +161,9 @@ export function fakeGitHub({
       files,
       ...compare,
     },
+    // The commits the contents API reads at, which it can see: a 404 there means "no such file".
+    [`${R}/commits/${baseTip}`]: { sha: baseTip },
+    [`${R}/commits/${HEAD}`]: { sha: HEAD },
     [`${R}/commits/${HEAD}/check-runs`]: () => {
       const all = [...otherChecks, ...ownChecks];
       return { total_count: all.length, check_runs: all };
