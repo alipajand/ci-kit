@@ -36,7 +36,8 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
         │   ├── index.mjs              the registry, scans, and the base-plus-head component graph
         │   ├── node.mjs, python.mjs,  one adapter per ecosystem: detect, components,
         │   │   go.mjs, rust.mjs,      dependencies, commands (pure, over a reader)
-        │   │   jvm.mjs, dotnet.mjs
+        │   │   jvm.mjs, dotnet.mjs,
+        │   │   ruby.mjs
         │   ├── xml.mjs                a strict XML reader (no DOCTYPE) for Maven and MSBuild
         │   ├── reader.mjs             readers: the checkout (no symbolic links), a commit (git),
         │   │                          memory (tests)
