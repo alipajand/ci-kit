@@ -557,9 +557,11 @@ function readWhole(fd, limit) {
  *   left at its old path, or a move inside the call itself, can put the file outside the root
  *   (by path, through the link; bound, with the directory held open), and a replacement holding
  *   another file at the temporary name publishes that file. The identity check after the publish
- *   reports such a change (`EUNSAFE`, `published: true`) but can't undo it. A directory or temporary file created through a
- *   directory moved or replaced just before can also land outside the root; the next check
- *   stops the write and tries to remove the temporary file (best effort, as above).
+ *   can report such a change while it is still visible (`EUNSAFE`, `published: true`); it can't
+ *   guarantee detection (a directory put back before it passes) or undo the publish. A
+ *   directory or temporary file created through a directory moved or replaced just before can
+ *   also land outside the root; the next check stops the write when it sees the change, and
+ *   tries to remove the temporary file (best effort, as above).
  * - The directories above the root are resolved once and checked by path, never bound. On Linux
  *   the root itself is held open and bound like the directories below it.
  * - Between the last check of a target and the rename, a concurrent write to it is lost. A plain
@@ -672,7 +674,7 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
   // directory moved or replaced since the last check, where a source named through the held
   // directory too would follow that directory out of the repository. A path that still resolves
   // (a link left in the directory's place, or another file at that name in a replacement) isn't
-  // covered: the check after the publish reports it.
+  // covered: the check after the publish can report it if it is still visible then.
   const source = join(entry.parent.path, entry.temporary);
   // Read back through the descriptor held since it was created: the content written, and no
   // more. Then its name must still hold that file, with no second link to it.

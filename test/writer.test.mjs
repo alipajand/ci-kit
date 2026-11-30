@@ -6,7 +6,7 @@
 // or between two calls with no hook between them, is documented instead of tested: a directory
 // replaced between its `lstat` and its `open` (the identity check after the open catches it, and
 // `openTree` explains why), and a directory replaced between the two lookups inside one `rename`
-// or `link` (the check after the publish reports it; the temporary file is looked up by path and,
+// or `link` (the check after the publish can report it while it is visible; the temporary file is looked up by path and,
 // on Linux, the target through the directory held open). A test that raced a second process
 // against the writer would pass or fail by timing, so there is none.
 //
