@@ -92,6 +92,7 @@ describe("docs/INSTALL.md first adoption", { skip: process.platform === "win32" 
 
   it("rejects a bad signature", () => {
     assert.equal(passes(sig("BADSIG")), false);
+    assert.equal(passes(sig("BADSIG") + validsig(FPR, FPR)), false, "even next to a VALIDSIG line");
   });
 
   it("rejects a good signature from another key", () => {
