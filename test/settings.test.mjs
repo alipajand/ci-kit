@@ -7,6 +7,7 @@ import { resultCheckName, runSettings } from "../src/commands.mjs";
 import { normalizeConfig } from "../src/config.mjs";
 import { errorText, escapeData, escapeProperty, readSettings } from "../src/github.mjs";
 import { assessSettings, assignableOwners, ownersFor } from "../src/settings.mjs";
+import { assertContract, assertGolden } from "./cli-helpers.mjs";
 import { FIXTURE } from "./helpers.mjs";
 
 const REPO = "/repos/o/r";
@@ -262,6 +263,48 @@ describe("settings", () => {
       2
     );
   });
+  it("--json: one document on stdout, golden, with the same exit codes (0, 1, 2)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    const config = '{"jobs":{"test":{"paths":["src/**"]}}}\n';
+    const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
+    writeFileSync(join(root, ".github/ci-kit.json"), config);
+    writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
+    const branchCopies = {
+      [`${REPO}/contents/.github/ci-kit.json?ref=main`]: file(config),
+      [`${REPO}/contents/.github/workflows/ci.yml?ref=main`]: file(workflow),
+    };
+    const settings = async (options, responses) => {
+      const output = [];
+      const { get } = fakeApi({ ...GOOD, ...branchCopies, ...responses });
+      const code = await runSettings({
+        root,
+        repository: "o/r",
+        branch: "main",
+        get,
+        json: true,
+        out: (line) => output.push(line),
+        ...options,
+      });
+      assert.equal(output.length, 1, "one document, nothing else");
+      const document = JSON.parse(output[0]);
+      assertContract("settings", document);
+      return { code, document };
+    };
+    const good = await settings({}, { [`${REPO}/contents/.github/CODEOWNERS`]: file("* @owner\n") });
+    assert.equal(good.code, 0);
+    assert.equal(good.document.ok, true);
+    assertGolden("settings", good.document);
+    const bad = await settings({}, { [`${REPO}/contents/.github/CODEOWNERS`]: file(".github/ @ci\n") });
+    assert.deepEqual([bad.code, bad.document.ok, bad.document.failed], [1, false, 1]);
+    const usage = await settings({ repository: "nope" });
+    assert.deepEqual([usage.code, usage.document.ok], [2, false]);
+    assert.match(usage.document.error, /needs --repository owner\/name/);
+    const broken = await settings({ configPath: "nope.json" });
+    assert.equal(broken.code, 2);
+    assert.match(broken.document.error, /cannot read nope\.json/);
+  });
+
   it("requires code-owner review when any applicable pull_request rule does, in either order", async () => {
     const off = { type: "pull_request", ruleset_id: 2, parameters: { require_code_owner_review: false } };
     const on = GOOD_RULES.find((rule) => rule.type === "pull_request");
