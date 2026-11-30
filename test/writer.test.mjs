@@ -17,6 +17,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -36,7 +37,7 @@ import { applyWrites, bindsDirectories, planWrite, writeTarget } from "../src/cl
 
 const WINDOWS = process.platform === "win32";
 const temp = () => mkdtempSync(join(tmpdir(), "ci-kit-writer-"));
-const TEMPORARY = /^(.+)\.ci-kit-[0-9a-f]{16}\.tmp$/;
+const TEMPORARY = /^\.ci-kit-[0-9a-f]{16}\.tmp$/;
 
 /** The modes the writer runs in here: by path everywhere, and bound where the platform allows. */
 const MODES = [{ bound: false }, ...(bindsDirectories() ? [{ bound: true }] : [])];
@@ -73,7 +74,7 @@ const listing = (dir) =>
     .sort();
 
 describe("the writer's temporary files (#82)", () => {
-  it("names each one at random, creates it for the owner only, and publishes with the usual mode", () => {
+  it("names each one at random with a fixed length, and gives it the permissions a new file gets", () => {
     const root = temp();
     const plans = [planWrite(root, "a.txt", "one\n"), planWrite(root, "b/c.txt", "two\n")];
     const seen = [];
@@ -82,9 +83,10 @@ describe("the writer's temporary files (#82)", () => {
         if (point !== "staged") return;
         for (const { path, temporary } of detail) {
           const name = temporary.slice(temporary.lastIndexOf(WINDOWS ? "\\" : "/") + 1);
-          assert.equal(TEMPORARY.exec(name)?.[1], path.split("/").at(-1), name);
+          assert.match(name, TEMPORARY);
           assert.equal(readFileSync(temporary, "utf8"), path === "a.txt" ? "one\n" : "two\n");
-          if (!WINDOWS) assert.equal(lstatSync(temporary).mode & 0o777, 0o600, "staged for the owner only");
+          // No mode of ci-kit's own: the file system's creation policy (here the umask) applies.
+          if (!WINDOWS) assert.equal(lstatSync(temporary).mode & 0o777, 0o666 & ~process.umask());
           seen.push(name);
         }
       },
@@ -99,6 +101,38 @@ describe("the writer's temporary files (#82)", () => {
     }
     assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b"]);
     assert.deepEqual(readdirSync(join(root, "b")), ["c.txt"]);
+  });
+
+  it("stages a target whose name is as long as the file system allows", () => {
+    // The temporary name doesn't grow with the target's, so a 250-byte name still stages.
+    const root = temp();
+    const name = `${"w".repeat(246)}.yml`;
+    applyWrites(root, [planWrite(root, name, "on: push\n")]);
+    assert.deepEqual(readdirSync(root), [name]);
+  });
+
+  it("removes a created file's temporary name when the first removal fails", () => {
+    const root = temp();
+    let calls = 0;
+    const remove = (path, options) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      rmSync(path, options);
+    };
+    assert.throws(
+      () => applyWrites(root, [planWrite(root, "a.txt", "mine\n")], { remove }),
+      (error) => {
+        assert.equal(error.code, "EBUSY");
+        assert.equal(error.published, true);
+        assert.deepEqual(
+          error.files.map(({ path, written }) => [path, written]),
+          [["a.txt", true]]
+        );
+        return true;
+      }
+    );
+    assert.equal(calls, 2, "tried again while the name still held the file ci-kit created");
+    assert.deepEqual(readdirSync(root), ["a.txt"], "no second link to the published file is left");
   });
 
   for (const { bound } of MODES) {
@@ -366,49 +400,56 @@ describe("directories replaced while the writer runs (#82)", () => {
       assert.deepEqual(listing(root), ["a.txt"]);
     });
 
-    it(`a directory moved outside the repository after the last check: ${bound ? "the write follows it, and is reported" : "the rename fails"} (${mode})`, (t) => {
-      // The residual no platform closes. Bound (Linux), the rename resolves names in the
-      // directory held open, which is now outside the repository: the file is written there, and
-      // the check after the publish reports it (EUNSAFE, published). By path (macOS, Windows,
-      // and Linux unbound), the rename looks the temporary file up at the old path, doesn't find
-      // it, and fails with nothing written.
-      const root = temp();
-      const elsewhere = join(temp(), "a");
-      mkdirSync(join(root, "a"));
-      writeFileSync(join(root, "a/b.txt"), "old\n");
-      const plans = [planWrite(root, "a/b.txt", "mine\n", { replace: true })];
-      let swapped = false;
-      const at = (point) => {
-        if (point === "publish") swapped = moved(join(root, "a"), elsewhere);
-      };
-      let failure;
-      try {
-        applyWrites(root, plans, { at, bound });
-      } catch (error) {
-        failure = error;
-      }
-      report(t, swapped);
-      if (!swapped) return assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
-      assert.ok(!existsSync(join(root, "a")));
-      if (bound) {
-        assert.equal(failure?.code, "EUNSAFE");
-        assert.match(failure.message, /^a was moved or replaced while ci-kit was writing/);
-        assert.equal(failure.published, true);
-        assert.deepEqual(
-          failure.files.map((file) => [file.path, file.written]),
-          [["a/b.txt", true]]
-        );
-        assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "mine\n", "written outside the repository");
-      } else {
-        assert.equal(failure?.code, "ENOENT");
-        assert.deepEqual(failure.files, []);
-        assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "old\n");
-      }
-      // Bound, the temporary file was renamed into place. By path, ci-kit looks for it where the
-      // directory was, so it stays in the directory that moved; its name says what it is.
-      const left = readdirSync(elsewhere).filter((name) => TEMPORARY.test(name));
-      assert.equal(left.length, bound ? 0 : 1, left.join(", "));
-    });
+    for (const action of ["overwrite", "create"]) {
+      it(`a directory moved outside the repository after the last check, ${action}: ${bound ? "the write follows it, and is reported" : "the publish fails"} (${mode})`, (t) => {
+        // The residual no platform closes. Bound (Linux), the rename or link resolves names in
+        // the directory held open, which is now outside the repository: the file is written
+        // there, and the check after the publish reports it (EUNSAFE, published). By path (macOS,
+        // Windows, and Linux unbound), it looks the temporary file up at the old path, doesn't
+        // find it, and fails with nothing written.
+        const root = temp();
+        const elsewhere = join(temp(), "a");
+        mkdirSync(join(root, "a"));
+        if (action === "overwrite") writeFileSync(join(root, "a/b.txt"), "old\n");
+        const plans = [planWrite(root, "a/b.txt", "mine\n", { replace: true })];
+        assert.equal(plans[0].action, action);
+        let swapped = false;
+        const at = (point) => {
+          if (point === "publish") swapped = moved(join(root, "a"), elsewhere);
+        };
+        let failure;
+        try {
+          applyWrites(root, plans, { at, bound });
+        } catch (error) {
+          failure = error;
+        }
+        report(t, swapped);
+        if (!swapped) return assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
+        assert.ok(!existsSync(join(root, "a")));
+        const left = readdirSync(elsewhere).filter((name) => TEMPORARY.test(name));
+        if (bound) {
+          assert.equal(failure?.code, "EUNSAFE");
+          assert.match(failure.message, /^a was moved or replaced while ci-kit was writing/);
+          assert.equal(failure.published, true);
+          assert.deepEqual(
+            failure.files.map((file) => [file.path, file.written]),
+            [["a/b.txt", true]]
+          );
+          assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "mine\n", "written outside the repository");
+          // A rename moved the temporary file into place; after a link, its name is removed
+          // through the directory held open, so no second link to the file is left.
+          assert.deepEqual(left, []);
+        } else {
+          assert.equal(failure?.code, "ENOENT");
+          assert.deepEqual(failure.files, []);
+          if (action === "overwrite") assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "old\n");
+          else assert.ok(!existsSync(join(elsewhere, "b.txt")));
+          // ci-kit looks for the temporary file where the directory was, so it stays in the
+          // directory that moved; its name says what it is.
+          assert.equal(left.length, 1);
+        }
+      });
+    }
 
     it(`a directory replaced after the last check: ${bound ? "the file stays in the directory checked" : "the rename fails"} (${mode})`, (t) => {
       // The residual window: after the last check, right before the rename. Bound (Linux), the
@@ -484,6 +525,29 @@ describe("directories replaced while the writer runs (#82)", () => {
         message: /^a (is a symbolic link|leads somewhere else)/,
       });
       assert.deepEqual(readdirSync(outside), []);
+    }
+  );
+
+  it(
+    "names a directory it can write in but not read, and writes nothing",
+    { skip: WINDOWS ? "POSIX modes only" : process.getuid?.() === 0 ? "root reads any directory" : false },
+    () => {
+      // Mode 0300: the owner can search and create, but can't open the directory to hold it.
+      const root = temp();
+      mkdirSync(join(root, ".github/workflows"), { recursive: true });
+      const plans = [planWrite(root, "a.txt", "mine\n"), planWrite(root, ".github/workflows/ci.yml", "on: push\n")];
+      chmodSync(join(root, ".github/workflows"), 0o300);
+      try {
+        assert.throws(() => applyWrites(root, plans), {
+          code: "EUNSAFE",
+          message:
+            /^\.github\/workflows can't be opened for reading \(EACCES\): ci-kit writes only in a directory it holds open/,
+        });
+      } finally {
+        chmodSync(join(root, ".github/workflows"), 0o700);
+      }
+      assert.deepEqual(readdirSync(root), [".github"], "nothing staged is left, and nothing is published");
+      assert.deepEqual(readdirSync(join(root, ".github/workflows")), []);
     }
   );
 

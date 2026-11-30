@@ -25,7 +25,6 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
-  fchmodSync,
   fstatSync,
   fsyncSync,
   linkSync,
@@ -284,7 +283,7 @@ const changedError = (path) =>
 
 // The open flags the writer needs. Windows has no O_DIRECTORY, O_NOFOLLOW or O_NONBLOCK: there
 // the identity checks below stand in for the first two, and a FIFO can't be swapped in.
-const { O_RDONLY, O_RDWR, O_CREAT, O_EXCL } = constants;
+const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL } = constants;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
@@ -374,6 +373,16 @@ function openTree(root, { bound = true, at = () => {} } = {}) {
       fd = openSync(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     } catch (error) {
       if (error.code === "ELOOP" || error.code === "ENOTDIR" || error.code === "ENOENT") throw moved(rel);
+      // A directory the owner can search and write but not read (mode 0300) can't be held open,
+      // so it isn't written in: say which one, and why.
+      if (error.code === "EACCES" || error.code === "EPERM")
+        throw Object.assign(
+          unsafe(
+            `${rel === "" ? "the root" : printable(rel)} can't be opened for reading (${error.code}): ci-kit writes ` +
+              "only in a directory it holds open, so it needs read access to it as well as write access"
+          ),
+          { cause: error }
+        );
       throw error;
     }
     const id = fstatSync(fd, EXACT);
@@ -509,13 +518,17 @@ function readWhole(fd, limit) {
  *
  * 1. Check. Every target is read again, and `ECHANGED` is thrown when one no longer holds the text
  *    its plan was made against.
- * 2. Stage. Each file's content goes to a temporary file next to it, with a random name, created
- *    exclusively, readable and writable by the owner only, flushed to disk, and held open.
- * 3. Publish, one file at a time. The temporary file must still be the one created (same device
- *    and inode, one link) with the content written, and the target must still hold its plan's
- *    text. It gets the mode a new file gets (0666 less the umask), and then an `overwrite` renames
- *    it over the file, and a `create` links it into place, which fails rather than replace a file
- *    that appeared since.
+ * 2. Stage. Each file's content goes to a temporary file in the target's directory, with a
+ *    random name of fixed length (`.ci-kit-<16 hex>.tmp`, so a long target name still fits),
+ *    created exclusively and flushed to disk. It gets the permissions any new file there gets
+ *    (the umask, a default ACL, or on Windows the directory's inherited ACL), the same as the file
+ *    it becomes: ci-kit sets no mode of its own, which could grant more than that policy would.
+ *    It is closed once written, so staging holds one descriptor per directory, not per file.
+ * 3. Publish, one file at a time. The temporary file is opened again without following a link,
+ *    and must still be the one created (same device and inode, one link) with the content
+ *    written, and the target must still hold its plan's text. Then an `overwrite` renames it over
+ *    the file, and a `create` links it into place, which fails rather than replace a file that
+ *    appeared since.
  *
  * Every directory is held open from the first lookup (`openTree`), and the root, the directories
  * above it and those below it are looked up by path again after each directory it creates,
@@ -528,14 +541,16 @@ function readWhole(fd, limit) {
  * What it guarantees, and what's left (#82, README "Onboarding commands"):
  *
  * - A directory below the root that is a symbolic link, a junction or another link Node.js
- *   reports, or is replaced between its lookup and its open, is refused. On Linux (with `/proc`),
- *   every name is then resolved from the directory held open, so a directory swapped in at the
- *   same path later doesn't redirect the write by name: the file goes into the directory that
- *   was checked. That is `openat`, not containment (`RESOLVE_BENEATH`): a directory held open
- *   can still be moved outside the repository, and the file then goes there; the check after
- *   the publish reports it (`EUNSAFE`, `published: true`), but doesn't prevent it. Elsewhere
- *   names are resolved by path, and a replacement a check finds stops the write. The rename (or link)
- *   names the temporary file and the target in the same directory, so a directory replaced
+ *   reports, or is replaced between its lookup and its open, is refused, and so is one this
+ *   process can't open for reading (mode 0300): it can't be held. On Linux with a working
+ *   `/proc/self/fd` (`bindsDirectories`), every name is then resolved from the directory held
+ *   open, so a directory swapped in at the same path later doesn't redirect the write by name:
+ *   the file goes into the directory that was checked. That is `openat`, not containment
+ *   (`RESOLVE_BENEATH`): a directory held open can still be moved outside the repository, and
+ *   the file then goes there; the check after the publish reports it (`EUNSAFE`,
+ *   `published: true`), but doesn't prevent it. Elsewhere (macOS, Windows, a Linux without
+ *   `/proc`) names are resolved by path, and a replacement a check finds stops the write. The
+ *   rename (or link) names the temporary file and the target in the same directory, so a directory replaced
  *   after the last check makes it fail, the temporary file not being there, rather than write
  *   elsewhere. What's left: a replacement timed between the two lookups inside that one call
  *   can still move the file out of the root, and the check after the publish reports it
@@ -601,12 +616,14 @@ function publishAll(tree, plans, writes, { remove, written, at }) {
       const { rel, name } = split(plan.path);
       const parent = tree.dir(rel, true);
       tree.verify();
-      const temporary = `${name}.ci-kit-${randomBytes(8).toString("hex")}.tmp`;
-      const fd = openSync(join(tree.ref(parent), temporary), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+      const temporary = `.ci-kit-${randomBytes(8).toString("hex")}.tmp`;
+      const fd = openSync(join(tree.ref(parent), temporary), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o666);
       const entry = { parent, temporary, fd, id: fstatSync(fd, EXACT), bytes: Buffer.from(plan.content, "utf8") };
       staged.set(plan, entry);
       writeFileSync(fd, entry.bytes);
       fsyncSync(fd);
+      closeSync(fd);
+      entry.fd = null;
       tree.verify();
     }
     at(
@@ -628,11 +645,10 @@ function publishAll(tree, plans, writes, { remove, written, at }) {
       try {
         publish(tree, plan, before, entry, { remove, at, temporaryOf });
       } catch (error) {
-        if (error.published) {
-          done.push({ ...plan, written: true });
-        } else {
-          staged.set(original, entry);
-        }
+        if (error.published) done.push({ ...plan, written: true });
+        // Kept for discardAll: after a create was linked, its temporary name is a second link to
+        // the published file, removed only while it still is the file this call created.
+        staged.set(original, entry);
         discardAll();
         throw Object.assign(error, { files: done });
       }
@@ -643,23 +659,26 @@ function publishAll(tree, plans, writes, { remove, written, at }) {
   return done;
 }
 
-/**
- * The mode a new file gets: 0666 less the umask. Reading the umask sets it twice (DEP0139, a
- * documentation-only deprecation): harmless in the CLI, which has no other thread.
- */
-const newFileMode = () => 0o666 & ~process.umask();
-
 /** Publishes one staged file, as applyWrites describes. */
 function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
   const replaced = () =>
     unsafe(`the temporary file for ${printable(plan.path)} was changed or replaced; nothing more is written`);
   tree.verify();
-  fchmodSync(entry.fd, newFileMode());
-  const held = fstatSync(entry.fd, EXACT);
-  const bytes = readWhole(entry.fd, entry.bytes.length + 1);
-  if (!sameFile(held, entry.id) || !bytes.equals(entry.bytes)) throw replaced();
-  closeSync(entry.fd);
-  entry.fd = null;
+  // Opened again without following a link, and read only once it is the file this call created.
+  let fd;
+  try {
+    fd = openSync(temporaryOf(entry), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP", "EMLINK"].includes(error.code)) throw replaced();
+    throw error;
+  }
+  try {
+    const held = fstatSync(fd, EXACT);
+    if (!held.isFile() || !sameFile(held, entry.id)) throw replaced();
+    if (!readWhole(fd, entry.bytes.length + 1).equals(entry.bytes)) throw replaced();
+  } finally {
+    closeSync(fd);
+  }
   const now = lstatOrNull(temporaryOf(entry));
   if (now === null || !now.isFile() || !sameFile(now, entry.id) || now.nlink !== 1n) throw replaced();
   // The last check, as late as it can be: the file still holds what the plan was made against.
