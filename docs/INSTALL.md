@@ -23,15 +23,15 @@ From 1.4.0 (1.3.2 and earlier have none), each release also carries a CycloneDX 
 gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
 ```
 
-To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it:
+To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it, run the CLI at a commit you already trust, such as your current pin (`<trusted sha>`), from GitHub. No install or checkout is needed:
 
 <!-- doctest: skip network: reads a published release and its attestations from GitHub -->
 ```bash
-node bin/ci-kit.mjs release verify --tag v<version> --repository alipajand/ci-kit
-node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> --repository alipajand/ci-kit
+npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify --tag v<version> --repository alipajand/ci-kit
+npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify-upgrade --from <old sha> --to <new sha> --repository alipajand/ci-kit
 ```
 
-Both are read-only ([CLI](CLI.md)).
+Both are read-only ([CLI](CLI.md)). In a ci-kit checkout, `node bin/ci-kit.mjs` runs the same commands.
 
 You can rebuild a release yourself and compare it with the published tarball. `npm pack` writes fixed timestamps and file modes, so the same tree packed by the same npm version gives the same bytes; the release notes name the Node and npm versions the release was packed with. In a clean checkout of the tag:
 
@@ -63,13 +63,16 @@ npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
 
 The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
 
-**Actions.** Resolve the tag to its commit, check that the release is signed and immutable, and pin that SHA:
+**Actions.** Resolve the tag to its commit, check the release, and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag, so run `release verify --tag` too, as [above](#versions), before you pin:
 
 <!-- doctest: skip network: reads the release from GitHub -->
 ```bash
 gh api repos/alipajand/ci-kit/commits/v1.5.0 --jq .sha
 gh release verify v1.5.0 --repo alipajand/ci-kit
+npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify --tag v1.5.0 --repository alipajand/ci-kit
 ```
+
+On a first adoption, with no earlier pin to trust, `<trusted sha>` can only be the SHA the first command printed, so that check runs the code it checks. Confirm the signer on your own as well: in a clone, `git verify-tag v1.5.0`, against the fingerprints in [.github/release-signers](../.github/release-signers).
 
 **CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
 
