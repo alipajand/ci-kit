@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { GITHUB_ACTIONS_APP_ID, runUrl, runVerify } from "../src/commands.mjs";
 import { api, encodeQueryValue, listPages, verifierApi } from "../src/github.mjs";
+import { readFileSync } from "node:fs";
+import { parseConfig } from "../src/config.mjs";
+import { planJobs } from "../src/plan.mjs";
 import {
+  POLICY_INPUTS,
   fullLabelRequested,
   jobNames,
   mapRunJobs,
@@ -10,6 +14,7 @@ import {
   policyChanges,
   policyPatterns,
   printable,
+  unreconstructedInput,
 } from "../src/verify.mjs";
 import { readWorkflow } from "../src/workflow.mjs";
 import {
@@ -574,6 +579,66 @@ describe("verifier with ecosystem adapter components (GHSA-65r6-pc6f-g83v)", () 
     const { code, text } = await withComponents([]);
     assert.equal(code, 0, text);
     assert.match(text, /Plan \(recomputed\): impact \(affects api\)/);
+  });
+});
+
+describe("verifier policy inputs (#26)", () => {
+  // The verifier has to reconstruct every input that can change which jobs are required, and
+  // require every job for one it doesn't. These tests hold the inventory to the config's keys, so
+  // a key added to the schema or the normalizer fails here until it is classified.
+  const schema = JSON.parse(readFileSync(new URL("../schema/ci-kit.config.v1.json", import.meta.url), "utf8"));
+  const template = parseConfig(TEMPLATE_CONFIG);
+  const HANDLINGS = new Set(["reconstructed", "event", "judge", "inert", "full"]);
+
+  it("classifies every key of the config schema and of a normalized config, and nothing else", () => {
+    assert.deepEqual(Object.keys(POLICY_INPUTS).sort(), Object.keys(schema.properties).sort());
+    for (const key of Object.keys(template)) {
+      assert.ok(Object.hasOwn(POLICY_INPUTS, key), `${key} isn't classified`);
+    }
+    for (const [key, input] of Object.entries(POLICY_INPUTS)) {
+      assert.ok(HANDLINGS.has(input.handling), `${key}: ${input.handling}`);
+      assert.equal(typeof input.active === "function", input.handling === "full", key);
+    }
+    assert.ok(Object.isFrozen(POLICY_INPUTS));
+  });
+
+  it("reconstructs the template's config", () => {
+    assert.equal(unreconstructedInput(template), "");
+    assert.equal(unreconstructedInput({ ...template, components: [] }), "");
+  });
+
+  it("requires every job for components, an input it doesn't reconstruct yet", () => {
+    const config = parseConfig(JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), components: ["go"] }));
+    assert.equal(
+      unreconstructedInput(config),
+      "the verifier doesn't reconstruct components yet: every job is required"
+    );
+  });
+
+  it("requires every job for a key it doesn't know, whatever its value, and encodes the key", () => {
+    for (const value of [false, null, 0, "", [], {}]) {
+      assert.match(
+        unreconstructedInput({ ...template, laterKey: value }),
+        /^the verifier doesn't know the config key "laterKey": every job is required$/
+      );
+    }
+    const hostile = unreconstructedInput({ ...template, "a\n::error::b": true });
+    assert.ok(!/[\n\r]/.test(hostile), hostile);
+    assert.match(hostile, /a\?::error::b/);
+  });
+
+  it("never shortens the plan: an unreconstructed input plans every job, required", () => {
+    const config = { ...template, laterKey: true };
+    const reason = unreconstructedInput(config);
+    const plan = planJobs(template, {
+      event: "pull_request",
+      baseRef: "feature",
+      changedFiles: ["apps/api/src/index.js"],
+      untrusted: reason,
+    });
+    assert.equal(plan.mode, "full");
+    assert.equal(plan.reason, reason);
+    assert.ok(Object.values(plan.jobs).every(Boolean), JSON.stringify(plan.jobs));
   });
 });
 
