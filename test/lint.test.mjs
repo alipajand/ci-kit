@@ -697,6 +697,9 @@ describe("lint rules", () => {
 
   it("requires ready_for_review when drafts are skipped", () => {
     assert.deepEqual(rules(GOOD.replace(", ready_for_review", "")), ["draft-ready"]);
+    const bracket = GOOD.replaceAll("pull_request.draft", 'pull_request["draft"]');
+    assert.notEqual(bracket, GOOD);
+    assert.deepEqual(rules(bracket.replace(", ready_for_review", "")), ["draft-ready"]);
   });
 
   it("honours an inline ignore with its reason", () => {
@@ -738,8 +741,8 @@ describe("plan wiring", () => {
     );
     assert.match(
       broken(
-        "${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.migrations",
-        "${{ github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.migrations"
+        "${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.migrations",
+        "${{ (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.migrations"
       ).join(),
       /plan-guard: Job `migrations` its `if:` lacks `!cancelled\(\)`/
     );
@@ -784,7 +787,7 @@ describe("plan wiring", () => {
     );
     // An `if:` is read as YAML decodes it.
     const guard =
-      "${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.test-api != 'false') }}";
+      "${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.test-api != 'false') }}";
     assert.deepEqual(broken(guard, `"${guard.replace("!cancelled", "\\x21cancelled")}"`), []);
     // A modelled escape is read as what it decodes to: the template's plan step, unchanged.
     assert.deepEqual(
@@ -956,6 +959,98 @@ describe("plan wiring", () => {
         .join(),
       /alwaysRun names `typecheck`/
     );
+  });
+});
+
+describe("draft-profile rule", () => {
+  const PROFILED = normalizeConfig({
+    ...JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8")),
+    draft: { jobs: ["test-api", "migrations"] },
+  });
+  const found = (text, config = PROFILED) =>
+    lintWorkflow("t.yml", text, config)
+      .filter((f) => f.rule === "draft-profile")
+      .map((f) => f.message);
+  const edit = (from, to) => {
+    assert.ok(TEMPLATE.includes(from), from);
+    return TEMPLATE.replace(from, to);
+  };
+  const OLD_GUARD = (job) =>
+    `\${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.${job} != 'false') }}`;
+  const NEW_GUARD = (job) =>
+    `\${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.${job} != 'false') }}`;
+
+  it("passes the template with a profile, and a workflow without one", () => {
+    assert.deepEqual(lintWorkflow("t.yml", TEMPLATE, PROFILED), []);
+    // Without a profile the rule reads nothing: drafts may skip every job, as before 1.6.0.
+    const skipping = edit("    # Runs on a draft too", "    if: github.event.pull_request.draft != true\n    # Runs");
+    assert.deepEqual(found(skipping, TEMPLATE_CONFIG), []);
+    assert.deepEqual(found(edit(NEW_GUARD("test-api"), OLD_GUARD("test-api")), TEMPLATE_CONFIG), []);
+  });
+
+  it("reports a plan job that skips drafts", () => {
+    const text = edit("    # Runs on a draft too", "    if: github.event.pull_request.draft != true\n    # Runs");
+    assert.deepEqual(found(text), [
+      "Plan job `changes` skips drafts, so the draft profile (test-api, migrations) never runs: drop the draft condition from its `if:`.",
+    ]);
+  });
+
+  it("reports a profile job that skips drafts, and only profile jobs", () => {
+    const text = edit(NEW_GUARD("migrations"), OLD_GUARD("migrations"));
+    assert.deepEqual(found(text), [
+      "Job `migrations` is in the draft profile, but its `if:` skips drafts: guard them with " +
+        "`(github.event.pull_request.draft != true || needs.changes.result == 'success')`, so it follows the plan on a draft.",
+    ]);
+    // test-web isn't in the profile: it may skip drafts.
+    assert.deepEqual(found(edit(NEW_GUARD("test-web"), OLD_GUARD("test-web"))), []);
+    // A profile job with no draft condition at all runs on a draft: nothing to report.
+    const plain = NEW_GUARD("test-api").replace(
+      "(github.event.pull_request.draft != true || needs.changes.result == 'success') && ",
+      ""
+    );
+    assert.deepEqual(found(edit(NEW_GUARD("test-api"), plain)), []);
+  });
+
+  it("reads a draft reference in bracket form, or in another case, as the dot form", () => {
+    const bracket = (text) => text.replaceAll("pull_request.draft", "pull_request['draft']");
+    const plan = edit("    # Runs on a draft too", "    if: github.event['pull_request']['draft'] != true\n    # Runs");
+    assert.match(found(plan).join(), /^Plan job `changes` skips drafts/);
+    assert.match(
+      found(edit("    # Runs on a draft too", "    if: github.event.Pull_Request.Draft != true\n    # Runs")).join(),
+      /^Plan job `changes` skips drafts/
+    );
+    // The guard in bracket form is the guard: a guarded profile job is fine, an old one isn't.
+    assert.deepEqual(found(edit(NEW_GUARD("migrations"), bracket(NEW_GUARD("migrations")))), []);
+    assert.match(
+      found(edit(NEW_GUARD("migrations"), bracket(OLD_GUARD("migrations")))).join(),
+      /^Job `migrations` is in the draft profile, but its `if:` skips drafts/
+    );
+  });
+
+  it("exempts the guard only as a condition of its own", () => {
+    const guard = "(github.event.pull_request.draft != true || needs.changes.result == 'success')";
+    const SKIPS = /^Job `migrations` is in the draft profile, but its `if:` skips drafts/;
+    // Negated, or inside an `||`, the guard skips drafts: reported. The other guards are unchanged.
+    for (const changed of [`!${guard}`, `(${guard} || github.event.pull_request.draft != true)`]) {
+      const text = edit(NEW_GUARD("migrations"), NEW_GUARD("migrations").replace(guard, changed));
+      assert.match(found(text).join(), SKIPS, changed);
+    }
+    // An `&&` inside a string literal or parentheses doesn't split a term.
+    const quoted = NEW_GUARD("migrations").replace("!cancelled()", "!cancelled() && 'a && b' != ''");
+    assert.deepEqual(found(edit(NEW_GUARD("migrations"), quoted)), []);
+  });
+
+  it("is silenced by a ci-kit-ignore comment, and reports a profile job ci-kit can't read", () => {
+    const text = edit(
+      `  migrations:\n    name: Migrations\n    needs: changes\n    if: ${NEW_GUARD("migrations")}`,
+      `  # ci-kit-ignore: draft-profile checked by hand\n  migrations:\n    name: Migrations\n    needs: changes\n    if: ${OLD_GUARD("migrations")}`
+    );
+    assert.deepEqual(
+      lintWorkflow("t.yml", text, PROFILED).filter((f) => f.rule === "draft-profile"),
+      []
+    );
+    const unread = found(edit("  migrations:\n", "  migrations:\n    <<: *defaults\n"));
+    assert.match(unread.join(), /can't read job `migrations` with certainty[^]*ci-kit-ignore: draft-profile/);
   });
 });
 

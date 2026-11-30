@@ -11,7 +11,7 @@ import { closure, plannedEdges } from "../src/graph.mjs";
 import { withDependents } from "../src/workspaces.mjs";
 import { api } from "../src/github.mjs";
 import { globToRegExp, matchesAny } from "../src/glob.mjs";
-import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs } from "../src/plan.mjs";
+import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs, planProblems } from "../src/plan.mjs";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -418,6 +418,69 @@ describe("properties", () => {
           const ctx = { event: "pull_request", baseRef: "develop", draft: true };
           assert.equal(verifyResults(CONFIG, n, ctx).ok, false);
         }),
+        RUNS
+      );
+    });
+
+    // #23: a draft profile runs some jobs on a draft for early feedback, and never lets one pass.
+    // No profile, or one of any non-empty set of planned jobs; any plan (the planner's own
+    // included), any results, with or without exactPlan, on any base branch.
+    const profiled = fc
+      .record({
+        profile: fc.option(fc.subarray(JOBS, { minLength: 1 }), { nil: null }),
+        exactPlan: fc.boolean(),
+      })
+      .map(({ profile, exactPlan }) =>
+        normalizeConfig({ ...RAW, exactPlan, ...(profile ? { draft: { jobs: profile } } : {}) })
+      );
+    const draftContext = fc.record({
+      event: fc.constant("pull_request"),
+      baseRef: fc.constantFrom("main", "develop"),
+      draft: fc.constant(true),
+      labels: fc.subarray(["ci:full"]),
+    });
+
+    it("fails closed: a draft never passes, with or without a draft profile", () => {
+      fc.assert(
+        fc.property(profiled, needs, draftContext, (config, n, ctx) => {
+          assert.equal(verifyResults(config, n, ctx).ok, false);
+        }),
+        RUNS
+      );
+    });
+
+    it("fails closed: a draft never passes, even when the planner's own plan ran and every job succeeded", () => {
+      fc.assert(
+        fc.property(
+          profiled,
+          draftContext,
+          fc.option(fc.array(path, { maxLength: 4 }), { nil: null }),
+          (config, ctx, files) => {
+            const plan = planJobs(config, { ...ctx, changedFiles: files });
+            assert.equal(plan.mode, "draft");
+            const outputs = { mode: plan.mode, reason: plan.reason };
+            for (const [job, runs] of Object.entries(plan.jobs)) {
+              outputs[job] = String(runs);
+            }
+            assert.deepEqual(planProblems(config, outputs, ctx), []);
+            // The plan selects exactly the profile: nothing without one.
+            const profile = config.draft ? config.draft.jobs : [];
+            assert.deepEqual(
+              JOBS.filter((job) => plan.jobs[job]),
+              JOBS.filter((job) => profile.includes(job))
+            );
+            const all = Object.fromEntries([...JOBS, ...CONFIG.alwaysRun].map((job) => [job, { result: "success" }]));
+            const verdict = verifyResults(config, { changes: { result: "success", outputs }, ...all }, ctx);
+            assert.equal(verdict.ok, false);
+            assert.equal(verdict.lines.at(-1).startsWith("FAIL draft: "), true);
+            assert.equal(
+              verdict.lines.some((line) => line.startsWith("Draft profile: ")),
+              profile.length > 0
+            );
+            // Without a trusted config, a draft fails too.
+            assert.equal(verifyAllSucceeded({ changes: { result: "success", outputs }, ...all }, ctx, "why").ok, false);
+          }
+        ),
         RUNS
       );
     });

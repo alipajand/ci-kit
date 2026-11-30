@@ -14,13 +14,14 @@
  *   everywhere else; on a manual run the `manual.jobs` succeeded and the other release jobs were
  *   skipped;
  * - a manual run with `pinnedSha` names a full lowercase commit SHA that is the run's own commit;
- * - the pull request isn't a draft and has no merge conflict;
+ * - the pull request isn't a draft and has no merge conflict. A draft with a draft profile
+ *   (`draft: { "jobs" }`) still fails: a line reports how the profile's jobs went;
  * - every job in `needs` that the configuration doesn't know succeeded.
  * Cancelled, missing and unknown results never pass.
  */
 
 import { knownJobs } from "./config.mjs";
-import { planProblems } from "./plan.mjs";
+import { draftProfile, planProblems } from "./plan.mjs";
 
 export const PINNED_SHA = /^[0-9a-f]{40}$/;
 
@@ -135,7 +136,16 @@ export function verifyResults(config, needs, context, { planProblems: extra = []
   }
   if (isDraft) {
     ok = false;
-    lines.push("FAIL draft: CI runs once the pull request is marked ready for review.");
+    const profile = draftProfile(config);
+    if (profile.length === 0) {
+      lines.push("FAIL draft: CI runs once the pull request is marked ready for review.");
+    } else {
+      // Early feedback only: whatever the profile's jobs did, a draft never passes.
+      const results = profile.map((job) => `${job}: ${needs[job]?.result ?? "missing"}`);
+      const passed = profile.filter((job) => needs[job]?.result === "success").length;
+      lines.push(`Draft profile: ${passed} of ${profile.length} passed (${results.join(", ")}).`);
+      lines.push("FAIL draft: normal CI planning resumes once the pull request is marked ready for review.");
+    }
   }
   return { ok, lines };
 }

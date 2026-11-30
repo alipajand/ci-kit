@@ -114,6 +114,7 @@ The verifier is the only check of the third kind outside the pull request's cont
 | The config | The base's tip | Read; a pull request that changes it fails the check |
 | `jobs`, `fullBranches`, `fullLabels`, `markdownOnly`, `noImpact`, `alwaysRun`, `alwaysRunPaths`, `workspaceInputs`, `release`, `planJob`, `resultJob` | The base's config | Reconstructed, by the plan's own `planJobs` |
 | `workspaceDependencies` | The base's config | Reconstructed: `planJobs` adds the declared edges to the workspace graph the verifier reads. An edge to a name outside the base's graph makes its dependent uncertain, which selects more jobs, not fewer |
+| `draft` | The base's config, with the draft state above | Reconstructed: `planJobs` plans the draft profile from the draft state the verifier reads, and the verifier fails every draft, as CI result does |
 | `workspaces` | Manifests at the base and the head, through the API | Reconstructed, the graphs merged as the plan merges them; one it can't read requires every job |
 | `components` | The ecosystem adapters' manifests | **Not reconstructed yet**: with any adapter set, every job is required (GHSA-65r6-pc6f-g83v) |
 | `crossEcosystemEdges` | The base's config, and the components' graphs | **Not reconstructed yet**: the derived edges come from the component graphs, so with the key on every job is required |

@@ -237,6 +237,30 @@ describe("protected verifier", () => {
     }
   });
 
+  it("recomputes a draft profile from the base's config, and still fails the draft", async () => {
+    const config = JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), draft: { jobs: ["test-api", "migrations"] } });
+    const { code, text } = await verify({
+      pull: { ...PULL, draft: true },
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", config) },
+      jobs: [
+        job("Change impact"),
+        job("Lint, typecheck, build", "skipped"),
+        job("Agent readiness", "skipped"),
+        job("Test (api)"),
+        job("Test (web, packages)", "skipped"),
+        job("Migrations"),
+        job("End-to-end", "skipped"),
+        job("CI result", "failure"),
+      ],
+      run: { ...RUN, conclusion: "failure" },
+    });
+    assert.equal(code, 1, text);
+    assert.match(text, /Plan \(recomputed\): draft \(draft pull request, draft profile: test-api, migrations\)/);
+    assert.match(text, /ok {3}test-api: success \(required\)/);
+    assert.match(text, /Draft profile: 2 of 2 passed \(test-api: success, migrations: success\)\./);
+    assert.match(text, /FAIL draft: normal CI planning resumes once/);
+  });
+
   it("fails a draft, a closed pull request and a base with no config", async () => {
     const draft = await verify({ pull: { ...PULL, draft: true } });
     assert.equal(draft.code, 1);
@@ -756,6 +780,11 @@ describe("verifier policy inputs (#26)", () => {
       // A name outside the base's graph: its dependent is uncertain, so every change affects it.
       { ...raw, workspaceDependencies: { web: ["not-in-the-graph"] } },
     ],
+    draft: [
+      { ...raw, draft: false },
+      { ...raw, draft: { jobs: ["test-api"] } },
+      { ...raw, draft: { jobs: ["test-web", "migrations"] } },
+    ],
     mergeQueue: [
       { ...raw, mergeQueue: { plan: "impact" } },
       { ...raw, mergeQueue: { plan: "full" } },
@@ -783,20 +812,20 @@ describe("verifier policy inputs (#26)", () => {
   // needed …)`; not the result job's own line, which the verifier adds.
   const JOB_LINE = /^(ok {2}|FAIL|skip) [^\s:]+: [a-z_]+ \((?!the workflow's own verdict)/;
   const judgedJobs = (lines) => lines.map((line) => line.trim()).filter((line) => JOB_LINE.test(line));
-  const recomputed = async (config, files, labels = []) => {
-    const { text, lines } = await verify({
+  const recomputed = async (config, files, labels = [], draft = false) => {
+    const { code, text, lines } = await verify({
       jobs: ALL_SUCCESS(),
       files: files.map((name) => changed(name)),
-      pull: { ...PULL, labels: labels.map((name) => ({ name })) },
+      pull: { ...PULL, draft, labels: labels.map((name) => ({ name })) },
       routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
     });
     const line = /Plan \(recomputed\): (.*)\.$/m.exec(text);
     assert.ok(line, text);
-    return { text: line[1], jobs: judgedJobs(lines) };
+    return { code, text: line[1], jobs: judgedJobs(lines) };
   };
   // What the judge requires under the planner's plan, every job of the run having succeeded: the
   // job ids are those the verifier judged, so a job it leaves out is judged "missing" here.
-  const judgedUnderPlan = (config, plan, judged, labels) => {
+  const judgedUnderPlan = (config, plan, judged, labels, draft = false) => {
     const parsed = parseConfig(JSON.stringify(config));
     const needs = {};
     for (const line of judged) {
@@ -807,15 +836,16 @@ describe("verifier policy inputs (#26)", () => {
       outputs[job] = String(runs);
     }
     needs[parsed.planJob] = { result: "success", outputs };
-    const context = { event: "pull_request", baseRef: PULL.base.ref, draft: PULL.draft, labels };
+    const context = { event: "pull_request", baseRef: PULL.base.ref, draft, labels };
     return judgedJobs(verifyResults(parsed, needs, context).lines);
   };
-  const planned = (config, files, labels = []) => {
+  const planned = (config, files, labels = [], draft = false) => {
     const parsed = parseConfig(JSON.stringify(config));
     const untrusted = unreconstructedInput(parsed);
     const plan = planJobs(parsed, {
       event: "pull_request",
       baseRef: PULL.base.ref,
+      draft,
       changedFiles: files,
       workspaces: readWorkspaces(FIXTURE, parsed.workspaces),
       labels,
@@ -831,25 +861,36 @@ describe("verifier policy inputs (#26)", () => {
     return { plan, text: `${plan.mode} (${plan.reason})` };
   };
 
+  // A ready pull request without and with a full label, and a draft one.
+  const STATES = [
+    [[], false],
+    [["ci:full"], false],
+    [[], true],
+  ];
   for (const [key, variants] of Object.entries(VARIANTS)) {
     it(`recomputes the plan the planner makes, with ${key} set as the config allows`, async () => {
       const handling = POLICY_INPUTS[key].handling;
       for (const config of variants) {
         for (const files of CHANGES) {
-          for (const labels of [[], ["ci:full"]]) {
-            const expected = planned(config, files, labels);
-            const got = await recomputed(config, files, labels);
-            const where = `${key} ${JSON.stringify(files)} ${JSON.stringify(labels)}`;
+          for (const [labels, draft] of STATES) {
+            const expected = planned(config, files, labels, draft);
+            const got = await recomputed(config, files, labels, draft);
+            const where = `${key} ${JSON.stringify(files)} ${JSON.stringify(labels)}${draft ? " draft" : ""}`;
             assert.equal(got.text, expected.text, where);
             assert.ok(got.jobs.length > 0, where);
-            assert.deepEqual(got.jobs, judgedUnderPlan(config, expected.plan, got.jobs, labels), where);
+            assert.deepEqual(got.jobs, judgedUnderPlan(config, expected.plan, got.jobs, labels, draft), where);
             if (handling === "event" || handling === "judge" || handling === "inert") {
-              const without = planned(key in raw ? raw : omit(key), files, labels);
+              const without = planned(key in raw ? raw : omit(key), files, labels, draft);
               assert.deepEqual(expected.plan, without.plan, `${key} changed a pull request's plan`);
             }
             if (handling === "full" && POLICY_INPUTS[key].active(parseConfig(JSON.stringify(config))[key])) {
-              assert.equal(expected.plan.mode, "full");
-              assert.ok(Object.values(expected.plan.jobs).every(Boolean));
+              if (draft) {
+                // A draft plans its draft profile, and the verifier fails it whatever ran.
+                assert.notEqual(got.code, 0, where);
+              } else {
+                assert.equal(expected.plan.mode, "full");
+                assert.ok(Object.values(expected.plan.jobs).every(Boolean));
+              }
             }
           }
         }
@@ -869,11 +910,11 @@ describe("verifier policy inputs (#26)", () => {
         IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: entry.name === skipped.name ? "skipped" : "success" }))
       ),
   ];
-  const verdict = async (config, files, labels, jobs) => {
+  const verdict = async (config, files, labels, jobs, draft = false) => {
     const { code, lines } = await verify({
       jobs,
       files: files.map((name) => changed(name)),
-      pull: { ...PULL, labels: labels.map((name) => ({ name })) },
+      pull: { ...PULL, draft, labels: labels.map((name) => ({ name })) },
       routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
     });
     return [
@@ -894,9 +935,11 @@ describe("verifier policy inputs (#26)", () => {
   ]) {
     for (const labels of [[], ["ci:full"]]) {
       for (const jobs of RUNS) {
-        SCENARIOS.push([files, labels, jobs]);
+        SCENARIOS.push([files, labels, jobs, false]);
       }
     }
+    // A draft fails whatever ran, so one run of it, every job succeeding, is enough.
+    SCENARIOS.push([files, [], RUNS[0], true]);
   }
 
   for (const [key, variants] of Object.entries(VARIANTS)) {
@@ -913,10 +956,10 @@ describe("verifier policy inputs (#26)", () => {
     it(`${handling === "reconstructed" ? "reads" : "ignores"} ${key} in the plan and the verdict`, async () => {
       let changes = 0;
       for (const config of handling === "reconstructed" ? differing : variants) {
-        for (const [index, [files, labels, jobs]] of SCENARIOS.entries()) {
-          RAW_VERDICTS[index] ??= await verdict(raw, files, labels, jobs);
+        for (const [index, [files, labels, jobs, draft]] of SCENARIOS.entries()) {
+          RAW_VERDICTS[index] ??= await verdict(raw, files, labels, jobs, draft);
           const before = RAW_VERDICTS[index];
-          const after = await verdict(config, files, labels, jobs);
+          const after = await verdict(config, files, labels, jobs, draft);
           if (handling === "reconstructed") {
             changes += before === after ? 0 : 1;
           } else {

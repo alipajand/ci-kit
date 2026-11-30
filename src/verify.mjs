@@ -94,6 +94,9 @@ export const POLICY_INPUTS = Object.freeze({
   release: { handling: "reconstructed" },
   // Declared edges: `planJobs` applies them to the graph it is given, the verifier's own (#19).
   workspaceDependencies: { handling: "reconstructed" },
+  // The draft profile: `planJobs` plans it from the draft state the verifier reads, and the
+  // judge fails every draft whatever ran (#23).
+  draft: { handling: "reconstructed" },
   mergeQueue: { handling: "event" },
   manual: { handling: "event" },
   exactPlan: { handling: "judge" },

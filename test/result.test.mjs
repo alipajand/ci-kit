@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
 import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
-import { CONFIG, PLANNED } from "./helpers.mjs";
+import { CONFIG, PLANNED, RAW_FIXTURE } from "./helpers.mjs";
 
 const success = { result: "success" };
 const skipped = { result: "skipped" };
@@ -147,6 +147,70 @@ describe("result", () => {
       assert.match(result.text, /^FAIL draft: /m);
       // Nothing else is reported as missing on a draft.
       assert.doesNotMatch(result.text, /FAIL worker/);
+    });
+
+    it("fails a draft without a profile with the same lines as before", () => {
+      const result = verifyResults(CONFIG, needs(plan("draft"), { build: skipped }), DRAFT);
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.lines, [
+        "Plan: draft (test).",
+        "ok   build: skipped (not needed)",
+        ...Object.keys(CONFIG.jobs).map((job) => `ok   ${job}: skipped (not needed)`),
+        ...RELEASE_JOBS.map((job) => `ok   ${job}: skipped (not needed)`),
+        "FAIL draft: CI runs once the pull request is marked ready for review.",
+      ]);
+    });
+
+    describe("with a draft profile", () => {
+      const PROFILED = normalizeConfig({ ...RAW_FIXTURE, draft: { jobs: ["worker", "migrations"] } });
+      const judge = (n, context = DRAFT, config = PROFILED) => {
+        const result = verifyResults(config, n, context);
+        return { ok: result.ok, text: result.lines.join("\n") };
+      };
+
+      it("fails a draft whose profile jobs all passed, and says how they went", () => {
+        const result = judge(needs(plan("draft", ["worker", "migrations"]), ran(["worker", "migrations"])));
+        assert.equal(result.ok, false);
+        assert.match(result.text, /^ok {3}worker: success \(required\)$/m);
+        assert.match(result.text, /^Draft profile: 2 of 2 passed \(worker: success, migrations: success\)\.$/m);
+        assert.match(
+          result.text,
+          /^FAIL draft: normal CI planning resumes once the pull request is marked ready for review\.$/m
+        );
+      });
+
+      it("reports a failed, skipped or missing profile job", () => {
+        const n = needs(plan("draft", ["worker", "migrations"]), { worker: failure });
+        delete n.migrations;
+        const result = judge(n);
+        assert.equal(result.ok, false);
+        assert.match(result.text, /^FAIL worker: failure \(required\)$/m);
+        assert.match(result.text, /^Draft profile: 0 of 2 passed \(worker: failure, migrations: missing\)\.$/m);
+      });
+
+      it("reports the profile when the plan is unusable or didn't run", () => {
+        for (const changes of [{ result: "skipped" }, plan("draft", ["test-api"]), plan("impact", ["worker"])]) {
+          const result = judge(needs(changes));
+          assert.equal(result.ok, false);
+          assert.match(result.text, /^Draft profile: 0 of 2 passed \(worker: skipped, migrations: skipped\)\.$/m);
+        }
+        assert.match(judge(needs(plan("draft", ["test-api"]))).text, /outside the draft profile/);
+      });
+
+      it("with exactPlan, requires the jobs outside the profile to have skipped", () => {
+        const exact = normalizeConfig({ ...RAW_FIXTURE, exactPlan: true, draft: { jobs: ["worker"] } });
+        const result = judge(needs(plan("draft", ["worker"]), { worker: success, "test-api": success }), DRAFT, exact);
+        assert.equal(result.ok, false);
+        assert.match(result.text, /^FAIL test-api: success \(deselected by the plan\)$/m);
+        assert.match(result.text, /^Draft profile: 1 of 1 passed \(worker: success\)\.$/m);
+      });
+
+      it("judges a ready pull request as it would without the profile", () => {
+        for (const changes of [plan("impact", ["worker"]), { result: "failure" }]) {
+          const n = needs(changes, ran(["worker"]));
+          assert.deepEqual(verifyResults(PROFILED, n, READY), verifyResults(CONFIG, n, READY));
+        }
+      });
     });
 
     it("always fails a conflict, into either branch", () => {

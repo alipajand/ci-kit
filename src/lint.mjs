@@ -42,6 +42,8 @@ export const RULES = {
   "plan-job": "The planned workflow has the plan job, and it exposes `mode` and every planned job.",
   "plan-guard": "A planned job needs the plan and runs unless the plan succeeded and said skip.",
   "always-run": "An always-run job runs whenever the plan job didn't succeed.",
+  "draft-profile":
+    "With a draft profile, the plan job runs on drafts, and each profile job skips a draft only when the plan didn't succeed.",
   "result-job": "The result job runs always() and needs every other job of the workflow.",
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
@@ -170,6 +172,42 @@ const PINNED = /^[^@\s]+@[0-9a-f]{40}$/;
 function finding(rule, file, line, message) {
   return { rule, file, line: line === null ? null : line + 1, message };
 }
+
+/**
+ * An expression in one form, so a draft reference reads the same however it is written: GitHub
+ * reads `a['b']` as `a.b` and property names in any case, so brackets around a plain name become
+ * a dot and the text is lower-cased.
+ */
+const expressionForm = (text) => text.replace(/\[\s*(['"])([A-Za-z_][\w-]*)\1\s*\]/g, ".$2").toLowerCase();
+
+/**
+ * The top-level `&&` terms of an `if:` (its `${{ }}` removed), each trimmed: an `&&` inside
+ * parentheses or a string literal belongs to its term.
+ */
+function conjuncts(text) {
+  const body = text.trim().replace(/^\$\{\{([^]*)\}\}$/, "$1");
+  const terms = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let at = 0; at < body.length; at++) {
+    const char = body[at];
+    if (char === "'") quoted = !quoted;
+    else if (quoted) continue;
+    else if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (depth === 0 && body.startsWith("&&", at)) {
+      terms.push(body.slice(start, at));
+      start = at + 2;
+      at++;
+    }
+  }
+  terms.push(body.slice(start));
+  return terms.map((term) => term.trim());
+}
+
+/** A draft reference, in an expression read through `expressionForm`. */
+const DRAFT_REF = /pull_request\.draft\b/;
 
 /** Findings for one workflow file's text. `planned` is the config when this is its workflow. */
 export function lintWorkflow(file, text, config = null) {
@@ -342,7 +380,7 @@ export function lintWorkflow(file, text, config = null) {
   }
   const types = wf.triggerTypes.get("pull_request");
   const typesDoubt = [wf.onUncertain, wf.typesUncertain].find((line) => line >= 0);
-  const skipsDrafts = /pull_request\.draft/.test(text);
+  const skipsDrafts = DRAFT_REF.test(expressionForm(text));
   if (skipsDrafts && !types?.includes("ready_for_review") && typesDoubt !== undefined) {
     add(
       "draft-ready",
@@ -478,6 +516,42 @@ function lintPlanWiring(file, wf, config) {
   for (const id of config.release.jobs) {
     if (!jobs.has(id)) {
       add("config-job", 0, `The config's release.jobs names \`${id}\`, which isn't a job here.`);
+    }
+  }
+
+  // A draft profile runs only if the plan job and each profile job run on a draft. A profile job
+  // may skip a draft only when the plan didn't succeed (the draft fails anyway); with a plan, it
+  // follows the plan, which on a draft selects exactly the profile.
+  const profile = config.draft ? config.draft.jobs : [];
+  if (profile.length > 0) {
+    const draftGuard = `(github.event.pull_request.draft != true || needs.${plan}.result == 'success')`;
+    unsure("draft-profile", planJob);
+    if (planJob && DRAFT_REF.test(expressionForm(ifOf(planJob)))) {
+      add(
+        "draft-profile",
+        planJob.line,
+        `Plan job \`${plan}\` skips drafts, so the draft profile (${profile.join(", ")}) never runs: ` +
+          "drop the draft condition from its `if:`."
+      );
+    }
+    for (const id of profile) {
+      const job = jobs.get(id);
+      if (!job) {
+        continue;
+      }
+      unsure("draft-profile", job);
+      const guard = expressionForm(draftGuard);
+      // The guard counts only as a condition of its own: one of the `if:`'s top-level `&&` terms,
+      // not negated or inside an `||`. Any other draft reference skips drafts as far as lint knows.
+      const others = conjuncts(expressionForm(ifOf(job))).filter((term) => term !== guard);
+      if (others.some((term) => DRAFT_REF.test(term))) {
+        add(
+          "draft-profile",
+          job.line,
+          `Job \`${id}\` is in the draft profile, but its \`if:\` skips drafts: guard them with ` +
+            `\`${draftGuard}\`, so it follows the plan on a draft.`
+        );
+      }
     }
   }
 

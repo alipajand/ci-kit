@@ -50,6 +50,20 @@ describe("config", () => {
     }
   });
 
+  it("reads a draft profile, and defaults to none", () => {
+    assert.equal(normalizeConfig(base).draft, false);
+    assert.equal(normalizeConfig({ ...base, draft: false }).draft, false);
+    const two = { jobs: { a: { paths: ["a/**"] }, b: { paths: ["b/**"] } } };
+    assert.deepEqual(normalizeConfig({ ...two, draft: { jobs: ["b"] } }).draft, { jobs: ["b"] });
+    // Held to the schema with or without a version: new in 1.6.0.
+    for (const raw of [
+      { ...two, draft: { jobs: ["b"] } },
+      { ...two, version: 1, draft: { jobs: ["b"] } },
+    ]) {
+      assert.deepEqual(normalizeConfig(raw).draft, { jobs: ["b"] });
+    }
+  });
+
   it("turns markdownOnly: true into no exclusions", () => {
     assert.deepEqual(normalizeConfig({ ...base, markdownOnly: true }).markdownOnly, { exclude: [] });
   });
@@ -67,6 +81,17 @@ describe("config", () => {
     [{ ...base, manual: { jobs: ["e2e"] } }, /isn't in release.jobs/],
     [{ ...base, noImpact: [""] }, /non-empty strings/],
     [{ ...base, markdownOnly: "yes" }, /markdownOnly must be/],
+    [{ ...base, draft: true }, /draft must be false or/],
+    [{ ...base, draft: null }, /draft must be false or/],
+    [{ ...base, draft: ["test"] }, /draft must be false or/],
+    [{ ...base, draft: {} }, /draft must be false or/],
+    [{ ...base, draft: { jobs: [] } }, /draft.jobs must name at least one/],
+    [{ ...base, draft: { jobs: "test" } }, /draft.jobs must be a list/],
+    [{ ...base, draft: { jobs: ["bad id"] } }, /draft.jobs must list workflow job ids/],
+    [{ ...base, draft: { jobs: ["test"], typo: 1 } }, /draft has unknown key "typo"/],
+    [{ ...base, draft: { jobs: ["e2e"] } }, /draft.jobs names "e2e", which isn't a planned job/],
+    [{ ...base, alwaysRun: ["build"], draft: { jobs: ["build"] } }, /isn't a planned job/],
+    [{ ...base, draft: { jobs: ["test", "test"] } }, /draft.jobs: job "test" is listed twice/],
     [[], /must be a JSON object/],
   ];
   for (const [raw, message] of invalid) {

@@ -2,7 +2,8 @@
  * Which planned jobs a change needs, and whether a plan is consistent with its event.
  *
  * Modes, checked in this order:
- * - `draft`: a draft pull request. Selects no job; the always-run job fails on a draft instead.
+ * - `draft`: a draft pull request. Selects no job, or with a draft profile (`draft: { "jobs" }`)
+ *   exactly the profile's jobs. CI result fails every draft, whatever ran.
  * - `conflict`: a ready pull request GitHub can't merge. Selects no job; the run fails.
  * - `full`: every planned job. A ready pull request carrying one of `fullLabels`, a pull request
  *   into or a push to one of `fullBranches`, any push, any other event (a schedule, a manual run, a
@@ -31,6 +32,22 @@ export const MODES = ["draft", "conflict", "remerge", "markdown", "full", "impac
 const MARKDOWN = /\.(md|markdown)$/i;
 
 const allJobs = (config, value) => Object.fromEntries(Object.keys(config.jobs).map((job) => [job, value]));
+
+/** The draft profile's jobs (`draft: { "jobs" }`), or [] without one. */
+export const draftProfile = (config) => (config.draft ? config.draft.jobs : []);
+
+/**
+ * The plan of a draft pull request: no job, or exactly the draft profile's jobs. Without a profile
+ * it is what every release before 1.6.0 planned, reason included.
+ */
+function draftPlan(config) {
+  const profile = draftProfile(config);
+  if (profile.length === 0) {
+    return { mode: "draft", reason: "draft pull request", jobs: allJobs(config, false) };
+  }
+  const jobs = Object.fromEntries(Object.keys(config.jobs).map((job) => [job, profile.includes(job)]));
+  return { mode: "draft", reason: `draft pull request, draft profile: ${profile.join(", ")}`, jobs };
+}
 
 /** The first of `fullLabels` among a pull request's labels, or "". */
 export function fullLabelOf(config, labels = []) {
@@ -148,7 +165,7 @@ export function planJobs(config, input) {
   const pullRequest = event === "pull_request";
   const queued = event === "merge_group" && queue.impact === true;
   if (pullRequest && draft) {
-    return { mode: "draft", reason: "draft pull request", jobs: allJobs(config, false) };
+    return draftPlan(config);
   }
   if (pullRequest && conflict) {
     return { mode: "conflict", reason: "merge conflict", jobs: allJobs(config, false) };
@@ -342,12 +359,26 @@ export function planProblems(config, outputs, context) {
     }
   };
   switch (outputs.mode) {
-    case "draft":
+    case "draft": {
       if (!isDraft) {
         problems.push("mode draft for a change that isn't a draft pull request");
       }
-      selectsNothing("draft");
+      // A draft plan selects exactly the draft profile, so nothing without one.
+      const profile = draftProfile(config);
+      if (profile.length === 0) {
+        selectsNothing("draft");
+        break;
+      }
+      const outside = selected.filter((job) => !profile.includes(job));
+      const left = profile.filter((job) => !selected.includes(job));
+      if (outside.length > 0) {
+        problems.push(`a draft plan selects ${outside.join(", ")}, outside the draft profile`);
+      }
+      if (left.length > 0) {
+        problems.push(`a draft plan skips ${left.join(", ")}, in the draft profile`);
+      }
       break;
+    }
     case "conflict":
       if (!pullRequest || draft) {
         problems.push("mode conflict for a change that isn't a ready pull request");
