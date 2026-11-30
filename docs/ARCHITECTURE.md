@@ -27,6 +27,8 @@ src/json-schema.mjs                    a small JSON Schema 2020-12 checker for c
         ├── src/github.mjs             Actions I/O: event payload, run context, outputs, summary,
         │                              the REST API client (path allowlist; POST and PATCH
         │                              only for the verifier's own check run), git
+        ├── src/encode.mjs             one encoder per output boundary: a plain log or terminal
+        │                              line, a workflow command, $GITHUB_OUTPUT, Markdown, JSON
         ├── src/config.mjs             loads and validates .github/ci-kit.json, fills defaults
         ├── src/config-source.mjs      which copy of the config to trust: the checkout or the base
         ├── src/plan.mjs               plan modes and job selection (pure)
@@ -79,6 +81,6 @@ The decision logic (`plan`, `result`, `evidence`, `settings`, `lint`, `config`, 
 - **The policy comes from outside the change.** With `config-source: base`, a pull request is planned and judged by its base's config, so the change can't relax its own checks. The source is an action input, never a config key: a config can't vouch for itself.
 - **Consistency is not authenticity.** Plan evidence binds a plan to its run, commit and config, and `recompute` replans in the judge, but both run inside the workflow the pull request supplies. What enforces policy from outside it is in [TRUST_MODEL.md](TRUST_MODEL.md).
 - **A pull request can only add impact.** The workspace and component graphs are read at the comparison base and in the checkout, and the plan uses both. A component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for what it reaches ([ECOSYSTEMS.md](ECOSYSTEMS.md)).
-- **Read-only.** The actions only read: the API client sends GET requests, and git is used to read history. Outputs go to `$GITHUB_OUTPUT` as single-line values.
+- **Read-only.** The actions only read: the API client sends GET requests, and git is used to read history. Outputs go to `$GITHUB_OUTPUT`; a value with a line break would be written as a heredoc and read back exactly, and `reason`, which quotes changed paths, is one line of plain text (README, "Modes").
 
 The security side of these choices is in [ASSURANCE_CASE.md](ASSURANCE_CASE.md).
