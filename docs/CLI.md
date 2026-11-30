@@ -163,6 +163,8 @@ npm run release:check               # the same, with --no-runtime-deps: ci-kit h
 
 git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
 
+The synopses below use `node bin/ci-kit.mjs`, the form in a ci-kit checkout. Outside one, run the same commands from GitHub at a commit you trust (1.4.0 or later): `npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify …`. `release verify` then needs `--signers`, because your project has no `.github/release-signers`; [Install and verify](INSTALL.md#versions) shows how to get a trusted copy.
+
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash
 node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--branch main] [--signers <file>] [--json]

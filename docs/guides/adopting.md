@@ -116,7 +116,7 @@ Three details carry the design:
 
 ## 3. Lint it
 
-Run the linter from the repository root. The npm package isn't published yet, so run the CLI from GitHub at the release commit you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`, or from the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). Once the package is on npm, you can add it as an exact dev dependency and run `npx --no ci-kit lint`. The sample below is the same command with the CLI on your `PATH`. In CI, the `lint` step does the same. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
+Run the linter from the repository root. The npm package isn't published yet, so run the CLI from GitHub at the release commit you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`, or from the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). Once the package is on npm, you can add it as an exact dev dependency and run `npx --no ci-kit lint`. This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>` for that form. To run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#<sha>'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
 
 <!-- doctest: run -->
 ```bash

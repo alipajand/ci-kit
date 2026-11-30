@@ -10,7 +10,7 @@ From 1.2.1, the [release workflow](../.github/workflows/release.yml) publishes e
 
 <!-- doctest: skip network: verifies a published release on GitHub -->
 ```bash
-gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit
+gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.5.0
 gh release verify v1.5.0 --repo alipajand/ci-kit
 ```
 
@@ -20,14 +20,17 @@ From 1.4.0 (1.3.2 and earlier have none), each release also carries a CycloneDX 
 
 <!-- doctest: skip network: verifies a release's SBOM attestation on GitHub -->
 ```bash
-gh attestation verify alipajand-ci-kit-<version>.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom
+gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.5.0
 ```
 
-To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it, run the CLI at a commit you already trust, such as your current pin (`<trusted sha>`), from GitHub. No install or checkout is needed:
+To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it, run the CLI at a commit you already trust, such as your current pin (`<trusted sha>`), from GitHub. No install or checkout is needed.
+
+The `release` commands exist from 1.4.0, so `<trusted sha>` must be the commit of a 1.4.0 release or later; with an older pin, or none, follow the [first adoption](#install-and-verify) steps below instead. `release verify` reads the maintainers' key fingerprints from `.github/release-signers` in the current directory, which your project doesn't have: take the file from the commit you trust and pass it with `--signers`. `verify-upgrade` reads it from the old pin itself:
 
 <!-- doctest: skip network: reads a published release and its attestations from GitHub -->
 ```bash
-npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify --tag v<version> --repository alipajand/ci-kit
+gh api "repos/alipajand/ci-kit/contents/.github/release-signers?ref=<trusted sha>" -H "Accept: application/vnd.github.raw" > ci-kit-signers
+npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify --tag v<version> --repository alipajand/ci-kit --signers ci-kit-signers
 npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify-upgrade --from <old sha> --to <new sha> --repository alipajand/ci-kit
 ```
 
@@ -63,16 +66,31 @@ npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
 
 The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
 
-**Actions.** Resolve the tag to its commit, check the release, and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag, so run `release verify --tag` too, as [above](#versions), before you pin:
+**Actions.** Resolve the tag to its commit, check the release, and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag. If you already pin 1.4.0 or later, run `release verify --tag v1.5.0` from that pin with `--signers`, as [above](#versions), before you pin the new SHA:
 
 <!-- doctest: skip network: reads the release from GitHub -->
 ```bash
 gh api repos/alipajand/ci-kit/commits/v1.5.0 --jq .sha
 gh release verify v1.5.0 --repo alipajand/ci-kit
-npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify --tag v1.5.0 --repository alipajand/ci-kit
 ```
 
-On a first adoption, with no earlier pin to trust, `<trusted sha>` can only be the SHA the first command printed, so that check runs the code it checks. Confirm the signer on your own as well: in a clone, `git verify-tag v1.5.0`, against the fingerprints in [.github/release-signers](../.github/release-signers).
+**First adoption.** With no earlier pin to trust, check the signer yourself before you run any ci-kit code. Import the key GitHub serves for the maintainer's account, verify the tag's signature in a clone that checks nothing out, and keep the tag's own list of signers:
+
+<!-- doctest: skip network: clones the repository and fetches the maintainer's key from GitHub -->
+```bash
+curl -fsSL https://github.com/alipajand.gpg | gpg --import &&
+  git clone --quiet --no-checkout https://github.com/alipajand/ci-kit ci-kit-src &&
+  git -C ci-kit-src verify-tag v1.5.0 &&
+  git -C ci-kit-src show v1.5.0:.github/release-signers > ci-kit-signers &&
+  git -C ci-kit-src rev-parse 'v1.5.0^{commit}'
+```
+
+The chain stops at the first failed step. `git verify-tag` prints the fingerprint of the key that signed the tag: it must be one of the lines in `ci-kit-signers` (today `63DF B662 BD99 D9B0 D424  97BF C641 62BF 1DC9 041E`). Only then run the full check from the commit the last command printed, which is the SHA to pin:
+
+<!-- doctest: skip network: reads a published release and its attestations from GitHub -->
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<verified sha> release verify --tag v1.5.0 --repository alipajand/ci-kit --signers ci-kit-signers
+```
 
 **CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
 
@@ -87,7 +105,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 ```bash
 gh release download v1.5.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '*.cdx.json' --pattern SHA256SUMS &&
   sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
-  gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
+  gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.5.0 &&
   npm exec --yes --package="$PWD/alipajand-ci-kit-1.5.0.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
 ```
 
