@@ -1,0 +1,69 @@
+{
+  "version": "ci-kit.policy/v1",
+  "repository": "example/noncompliant",
+  "branch": "main",
+  "commit": "2222222222222222222222222222222222222222",
+  "ok": false,
+  "policy": {
+    "source": "default",
+    "path": ".github/ci-kit-policy.json"
+  },
+  "checks": [
+    {
+      "id": "config",
+      "level": "required",
+      "status": "pass",
+      "detail": ".github/ci-kit.json loads"
+    },
+    {
+      "id": "pull-request",
+      "level": "required",
+      "status": "pass",
+      "detail": "main requires a pull request (rulesets)"
+    },
+    {
+      "id": "required-check",
+      "level": "required",
+      "status": "fail",
+      "detail": "\"CI result\" isn't a required check, so a failing CI result doesn't block a merge"
+    },
+    {
+      "id": "no-planned-required",
+      "level": "required",
+      "status": "fail",
+      "detail": "test-api, e2e are required on their own: a job the plan skips reports a skipped check, which satisfies the rule; require CI result alone"
+    },
+    {
+      "id": "code-owner-review",
+      "level": "required",
+      "status": "fail",
+      "detail": "code-owner review is off, so a pull request can change the workflow that judges it"
+    },
+    {
+      "id": "codeowners",
+      "level": "required",
+      "status": "fail",
+      "detail": ".github/CODEOWNERS gives no owner to .github/workflows/ci.yml, .github/workflows/label.yml, .github/workflows/<new>.yml, .github/ci-kit.json, .github/ci-kit-policy.json, AGENTS.md, <dir>/AGENTS.md, AGENT.md, <dir>/AGENT.md, CLAUDE.md, <dir>/CLAUDE.md, CLAUDE.local.md, <dir>/CLAUDE.local.md, GEMINI.md, <dir>/GEMINI.md, .github/copilot-instructions.md, .github/instructions/<new>, .github/prompts/<new>, .github/agents/<new>, .github/chatmodes/<new>, .claude/<new>, .cursor/<new>, .windsurf/<new>, .gemini/<new>, .junie/<new>, .kiro/<new>, .clinerules/<new>, .roo/<new>, .codex/<new>, .amazonq/<new>, .continue/<new>, agent-pr-reviewer-lite.config.json, .github/CODEOWNERS"
+    },
+    {
+      "id": "config-source",
+      "level": "required",
+      "status": "fail",
+      "detail": "the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)"
+    },
+    {
+      "id": "pinned-actions",
+      "level": "required",
+      "status": "fail",
+      "detail": "1 action not pinned to a full commit SHA or image digest (.github/workflows/ci.yml:52)"
+    },
+    {
+      "id": "fork-secrets",
+      "level": "required",
+      "status": "fail",
+      "detail": "a fork's pull request can start .github/workflows/label.yml (pull_request_target: NPM_TOKEN) with the base's secrets; move the secret out, or allow it by name in the policy's forkSecrets if the workflow never runs the pull request's code"
+    }
+  ],
+  "failed": 7,
+  "unknown": 0
+}

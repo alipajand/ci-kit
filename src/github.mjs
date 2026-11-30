@@ -637,6 +637,107 @@ export async function readSettings({ repository, branch, token, get = api, files
   return { rules, classic, rulesets, codeowners, codeownersErrors, branchFiles, writers };
 }
 
+/** At most this many workflow files are read; a directory with more is unknown, never cut short. */
+export const MAX_WORKFLOWS = 100;
+
+/**
+ * What `ci-kit policy check` (policy.mjs) reads besides readSettings, all through GET requests at
+ * one commit of `branch`: the branch (its commit, and the summary of classic branch protection
+ * that any token that can read the repository sees), every workflow file in `.github/workflows`,
+ * the config at `configPath`, and the policy file. The policy file is read at the branch's commit,
+ * or, with `policyRepository`, at `policyRef` (a full commit SHA) of that repository: both
+ * trusted refs, never the checkout. Each answer is `{ value }` or `{ unknown: why }`; a file that
+ * isn't there is `{ value: null }` once the commit was seen. `get` is the API call, for tests.
+ */
+export async function readPolicyInputs({
+  repository,
+  branch,
+  token,
+  get = api,
+  configPath,
+  policyPath,
+  policyRepository = "",
+  policyRef = "",
+}) {
+  if (!REPOSITORY.test(repository ?? "")) {
+    throw new Error("the repository must look like owner/name");
+  }
+  if (!isPlainBranch(branch)) {
+    throw new Error("the branch name has characters ci-kit won't put in an API path");
+  }
+  for (const path of [configPath, policyPath]) {
+    if (!isPlainPath(path)) {
+      throw new Error("refusing an unexpected repository path");
+    }
+  }
+  if (policyRepository && (!REPOSITORY.test(policyRepository) || !COMMIT_SHA.test(policyRef))) {
+    throw new Error("a policy repository needs owner/name and a full commit SHA");
+  }
+  const why = (error) => (error?.status ? `HTTP ${error.status}` : "no answer");
+  const file = async (args) => {
+    try {
+      const found = await readFileViaApi({ token, get, ...args });
+      return { value: found ? { path: args.path, text: found.text } : null };
+    } catch (error) {
+      return { unknown: error.status ? why(error) : "an unexpected answer" };
+    }
+  };
+
+  let summary;
+  try {
+    const body = await get(`/repos/${repository}/branches/${branch}`, token);
+    const sha = body?.commit?.sha;
+    summary = COMMIT_SHA.test(sha ?? "")
+      ? { value: { sha, protection: body.protection ?? null } }
+      : { unknown: "an unexpected answer" };
+  } catch (error) {
+    summary = { unknown: why(error) };
+  }
+  const sha = summary.value?.sha;
+  const unread = { unknown: summary.unknown ? `the branch: ${summary.unknown}` : "" };
+
+  let workflows = unread;
+  if (sha) {
+    workflows = await (async () => {
+      let listing;
+      try {
+        listing = await get(`/repos/${repository}/contents/.github/workflows?ref=${sha}`, token);
+      } catch (error) {
+        if (error.status !== 404) return { unknown: why(error) };
+        // A 404 means "no directory" only for a commit the token can see.
+        try {
+          await get(`/repos/${repository}/commits/${sha}`, token);
+        } catch (seen) {
+          return { unknown: why(seen) };
+        }
+        return { value: [] };
+      }
+      if (!Array.isArray(listing)) return { unknown: ".github/workflows isn't a directory" };
+      const names = listing
+        .filter((entry) => entry?.type === "file" && /\.ya?ml$/.test(entry.name ?? ""))
+        .map((entry) => `.github/workflows/${entry.name}`);
+      if (names.length > MAX_WORKFLOWS) return { unknown: `more than ${MAX_WORKFLOWS} workflow files` };
+      if (!names.every(isPlainPath)) return { unknown: "a workflow file name ci-kit won't put in an API path" };
+      const read = [];
+      for (const path of names.sort()) {
+        const found = await file({ sha, path, repository });
+        if (found.unknown) return { unknown: `${path}: ${found.unknown}` };
+        if (found.value) read.push(found.value);
+      }
+      return { value: read };
+    })();
+  }
+
+  const config = sha ? await file({ sha, path: configPath, repository }) : unread;
+  let policy;
+  if (policyRepository) {
+    policy = await file({ sha: policyRef, path: policyPath, repository: policyRepository });
+  } else {
+    policy = sha ? await file({ sha, path: policyPath, repository }) : unread;
+  }
+  return { summary, workflows, config, policy };
+}
+
 /** Percent-encodes every byte outside `[A-Za-z0-9_.-]`, for a query value `API_PATH` accepts. */
 export const encodeQueryValue = (value) =>
   [...Buffer.from(String(value), "utf8")]

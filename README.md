@@ -351,6 +351,41 @@ Rulesets and classic branch protection both count. A setting fails only when bot
 
 The report doesn't change what CI result checks, and a compliant report isn't a guarantee: it says the settings that docs/TRUST_MODEL.md relies on are in place today. A solo maintainer who requires code-owner review blocks their own pull requests; docs/TRUST_MODEL.md, "Solo maintainers", has the options.
 
+## Policy check
+
+`ci-kit policy check` (Unreleased, planned for 1.7.0) builds on the [settings check](#settings-check) to report the governance CI result relies on, as one `ci-kit.policy/v1` document. It reads the branch rules (rulesets and classic branch protection), CODEOWNERS, every workflow and the config through GET requests, all at the branch's current commit. It reads nothing from the checkout, so a pull request's own copy of a workflow or of the policy can't change the report. It never changes a setting: fixing a finding stays with the maintainers.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> policy check --repository owner/name [--branch main] [--config .github/ci-kit.json] [--check "CI result"] [--policy .github/ci-kit-policy.json] [--policy-repository org/policies --policy-ref <sha>] [--json]
+```
+
+| Check | Passes when |
+| --- | --- |
+| `config` | The branch has a ci-kit config that loads |
+| `pull-request` | A ruleset or branch protection requires a pull request |
+| `required-check` | The result job's check (its `name:`, the policy's `requiredCheck`, or `--check`) is a required status check |
+| `no-planned-required` | No other job of the planned workflow (the plan and result jobs aside) is required on its own. CI result judges those jobs, and a job the plan skips reports a skipped check, which satisfies a rule that requires it. A required check matched only through an expression in a job's `name:` is unknown |
+| `code-owner-review` | Pull requests need a code owner's approval |
+| `codeowners` | CODEOWNERS gives an owner GitHub can assign to every workflow and to a new one (`.github/workflows/<new>.yml`), the config, the policy file, the agent instruction files (each root file, the same names in a subdirectory, and a new file in each instruction directory, as `src/plan.mjs` lists them), the reviewer config (`agent-pr-reviewer-lite.config.json`), each path the policy adds, and CODEOWNERS itself |
+| `config-source` | The plan step reads the config from the base (`config-source: base`) |
+| `pinned-actions` | Every action in every workflow is pinned to a full commit SHA (an image to a digest), as lint's `pinned-uses` checks, and no ci-kit action is on the all-zero placeholder. An inline `# ci-kit-ignore: pinned-uses <reason>` counts; the config's `lint.ignore` doesn't |
+| `fork-secrets` | No workflow a fork's pull request can start with the base's secrets (`pull_request_target`, `workflow_run`, `issue_comment`) reads a secret, other than one the policy allows it by name. `secrets: inherit` and the whole `secrets` context are never allowed; `secrets.GITHUB_TOKEN` is the run's own token and isn't counted |
+
+A check whose input the token can't read is `unknown`, never `pass`, and an unknown required check fails the report as a failing one does. The default read-only `GITHUB_TOKEN` (`contents: read`) is enough for a repository whose rules are rulesets: it reads the rules, the files, and the summary of classic branch protection that the branch itself returns, which says whether classic protection is on and which checks it requires. A public repository can be checked with no token at all. With less access the checks that need it are unknown.
+
+The optional policy file (`.github/ci-kit-policy.json`, [`schema/ci-kit.policy-file.v1.json`](schema/ci-kit.policy-file.v1.json)) is read from a trusted ref: the branch's commit, or with `--policy-repository` and `--policy-ref` a pinned commit (a full SHA) of another repository, such as an organization's policy repository. It can name the required check, add paths CODEOWNERS must cover, allow named secrets in a workflow a fork can start, and report checks as `recommended`, whose failures don't fail the report. It can't turn a check off. The protected verifier's template reads its App key on `workflow_run`, so a repository that runs it allows that secret by name:
+
+<!-- doctest: skip fragment: a policy file, checked by test/policy.test.mjs against its schema -->
+```json
+{
+  "version": 1,
+  "forkSecrets": { ".github/workflows/ci-kit-verify.yml": ["CI_KIT_VERIFY_PRIVATE_KEY"] }
+}
+```
+
+Exit codes follow the [onboarding commands](#onboarding-commands): `0` every required check was read and passes, `1` one failed or couldn't be read, `2` a usage error, `3` a policy file that isn't valid (or one named that isn't there), `4` a policy file that couldn't be read. Not in this version: an action that runs it, organization-wide reports, and remediation.
+
 ## Repository discovery
 
 `ci-kit discover` reports what a repository is made of, from its files alone: its ecosystems, components, workspaces, lockfiles, the test and build commands its manifests declare, its workflows and its `.github/ci-kit.json`. The text output is a summary (ecosystems, components, workspaces, workflows, the config, the suggestion and what's unknown); lockfiles and the declared test and build commands are only in the `--json` output. It's read-only and static. It runs no package manager or repository code, makes no network request and writes nothing, and it doesn't change what the plan or CI result do.
@@ -420,6 +455,7 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 | `generate` | Unreleased | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | Unreleased | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
 | `migrate`, `upgrade` | Unreleased | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
+| `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
@@ -458,7 +494,7 @@ ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--si
 - `migrate` rewrites the config as a newer config version, one step per version ([docs/VERSIONING.md](docs/VERSIONING.md#migrations)). Version 1 is the only one today, so it checks the config and writes nothing. A config that doesn't load, or is newer than this ci-kit reads, exits 3, and a migrated config that wouldn't load isn't written.
 - `upgrade` moves the workflows' ci-kit pins to the commit of release `--to`, and only after verifying that release. From each old pin that is a release commit it runs the [`release verify-upgrade`](#cli) checks, with the signers that release's `.github/release-signers` names: the new commit is the tag's, a newer release descending from the old pin, and every `release verify` check passes, the provenance attestation included. A pin no release vouches for (the templates' all-zero placeholder) needs `--signers <file>`, and the release is checked with `release verify`. A failed check exits 1 and one that couldn't run (no `gh`, no network) exits 4; either way nothing is written, and there is no option to skip the verification. It rewrites only the SHA and its `# vX.Y.Z` comment, leaves pins of another repository alone (pass `--repository` when the workflows pin more than one), and `--dry-run` verifies and shows the diff without writing. A workflow saved after `upgrade` read it (while the release was being verified, say) stops the upgrade before any file is written: every target is read again before the first write, and each once more right before it is replaced. A write that fails part way exits 4 and the report lists the files already written (`partially applied: …`). What's left is the moment between that last check and the rename, where a concurrent write would be lost: a plain file system has no compare-and-swap. It reads GitHub with `GITHUB_TOKEN` when set, as `release verify` does.
 
-`settings` is described in [Settings check](#settings-check), `discover` in [Repository discovery](#repository-discovery), and `generate` in [Workflow generation](#workflow-generation). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check), `policy check` in [Policy check](#policy-check), `discover` in [Repository discovery](#repository-discovery), and `generate` in [Workflow generation](#workflow-generation). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `release` is for maintainers and for anyone checking a release. It separates two states, and none of its commands can tag, move a ref, publish a package or upload an asset (a test runs all three with logging wrappers around git, npm and gh and a recording `fetch`, and checks that only reads happened and no ref changed):
 
