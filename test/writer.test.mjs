@@ -147,7 +147,7 @@ describe("the writer's temporary files (#82)", () => {
       {
         skip: WINDOWS ? "POSIX modes only" : process.getuid() === 0 ? "root reads any file" : false,
       },
-      () => {
+      (t) => {
         // The checks before the publish read the temporary file back through the descriptor that
         // created it, so a creation policy that leaves its owner no read access doesn't stop them.
         const root = temp();
@@ -155,10 +155,17 @@ describe("the writer's temporary files (#82)", () => {
         const plans = [planWrite(root, "a.txt", "one\n"), planWrite(root, "b.txt", "two\n", { replace: true })];
         const previous = process.umask(0o444);
         let files;
+        let control;
         try {
-          files = applyWrites(root, plans, mode);
+          // A default ACL on the scratch directory overrides the umask: then there is no case here.
+          control = creationMode(join(root, "control"));
+          if ((control & 0o400) === 0) files = applyWrites(root, plans, mode);
         } finally {
           process.umask(previous);
+        }
+        if (files === undefined) {
+          t.skip("a default ACL here leaves a new file readable by its owner");
+          return;
         }
         assert.deepEqual(
           files.map(({ path, written }) => [path, written]),
@@ -172,7 +179,7 @@ describe("the writer's temporary files (#82)", () => {
           ["a.txt", "one\n"],
           ["b.txt", "two\n"],
         ]) {
-          assert.equal(lstatSync(join(root, path)).mode & 0o777, 0o222, "the mode the umask leaves");
+          assert.equal(lstatSync(join(root, path)).mode & 0o777, control, "the mode the umask leaves");
           chmodSync(join(root, path), 0o644);
           assert.equal(readFileSync(join(root, path), "utf8"), content);
         }

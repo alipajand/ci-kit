@@ -558,7 +558,7 @@ function readWhole(fd, limit) {
  *   held open). The identity check after the publish reports such a change (`EUNSAFE`,
  *   `published: true`) but can't undo it. A directory or temporary file created through a
  *   directory moved or replaced just before can also land outside the root; the next check
- *   stops the write and removes the temporary file.
+ *   stops the write and tries to remove the temporary file (best effort, as above).
  * - The directories above the root are resolved once and checked by path, never bound. On Linux
  *   the root itself is held open and bound like the directories below it.
  * - Between the last check of a target and the rename, a concurrent write to it is lost. A plain
