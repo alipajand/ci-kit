@@ -214,26 +214,44 @@ describe("the writer's temporary files (#82)", () => {
   for (const { bound } of MODES) {
     const mode = bound ? "bound" : "by path";
 
-    it(`refuses a temporary file replaced before it is published, and leaves the replacement (${mode})`, () => {
+    it(`refuses a temporary file replaced before it is published, and leaves the replacement (${mode})`, (t) => {
       const root = temp();
       writeFileSync(join(root, "a.txt"), "old\n");
       const plans = [planWrite(root, "a.txt", "mine\n", { replace: true })];
       let planted;
+      let replaced = true;
       const at = (point, detail) => {
         if (point !== "staged") return;
         planted = detail[0].temporary;
         writeFileSync(`${planted}.theirs`, "theirs\n");
-        renameSync(`${planted}.theirs`, planted);
+        // Windows refuses to rename over a file ci-kit holds open, so the replacement can't happen.
+        replaced = moved(`${planted}.theirs`, planted);
+        if (!replaced) rmSync(`${planted}.theirs`);
       };
-      assert.throws(
-        () => applyWrites(root, plans, { at, bound }),
-        (error) => {
-          assert.equal(error.code, "EUNSAFE");
-          assert.match(error.message, /temporary file for a\.txt was changed or replaced/);
-          assert.deepEqual(error.files, []);
-          return true;
-        }
-      );
+      let files;
+      let failure;
+      try {
+        files = applyWrites(root, plans, { at, bound });
+      } catch (error) {
+        failure = error;
+      }
+      t.diagnostic(replaced ? "the temporary file was replaced" : "the OS refused to replace a file held open");
+      if (!replaced) {
+        // Only Windows refuses; the write then goes ahead with the file ci-kit staged.
+        assert.ok(WINDOWS, "only Windows refuses to rename over an open file");
+        assert.equal(failure, undefined);
+        assert.deepEqual(
+          files.map(({ path, written }) => [path, written]),
+          [["a.txt", true]]
+        );
+        assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
+        assert.deepEqual(readdirSync(root), ["a.txt"], "no temporary file is left");
+        return;
+      }
+      assert.ok(failure, "a replaced temporary file stops the write");
+      assert.equal(failure.code, "EUNSAFE");
+      assert.match(failure.message, /temporary file for a\.txt was changed or replaced/);
+      assert.deepEqual(failure.files, []);
       assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "old\n");
       assert.equal(readFileSync(planted, "utf8"), "theirs\n", "a file ci-kit didn't create isn't removed");
     });
