@@ -462,10 +462,15 @@ describe("component graph reconstruction: the API's answers", () => {
       editing("tree", (answer) => ({ ...answer, tree: [...answer.tree, change(answer.tree)] }));
     const any = (entries) => entries.find((entry) => entry.type === "blob");
     for (const [entry, pattern] of [
-      [(tree) => ({ ...any(tree), path: "../outside" }), /unexpected name|doesn't have/],
-      [(tree) => ({ ...any(tree), path: "cmd/../go.mod" }), /unexpected name|doesn't have/],
+      [(tree) => ({ ...any(tree), path: "../outside" }), /unexpected path/],
+      [(tree) => ({ ...any(tree), path: "cmd/../go.mod" }), /unexpected path/],
       [(tree) => ({ ...any(tree), path: "nowhere/go.mod" }), /doesn't have/],
-      [(tree) => ({ ...any(tree), path: "" }), /unexpected name/],
+      [(tree) => ({ ...any(tree), path: "" }), /unexpected path/],
+      [(tree) => ({ ...any(tree), path: "/go.work" }), /unexpected path/],
+      [(tree) => ({ ...any(tree), path: "/x/go.mod" }), /unexpected path/],
+      [(tree) => ({ ...any(tree), path: "x/" }), /unexpected path/],
+      [(tree) => ({ ...any(tree), path: "a//b" }), /unexpected path/],
+      [(tree) => ({ ...any(tree), path: "./x" }), /unexpected path/],
       [(tree) => ({ ...any(tree), path: "x", mode: "100644", type: "tree" }), /unexpected shape/],
       [(tree) => ({ ...any(tree), path: "x", mode: "100600" }), /unexpected shape/],
       [(tree) => ({ ...any(tree), path: "x", sha: "not-a-sha" }), /unexpected shape/],

@@ -137,6 +137,11 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     const byDir = new Map([["", []]]);
     const listed = top.tree.map((raw) => {
       const path = typeof raw?.path === "string" ? raw.path : "";
+      // Repository-relative segments only, checked before the path is split: "/go.work" would
+      // otherwise split into the root and a valid name.
+      if (path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
+        throw new Error("the API returned a tree entry with an unexpected path");
+      }
       return { path, entry: entryOf(raw, nameOf(path)) };
     });
     for (const { path, entry } of listed) {
