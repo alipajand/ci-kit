@@ -29,9 +29,11 @@ import {
   R,
   REPO,
   RUN,
+  TEMPLATE_CONFIG,
   VERIFIER_APP,
   changed,
   checkRun,
+  file,
   verify,
 } from "../verifier-fake.mjs";
 
@@ -63,6 +65,19 @@ describe("adversarial: protected verifier", () => {
     const { code, text } = await verify({ jobs });
     assert.equal(code, 1);
     assert.match(text, /FAIL test-api: skipped \(required\)/);
+  });
+
+  it("requires every job when the base's config sets components, which the verifier doesn't read (GHSA-65r6-pc6f-g83v)", async () => {
+    // With components, the plan selects a job through a component edge (a Go module another
+    // requires) that the verifier's workspace graph doesn't have. A pull request whose own workflow
+    // skipped that job, for a change a job's paths map, used to pass the verifier.
+    const config = { ...JSON.parse(TEMPLATE_CONFIG), components: ["go"] };
+    const { code, text } = await verify({
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+    assert.equal(code, 1);
+    assert.match(text, /Plan \(recomputed\): full \(components is set/);
+    assert.match(text, /FAIL test-web: skipped \(required\)/);
   });
 
   it("fails when the pull request's workflow already posted a check of the verifier's name", async () => {

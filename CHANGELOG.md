@@ -64,6 +64,14 @@ A config that names a job with anything but a workflow job id now fails the plan
 - Fixed: the checkout reader behind `components` read a symbolic link whose target is missing, or a path through one, as no file at all, because resolving the link fails as a missing path does. Every link is now refused as a link, so the adapter reports it as unknown and plans `full`, whatever the link points at. The Windows run found it, where a test's link to `/etc/hosts` has no target.
 - The adapter readers now share one contract, and tests hold all three to it alike: the checkout, a commit read with git, and a test's in-memory tree. A path that is, or passes through, a symbolic link at any depth is refused. Git used to read a path two or more levels below a linked directory as no file. That was the base's own trusted content, and the checkout reader already refused it on the head. A path that isn't plain repository-relative segments (`..`, an absolute path, a drive letter, a backslash, an empty segment) is refused by the reader itself, not only by the adapters that build paths. A path through a regular file is no file in the checkout, as it is in git, rather than an error naming the checkout's absolute path. A Windows junction is refused as a link.
 
+## 1.4.1 (2026-11-29)
+
+A security release ([GHSA-65r6-pc6f-g83v](https://github.com/alipajand/ci-kit/security/advisories/GHSA-65r6-pc6f-g83v)). It changes nothing but the protected verifier.
+
+### Security
+
+- The protected verifier (`ci-kit verify`) recomputed the plan from the base's workspace graph but not from the ecosystem adapters' components, which the plan merges into its own. With `components` set, a job only a component edge selects, such as a Go module another one requires, is one the base's policy requires, and the verifier treated it as optional: for a change a job's `paths` map, a run that skipped that job and still succeeded got a passing `ci-kit verify` check. A pull request can't get there by editing the workflow, which the verifier fails, and on an unmodified workflow the plan selects the job and CI result requires it. It takes pull request code that influences the run's plan or its judge, such as a plan job that runs the pull request's code before the plan step: the case the verifier exists for. The verifier doesn't read the component graphs yet, so when the base's config sets `components` it now requires every job and says why. Repositories without `components` aren't affected.
+
 ## 1.4.0 (2026-11-29)
 
 A security and correctness release, and the first with ecosystem adapters, repository discovery, versioned contracts and release verification. It adds no required input and changes no default: a 1.3.2 workflow and configuration keep planning and judging the same way (the compatibility suite checks every config shape from 1.0.0 to 1.3.2). The new protections are opt-in, and the template turns them on.
