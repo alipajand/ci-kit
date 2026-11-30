@@ -851,6 +851,10 @@ export async function runVerify({
   patch,
   conflictAttempts,
   conflictIntervalMs,
+  // Not an action input or a CLI option: only the tests set it, until the reconstruction is on
+  // by default (#26, src/verify-graph.mjs).
+  componentGraph,
+  graphLimits,
   out = log,
 }) {
   const repository = runContext(env, payload).repository;
@@ -924,6 +928,8 @@ export async function runVerify({
       configPath,
       conflictAttempts,
       conflictIntervalMs,
+      componentGraph,
+      graphLimits,
       progress,
     });
   } catch (error) {
