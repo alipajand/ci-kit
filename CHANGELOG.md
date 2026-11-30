@@ -4,7 +4,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
-## 1.5.0 (2026-11-29)
+## 1.5.0 (2026-11-30)
 
 A feature and hardening release: merge queue planning, the Docker and Terraform/OpenTofu adapters, .NET and Ruby discovery, the onboarding commands, output-boundary encoding, certain-only workflow reading in every lint rule, and CI on macOS and Windows. It includes 1.4.1's verifier fix (GHSA-65r6-pc6f-g83v). It adds no required input and changes no default: without the new keys, a 1.4.1 workflow and configuration plan and judge the same way, apart from the changes below that run or report more.
 
