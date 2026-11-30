@@ -36,7 +36,7 @@ import { lintWorkflow, stepConfigSource } from "./lint.mjs";
 import { ZERO_SHA, findPins, isCiKitRepository } from "./pins.mjs";
 import { AGENT_INSTRUCTIONS, isAgentInstruction } from "./plan.mjs";
 import { assessSettings } from "./settings.mjs";
-import { readWorkflow, scalarValue, splitLines, textLines } from "./workflow.mjs";
+import { doubleQuotedScalars, quotedScalar, readWorkflow, scalarValue, splitLines, textLines } from "./workflow.mjs";
 
 export const POLICY_CHECKS = [
   "config",
@@ -158,6 +158,23 @@ export function secretReferences(text) {
     scan(match[1], offset, "\\s*");
     bare(match[1], offset);
   }
+  // A double-quoted scalar with an escape reads as GitHub decodes it (`\x73ecrets` is `secrets`,
+  // a `\` at a line's end joins the next); one with an escape YAML doesn't define can't be read.
+  for (const { line, raw } of doubleQuotedScalars(lines)) {
+    if (!raw.includes("\\")) continue;
+    const decoded = quotedScalar(raw);
+    if (decoded === null) {
+      add(line + 1, "?");
+      continue;
+    }
+    for (const match of decoded.matchAll(/\bsecrets\s*\.\s*([A-Za-z_][A-Za-z0-9_-]*)/gi)) {
+      if (match[1].toUpperCase() !== "GITHUB_TOKEN") add(line + 1, match[1].toUpperCase());
+    }
+    if (/\bsecrets\s*\[/i.test(decoded)) add(line + 1, "*");
+    for (const expression of decoded.matchAll(/\$\{\{([^]*?)(?:\}\}|$)/g)) {
+      if (/\bsecrets\b(?!\s*[.[])/i.test(expression[1])) add(line + 1, "*");
+    }
+  }
   // An `if:` is an expression without `${{ }}`: its value, and every line indented past its key
   // (a block scalar's or a plain scalar's), comment-looking ones included.
   lines.forEach((line, index) => {
@@ -180,12 +197,19 @@ export function secretReferences(text) {
     }
   });
   // ... and as each job's `secrets:` decodes, so a value on the next line or one ci-kit can't
-  // read isn't taken for none.
+  // read isn't taken for none. A mapping of named secrets is no scalar: the references in its
+  // values are read above, each against the policy's allowances.
   for (const job of readWorkflow(text).jobs) {
     const entry = job.keys.get("secrets");
     if (!entry) continue;
+    const inline = entry.inline.trim();
+    const first = (entry.block ?? "").split("\n").find((row) => row.trim() !== "" && !/^\s*#/.test(row)) ?? "";
+    const mapping =
+      /^\{[^]*\}$/.test(inline) ||
+      (inline === "" && /^\s*(?:"[^"\\]*"|'[^']*'|[A-Za-z0-9_-]+)[ \t]*:(?:[ \t]|$)/.test(first));
+    if (mapping && !/^[*&!]/.test(inline)) continue;
     const value = scalarValue(lines, entry);
-    if (value === null || /^[*&!]/.test(entry.inline.trim())) {
+    if (value === null || /^[*&!]/.test(inline)) {
       add(entry.line + 1, "?");
     } else if (value.trim().toLowerCase() === "inherit") {
       add(entry.line + 1, "inherit");

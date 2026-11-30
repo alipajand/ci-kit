@@ -527,6 +527,67 @@ describe("policy check: the checks", () => {
     }
   });
 
+  it("reads a double-quoted scalar as YAML decodes its escapes", () => {
+    const text = [
+      "env:",
+      '  A: "${{ \\x73ecrets.NPM_TOKEN }}"',
+      '  B: "${{ \\u0073ecrets.OTHER }}"',
+      '  C: "${{ toJSON(\\x73ecrets) }}"',
+      '  D: "${{ sec\\',
+      '    rets.JOINED }}"',
+      '  E: "\\q ${{ github.sha }}"',
+      '  F: "plain ${{ secrets.PLAIN }}"',
+      "",
+    ].join("\n");
+    assert.deepEqual(secretReferences(text), [
+      { line: 2, name: "NPM_TOKEN" },
+      { line: 3, name: "OTHER" },
+      { line: 4, name: "*" },
+      { line: 5, name: "JOINED" },
+      { line: 7, name: "?" },
+      { line: 8, name: "PLAIN" },
+    ]);
+    // A block scalar's quotes are the script's, not YAML's: a shell escape there isn't read as one.
+    assert.deepEqual(secretReferences('steps:\n  - run: |\n      echo "\\$HOME"\n'), []);
+  });
+
+  it("reads a job's mapping of named secrets against the policy's allowances", async () => {
+    const caller = (values) =>
+      [
+        "name: deploy",
+        "on: workflow_run",
+        "jobs:",
+        "  deploy:",
+        "    uses: ./.github/workflows/deploy.yml",
+        "    secrets:",
+        ...values.map((value) => `      ${value}`),
+        "",
+      ].join("\n");
+    const named = caller(["deploy_token: ${{ secrets.DEPLOY_TOKEN }}"]);
+    assert.deepEqual(secretReferences(named), [{ line: 7, name: "DEPLOY_TOKEN" }]);
+    assert.deepEqual(secretReferences(caller(["token: ${{ github.token }}"])), []);
+    assert.deepEqual(secretReferences("jobs:\n  a:\n    secrets: { token: x }\n"), []);
+    const run = (policy) =>
+      check("compliant", {
+        argv: ["--json"],
+        files: { ".github/workflows/deploy-caller.yml": named, ".github/ci-kit-policy.json": JSON.stringify(policy) },
+      });
+    const allowed = await run({
+      version: 1,
+      forkSecrets: {
+        ".github/workflows/ci-kit-verify.yml": ["CI_KIT_VERIFY_PRIVATE_KEY"],
+        ".github/workflows/deploy-caller.yml": ["DEPLOY_TOKEN"],
+      },
+    });
+    assert.equal(statusOf(allowed.json)["fork-secrets"], "pass", detailOf(allowed.json, "fork-secrets"));
+    const denied = await run({
+      version: 1,
+      forkSecrets: { ".github/workflows/ci-kit-verify.yml": ["CI_KIT_VERIFY_PRIVATE_KEY"] },
+    });
+    assert.equal(statusOf(denied.json)["fork-secrets"], "fail");
+    assert.match(detailOf(denied.json, "fork-secrets"), /deploy-caller\.yml \(workflow_run: DEPLOY_TOKEN\)/);
+  });
+
   it("is unknown for a fork-run workflow whose secrets ci-kit can't decode", async () => {
     const text = [
       "name: x",
