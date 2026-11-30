@@ -593,6 +593,21 @@ describe("verifier with the component graph reconstructed (#26)", () => {
 });
 
 describe("component graph reconstruction keeps the policy inputs' contract", () => {
+  it("has no production activation: the verify action, the CLI and the published contracts can't turn it on", () => {
+    // Turning it on is a later decision (#26). Until then only a test passes `componentGraph`.
+    const root = join(import.meta.dirname, "..");
+    const actions = JSON.parse(readFileSync(join(root, "schema/ci-kit.actions.v1.json"), "utf8"));
+    for (const path of ["verify/action.yml", "verify/index.mjs", "src/action.mjs", "bin/ci-kit.mjs"]) {
+      assert.doesNotMatch(
+        readFileSync(join(root, path), "utf8"),
+        /componentGraph|component-graph|graphLimits|reconstruct/i,
+        path
+      );
+    }
+    assert.doesNotMatch(JSON.stringify(actions), /componentGraph|component-graph|reconstruct/i);
+    assert.doesNotMatch(JSON.stringify(parseConfig(MIXED_RAW)), /componentGraph|reconstruct/i);
+  });
+
   it("settles components and crossEcosystemEdges only for the reconstruction that reads them", () => {
     const config = parseConfig(MIXED_RAW);
     assert.match(unreconstructedInput(config), /doesn't reconstruct "components" yet/);
