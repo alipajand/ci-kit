@@ -82,12 +82,14 @@ FPR=63DFB662BD99D9B0D42497BFC64162BF1DC9041E   # the maintainer's key, as above
 export GNUPGHOME="$(mktemp -d)" &&
   curl -fsSL https://github.com/alipajand.gpg | gpg --import &&
   git clone --quiet --no-checkout https://github.com/alipajand/ci-kit ci-kit-src &&
-  git -C ci-kit-src verify-tag --raw v1.5.0 2>&1 | grep -q "^\[GNUPG:\] VALIDSIG .* $FPR\$" &&
+  git -C ci-kit-src verify-tag --raw v1.5.0 2> ci-kit-tag.status &&
+  grep -q '^\[GNUPG:\] GOODSIG ' ci-kit-tag.status &&
+  grep -q "^\[GNUPG:\] VALIDSIG .* $FPR\$" ci-kit-tag.status &&
   echo "$FPR" > ci-kit-signers &&
   git -C ci-kit-src rev-parse 'v1.5.0^{commit}'
 ```
 
-The chain stops at the first failed step: a bad signature, or a good one from any other key, leaves no `VALIDSIG` line naming `$FPR` as the primary key, so `grep` fails and nothing after it runs. Only then run the full check from the commit the last command printed, which is the SHA to pin:
+The chain stops at the first failed step. `git verify-tag` must succeed on its own; its GnuPG status lines are kept in `ci-kit-tag.status` rather than piped, so a failure can't be masked. The status must then hold `GOODSIG`, which GnuPG reports only for a good signature from a key that is neither revoked nor expired (otherwise it reports `REVKEYSIG`, `EXPKEYSIG` or `BADSIG`), and a `VALIDSIG` line naming `$FPR` as the primary key. A signature from any other key, or from a revoked one, stops the chain before anything runs. Only then run the full check from the commit the last command printed, which is the SHA to pin:
 
 <!-- doctest: skip network: reads a published release and its attestations from GitHub -->
 ```bash
