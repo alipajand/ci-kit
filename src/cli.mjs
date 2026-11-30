@@ -14,8 +14,10 @@
  *   or I/O error (including a check that couldn't run).
  * - A command that writes takes `--dry-run`, which writes nothing and exits as the real run would.
  *   Writes are idempotent (the same input writes the same bytes, and a file that already has them
- *   is left alone), confined to the root, never through a symbolic link, and a file that exists
- *   with other content is only replaced with an explicit flag, after its diff is shown.
+ *   is left alone), to a plain path below the root that has no symbolic link in it when it is
+ *   checked, and a file that exists with other content is only replaced with an explicit flag,
+ *   after its diff is shown. The checks come before the writes, which go by name: they assume a
+ *   trusted checkout, one nothing else changes while the command runs (#82).
  */
 
 import {
@@ -206,7 +208,9 @@ const PLAIN_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 
 /**
  * `path` under `root`, for a write: a plain relative path (no `..`, no absolute path), and no
- * part of it below `root` a symbolic link, so a write can't leave the root. Throws otherwise.
+ * part of it below `root` a symbolic link when this runs. Throws otherwise. It doesn't bind the
+ * path: a directory replaced after this check is followed by the write that comes later, so it
+ * keeps a write in the root only in a checkout nothing else changes meanwhile (#82).
  */
 export function writeTarget(root, path) {
   const segments = String(path).split("/");

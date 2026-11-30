@@ -92,7 +92,8 @@ const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
 
 /**
  * Every regular file under `root`, breadth first, within the limits. Symbolic links are counted
- * and never followed, so the listing can't leave the root. A directory is read one entry at a
+ * and never followed, so a link in the checkout can't take the listing out of the root (a
+ * directory replaced while it is listed isn't caught: #82). A directory is read one entry at a
  * time and only as far as the entry budget allows: one with more entries than the budget has
  * left isn't listed at all (so the result doesn't depend on the order the file system returns
  * entries in) and the scan stops there, truncated. A root that can't be listed is an error.

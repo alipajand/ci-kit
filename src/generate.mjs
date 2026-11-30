@@ -30,7 +30,7 @@
  *
  * It follows the convention commands' rules (src/cli.mjs): strict arguments, `--json` with the
  * contract id `ci-kit.generate/v1`, exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment
- * or I/O, and writes that stay inside the root and never go through a symbolic link. Unlike
+ * or I/O, and writes that refuse a symbolic link they find (in a trusted checkout: #82). Unlike
  * `init`, it previews by default and has no flag that replaces a file.
  */
 
