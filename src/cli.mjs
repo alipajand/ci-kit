@@ -1,6 +1,6 @@
 /**
- * The conventions the onboarding commands share (#21): `init`, `validate`, `doctor`, `explain`,
- * `migrate` and `upgrade`. The commands that came before them (`lint`, `plan`, `result`,
+ * The conventions the onboarding commands share (#21): `init`, `generate`, `validate`, `doctor`,
+ * `explain`, `diff`, `migrate` and `upgrade`. The commands that came before them (`lint`, `plan`, `result`,
  * `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their own arguments, output
  * and exit codes.
  *
@@ -61,6 +61,7 @@ export const CONVENTION_COMMANDS = [
   { name: "validate", writes: false, summary: "check the config against its schema and the validator" },
   { name: "doctor", writes: false, summary: "check the environment, the wiring and the pins" },
   { name: "explain", writes: false, summary: "say why each planned job runs or is skipped for a change" },
+  { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "migrate", writes: true, summary: "rewrite the config as a newer config version" },
   { name: "upgrade", writes: true, summary: "move the ci-kit pins to a release, after verifying it" },
 ];

@@ -1,0 +1,12 @@
+{
+  "contract": "ci-kit.actions/v1",
+  "action": "merge-conflict",
+  "outputs": {
+    "push": {
+      "conflict": "false"
+    },
+    "unknown": {
+      "conflict": "false"
+    }
+  }
+}

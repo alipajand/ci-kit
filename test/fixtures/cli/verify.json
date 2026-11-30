@@ -1,0 +1,19 @@
+{
+  "created": {
+    "name": "ci-kit verify",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "in_progress",
+    "details_url": "https://github.com/o/r/actions/runs/555",
+    "output": {
+      "title": "Verifying"
+    }
+  },
+  "completed": {
+    "status": "completed",
+    "conclusion": "success",
+    "details_url": "https://github.com/o/r/actions/runs/555",
+    "output": {
+      "title": "UNPINNED: pass: Every job ran as the base's policy requires (impact)"
+    }
+  }
+}

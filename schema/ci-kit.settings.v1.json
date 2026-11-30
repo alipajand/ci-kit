@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.settings.v1.json",
+  "title": "ci-kit settings --json, version 1",
+  "description": "A read-only report of the repository settings CI result relies on. Exit 0 only when every required setting was read and holds, 1 otherwise, 2 on a usage or configuration error. Additive changes (a new property, a new finding id) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.settings/v1"
+    },
+    "ok": {
+      "description": "true when the repository is shown compliant: every required setting read and holds.",
+      "type": "boolean"
+    },
+    "error": {
+      "description": "Why there is no report (exit 2).",
+      "type": "string",
+      "minLength": 1
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "branch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "check": {
+      "description": "The check name the branch must require: CI result's.",
+      "type": "string",
+      "minLength": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "failed": {
+      "description": "Required settings that don't hold.",
+      "type": "integer"
+    },
+    "unknown": {
+      "description": "Required settings the token couldn't read.",
+      "type": "integer"
+    }
+  },
+  "anyOf": [
+    {
+      "required": ["repository", "branch", "check", "findings", "failed", "unknown"]
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"]
+    }
+  ],
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["id", "level", "status", "detail"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "level": {
+          "description": "required: it decides compliance. recommended: reported, doesn't decide it. note: information.",
+          "enum": ["required", "recommended", "note"]
+        },
+        "status": {
+          "enum": ["pass", "fail", "unknown", "note"]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
