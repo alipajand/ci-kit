@@ -560,6 +560,47 @@ describe("protected verifier", () => {
   });
 });
 
+describe("verifier with ecosystem adapter components (GHSA-65r6-pc6f-g83v)", () => {
+  // The plan merges the adapters' component graphs into its own; the verifier reads only the
+  // workspace graph. A job a component edge selects (a Go module another one requires) is one the
+  // base's policy requires, so with components set the verifier requires every job rather than
+  // call that one optional, even for a change a job's paths map.
+  const withComponents = (components, jobs) => {
+    const config = { ...JSON.parse(TEMPLATE_CONFIG), components };
+    return verify({
+      jobs,
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+  };
+  const required =
+    /Plan \(recomputed\): full \(components is set and the verifier doesn't read the component graphs: every job is required\)/;
+
+  for (const components of [["go"], [{ adapter: "rust", include: ["crates/*"] }]]) {
+    it(`requires every job with components ${JSON.stringify(components)}, so an impact run that skipped one fails`, async () => {
+      const { code, text, check } = await withComponents(components);
+      assert.equal(code, 1);
+      assert.match(text, required);
+      assert.match(text, /FAIL test-web: skipped \(required\)/);
+      assert.equal(check.conclusion, "failure");
+    });
+  }
+
+  it("passes a run that ran every job", async () => {
+    const jobs = IMPACT_JOBS().map((entry) =>
+      entry.name === "End-to-end" ? entry : { ...entry, conclusion: "success" }
+    );
+    const { code, text } = await withComponents(["go"], jobs);
+    assert.equal(code, 0, text);
+    assert.match(text, required);
+  });
+
+  it("keeps the impact plan with no components", async () => {
+    const { code, text } = await withComponents([]);
+    assert.equal(code, 0, text);
+    assert.match(text, /Plan \(recomputed\): impact \(affects api\)/);
+  });
+});
+
 describe("verifier run identity", () => {
   it("fails a run whose workflow ref isn't the pull request's, and accepts the pull request's refs", async () => {
     const evil = { ...RUN, path: ".github/workflows/ci.yml@refs/heads/evil" };

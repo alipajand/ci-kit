@@ -1,11 +1,12 @@
 /** Runs the ci-kit CLI against git repositories built from the fixture monorepo. */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FIXTURE } from "./helpers.mjs";
 import { SYSTEM_ENV } from "./platform.mjs";
+import { outputsOf } from "./runner.mjs";
 
 const CLI = join(import.meta.dirname, "../bin/ci-kit.mjs");
 
@@ -71,13 +72,10 @@ export function run(command, root, { payload, env = {}, args = [] }) {
       ...env,
     },
   });
-  const outputs = Object.fromEntries(
-    readFileSync(join(out, "output"), "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])
-  );
-  return { status: result.status, stdout: result.stdout, outputs };
+  // Read as this platform's runner reads it (test/runner.mjs), heredocs included.
+  const outputs = outputsOf(readFileSync(join(out, "output"), "utf8"), { windows: process.platform === "win32" });
+  const summary = existsSync(join(out, "summary")) ? readFileSync(join(out, "summary"), "utf8") : "";
+  return { status: result.status, stdout: result.stdout, outputs, summary };
 }
 
 /** A ready pull request event into develop. */

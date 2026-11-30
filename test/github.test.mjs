@@ -15,6 +15,7 @@ import {
   setOutputs,
 } from "../src/github.mjs";
 import { onDisk } from "./platform.mjs";
+import { parseOutputFile } from "./runner.mjs";
 
 /** A git repository with one commit holding `files`; returns its root and commit SHA. */
 function repository(files) {
@@ -59,18 +60,47 @@ describe("github", () => {
     }
   });
 
-  it("writes each output on one line, so a value can't add a key", () => {
+  it("writes a value with line breaks as a heredoc: the runner reads it back whole, and it adds no key", () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-outputs-"));
     const saved = process.env.GITHUB_OUTPUT;
     process.env.GITHUB_OUTPUT = join(dir, "output");
     try {
-      setOutputs({ reason: "first\nmode=full\r\nsecond", mode: "impact" });
-      assert.equal(readFileSync(process.env.GITHUB_OUTPUT, "utf8"), "reason=first mode=full second\nmode=impact\n");
+      const reason = "first\nmode=full\r\nsecond\rjobs={}\n";
+      setOutputs({ reason, mode: "impact" });
+      const text = readFileSync(process.env.GITHUB_OUTPUT, "utf8");
+      // Read as this platform's runner reads it: the file is framed for it (CR LF on Windows).
+      assert.deepEqual(parseOutputFile(text, { windows: process.platform === "win32" }), [
+        ["reason", reason],
+        ["mode", "impact"],
+      ]);
+      assert.match(text, /^mode=impact\r?$/m);
     } finally {
       if (saved === undefined) delete process.env.GITHUB_OUTPUT;
       else process.env.GITHUB_OUTPUT = saved;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("prints the outputs outside Actions as plain lines, framed with LF on every platform", () => {
+    const saved = process.env.GITHUB_OUTPUT;
+    delete process.env.GITHUB_OUTPUT;
+    const write = process.stdout.write;
+    let printed = "";
+    process.stdout.write = (chunk) => {
+      printed += chunk;
+      return true;
+    };
+    try {
+      setOutputs({ mode: "impact", reason: "a\nb\r" });
+    } finally {
+      process.stdout.write = write;
+      if (saved !== undefined) process.env.GITHUB_OUTPUT = saved;
+    }
+    const lines = printed.split("\n").slice(0, -1);
+    assert.equal(lines[0], "mode=impact");
+    assert.match(lines[1], /^reason<<ghadelimiter_[0-9a-f-]{36}$/);
+    assert.deepEqual(lines.slice(2, 4), ["a", "b?"]);
+    assert.ok(!printed.includes("\r"), "no CR reaches the terminal");
   });
 
   it("fences a code block so no line can close it", () => {

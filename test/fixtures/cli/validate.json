@@ -1,0 +1,98 @@
+{
+  "valid": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": true,
+    "declaredVersion": 1,
+    "errors": [],
+    "warnings": []
+  },
+  "legacy": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": true,
+    "declaredVersion": null,
+    "errors": [],
+    "warnings": []
+  },
+  "invalid": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "pointer": "/extra",
+        "message": "unknown key \"extra\"",
+        "source": "schema"
+      }
+    ],
+    "warnings": []
+  },
+  "cross-field": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "pointer": "/alwaysRun/0",
+        "message": "job \"test\" is in both jobs and alwaysRun",
+        "source": "validator"
+      }
+    ],
+    "warnings": []
+  },
+  "legacy-warning": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": true,
+    "declaredVersion": null,
+    "errors": [],
+    "warnings": [
+      {
+        "pointer": "/$schema",
+        "message": "must be string",
+        "source": "schema"
+      },
+      {
+        "pointer": "/jobs/test/workspaces",
+        "message": "must be array",
+        "source": "schema"
+      }
+    ]
+  },
+  "versioned-nested": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "pointer": "/jobs/test/bogus",
+        "message": "unknown key \"bogus\"",
+        "source": "schema"
+      },
+      {
+        "pointer": "/jobs/test/bogus",
+        "message": "jobs.test has unknown key \"bogus\"",
+        "source": "validator"
+      }
+    ],
+    "warnings": []
+  },
+  "not-json": {
+    "version": "ci-kit.validate/v1",
+    "config": ".github/ci-kit.json",
+    "ok": false,
+    "declaredVersion": null,
+    "errors": [
+      {
+        "pointer": "",
+        "message": "<parser message>",
+        "source": "json"
+      }
+    ],
+    "warnings": []
+  }
+}

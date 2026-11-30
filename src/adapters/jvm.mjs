@@ -484,8 +484,9 @@ function closeAfter(tokens, from) {
  * What one Gradle script references, read in the context of the project at `dir` (`projectPath`,
  * "" for the root): `{ unknown }` or `{ paths, projectRefs, accessors, scripts,
  * configuresBelow, configures }`. `projectRefs` holds the paths `project(...)` calls name, which must be projects.
+ * Exported for the tests, which count its token reads to hold it to linear time.
  */
-function scanScript(tokens, text, dir, projectPath) {
+export function scanScript(tokens, text, dir, projectPath) {
   const paths = new Set([...text.matchAll(QUOTED_PATH)].map((match) => match[1]));
   const accessors = new Set([...text.matchAll(ACCESSOR)].map((match) => match[1].replace(/\s/g, "").slice(1)));
   const projectRefs = new Set();

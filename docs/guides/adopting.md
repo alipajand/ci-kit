@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.4.1 or later: replace with the release commit SHA
         with:
           config-source: base
 
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v1.4.1 or later: replace with the release commit SHA
       - run: npm ci && npm run build
 
   test:
@@ -99,7 +99,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.4.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.4.1 or later: replace with the release commit SHA
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
@@ -126,6 +126,18 @@ ci-kit lint
 <!-- doctest: output -->
 ```text
 ci-kit lint: no findings.
+```
+
+`ci-kit validate` checks the config on its own, with the same validator the plan uses. It exits 3 on an invalid config, and `ci-kit doctor` checks the rest of the setup: Node.js, the wiring, the pins and the governance hints.
+
+<!-- doctest: run -->
+```bash
+ci-kit validate
+```
+
+<!-- doctest: output -->
+```text
+validate: .github/ci-kit.json is valid (legacy version 1, no version key).
 ```
 
 ## 4. What the plan decides
