@@ -1,0 +1,6 @@
+{
+  "name": "@mixed/app",
+  "private": true,
+  "scripts": { "test": "node --test" },
+  "dependencies": { "@mixed/client": "*" }
+}
