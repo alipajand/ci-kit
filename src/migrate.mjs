@@ -77,7 +77,7 @@ export function runMigrate({
   const { options, error } = parseArgs(argv, { values: ["root", "config", "to"], flags: ["dry-run", "json"] });
   const latest = Math.max(...versions);
   const usage = (message) => {
-    err(`ci-kit migrate: ${message}`);
+    err(`ci-kit migrate: ${printable(message)}`);
     err(MIGRATE_USAGE);
     return EXIT.usage;
   };
@@ -175,8 +175,13 @@ export function runMigrate({
     return EXIT.ok;
   }
   for (const file of files) {
-    out(`${file.written ? "migrated" : dryRun ? "would migrate" : file.action} ${file.path} (version ${from} → ${to})`);
-    if (file.diff) out(file.diff.trimEnd());
+    out(
+      printable(
+        `${file.written ? "migrated" : dryRun ? "would migrate" : file.action} ${file.path} (version ${from} → ${to})`
+      )
+    );
+    // The diff holds the config's text: each line is made printable on its own, as upgrade does.
+    if (file.diff) for (const line of file.diff.trimEnd().split(/\r?\n/)) out(printable(line));
   }
   for (const note of notes) out(`note: ${printable(note)}`);
   return EXIT.ok;
