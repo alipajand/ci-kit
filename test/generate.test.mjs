@@ -23,7 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { EXIT } from "../src/cli.mjs";
+import { EXIT, unifiedDiff } from "../src/cli.mjs";
 import { parseConfig } from "../src/config.mjs";
 import {
   CONTRACT,
@@ -38,6 +38,7 @@ import {
 import { evaluateTemplate, literal, OPAQUE } from "../src/expression.mjs";
 import { lintWorkflow } from "../src/lint.mjs";
 import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
+import { assertContract, assertGolden } from "./cli-helpers.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -231,6 +232,25 @@ describe("ci-kit generate: the pin table", () => {
 });
 
 describe("ci-kit generate: files", () => {
+  it("golden: the --json document of a dry run that derives the config (test/fixtures/cli/generate.json)", () => {
+    const dir = copy(join(FIXTURES, "discover/trees/go"));
+    const result = run(["--root", dir, "--json"]);
+    assert.equal(result.code, EXIT.ok);
+    assert.equal(result.err, "");
+    const json = JSON.parse(result.out);
+    assertContract("generate", json);
+    // The workflow's diff is the golden workflow's, held by the workflow goldens above.
+    const workflow = json.files.find((file) => file.path === ".github/workflows/ci.yml");
+    const golden = readFileSync(join(GOLDEN, "trees-go.yml"), "utf8");
+    assert.equal(workflow.diff, unifiedDiff(workflow.path, null, golden));
+    assertGolden("generate", {
+      ...json,
+      files: json.files.map((file) =>
+        file === workflow ? { ...file, diff: "<test/fixtures/generate/trees-go.yml>" } : file
+      ),
+    });
+  });
+
   it("dry-runs by default: prints the files and writes nothing", () => {
     const dir = copy(join(FIXTURES, "discover/trees/go"));
     const result = run(["--root", dir]);

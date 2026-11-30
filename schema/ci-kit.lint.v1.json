@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.lint.v1.json",
+  "title": "ci-kit lint --json, version 1",
+  "description": "The workflow rules' findings for a repository (RULES.md). Exit 0 with no finding, 1 with findings or an error. Additive changes (a new property, a new rule) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.lint/v1"
+    },
+    "ok": {
+      "description": "true when there is no finding.",
+      "type": "boolean"
+    },
+    "error": {
+      "description": "Why lint couldn't run.",
+      "type": "string",
+      "minLength": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "required": ["findings"]
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"]
+    }
+  ],
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["rule", "file", "line", "message"],
+      "properties": {
+        "rule": {
+          "description": "The rule's id, as RULES.md and `# ci-kit-ignore:` name it; config for a config that doesn't load.",
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "description": "The 1-based line, or null when the finding is about the whole file.",
+          "type": ["integer", "null"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

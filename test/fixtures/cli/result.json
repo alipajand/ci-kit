@@ -1,0 +1,15 @@
+{
+  "version": "ci-kit.result/v1",
+  "ok": true,
+  "lines": [
+    "Config: .github/ci-kit.json from the checkout.",
+    "Plan: impact (affects api).",
+    "ok   build: success (required)",
+    "ok   test-api: success (required)",
+    "ok   test-web: skipped (not needed)",
+    "ok   worker: skipped (not needed)",
+    "ok   migrations: skipped (not needed)",
+    "ok   e2e: skipped (not needed)",
+    "ok   release-gate: skipped (not needed)"
+  ]
+}
