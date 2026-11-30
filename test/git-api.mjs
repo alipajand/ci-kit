@@ -58,13 +58,19 @@ export function gitStore() {
   const root = mkdtempSync(join(tmpdir(), "ci-kit-git-api-"));
   const index = join(root, ".git", "ci-kit-test-index");
   const git = (args, { input, buffer = false, env = {} } = {}) =>
-    execFileSync("git", ["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", ...args], {
-      cwd: root,
-      input,
-      env: { ...process.env, ...ENV, ...env },
-      encoding: buffer ? "buffer" : "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    // core.protectNTFS is on by default in Git for Windows and drops a path with a control
+    // character (a newline) from the index; the fixtures build trees as on any other platform.
+    execFileSync(
+      "git",
+      ["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", "-c", "core.protectNTFS=false", ...args],
+      {
+        cwd: root,
+        input,
+        env: { ...process.env, ...ENV, ...env },
+        encoding: buffer ? "buffer" : "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      }
+    );
   git(["init", "-q", "--object-format=sha1"]);
 
   /** Writes `text` as a loose blob, as `git hash-object -w --no-filters` does, and returns its id. */

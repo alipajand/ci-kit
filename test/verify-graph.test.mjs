@@ -365,6 +365,47 @@ describe("component graph reconstruction: manifests it can't read", () => {
     }
   });
 
+  it("plans an oversized base manifest and an in-limit head as the planner does", async () => {
+    const big = {
+      "go.work": "go 1.22\n\nuse ./a\nuse ./b\n",
+      "a/go.mod": `module a\n//${"x".repeat(MAX_MANIFEST_BYTES)}\n`,
+      "a/a.go": "package a\n",
+      "b/go.mod": "module b\n\nrequire a v0.0.0\n",
+      "b/b.go": "package b\n",
+    };
+    const small = { ...big, "a/go.mod": "module a\n" };
+    const base = store.commit(big);
+    const head = store.commit(small, base);
+    const checkout = mkdtempSync(join(tmpdir(), "ci-kit-checkout-"));
+    try {
+      for (const [path, text] of Object.entries(small)) {
+        mkdirSync(dirname(join(checkout, path)), { recursive: true });
+        writeFileSync(join(checkout, path), text);
+      }
+      // The planner: the base through git (16 MiB), the head from the checkout (1 MiB).
+      const planner = mergeComponentGraphs(
+        readComponents(commitReader(store.root, base), selection),
+        readComponents(checkoutReader(checkout), selection)
+      );
+      assert.equal(planner.unknown.length, 0, JSON.stringify(planner.unknown));
+      const { graph } = await componentGraphs(store.api(), { baseSha: base, headSha: head, selection });
+      assert.deepEqual(graph, planner);
+      const config = parseConfig(
+        JSON.stringify({
+          components: ["go"],
+          jobs: { "test-a": { workspaces: ["a"] }, "test-b": { workspaces: ["b"] } },
+        })
+      );
+      for (const changed of [["a/go.mod"], ["a/a.go"], ["b/b.go"]]) {
+        const plan = planWith(config, graph, changed);
+        assert.deepEqual(plan, planWith(config, planner, changed), changed.join());
+        assert.equal(plan.mode, "impact", `${changed}: ${plan.reason}`);
+      }
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a base manifest larger than a git read, as commitReader does", async () => {
     const sha = store.commit({
       "go.work": "go 1.22\n\nuse ./a\n",
