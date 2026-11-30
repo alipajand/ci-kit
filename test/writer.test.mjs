@@ -7,8 +7,8 @@
 // replaced between its `lstat` and its `open` (the identity check after the open catches it, and
 // `openTree` explains why), and a directory replaced between the two lookups inside one `rename`
 // or `link` (the check after the publish reports it; the temporary file is looked up by path and,
-// on Linux, the target through the directory held open). A test that raced a second process against the writer would pass or fail
-// by timing, so there is none.
+// on Linux, the target through the directory held open). A test that raced a second process
+// against the writer would pass or fail by timing, so there is none.
 //
 // The tests that replace a directory use a junction on Windows (no privilege needed) and a
 // symbolic link elsewhere. Windows may refuse to rename a directory ci-kit holds open; the write
@@ -18,20 +18,24 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { applyWrites, bindsDirectories, planWrite, writeTarget } from "../src/cli.mjs";
 
@@ -68,6 +72,16 @@ const report = (t, swapped) =>
   t.diagnostic(swapped ? "the directory was replaced" : "the OS refused to move a directory held open");
 
 /** The entries of `dir`, sorted, without temporary files. */
+/** The mode bits a new file created at `path` gets, from the same call the writer makes. */
+function creationMode(path) {
+  closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o666));
+  try {
+    return lstatSync(path).mode & 0o777;
+  } finally {
+    unlinkSync(path);
+  }
+}
+
 const listing = (dir) =>
   readdirSync(dir)
     .filter((name) => !TEMPORARY.test(name))
@@ -85,8 +99,10 @@ describe("the writer's temporary files (#82)", () => {
           const name = temporary.slice(temporary.lastIndexOf(WINDOWS ? "\\" : "/") + 1);
           assert.match(name, TEMPORARY);
           assert.equal(readFileSync(temporary, "utf8"), path === "a.txt" ? "one\n" : "two\n");
-          // No mode of ci-kit's own: the file system's creation policy (here the umask) applies.
-          if (!WINDOWS) assert.equal(lstatSync(temporary).mode & 0o777, 0o666 & ~process.umask());
+          // No mode of ci-kit's own: the directory's creation policy (the umask, a default ACL)
+          // applies, the same as to any new file there.
+          const control = creationMode(join(dirname(temporary), "control"));
+          if (!WINDOWS) assert.equal(lstatSync(temporary).mode & 0o777, control);
           seen.push(name);
         }
       },
@@ -96,20 +112,73 @@ describe("the writer's temporary files (#82)", () => {
     assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "one\n");
     assert.equal(readFileSync(join(root, "b/c.txt"), "utf8"), "two\n");
     if (!WINDOWS) {
-      const mode = 0o666 & ~process.umask();
-      assert.equal(lstatSync(join(root, "a.txt")).mode & 0o777, mode, "the mode a new file gets");
+      const control = creationMode(join(root, "control"));
+      assert.equal(lstatSync(join(root, "a.txt")).mode & 0o777, control, "the mode a new file gets");
     }
     assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b"]);
     assert.deepEqual(readdirSync(join(root, "b")), ["c.txt"]);
   });
 
-  it("stages a target whose name is as long as the file system allows", () => {
-    // The temporary name doesn't grow with the target's, so a 250-byte name still stages.
+  it("stages a target whose name is as long as the file system allows", (t) => {
+    // The temporary name doesn't grow with the target's, so a 250-byte name still stages, as a
+    // new file and over an existing one. The file system must take such a name first.
     const root = temp();
     const name = `${"w".repeat(246)}.yml`;
+    try {
+      writeFileSync(join(root, `${"c".repeat(246)}.yml`), "control\n");
+    } catch (error) {
+      if (error.code !== "ENAMETOOLONG") throw error;
+      t.skip("this file system doesn't take a 250-byte name");
+      return;
+    }
+    rmSync(join(root, `${"c".repeat(246)}.yml`));
     applyWrites(root, [planWrite(root, name, "on: push\n")]);
     assert.deepEqual(readdirSync(root), [name]);
+    const [overwrite] = applyWrites(root, [planWrite(root, name, "on: pull_request\n", { replace: true })]);
+    assert.equal(overwrite.action, "overwrite");
+    assert.equal(overwrite.written, true);
+    assert.equal(readFileSync(join(root, name), "utf8"), "on: pull_request\n");
+    assert.deepEqual(readdirSync(root), [name]);
   });
+
+  for (const mode of MODES) {
+    it(
+      `writes under a umask that clears owner read, ${mode.bound ? "bound" : "by path"}`,
+      {
+        skip: WINDOWS ? "POSIX modes only" : process.getuid() === 0 ? "root reads any file" : false,
+      },
+      () => {
+        // The checks before the publish read the temporary file back through the descriptor that
+        // created it, so a creation policy that leaves its owner no read access doesn't stop them.
+        const root = temp();
+        writeFileSync(join(root, "b.txt"), "old\n");
+        const plans = [planWrite(root, "a.txt", "one\n"), planWrite(root, "b.txt", "two\n", { replace: true })];
+        const previous = process.umask(0o444);
+        let files;
+        try {
+          files = applyWrites(root, plans, mode);
+        } finally {
+          process.umask(previous);
+        }
+        assert.deepEqual(
+          files.map(({ path, written }) => [path, written]),
+          [
+            ["a.txt", true],
+            ["b.txt", true],
+          ]
+        );
+        assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b.txt"]);
+        for (const [path, content] of [
+          ["a.txt", "one\n"],
+          ["b.txt", "two\n"],
+        ]) {
+          assert.equal(lstatSync(join(root, path)).mode & 0o777, 0o222, "the mode the umask leaves");
+          chmodSync(join(root, path), 0o644);
+          assert.equal(readFileSync(join(root, path), "utf8"), content);
+        }
+      }
+    );
+  }
 
   it("removes a created file's temporary name when the first removal fails", () => {
     const root = temp();

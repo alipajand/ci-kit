@@ -283,7 +283,7 @@ const changedError = (path) =>
 
 // The open flags the writer needs. Windows has no O_DIRECTORY, O_NOFOLLOW or O_NONBLOCK: there
 // the identity checks below stand in for the first two, and a FIFO can't be swapped in.
-const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL } = constants;
+const { O_RDONLY, O_RDWR, O_CREAT, O_EXCL } = constants;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
@@ -524,17 +524,18 @@ function readWhole(fd, limit) {
  *    created exclusively and flushed to disk. It gets the permissions any new file there gets
  *    (the umask, a default ACL, or on Windows the directory's inherited ACL), the same as the file
  *    it becomes: ci-kit sets no mode of its own, which could grant more than that policy would.
- *    It is closed once written, so staging holds one descriptor per directory, not per file.
- * 3. Publish, one file at a time. The temporary file is opened again without following a link,
- *    and must still be the one created (same device and inode, one link) with the content
- *    written, and the target must still hold its plan's text. Then an `overwrite` renames it over
+ *    The descriptor that created it stays open until its publish, one per file staged.
+ * 3. Publish, one file at a time. Read back through that descriptor, the temporary file must
+ *    still hold the content written; looked up by name, it must still be the file created (same
+ *    device and inode, one link); and the target must still hold its plan's text. Then an `overwrite` renames it over
  *    the file, and a `create` links it into place, which fails rather than replace a file that
  *    appeared since.
  *
  * Every directory is held open from the first lookup (`openTree`), and the root, the directories
  * above it and those below it are looked up by path again after each directory it creates,
- * before each publish and after it. A temporary file is removed only while its name still holds
- * the file this call created. Returns the plans with `written` set, without their content. On a
+ * before each publish and after it. Cleanup is best effort, and checks identity only: a temporary
+ * file is removed only while its name still holds the file this call created (bound on Linux, by
+ * path elsewhere, so one in a directory moved away is left there). Returns the plans with `written` set, without their content. On a
  * failure the error's `files` holds the plans published before it, the failing one too when its
  * file was already in place (a check after the publish, or the temporary file's removal, failed;
  * the error then has `published: true`), so a caller can say what was written.
@@ -549,15 +550,15 @@ function readWhole(fd, limit) {
  *   swapped in at the same path doesn't redirect them (`openat`, not containment:
  *   `RESOLVE_BENEATH` isn't available). Elsewhere (macOS, Windows, a Linux without `/proc`)
  *   they are named by path, and a replacement a check finds stops the write.
- * - Everywhere, the rename (or link) names the temporary file by path, so it finds it only while
- *   its directory is still where it was checked: a directory moved or replaced after the last
- *   check makes it fail rather than write elsewhere. What's left: a move or replacement timed
- *   between the two lookups inside that one call. By path it can put the file outside the root;
- *   bound, a directory held open and moved out of the repository in that instant takes the file
- *   with it. The check after the publish reports either (`EUNSAFE`, `published: true`) but
- *   doesn't undo it. A directory or temporary file created through a directory moved or
- *   replaced just before can also land outside the root; the next check stops the write and
- *   removes the temporary file.
+ * - Everywhere, the rename (or link) names the temporary file by path. When that path no longer
+ *   resolves to it (its directory moved or replaced after the last check), the call fails and
+ *   nothing is written. A lookup that succeeds proves nothing more: a directory moved after the
+ *   last check, with a link to it left at its old path, or a move inside the call itself, can
+ *   still put the file outside the root (by path, through the link; bound, with the directory
+ *   held open). The identity check after the publish reports such a change (`EUNSAFE`,
+ *   `published: true`) but can't undo it. A directory or temporary file created through a
+ *   directory moved or replaced just before can also land outside the root; the next check
+ *   stops the write and removes the temporary file.
  * - The directories above the root are resolved once and checked by path, never bound. On Linux
  *   the root itself is held open and bound like the directories below it.
  * - Between the last check of a target and the rename, a concurrent write to it is lost. A plain
@@ -618,13 +619,13 @@ function publishAll(tree, plans, writes, { remove, written, at }) {
       const parent = tree.dir(rel, true);
       tree.verify();
       const temporary = `.ci-kit-${randomBytes(8).toString("hex")}.tmp`;
-      const fd = openSync(join(tree.ref(parent), temporary), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o666);
+      // Read and write: the checks before the publish read it back through this descriptor, which
+      // works whatever mode the creation policy gives the file (a umask that clears owner read too).
+      const fd = openSync(join(tree.ref(parent), temporary), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o666);
       const entry = { parent, temporary, fd, id: fstatSync(fd, EXACT), bytes: Buffer.from(plan.content, "utf8") };
       staged.set(plan, entry);
       writeFileSync(fd, entry.bytes);
       fsyncSync(fd);
-      closeSync(fd);
-      entry.fd = null;
       tree.verify();
     }
     at(
@@ -666,25 +667,18 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
     unsafe(`the temporary file for ${printable(plan.path)} was changed or replaced; nothing more is written`);
   tree.verify();
   // The temporary file is named by path from here on, and the target through the directory held
-  // open (where bound). So the rename or link finds the temporary file only while its directory
-  // is still where it was checked: one moved or replaced since makes it fail, where a source named
-  // through the held directory too would follow that directory out of the repository.
+  // open (where bound). So the rename or link fails when the temporary file no longer resolves at
+  // that path, its directory moved or replaced since the last check, where a source named through
+  // the held directory too would follow that directory out of the repository. A path that still
+  // resolves (a link left in the directory's place) isn't covered: the check after it reports.
   const source = join(entry.parent.path, entry.temporary);
-  // Opened again without following a link, and read only once it is the file this call created.
-  let fd;
-  try {
-    fd = openSync(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  } catch (error) {
-    if (["ENOENT", "ENOTDIR", "ELOOP", "EMLINK"].includes(error.code)) throw replaced();
-    throw error;
-  }
-  try {
-    const held = fstatSync(fd, EXACT);
-    if (!held.isFile() || !sameFile(held, entry.id)) throw replaced();
-    if (!readWhole(fd, entry.bytes.length + 1).equals(entry.bytes)) throw replaced();
-  } finally {
-    closeSync(fd);
-  }
+  // Read back through the descriptor held since it was created: the content written, and no
+  // more. Then its name must still hold that file, with no second link to it.
+  const held = fstatSync(entry.fd, EXACT);
+  if (!held.isFile() || !sameFile(held, entry.id)) throw replaced();
+  if (!readWhole(entry.fd, entry.bytes.length + 1).equals(entry.bytes)) throw replaced();
+  closeSync(entry.fd);
+  entry.fd = null;
   const now = lstatOrNull(source);
   if (now === null || !now.isFile() || !sameFile(now, entry.id) || now.nlink !== 1n) throw replaced();
   // The last check, as late as it can be: the file still holds what the plan was made against.
