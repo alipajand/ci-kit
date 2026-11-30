@@ -62,7 +62,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 This is the quick start: six steps from nothing to one required check, and a seventh that makes the verdict independent of the pull request's own workflow. The [guides](docs/guides/README.md) work through adoption, monorepos, release jobs, trusted config and merge queues with examples that ci-kit's CI executes, and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists the runtimes, the mode for each event and the action interfaces, generated from the source.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
-2. Pin every `alipajand/ci-kit/*@…` reference to the same release commit SHA, keeping the tag as a comment (`@<sha> # v1.4.0`). The template needs 1.4.0 or later, the first release with `config-source`. Dependabot's `github-actions` ecosystem then proposes upgrades; check each bump with `release verify-upgrade` ([Versions](#versions)).
+2. Pin every `alipajand/ci-kit/*@…` reference to the same release commit SHA, keeping the tag as a comment (`@<sha> # v1.4.1`). The template needs 1.4.0 or later, the first release with `config-source`. Dependabot's `github-actions` ecosystem then proposes upgrades; check each bump with `release verify-upgrade` ([Versions](#versions)).
 3. Wire each planned job the way the template does, and let `ci-kit lint` confirm the wiring:
    - the plan job exposes `mode` and one output per planned job: `<job>: ${{ fromJSON(steps.plan.outputs.jobs)['<job>'] }}`;
    - a planned job `needs` the plan job and runs `if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false') }}`. This is fail-open: a failed or skipped plan runs the job;
@@ -77,14 +77,14 @@ This is the quick start: six steps from nothing to one required check, and a sev
 
 ### Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.4.0`, with `<sha>` the commit that the signed `v1.4.0` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.4.1`, with `<sha>` the commit that the signed `v1.4.1` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
 
 From 1.2.1, the [release workflow](.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
 <!-- doctest: skip network: verifies a published release on GitHub -->
 ```bash
-gh attestation verify alipajand-ci-kit-1.4.0.tgz --repo alipajand/ci-kit
-gh release verify v1.4.0 --repo alipajand/ci-kit
+gh attestation verify alipajand-ci-kit-1.4.1.tgz --repo alipajand/ci-kit
+gh release verify v1.4.1 --repo alipajand/ci-kit
 ```
 
 Releases up to 1.3.2 name the tarball `ci-kit-<version>.tgz`.
@@ -139,8 +139,8 @@ The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are
 
 <!-- doctest: skip network: reads the release from GitHub -->
 ```bash
-gh api repos/alipajand/ci-kit/commits/v1.4.0 --jq .sha
-gh release verify v1.4.0 --repo alipajand/ci-kit
+gh api repos/alipajand/ci-kit/commits/v1.4.1 --jq .sha
+gh release verify v1.4.1 --repo alipajand/ci-kit
 ```
 
 **CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
@@ -154,10 +154,10 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 
 <!-- doctest: skip network: downloads and verifies a published release -->
 ```bash
-gh release download v1.4.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '*.cdx.json' --pattern SHA256SUMS &&
+gh release download v1.4.1 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '*.cdx.json' --pattern SHA256SUMS &&
   sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
-  gh attestation verify alipajand-ci-kit-1.4.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
-  npm exec --yes --package="$PWD/alipajand-ci-kit-1.4.0.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
+  gh attestation verify alipajand-ci-kit-1.4.1.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml &&
+  npm exec --yes --package="$PWD/alipajand-ci-kit-1.4.1.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
 ```
 
 **npm, once published.** The package isn't on npm yet: publishing is the owner's step ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)), and until then the commands below fail. Once it is enabled, the release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
@@ -166,7 +166,7 @@ Check the package before running it. The commands are chained with `&&`, so a fa
 
 <!-- doctest: skip network: reads the package from npm -->
 ```bash
-VERSION=1.4.0   # the release you adopt
+VERSION=1.4.1   # the release you adopt
 npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
   npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
   npm audit signatures &&
@@ -190,7 +190,7 @@ npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
 | `fullBranches`    | `["main"]`                 | Base branches whose pull requests and pushes run every job.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `fullLabels`      | `[]`                       | Available in 1.3.2. Pull request labels (at most 50 characters each) that force a `full` plan on a ready pull request. CI result rejects a skipping plan while one is on. Add `labeled` and `unlabeled` to the workflow's `pull_request` types.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `workspaces`      | `[]`                       | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `components`      | `[]`                       | Available in 1.4.0; `"docker"` and `"terraform"` in 1.5.0. Ecosystem adapters that read components and their dependencies from the repository's manifests: `"node"`, `"python"`, `"go"`, `"rust"`, `"jvm"` (Maven and Gradle), `"dotnet"` (MSBuild projects and solutions), `"ruby"` (Bundler and gemspecs), `"docker"` (Compose services and Dockerfiles), `"terraform"` (Terraform and OpenTofu modules), or `{ "adapter": "<id>", "include": [dirs] }`. Jobs select components by name in `workspaces`. The plan reads the graph at the base commit and in the checkout, a component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for the changes it reaches. A root file a component reads, such as one a root-context `COPY` copies, runs its jobs without placing the file. See [docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md) for the compatibility matrix. |
+| `components`      | `[]`                       | Available in 1.4.0; `"docker"` and `"terraform"` in 1.5.0. Ecosystem adapters that read components and their dependencies from the repository's manifests: `"node"`, `"python"`, `"go"`, `"rust"`, `"jvm"` (Maven and Gradle), `"dotnet"` (MSBuild projects and solutions), `"ruby"` (Bundler and gemspecs), `"docker"` (Compose services and Dockerfiles), `"terraform"` (Terraform and OpenTofu modules), or `{ "adapter": "<id>", "include": [dirs] }`. Jobs select components by name in `workspaces`. The plan reads the graph at the base commit and in the checkout, a component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for the changes it reaches. A root file a component reads, such as one a root-context `COPY` copies, runs its jobs without placing the file. See [docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md) for the compatibility matrix. The protected verifier doesn't read the component graphs yet: with `components` set it requires every job (1.4.1). |
 | `jobs`            | required                   | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace or component is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace or component no other job names.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `workspaceInputs` | `{}`                       | Workspace name → globs outside its directory that also affect it, such as `db/**`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `noImpact`        | `[]`                       | Globs that select no job: docs, `.gitignore`, example env files.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -283,7 +283,7 @@ Under `pull_request`, GitHub runs the pull request's own copy of the workflow, s
 
 - **checks the run's identity.** The run id, `pull_request` event, workflow path and ref, head commit, head repository and branch must all be the pull request's, and the event's copy of the run must match the API's (another attempt is a stale event). The head must contain the base branch's current tip, so the run tested what would merge now. A fork's pull request is found by its owner and branch;
 - **takes the job inventory.** Every job of the base's workflow, and every leg of each matrix job that ran, must be in the run exactly once (a skipped matrix job is listed once, by name), and the run must have no job the workflow doesn't define;
-- **recomputes the plan** from the base's policy, with both workspace graphs merged as the plan merges them, and judges the run's job results the way CI result does;
+- **recomputes the plan** from the base's policy, with both workspace graphs merged as the plan merges them, and judges the run's job results the way CI result does. It doesn't read the ecosystem adapters' component graphs yet, so when the base's config sets `components` it requires every job;
 - **posts the ci-kit verify check run** on the head: it creates it in progress, reads back which App posted it and every check of that name on the head, and only then completes it with the verdict. A check whose completion fails stays in progress, which doesn't pass.
 
 It fails, and so blocks the merge, when:
