@@ -74,18 +74,20 @@ gh api repos/alipajand/ci-kit/commits/v1.5.0 --jq .sha
 gh release verify v1.5.0 --repo alipajand/ci-kit
 ```
 
-**First adoption.** With no earlier pin to trust, check the signer yourself before you run any ci-kit code. Import the key GitHub serves for the maintainer's account, verify the tag's signature in a clone that checks nothing out, and keep the tag's own list of signers:
+**First adoption.** With no earlier pin to trust, check the signer yourself before you run any ci-kit code. The maintainer's key fingerprint is `63DF B662 BD99 D9B0 D424  97BF C641 62BF 1DC9 041E`. The commands below import the key GitHub serves for the maintainer's account into a new, empty keyring (`GNUPGHOME`), so no other key you hold can satisfy the check. They verify the tag in a clone that checks nothing out, require the signature to come from that fingerprint (not from a list the tag itself supplies), and write that fingerprint as the signers file:
 
 <!-- doctest: skip network: clones the repository and fetches the maintainer's key from GitHub -->
 ```bash
-curl -fsSL https://github.com/alipajand.gpg | gpg --import &&
+FPR=63DFB662BD99D9B0D42497BFC64162BF1DC9041E   # the maintainer's key, as above
+export GNUPGHOME="$(mktemp -d)" &&
+  curl -fsSL https://github.com/alipajand.gpg | gpg --import &&
   git clone --quiet --no-checkout https://github.com/alipajand/ci-kit ci-kit-src &&
-  git -C ci-kit-src verify-tag v1.5.0 &&
-  git -C ci-kit-src show v1.5.0:.github/release-signers > ci-kit-signers &&
+  git -C ci-kit-src verify-tag --raw v1.5.0 2>&1 | grep -q "^\[GNUPG:\] VALIDSIG .* $FPR\$" &&
+  echo "$FPR" > ci-kit-signers &&
   git -C ci-kit-src rev-parse 'v1.5.0^{commit}'
 ```
 
-The chain stops at the first failed step. `git verify-tag` prints the fingerprint of the key that signed the tag: it must be one of the lines in `ci-kit-signers` (today `63DF B662 BD99 D9B0 D424  97BF C641 62BF 1DC9 041E`). Only then run the full check from the commit the last command printed, which is the SHA to pin:
+The chain stops at the first failed step: a bad signature, or a good one from any other key, leaves no `VALIDSIG` line naming `$FPR` as the primary key, so `grep` fails and nothing after it runs. Only then run the full check from the commit the last command printed, which is the SHA to pin:
 
 <!-- doctest: skip network: reads a published release and its attestations from GitHub -->
 ```bash
