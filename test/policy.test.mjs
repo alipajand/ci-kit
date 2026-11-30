@@ -382,6 +382,16 @@ describe("policy check: the policy file", () => {
     });
     assert.equal(code, EXIT.environment);
     assert.match(json.error, /couldn't read the policy file .*HTTP 403/);
+    // A branch the token can't read: the optional policy is skipped, one named with --policy isn't.
+    const unread = { "branches/main": { status: 403, message: "Forbidden" } };
+    const optional = await check("compliant", { argv: ["--json"], override: unread });
+    assert.equal(optional.code, EXIT.findings);
+    const named = await check("compliant", {
+      argv: ["--json", "--policy", ".github/ci-kit-policy.json"],
+      override: unread,
+    });
+    assert.equal(named.code, EXIT.environment);
+    assert.match(named.json.error, /couldn't read the policy file .*HTTP 403/);
   });
 
   it("accepts the README's sample policy file", () => {
@@ -411,6 +421,16 @@ describe("policy check: the policy file", () => {
     assert.equal(parsePolicyFile(JSON.stringify({ version: 1, requiredCheck: name })).requiredCheck, name);
     const { json } = await check("compliant", { argv: ["--json", "--check", name] });
     assert.match(detailOf(json, "required-check"), /"CI result & gate, \[all\]" isn't a required check/);
+    // Up to 255 code points, as the schema counts: a character outside the BMP is one.
+    const wide = "\u{1F680}".repeat(200);
+    assert.equal(parsePolicyFile(JSON.stringify({ version: 1, requiredCheck: wide })).requiredCheck, wide);
+    const policy = await check("compliant", {
+      argv: ["--json"],
+      files: { ".github/ci-kit-policy.json": JSON.stringify({ version: 1, requiredCheck: wide }) },
+    });
+    assert.match(detailOf(policy.json, "required-check"), /isn't a required check/);
+    assert.equal((await check("compliant", { argv: ["--json", "--check", wide] })).code, EXIT.findings);
+    assert.equal((await check("compliant", { argv: ["--check", "\u{1F680}".repeat(256)] })).code, EXIT.usage);
   });
 
   it("parses and checks the policy file against its schema", () => {
@@ -465,6 +485,67 @@ describe("policy check: the checks", () => {
       { line: 3, name: "*" },
       { line: 7, name: "*" },
     ]);
+    // An expression read across the lines it spans, and a `#` line of a block scalar, which GitHub
+    // substitutes like any other; a comment outside every scalar reads nothing.
+    const spans = [
+      "    steps:",
+      "      - run: |",
+      "          # echo ${{ secrets.IN_A_SCRIPT_COMMENT }}",
+      "          echo ${{ toJSON(",
+      "            secrets) }}",
+      "          echo ${{ secrets.",
+      "            SPLIT }}",
+      "      - if: github.event_name == 'push' &&",
+      "          contains(toJSON(secrets), 'x')",
+      "        run: echo",
+      "      # ${{ secrets.NOT_READ }}",
+    ].join("\n");
+    assert.deepEqual(secretReferences(spans), [
+      { line: 3, name: "IN_A_SCRIPT_COMMENT" },
+      { line: 5, name: "*" },
+      { line: 6, name: "SPLIT" },
+      { line: 9, name: "*" },
+    ]);
+    // `secrets: inherit`, quoted, in flow style or on the next line; a value ci-kit can't decode.
+    const jobs = (value) =>
+      [
+        "on: pull_request_target",
+        "jobs:",
+        "  call:",
+        "    uses: ./.github/workflows/x.yml",
+        `    secrets:${value}`,
+        "",
+      ].join("\n");
+    for (const value of [' "inherit"', " 'inherit'", "\n      inherit"]) {
+      assert.deepEqual(secretReferences(jobs(value)), [{ line: 5, name: "inherit" }], value);
+    }
+    assert.deepEqual(secretReferences("jobs:\n  call: { uses: ./x.yml, secrets: 'inherit' }\n"), [
+      { line: 2, name: "inherit" },
+    ]);
+    for (const value of [" *inherited", " !!str inherit", " &a inherit"]) {
+      assert.deepEqual(secretReferences(jobs(value)), [{ line: 5, name: "?" }], value);
+    }
+  });
+
+  it("is unknown for a fork-run workflow whose secrets ci-kit can't decode", async () => {
+    const text = [
+      "name: x",
+      "on: pull_request_target",
+      "jobs:",
+      "  call:",
+      "    uses: ./.github/workflows/x.yml",
+      "    secrets: *s",
+      "",
+    ];
+    const { json } = await check("compliant", {
+      argv: ["--json"],
+      files: { ".github/workflows/call.yml": text.join("\n") },
+    });
+    assert.equal(statusOf(json)["fork-secrets"], "unknown");
+    assert.match(
+      detailOf(json, "fork-secrets"),
+      /can't read the secrets: a fork can start \.github\/workflows\/call\.yml:6 with/
+    );
   });
 
   it("is unknown for a secret in a workflow whose triggers it can't read", async () => {
@@ -503,7 +584,7 @@ describe("policy check: the checks", () => {
     }
   });
 
-  it("matches a job's check name with a matrix suffix, and an expression only possibly", async () => {
+  it("matches a matrix job's check name with its suffix, and an expression only possibly", async () => {
     const world = fixture("compliant");
     const ci = world.files[".github/workflows/ci.yml"].replace("name: Test (api)", "name: Test ${{ matrix.os }}");
     const rules = (checks) => [
@@ -514,15 +595,23 @@ describe("policy check: the checks", () => {
         parameters: { required_status_checks: checks.map((context) => ({ context })) },
       },
     ];
-    const run = (checks) =>
+    const withMatrix = ci.replace(
+      "    name: Migrations\n",
+      "    name: Migrations\n    strategy:\n      matrix:\n        os: [ubuntu]\n"
+    );
+    assert.notEqual(withMatrix, ci);
+    const run = (checks, text = withMatrix) =>
       check("compliant", {
         argv: ["--json"],
-        files: { ".github/workflows/ci.yml": ci },
+        files: { ".github/workflows/ci.yml": text },
         override: { "rules/branches/main": rules(checks) },
       });
     const matrix = await run(["CI result", "Migrations (ubuntu, 22)"]);
     assert.equal(statusOf(matrix.json)["no-planned-required"], "fail");
     assert.match(detailOf(matrix.json, "no-planned-required"), /^migrations is required on its own/);
+    // A job without a strategy has no matrix suffix: another workflow's `Migrations (x)` isn't it.
+    const plain = await run(["CI result", "Migrations (ubuntu, 22)"], ci);
+    assert.equal(statusOf(plain.json)["no-planned-required"], "pass");
     const possible = await run(["CI result", "Test ubuntu"]);
     assert.equal(statusOf(possible.json)["no-planned-required"], "unknown");
     assert.match(detailOf(possible.json, "no-planned-required"), /test-api, whose name is an expression/);
@@ -634,6 +723,57 @@ describe("policy check: the checks", () => {
     );
     const uncertain = await check("compliant", { argv: ["--json"], files: { ".github/workflows/ci.yml": odd } });
     assert.equal(statusOf(uncertain.json)["config-source"], "unknown");
+  });
+
+  it("fails config-source when any plan or result step in the job reads the workspace", async () => {
+    const ci = fixture("compliant").files[".github/workflows/ci.yml"];
+    const second = (input) =>
+      check("compliant", {
+        argv: ["--json"],
+        files: {
+          ".github/workflows/ci.yml":
+            `${ci.trimEnd()}\n\n      - name: Judge again\n` +
+            "        uses: alipajand/ci-kit/result@e409b01d51f12dffef9aa2fa42e2e31ddd6211bd # vX.Y.Z\n" +
+            `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`,
+        },
+      });
+    const base = await second("          config-source: base\n");
+    assert.equal(statusOf(base.json)["config-source"], "pass", detailOf(base.json, "config-source"));
+    const workspace = await second("");
+    assert.equal(statusOf(workspace.json)["config-source"], "fail");
+    assert.match(detailOf(workspace.json, "config-source"), /the result step reads the pull request's own config/);
+    const uncertain = await second("          config-source: *anchor\n");
+    assert.equal(statusOf(uncertain.json)["config-source"], "unknown");
+  });
+
+  it("fails a required plan job: rule 15 requires CI result alone", async () => {
+    const { json } = await check("compliant", {
+      argv: ["--json"],
+      override: {
+        "rules/branches/main": [
+          { type: "pull_request", ruleset_id: 1, parameters: { require_code_owner_review: true } },
+          {
+            type: "required_status_checks",
+            ruleset_id: 1,
+            parameters: { required_status_checks: [{ context: "CI result" }, { context: "Change impact" }] },
+          },
+        ],
+      },
+    });
+    assert.equal(statusOf(json)["no-planned-required"], "fail");
+    assert.match(detailOf(json, "no-planned-required"), /^changes is required on its own/);
+  });
+
+  it("asks CODEOWNERS to own a new workflow in either extension", async () => {
+    const { json } = await check("compliant", {
+      argv: ["--json"],
+      files: {
+        // Owned as .yml, but a pattern with no owner after it unowns a new .yaml workflow.
+        ".github/CODEOWNERS": "* @example/maintainers\n/.github/workflows/*.yaml\n",
+      },
+    });
+    assert.equal(statusOf(json).codeowners, "fail");
+    assert.match(detailOf(json, "codeowners"), /no owner to \.github\/workflows\/<new>\.yaml$/);
   });
 
   it("fails a workflow without the config's result job, unless the check is named", async () => {

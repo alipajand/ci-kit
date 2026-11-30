@@ -43,7 +43,7 @@
       "id": "codeowners",
       "level": "required",
       "status": "fail",
-      "detail": ".github/CODEOWNERS gives no owner to .github/workflows/ci.yml, .github/workflows/label.yml, .github/workflows/<new>.yml, .github/ci-kit.json, .github/ci-kit-policy.json, AGENTS.md, <dir>/AGENTS.md, AGENT.md, <dir>/AGENT.md, CLAUDE.md, <dir>/CLAUDE.md, CLAUDE.local.md, <dir>/CLAUDE.local.md, GEMINI.md, <dir>/GEMINI.md, .github/copilot-instructions.md, .github/instructions/<new>, .github/prompts/<new>, .github/agents/<new>, .github/chatmodes/<new>, .claude/<new>, .cursor/<new>, .windsurf/<new>, .gemini/<new>, .junie/<new>, .kiro/<new>, .clinerules/<new>, .roo/<new>, .codex/<new>, .amazonq/<new>, .continue/<new>, agent-pr-reviewer-lite.config.json, .github/CODEOWNERS"
+      "detail": ".github/CODEOWNERS gives no owner to .github/workflows/ci.yml, .github/workflows/label.yml, .github/workflows/<new>.yml, .github/workflows/<new>.yaml, .github/ci-kit.json, .github/ci-kit-policy.json, AGENTS.md, <dir>/AGENTS.md, AGENT.md, <dir>/AGENT.md, CLAUDE.md, <dir>/CLAUDE.md, CLAUDE.local.md, <dir>/CLAUDE.local.md, GEMINI.md, <dir>/GEMINI.md, .github/copilot-instructions.md, .github/instructions/<new>, .github/prompts/<new>, .github/agents/<new>, .github/chatmodes/<new>, .claude/<new>, .cursor/<new>, .windsurf/<new>, .gemini/<new>, .junie/<new>, .kiro/<new>, .clinerules/<new>, .roo/<new>, .codex/<new>, .amazonq/<new>, .continue/<new>, agent-pr-reviewer-lite.config.json, .github/CODEOWNERS"
     },
     {
       "id": "config-source",

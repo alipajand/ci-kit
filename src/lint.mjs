@@ -606,16 +606,28 @@ function lintPlanWiring(file, wf, config) {
       );
     }
   }
-  for (const [step, which] of [
-    [planned, "plan"],
-    [judged, "result"],
+  for (const [steps, which] of [
+    [configSourcesOf(wf, planJob, "plan"), "plan"],
+    [configSourcesOf(wf, result, "result"), "result"],
   ]) {
-    if (step?.uncertain) {
+    for (const step of steps.filter((entry) => entry.uncertain)) {
       add(
         "config-source",
         step.line,
         `ci-kit can't read the ${which} step's \`config-source\` with certainty, so it can't tell which config it ` +
           `reads. ${simpler("config-source")}`
+      );
+    }
+    // Two steps of one kind in a job that read different configs: the job's answer depends on
+    // which one counts.
+    const read = steps.filter((entry) => !entry.uncertain);
+    const odd = read.find((entry) => entry.source !== read[0].source);
+    if (odd) {
+      add(
+        "config-source",
+        odd.line,
+        `This ${which} step reads the config from \`${odd.source}\`, and the job's first ${which} step from ` +
+          `\`${read[0].source}\`; give every plan and result step the same \`config-source\`.`
       );
     }
   }
@@ -697,12 +709,29 @@ function stepsBeforePlan(wf, job) {
 const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+|[$.]/${name})$`).test(ref);
 
 /**
- * The `config-source` of the ci-kit `name` step (`plan`, `result`) in `job`, with its line, or
- * null when the job has no such step. An omitted input is the default, `workspace`.
+ * The `config-source` of every ci-kit `name` step (`plan`, `result`) in `job`, in order, each
+ * with its line: [{ line, source, uncertain }]. An omitted input is the default, `workspace`.
+ */
+function configSourcesOf(wf, job, name) {
+  return ciKitSteps(wf, job, name).map((step) => {
+    const found = stepInput(wf, step, "config-source");
+    return { line: found.line, source: found.value ?? "workspace", uncertain: found.uncertain };
+  });
+}
+
+/**
+ * The step that decides which config the ci-kit `name` steps of `job` read, or null when the job
+ * has none: a step that certainly reads anything but `base`, else one ci-kit can't read with
+ * certainty, else the first. A second step can't hide behind a first that reads `base`.
  */
 function configSourceOf(wf, job, name) {
-  const found = inputOf(wf, job, name, "config-source");
-  return found && { line: found.line, source: found.value ?? "workspace", uncertain: found.uncertain };
+  const steps = configSourcesOf(wf, job, name);
+  return (
+    steps.find((step) => !step.uncertain && step.source !== "base") ??
+    steps.find((step) => step.uncertain) ??
+    steps[0] ??
+    null
+  );
 }
 
 /**
@@ -713,9 +742,11 @@ function configSourceOf(wf, job, name) {
  */
 function inputOf(wf, job, name, key) {
   const step = ciKitStep(wf, job, name);
-  if (!step) {
-    return null;
-  }
+  return step && stepInput(wf, step, key);
+}
+
+/** inputOf for one ci-kit `step` ({ line, fields }). */
+function stepInput(wf, step, key) {
   const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
   const decoded = entry ? scalarValue(wf.lines, entry) : "";
   if (decoded === null) {
@@ -726,31 +757,31 @@ function inputOf(wf, job, name, key) {
   return { line: step.line, value: decoded.trim() || null, uncertain: false };
 }
 
-/** The ci-kit `name` step (`plan`, `result`) in `job`, as { line, fields }, or null. */
-function ciKitStep(wf, job, name) {
+/** Every ci-kit `name` step (`plan`, `result`) in `job`, in order, as [{ line, fields }]. */
+function ciKitSteps(wf, job, name) {
   if (!job) {
-    return null;
+    return [];
   }
   // ci-kit's own action (`<owner>/ci-kit/<name>@<ref>`, or `$/<name>`, `./<name>` in ci-kit
   // itself), not a local `./tools/plan`.
+  const steps = [];
   for (const { line, ref } of usesLines(wf.lines)) {
     const fields = line > job.start && line < job.end && isCiKit(ref, name) ? stepFields(wf.lines, line) : null;
     if (fields?.get("uses")?.line === line) {
-      return { line, fields };
+      steps.push({ line, fields });
     }
   }
-  return null;
+  return steps;
 }
 
+/** The first ci-kit `name` step (`plan`, `result`) in `job`, as { line, fields }, or null. */
+const ciKitStep = (wf, job, name) => ciKitSteps(wf, job, name)[0] ?? null;
+
 /**
- * The `config-source` the ci-kit plan step in job `planJob` of workflow `text` reads (`workspace`
- * when it omits the input), or null when that job has no plan step. Read from the step's own
- * `with:`, so the same words in a run block or a comment don't count.
- */
-/**
- * The `config-source` the ci-kit `name` step (`plan`, `result`) of job `jobId` reads, as
+ * The `config-source` the ci-kit `name` steps (`plan`, `result`) of job `jobId` read, as
  * `{ source, uncertain }` (`uncertain` when ci-kit can't decode the input with certainty), or null
- * when the job has no such step.
+ * when the job has no such step. With more than one step, the one configSourceOf picks: any step
+ * that reads the pull request's config makes the job read it.
  */
 export function stepConfigSource(text, jobId, name) {
   const wf = readWorkflow(text);
@@ -762,6 +793,11 @@ export function stepConfigSource(text, jobId, name) {
   return found && { source: found.source, uncertain: found.uncertain };
 }
 
+/**
+ * The `config-source` the ci-kit plan steps in job `planJob` of workflow `text` read (`workspace`
+ * when one omits the input; configSourceOf's pick of several), or null when that job has no plan
+ * step. Read from the step's own `with:`, so the same words in a run block or a comment don't count.
+ */
 export function planConfigSource(text, planJob) {
   const wf = readWorkflow(text);
   return (

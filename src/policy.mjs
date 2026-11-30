@@ -36,7 +36,7 @@ import { lintWorkflow, stepConfigSource } from "./lint.mjs";
 import { ZERO_SHA, findPins, isCiKitRepository } from "./pins.mjs";
 import { AGENT_INSTRUCTIONS, isAgentInstruction } from "./plan.mjs";
 import { assessSettings } from "./settings.mjs";
-import { readWorkflow, scalarValue } from "./workflow.mjs";
+import { readWorkflow, scalarValue, splitLines, textLines } from "./workflow.mjs";
 
 export const POLICY_CHECKS = [
   "config",
@@ -59,11 +59,14 @@ export const REVIEWER_CONFIGS = ["agent-pr-reviewer-lite.config.json"];
 /** The triggers that let a fork's pull request start a workflow that holds the base's secrets. */
 export const FORK_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comment"];
 
-/** A workflow a pull request could add: CODEOWNERS must give it an owner too. */
-export const NEW_WORKFLOW = ".github/workflows/<new>.yml";
+/** Workflows a pull request could add, in either extension GitHub runs: CODEOWNERS must give them an owner too. */
+export const NEW_WORKFLOWS = [".github/workflows/<new>.yml", ".github/workflows/<new>.yaml"];
 
-/** A check name: printable text, no control or bidirectional characters (GitHub allows up to 255). */
-const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]{1,255}$/;
+/**
+ * A check name: printable text, no control or bidirectional characters, up to 255 code points
+ * (GitHub's limit; the `u` flag counts as the policy file's schema does).
+ */
+const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]{1,255}$/u;
 const FULL_SHA = /^[0-9a-f]{40,64}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -115,46 +118,86 @@ export const EMPTY_POLICY = Object.freeze({ codeownersPaths: [], forkSecrets: {}
 
 /**
  * Every secret a workflow's text reads: [{ line (1-based), name }]. `name` is the secret's name in
- * upper case, `inherit` for `secrets: inherit`, or `*` for the whole context (`secrets[...]`,
- * `toJSON(secrets)`), which no allowance covers. `secrets.GITHUB_TOKEN` is the run's own token,
- * not a stored secret. A comment line reads nothing; text elsewhere is read as it stands, so a
- * reference in a `run:` script counts.
+ * upper case, `inherit` for `secrets: inherit` (quoted or not), `*` for the whole context
+ * (`secrets[...]`, `toJSON(secrets)`), which no allowance covers, or `?` for a job's `secrets:`
+ * value ci-kit can't decode (an alias, a tag, a scalar it can't read with certainty).
+ * `secrets.GITHUB_TOKEN` is the run's own token, not a stored secret. A comment line outside every
+ * scalar reads nothing; every other line is read as it stands, so a reference in a `run:` script
+ * counts, a `#` line of a block scalar too (GitHub substitutes it like any other), and an
+ * expression read across the lines it spans (`${{` on one line, `secrets` on the next).
  */
 export function secretReferences(text) {
-  const found = [];
-  // The indentation of an `if:` block scalar (`if: |`, `if: >-`) whose lines are being read: each
-  // more-indented line under it is expression text.
-  let ifBlock = -1;
-  text.split(/\r\n|\r|\n/).forEach((line, index) => {
-    const indent = line.search(/\S/);
-    const inIfBlock = ifBlock >= 0 && (indent < 0 || indent > ifBlock);
-    if (!inIfBlock) ifBlock = -1;
-    if (/^\s*#/.test(line) && !inIfBlock) return;
-    const opens = /^(\s*)(?:-\s+)?if\s*:\s*[|>][-+0-9]*\s*(?:#.*)?$/.exec(line);
-    if (opens) ifBlock = indent;
-    const add = (name) => found.push({ line: index + 1, name });
-    if (/^\s*(?:-\s+)?secrets\s*:\s*inherit\b/i.test(line)) {
-      add("inherit");
-      return;
+  const lines = splitLines(text);
+  const scalarText = textLines(lines);
+  const kept = lines.map((line, index) => (!scalarText.has(index) && /^\s*#/.test(line) ? "" : line));
+  const joined = kept.join("\n");
+  const starts = [0];
+  for (const line of kept) starts.push(starts.at(-1) + line.length + 1);
+  const lineAt = (offset) => {
+    let index = 0;
+    while (starts[index + 1] <= offset) index++;
+    return index + 1;
+  };
+  const found = new Map();
+  const add = (line, name) => found.set(`${line}\u0000${name}`, { line, name });
+  // Names and indexing: on a line, or across lines inside an expression (`gap` says which).
+  const scan = (body, offset, gap) => {
+    for (const match of body.matchAll(new RegExp(`\\bsecrets${gap}\\.${gap}([A-Za-z_][A-Za-z0-9_-]*)`, "gi"))) {
+      if (match[1].toUpperCase() !== "GITHUB_TOKEN") add(lineAt(offset + match.index), match[1].toUpperCase());
     }
-    for (const match of line.matchAll(/\bsecrets\s*\.\s*([A-Za-z_][A-Za-z0-9_-]*)/gi)) {
-      if (match[1].toUpperCase() !== "GITHUB_TOKEN") add(match[1].toUpperCase());
-    }
-    // The whole context: indexed, or bare inside an expression (`${{ toJSON(secrets) }}`, `if:`).
-    const expressions = [...line.matchAll(/\$\{\{([^]*?)(?:\}\}|$)/g)].map((match) => match[1]);
-    if (/^\s*(?:-\s+)?if\s*:/.test(line)) expressions.push(line.replace(/^\s*(?:-\s+)?if\s*:/, ""));
-    if (inIfBlock) expressions.push(line);
-    if (/\bsecrets\s*\[/i.test(line) || expressions.some((expression) => /\bsecrets\b(?!\s*[.[])/i.test(expression))) {
-      add("*");
+    for (const match of body.matchAll(new RegExp(`\\bsecrets${gap}\\[`, "gi"))) add(lineAt(offset + match.index), "*");
+  };
+  scan(joined, 0, "[ \\t]*");
+  // The whole context, bare inside an expression: `${{ toJSON(secrets) }}`, over as many lines as
+  // the expression spans (to the end of the text when it never closes).
+  const bare = (body, offset) => {
+    for (const match of body.matchAll(/\bsecrets\b(?!\s*[.[])/gi)) add(lineAt(offset + match.index), "*");
+  };
+  for (const match of joined.matchAll(/\$\{\{([^]*?)(?:\}\}|$)/g)) {
+    const offset = match.index + 3;
+    scan(match[1], offset, "\\s*");
+    bare(match[1], offset);
+  }
+  // An `if:` is an expression without `${{ }}`: its value, and every line indented past its key
+  // (a block scalar's or a plain scalar's), comment-looking ones included.
+  lines.forEach((line, index) => {
+    // Read even where the YAML reader takes the line for a scalar's text: fail closed.
+    const key = /^(\s*)(-\s+)?if\s*:(.*)$/.exec(line);
+    if (!key) return;
+    const column = key[1].length + (key[2]?.length ?? 0);
+    const read = (body, line) => /\bsecrets\b(?!\s*[.[])/i.test(body) && add(line, "*");
+    read(key[3], index + 1);
+    for (let next = index + 1; next < lines.length; next++) {
+      const indent = lines[next].search(/\S/);
+      if (indent >= 0 && indent <= column) break;
+      read(lines[next], next + 1);
     }
   });
-  return found;
+  // `secrets: inherit`, quoted or not, in block or flow style, wherever the text says it ...
+  kept.forEach((line, index) => {
+    if (/(?:^\s*(?:-\s+)?|[{,]\s*)(["']?)secrets\1\s*:\s*(["']?)inherit\2\s*(?=[,}#]|$)/i.test(line)) {
+      add(index + 1, "inherit");
+    }
+  });
+  // ... and as each job's `secrets:` decodes, so a value on the next line or one ci-kit can't
+  // read isn't taken for none.
+  for (const job of readWorkflow(text).jobs) {
+    const entry = job.keys.get("secrets");
+    if (!entry) continue;
+    const value = scalarValue(lines, entry);
+    if (value === null || /^[*&!]/.test(entry.inline.trim())) {
+      add(entry.line + 1, "?");
+    } else if (value.trim().toLowerCase() === "inherit") {
+      add(entry.line + 1, "inherit");
+    }
+  }
+  return [...found.values()].sort((a, b) => a.line - b.line || a.name.localeCompare(b.name));
 }
 
 /**
  * The check names GitHub gives `job` of a parsed workflow, as a matcher: its `name:` or its id,
- * with a matrix `<name> (<values>)`, and for a job that calls a reusable workflow
- * `<name> / <called job>`. An expression in `name:` matches anything in its place. `exact` is
+ * for a job with a `strategy:` also `<name> (<values>)`, and for a job that calls a reusable
+ * workflow `<name> / <called job>`. An expression in `name:` matches anything in its place. `exact` is
  * false when it has one, so a match is possible rather than certain.
  */
 function checkMatcher(wf, job) {
@@ -162,8 +205,9 @@ function checkMatcher(wf, job) {
   const name = (entry && scalarValue(wf.lines, entry)) || job.id;
   const parts = name.split(/\$\{\{[^]*?\}\}/);
   const pattern = parts.map((part) => part.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(".*");
+  const matrix = job.keys.has("strategy") ? "(?: \\(.*\\))?" : "";
   const called = job.keys.has("uses") ? "(?: / .+)?" : "";
-  const regex = new RegExp(`^${pattern}(?: \\(.*\\))?${called}$`, "s");
+  const regex = new RegExp(`^${pattern}${matrix}${called}$`, "s");
   return { id: job.id, exact: parts.length === 1, test: (context) => regex.test(context) };
 }
 
@@ -297,7 +341,8 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
   } else {
     const wf = readWorkflow(planned.text);
     const jobs = wf.jobs
-      .filter((job) => job.id !== config.resultJob && job.id !== config.planJob)
+      // The plan job too: rule 15 requires CI result alone, and a skipped plan passes its check.
+      .filter((job) => job.id !== config.resultJob)
       .map((job) => checkMatcher(wf, job));
     const hits = (exact) =>
       jobs.filter(
@@ -324,7 +369,7 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
   // #40's settings checks, with this policy's CODEOWNERS paths.
   const policyPaths = [
     ...(workflows ?? []).map((file) => file.path),
-    NEW_WORKFLOW,
+    ...NEW_WORKFLOWS,
     configPath,
     ...(expect.policyRepository ? [] : [policyPath]),
     ...agentPaths(),
@@ -413,15 +458,19 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
 
     const exposed = [];
     const uncertain = [];
+    const undecoded = [];
     for (const { path, text } of workflows) {
       const allowed = new Set((policy.forkSecrets[path] ?? []).map((name) => name.toUpperCase()));
       const refs = secretReferences(text).filter((ref) => !allowed.has(ref.name));
       if (refs.length === 0) continue;
       const wf = readWorkflow(text);
-      const names = [...new Set(refs.map((ref) => (ref.name === "*" ? "the whole secrets context" : ref.name)))];
+      const read = refs.filter((ref) => ref.name !== "?");
+      const names = [...new Set(read.map((ref) => (ref.name === "*" ? "the whole secrets context" : ref.name)))];
       const triggers = FORK_TRIGGERS.filter((trigger) => wf.triggers.has(trigger));
-      if (triggers.length > 0) {
+      if (triggers.length > 0 && read.length > 0) {
         exposed.push(`${path} (${triggers.join(", ")}: ${some(names)})`);
+      } else if (triggers.length > 0) {
+        undecoded.push(`${path}:${refs[0].line}`);
       } else if (wf.onUncertain >= 0) {
         uncertain.push(`${path}:${wf.onUncertain + 1}`);
       }
@@ -432,8 +481,17 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
             `a fork's pull request can start ${some(exposed, 2)} with the base's secrets; ` +
               "move the secret out, or allow it by name in the policy's forkSecrets if the workflow never runs the pull request's code"
           )
-        : uncertain.length > 0
-          ? unknown(`ci-kit can't read the triggers of ${some(uncertain)}, which reads a secret`)
+        : uncertain.length > 0 || undecoded.length > 0
+          ? unknown(
+              [
+                ...(uncertain.length > 0
+                  ? [`ci-kit can't read the triggers of ${some(uncertain)}, which reads a secret`]
+                  : []),
+                ...(undecoded.length > 0
+                  ? [`ci-kit can't read the secrets: a fork can start ${some(undecoded)} with`]
+                  : []),
+              ].join("; ")
+            )
           : pass(`no workflow a fork can start reads a secret the policy doesn't allow`);
   }
 
@@ -574,11 +632,12 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
   const commit = head.commit;
   let policy = EMPTY_POLICY;
   let source = where;
-  // A branch the token can't read leaves its policy file unread too. The report goes on without
-  // it: every check that reads the branch is then unknown, so it can't pass, and a policy can only
-  // name a check or relax one. A policy file that can't be read from a branch that can is an error.
+  // A branch the token can't read leaves its optional policy file unread too. The report goes on
+  // without it: every check that reads the branch is then unknown, so it can't pass, and a policy
+  // can only name a check or relax one. A policy file that can't be read from a branch that can,
+  // or one named with --policy or --policy-repository, is an error.
   const branchUnread = Boolean(inputs.summary.unknown) && !policyRepository;
-  if (inputs.policy.unknown && !branchUnread) {
+  if (inputs.policy.unknown && (!branchUnread || options.explicitPolicy)) {
     return stop(EXIT.environment, `couldn't read the policy file ${policyPath} (${inputs.policy.unknown})`);
   }
   if (inputs.policy.value) {
@@ -587,7 +646,7 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
     } catch (problem) {
       return stop(EXIT.config, `the policy file ${policyPath} isn't valid: ${problem.message}`);
     }
-  } else if (options.explicitPolicy && !branchUnread) {
+  } else if (options.explicitPolicy) {
     return stop(EXIT.config, `no policy file ${policyPath} at ${policyRepository ? policyRef.slice(0, 12) : branch}`);
   } else {
     source = { source: "default", path: policyPath };
