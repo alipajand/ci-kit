@@ -6,7 +6,7 @@ How ci-kit reaches its users. ci-kit is meant to ship through two more channels:
 
 | Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
 | --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.4.1` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
+| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.5.0` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
 | CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
 | Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
 | npm: `@alipajand/ci-kit`          | Not published yet    | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
@@ -114,7 +114,7 @@ Done once, before tagging v1.4.0:
 
    `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. Both name the registry the tarball's `publishConfig` publishes to, so the login is the one the publish uses, whatever your default registry is. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the flag wins: npm's [`publish` command](https://github.com/npm/cli/blob/v11.5.1/lib/commands/publish.js) drops any `publishConfig` key that is also set on the command line. An environment variable such as `NPM_CONFIG_PROVENANCE=false` doesn't override `publishConfig`, so keep the flag. If npm stops with a provenance error anyway, nothing has been published.
 
-6. When v1.4.1 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push the signed `v1.4.1` tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From v1.4.1 on, every release publishes through the workflow, with provenance.
+6. When v1.5.0 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push the signed `v1.5.0` tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From v1.5.0 on, every release publishes through the workflow, with provenance.
 
 After the first publication, on either path:
 
