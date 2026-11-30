@@ -23,7 +23,9 @@ outputs:
   mode:
     description: draft, conflict, remerge, markdown, full or impact.
   reason:
-    description: One line on why.
+    description: >-
+      Why, in one line of plain text. It quotes changed paths, which can hold quotes and
+      dollar signs: read it through env, never inside a run script.
   jobs:
     description: >-
       JSON object of planned job id → true/false. Expose each to the workflow as a job output:

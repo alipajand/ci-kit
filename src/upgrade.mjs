@@ -92,7 +92,7 @@ export async function runUpgrade({
     flags: ["dry-run", "json"],
   });
   const usage = (message) => {
-    err(`ci-kit upgrade: ${message}`);
+    err(`ci-kit upgrade: ${printable(message)}`);
     err(UPGRADE_USAGE);
     return EXIT.usage;
   };
