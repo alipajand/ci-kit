@@ -749,6 +749,13 @@ describe("verifier policy inputs (#26)", () => {
     alwaysRun: [{ ...raw, alwaysRun: ["build"] }],
     alwaysRunPaths: [{ ...raw, alwaysRunPaths: [] }],
     release: [{ ...raw, release: { jobs: [] } }],
+    workspaceDependencies: [
+      { ...raw, workspaceDependencies: {} },
+      { ...raw, workspaceDependencies: { api: ["@acme/ui"] } },
+      { ...raw, workspaceDependencies: { worker: [{ on: "api", kind: "runtime" }], "@acme/ui": ["web"] } },
+      // A name outside the base's graph: its dependent is uncertain, so every change affects it.
+      { ...raw, workspaceDependencies: { web: ["not-in-the-graph"] } },
+    ],
     mergeQueue: [
       { ...raw, mergeQueue: { plan: "impact" } },
       { ...raw, mergeQueue: { plan: "full" } },
@@ -760,6 +767,10 @@ describe("verifier policy inputs (#26)", () => {
     components: [
       { ...raw, components: ["node"] },
       { ...raw, components: [] },
+    ],
+    crossEcosystemEdges: [
+      { ...raw, crossEcosystemEdges: true },
+      { ...raw, crossEcosystemEdges: false },
     ],
   };
 
@@ -811,7 +822,11 @@ describe("verifier policy inputs (#26)", () => {
       untrusted:
         (parsed.components.length > 0
           ? "components is set and the verifier doesn't read the component graphs: every job is required"
-          : "") || untrusted,
+          : "") ||
+        (parsed.crossEcosystemEdges === true
+          ? "crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required"
+          : "") ||
+        untrusted,
     });
     return { plan, text: `${plan.mode} (${plan.reason})` };
   };
@@ -1528,6 +1543,44 @@ describe("verifier full labels (#52)", () => {
     assert.equal(code, 0, text);
     assert.match(text, /Plan \(recomputed\): full/);
     assert.equal(check.conclusion, "success");
+  });
+});
+
+describe("verifier with crossEcosystemEdges (#76 review)", () => {
+  // The verifier doesn't read the adapters' component graph, so it can't follow a derived edge
+  // between ecosystems: with the edges on it requires every job rather than call one optional.
+  const crossed = (jobs, extra = {}) => {
+    const config = { ...JSON.parse(TEMPLATE_CONFIG), crossEcosystemEdges: true, ...extra };
+    return verify({
+      jobs,
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+  };
+
+  it("requires every job, so an impact run that skipped one fails", async () => {
+    const { code, text, check } = await crossed();
+    assert.equal(code, 1);
+    assert.match(
+      text,
+      /Plan \(recomputed\): full \(crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required\)/
+    );
+    assert.match(text, /FAIL test-web: skipped \(required\)/);
+    assert.equal(check.conclusion, "failure");
+  });
+
+  it("passes a run that ran every job", async () => {
+    const jobs = IMPACT_JOBS().map((entry) =>
+      entry.name === "End-to-end" ? entry : { ...entry, conclusion: "success" }
+    );
+    const { code, text } = await crossed(jobs);
+    assert.equal(code, 0, text);
+    assert.match(text, /Plan \(recomputed\): full/);
+  });
+
+  it("keeps the impact plan when the edges are off", async () => {
+    const { code, text } = await crossed(undefined, { crossEcosystemEdges: false });
+    assert.equal(code, 0, text);
+    assert.match(text, /Plan \(recomputed\): impact/);
   });
 });
 

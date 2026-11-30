@@ -1,0 +1,7 @@
+{
+  "name": "@mixed/client",
+  "private": true,
+  "scripts": {
+    "build": "openapi-generator-cli generate -i ../../services/api/openapi.yaml -g typescript-fetch -o src"
+  }
+}

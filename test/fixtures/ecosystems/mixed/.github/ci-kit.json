@@ -1,0 +1,17 @@
+{
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": ["go", "docker", { "adapter": "terraform", "include": ["infra/*"] }, "node"],
+  "crossEcosystemEdges": true,
+  "workspaceDependencies": {
+    "@mixed/client": [{ "on": "example.com/mixed/api", "kind": "generated" }],
+    "infra/lambda": [{ "on": "api", "kind": "runtime" }]
+  },
+  "jobs": {
+    "test-go": { "workspaces": ["example.com/mixed/common", "example.com/mixed/api"] },
+    "build-image": { "workspaces": ["api"] },
+    "plan-infra": { "workspaces": ["infra/lambda", "infra/network"] },
+    "test-web": { "workspaces": ["@mixed/app", "@mixed/client"] }
+  },
+  "noImpact": ["docs/**", "*.md"]
+}

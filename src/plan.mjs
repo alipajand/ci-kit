@@ -7,8 +7,8 @@
  * - `full`: every planned job. A ready pull request carrying one of `fullLabels`, a pull request
  *   into or a push to one of `fullBranches`, any push, any other event (a schedule, a manual run, a
  *   merge queue unless `mergeQueue` opts in), a missing comparison base, a changed file nothing in
- *   the configuration places, or a change that reaches a component an ecosystem adapter couldn't
- *   read.
+ *   the configuration places, a change that reaches a component an ecosystem adapter couldn't
+ *   read, or a chain of dependents longer than the closure follows (src/graph.mjs).
  * - `remerge`: no longer produced. Until 1.3.2 it skipped every job when the head re-merged an
  *   earlier head that had passed; an earlier run doesn't verify the merge candidate
  *   (GHSA-6w26-j475-gv7x), so a `remerge` plan is now always unusable and the judge requires
@@ -23,7 +23,8 @@
  */
 
 import { matchesAny } from "./glob.mjs";
-import { ownersOf, withDependents } from "./workspaces.mjs";
+import { MAX_DEPTH, closure, plannedEdges } from "./graph.mjs";
+import { ownersOf } from "./workspaces.mjs";
 
 export const MODES = ["draft", "conflict", "remerge", "markdown", "full", "impact"];
 
@@ -187,6 +188,13 @@ export function planJobs(config, input) {
       jobs: allJobs(config, true),
     };
   }
+  if (selection.truncated) {
+    return {
+      mode: "full",
+      reason: `a chain of dependents longer than ${MAX_DEPTH} edges`,
+      jobs: allJobs(config, true),
+    };
+  }
   if (selection.unplaced.length > 0) {
     return {
       mode: "full",
@@ -200,6 +208,9 @@ export function planJobs(config, input) {
 /** Control characters (and Unicode line separators) shown as `?`. */
 const printable = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
 
+/** An uncertain name, for the plan's reason. */
+const describeUncertain = (item) => printable(`${item.name} (${item.reason})`);
+
 /** An unknown component, for the plan's reason. */
 const describeUnknown = (item) => printable(`${item.manifest} (${item.reason})`);
 
@@ -210,6 +221,12 @@ const describeUnknown = (item) => printable(`${item.manifest} (${item.reason})`)
  * component of its ecosystem, since what depends on that component isn't known. A component with
  * `placesFiles: false` (declared only by the pull request) owns files but doesn't place them, and
  * a component's `inputs` (root files it reads) affect it without placing them.
+ *
+ * What a change affects is the closure over every edge the planner follows (`plannedEdges`):
+ * each component's dependencies, the config's `workspaceDependencies`, and with
+ * `crossEcosystemEdges` the edges between ecosystems. A declared dependency on a name the base's
+ * graph doesn't have makes its dependent uncertain, and so affected by every change. `truncated`
+ * is set when a chain of dependents is too long to follow; the plan is then `full`.
  */
 export function selectJobs(config, changedFiles, workspaces = [], unknown = []) {
   const owners = new Set();
@@ -250,7 +267,8 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
       unplaced.push(path);
     }
   }
-  const affected = withDependents(workspaces, [...owners]);
+  const graph = plannedEdges(config, workspaces);
+  const { affected, truncated } = closure(graph.edges, [...owners, ...graph.uncertain.map((item) => item.name)]);
   const touched = new Set(workspaces.filter((ws) => ws.ecosystem && affected.has(ws.name)).map((ws) => ws.ecosystem));
   for (const item of unknown) {
     if (touched.has(item.ecosystem)) {
@@ -266,12 +284,17 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     const byPath = changedFiles.some((path) => matchesAny(selector.paths, path));
     jobs[job] = byWorkspace || byPath;
   }
-  const names = [...affected].sort();
+  // A name can come from a config key or a pull request's manifest: printable, so no control
+  // character (a line break before `::error::`, say) reaches the log through the reason.
+  const names = [...affected].sort().map(printable);
+  const doubt = graph.uncertain.length > 0 ? `; uncertain: ${list(graph.uncertain.map(describeUncertain))}` : "";
   return {
     jobs,
     unplaced,
     unknown: [...reached],
-    reason: names.length > 0 ? `affects ${names.join(", ")}` : "no workspace affected",
+    truncated,
+    uncertain: graph.uncertain,
+    reason: `${names.length > 0 ? `affects ${names.join(", ")}` : "no workspace affected"}${doubt}`,
   };
 }
 
