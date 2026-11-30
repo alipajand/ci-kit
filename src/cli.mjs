@@ -550,13 +550,14 @@ function readWhole(fd, limit) {
  *   swapped in at the same path doesn't redirect them (`openat`, not containment:
  *   `RESOLVE_BENEATH` isn't available). Elsewhere (macOS, Windows, a Linux without `/proc`)
  *   they are named by path, and a replacement a check finds stops the write.
- * - Everywhere, the rename (or link) names the temporary file by path. When that path no longer
- *   resolves to it (its directory moved or replaced after the last check), the call fails and
- *   nothing is written. A lookup that succeeds proves nothing more: a directory moved after the
- *   last check, with a link to it left at its old path, or a move inside the call itself, can
- *   still put the file outside the root (by path, through the link; bound, with the directory
- *   held open). The identity check after the publish reports such a change (`EUNSAFE`,
- *   `published: true`) but can't undo it. A directory or temporary file created through a
+ * - Everywhere, the rename (or link) names the temporary file by path. When that path resolves to
+ *   no entry (its directory moved, or replaced by one without that name, after the last check),
+ *   the call fails and nothing is written. When it resolves to anything, the call goes ahead, and
+ *   that proves nothing about the directory: a directory moved after the last check with a link
+ *   left at its old path, or a move inside the call itself, can put the file outside the root
+ *   (by path, through the link; bound, with the directory held open), and a replacement holding
+ *   another file at the temporary name publishes that file. The identity check after the publish
+ *   reports such a change (`EUNSAFE`, `published: true`) but can't undo it. A directory or temporary file created through a
  *   directory moved or replaced just before can also land outside the root; the next check
  *   stops the write and tries to remove the temporary file (best effort, as above).
  * - The directories above the root are resolved once and checked by path, never bound. On Linux
@@ -667,10 +668,11 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
     unsafe(`the temporary file for ${printable(plan.path)} was changed or replaced; nothing more is written`);
   tree.verify();
   // The temporary file is named by path from here on, and the target through the directory held
-  // open (where bound). So the rename or link fails when the temporary file no longer resolves at
-  // that path, its directory moved or replaced since the last check, where a source named through
-  // the held directory too would follow that directory out of the repository. A path that still
-  // resolves (a link left in the directory's place) isn't covered: the check after it reports.
+  // open (where bound). So the rename or link fails when that path resolves to no entry, its
+  // directory moved or replaced since the last check, where a source named through the held
+  // directory too would follow that directory out of the repository. A path that still resolves
+  // (a link left in the directory's place, or another file at that name in a replacement) isn't
+  // covered: the check after the publish reports it.
   const source = join(entry.parent.path, entry.temporary);
   // Read back through the descriptor held since it was created: the content written, and no
   // more. Then its name must still hold that file, with no second link to it.
