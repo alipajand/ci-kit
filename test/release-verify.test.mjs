@@ -22,6 +22,7 @@ import {
   world,
   status,
 } from "./release-world.mjs";
+import { assertContract, assertGolden } from "./cli-helpers.mjs";
 
 const byId = ({ results }) => Object.fromEntries(results.map((r) => [r.id, r]));
 const verify = (options = {}, input = {}) => {
@@ -502,7 +503,10 @@ describe("release verify-upgrade: upgrade provenance", () => {
 });
 
 describe("ci-kit release verify and verify-upgrade", () => {
-  const run = async (argv, { root = mkdtempSync(join(tmpdir(), "ci-kit-verify-cli-")), env = {}, input } = {}) => {
+  const run = async (
+    argv,
+    { root = mkdtempSync(join(tmpdir(), "ci-kit-verify-cli-")), env = {}, input, writeSummary = () => {} } = {}
+  ) => {
     const out = [];
     const { deps } = world(input);
     try {
@@ -511,7 +515,7 @@ describe("ci-kit release verify and verify-upgrade", () => {
         root,
         env,
         out: (line) => out.push(line),
-        writeSummary: () => {},
+        writeSummary,
         remote: deps,
       });
       return { code, text: out.join("\n") };
@@ -557,6 +561,46 @@ describe("ci-kit release verify and verify-upgrade", () => {
     assert.equal(code, 0, text);
     assert.match(text, /verify-upgrade bbbbbbbbbbbb → cccccccccccc of o\/r: upgrade provenance \(read-only\)/);
     assert.match(text, /\| from-release \| note \| bbbbbbbbbbbb is v1\.3\.0 \|/);
+  });
+
+  it("--json: one document on stdout, golden, with the same exit codes (0, 1, 3)", async () => {
+    const json = async (argv, options) => {
+      const result = await run([...argv, "--json"], { env: { GITHUB_ACTIONS: "true" }, ...options });
+      const document = JSON.parse(result.text);
+      assertContract("release", document);
+      assert.doesNotMatch(result.text, /^::/m, "no workflow command beside the document");
+      return { code: result.code, document };
+    };
+    const passed = await json(["verify", "--signers", "signers"], { root: withSigners() });
+    assert.deepEqual([passed.code, passed.document.ok, passed.document.command], [0, true, "verify"]);
+    assertGolden("release", passed.document);
+    const unknown = await json(["verify", "--tag", TAG, "--repository", REPO]);
+    assert.deepEqual([unknown.code, unknown.document.ok, unknown.document.failed], [3, false, 0]);
+    assert.ok(unknown.document.unknown > 0);
+    const upgrade = await json(["verify-upgrade", "--from", OLD, "--to", COMMIT, "--repository", REPO]);
+    assert.deepEqual([upgrade.code, upgrade.document.command], [0, "verify-upgrade"]);
+    const failed = await json(["verify", "--tag", TAG, "--repository", REPO], {
+      input: { over: { [`/repos/${REPO}/git/ref/tags/${TAG}`]: status(404) } },
+    });
+    assert.deepEqual([failed.code, failed.document.ok], [1, false]);
+    assert.ok(failed.document.failed > 0);
+
+    // The job summary is written first: one that can't be written fails before any document.
+    const printed = [];
+    await assert.rejects(
+      runRelease({
+        argv: ["verify", "--signers", "signers", "--json"],
+        root: withSigners(),
+        env: {},
+        out: (line) => printed.push(line),
+        writeSummary: () => {
+          throw new Error("EACCES: the job summary can't be written");
+        },
+        remote: world().deps,
+      }),
+      /EACCES/
+    );
+    assert.deepEqual(printed, [], "no document before a summary that failed");
   });
 
   it("exits 2 without a repository or a release tag", async () => {

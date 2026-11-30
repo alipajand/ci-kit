@@ -1,0 +1,12 @@
+{
+  "version": "ci-kit.lint/v1",
+  "ok": false,
+  "findings": [
+    {
+      "rule": "config-job",
+      "file": ".github/ci-kit.json",
+      "line": null,
+      "message": "The configured workflow .github/workflows/ci.yml doesn't exist."
+    }
+  ]
+}

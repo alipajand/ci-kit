@@ -1,0 +1,27 @@
+{
+  "version": "ci-kit.generate/v1",
+  "ok": true,
+  "dryRun": true,
+  "config": {
+    "path": ".github/ci-kit.json",
+    "source": "derived"
+  },
+  "files": [
+    {
+      "path": ".github/ci-kit.json",
+      "action": "create",
+      "diff": "--- /dev/null\n+++ b/.github/ci-kit.json\n@@ -0,0 +1,12 @@\n+{\n+  \"$schema\": \"https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json\",\n+  \"version\": 1,\n+  \"workflow\": \".github/workflows/ci.yml\",\n+  \"fullBranches\": [\"main\"],\n+  \"components\": [\"go\"],\n+  \"jobs\": {\n+    \"test-lib\": { \"workspaces\": [\"example.com/shop/lib\"] },\n+    \"test-services-api\": { \"workspaces\": [\"example.com/shop/api\"] }\n+  },\n+  \"alwaysRun\": [\"workflow-rules\"]\n+}\n",
+      "written": false
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "action": "create",
+      "diff": "<test/fixtures/generate/trees-go.yml>",
+      "written": false
+    }
+  ],
+  "notes": [
+    "there is no .github/ci-kit.json: generated one from discovery; review its jobs before you commit it",
+    "the alipajand/ci-kit actions are pinned to the all-zero placeholder: pin them to a release commit SHA (README, Versions)"
+  ]
+}

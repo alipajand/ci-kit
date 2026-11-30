@@ -1,0 +1,77 @@
+{
+  "version": "ci-kit.settings/v1",
+  "ok": true,
+  "repository": "o/r",
+  "branch": "main",
+  "check": "CI result",
+  "findings": [
+    {
+      "id": "pull-request",
+      "level": "required",
+      "status": "pass",
+      "detail": "main requires a pull request (rulesets)"
+    },
+    {
+      "id": "required-check",
+      "level": "required",
+      "status": "pass",
+      "detail": "\"CI result\" is a required check (rulesets)"
+    },
+    {
+      "id": "code-owner-review",
+      "level": "required",
+      "status": "pass",
+      "detail": "pull requests need a code owner's approval (rulesets)"
+    },
+    {
+      "id": "codeowners",
+      "level": "required",
+      "status": "pass",
+      "detail": ".github/CODEOWNERS gives every policy file an owner GitHub can assign"
+    },
+    {
+      "id": "checkout",
+      "level": "required",
+      "status": "pass",
+      "detail": "the checkout's workflow and config match main"
+    },
+    {
+      "id": "no-force-push",
+      "level": "required",
+      "status": "pass",
+      "detail": "force pushes are blocked (rulesets)"
+    },
+    {
+      "id": "no-deletion",
+      "level": "required",
+      "status": "pass",
+      "detail": "the branch can't be deleted (rulesets)"
+    },
+    {
+      "id": "up-to-date",
+      "level": "recommended",
+      "status": "pass",
+      "detail": "a pull request must be up to date with the branch before it merges (rulesets)"
+    },
+    {
+      "id": "signed-commits",
+      "level": "recommended",
+      "status": "pass",
+      "detail": "commits must be signed (rulesets)"
+    },
+    {
+      "id": "bypass",
+      "level": "note",
+      "status": "note",
+      "detail": "no ruleset has bypass actors"
+    },
+    {
+      "id": "maintainers",
+      "level": "note",
+      "status": "note",
+      "detail": "2 people can push"
+    }
+  ],
+  "failed": 0,
+  "unknown": 0
+}
