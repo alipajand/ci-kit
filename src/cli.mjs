@@ -531,7 +531,8 @@ function readWhole(fd, limit) {
  *    plan's text. Then an `overwrite` renames it over the file, and a `create` links it into
  *    place, which fails rather than replace a file that appeared since. The rename or link names
  *    the file again by path, so these checks don't bind it: what it publishes is whatever that
- *    path names then (see below).
+ *    path names then (see below), and a change to the file's content after the content check
+ *    isn't seen by any later check.
  *
  * Every directory is held open from the first lookup (`openTree`), and the root, the directories
  * above it and those below it are looked up by path again after each directory it creates,
