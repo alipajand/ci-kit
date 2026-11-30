@@ -6,7 +6,7 @@ How ci-kit reaches its users. ci-kit is meant to ship through two more channels:
 
 | Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
 | --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.4.1` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
+| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.5.0` (also `result`, `merge-conflict`, `lint`)                                                                                                                     |
 | CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
 | Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
 | npm: `@alipajand/ci-kit`          | Not published yet    | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
@@ -76,11 +76,11 @@ The docs don't settle whether the first version of a new package can be publishe
 - The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
 - Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
 
-So the checklist has two paths for v1.4.0. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists. Otherwise the owner publishes v1.4.0 once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
+So the checklist has two paths for v1.5.0, the first version published to npm. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists. Otherwise the owner publishes v1.5.0 once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
-Done once, before tagging v1.4.0:
+Done once, before the first version is published to npm (v1.5.0):
 
 1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
 2. In the repository settings, create an environment named `npm`:
@@ -96,25 +96,25 @@ Done once, before tagging v1.4.0:
 
 **Path A: npm lets you add it before the package exists.**
 
-4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed `v1.4.0` tag.
+4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed `v1.5.0` tag.
 5. Approve the `npm` environment when the release workflow's "Publish to npm" job asks. If the two days pass first, delete the trusted publisher and add it again.
 
 **Path B: it needs the package to exist first.**
 
-4. Leave `NPM_PUBLISH` unset and push the signed `v1.4.0` tag. The GitHub release is created as before, and the npm job is skipped.
+4. Leave `NPM_PUBLISH` unset and push the signed `v1.5.0` tag. The GitHub release is created as before, and the npm job is skipped.
 5. Download and verify the tarball with the README's release-tarball commands, then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
 
    <!-- doctest: skip owner: the manual first publication, path B -->
    ```bash
    npm --version   # 11.5.1 or later; upgrade npm first if it's older
    npm login --registry=https://registry.npmjs.org/
-   npm publish alipajand-ci-kit-1.4.0.tgz --access public --provenance=false --ignore-scripts
+   npm publish alipajand-ci-kit-1.5.0.tgz --access public --provenance=false --ignore-scripts
    npm logout --registry=https://registry.npmjs.org/
    ```
 
    `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. Both name the registry the tarball's `publishConfig` publishes to, so the login is the one the publish uses, whatever your default registry is. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the flag wins: npm's [`publish` command](https://github.com/npm/cli/blob/v11.5.1/lib/commands/publish.js) drops any `publishConfig` key that is also set on the command line. An environment variable such as `NPM_CONFIG_PROVENANCE=false` doesn't override `publishConfig`, so keep the flag. If npm stops with a provenance error anyway, nothing has been published.
 
-6. When v1.4.1 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push the signed `v1.4.1` tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From v1.4.1 on, every release publishes through the workflow, with provenance.
+6. When the release after v1.5.0 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push that release's signed tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From that release on, every release publishes through the workflow, with provenance.
 
 After the first publication, on either path:
 
@@ -169,7 +169,7 @@ For each ci-kit release from v1.4.0:
 
    <!-- doctest: skip owner: renders the listing from a release on GitHub -->
    ```bash
-   tag=v1.4.0
+   tag=v1.5.0
    sha="$(gh api repos/alipajand/ci-kit/commits/$tag --jq .sha)"
    gh api -H "Accept: application/vnd.github.raw" "repos/alipajand/ci-kit/contents/docs/marketplace/action.template.yml?ref=$sha" \
      | sed -e "s/CI_KIT_SHA/$sha/g" -e "s/CI_KIT_VERSION/$tag/g" > action.yml
@@ -177,7 +177,7 @@ For each ci-kit release from v1.4.0:
 
    Commit `action.yml`, plus `README.md` rendered the same way from `README.template.md`, to the listing repository. Sign the commit.
 
-5. In the listing repository, draft a release with the same tag (`v1.4.0`):
+5. In the listing repository, draft a release with the same tag (`v1.5.0`):
    - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;
    - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;
    - publish the release.
