@@ -120,7 +120,7 @@ The verifier is the only check of the third kind outside the pull request's cont
 | `$schema`, `version`, `lint`, `remerge` | The base's config | Select nothing (`remerge` is ignored since 1.3.2) |
 | Any other config key | | Requires every job, until it is classified |
 
-`POLICY_INPUTS` in `src/verify.mjs` is this table's config rows, and `test/verify.test.mjs` fails when the config schema or the normalizer has a key the table doesn't list. A key a later release adds therefore can't shorten the verifier's plan before someone decides how the verifier reads it.
+`POLICY_INPUTS` in `src/verify.mjs` is this table's config rows, and `test/verify.test.mjs` fails when the config schema or the normalizer has a key the table doesn't list. A key a later release adds therefore can't shorten the verifier's plan before someone decides how the verifier reads it. An entry the verifier can't interpret (an unknown handling, or an activity test that is missing or throws) requires every job too. The same tests run each key, top-level and nested values alike, through the verifier and the planner. The two must recompute the same plan. A reconstructed key must change the verifier's plan or its verdict, and a key listed as scoped to another event, or inert, must change neither.
 
 ## Bootstrap
 

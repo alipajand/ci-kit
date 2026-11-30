@@ -102,18 +102,41 @@ export const POLICY_INPUTS = Object.freeze({
   components: { handling: "full", active: (value) => Array.isArray(value) && value.length > 0 },
 });
 
+/** The handlings that leave a key's value out of what the recomputed plan can't account for. */
+const SETTLED = new Set(["reconstructed", "event", "judge", "inert"]);
+
 /**
- * Why the verifier can't reconstruct `config`'s plan, or "" when it can: the first key, in
- * order, that `POLICY_INPUTS` doesn't list, or lists as `full` with a value that is active.
+ * Why the verifier can't reconstruct `config`'s plan, or "" when it can. The first key, in
+ * order, that fails closed decides:
+ *
+ * - a key `inputs` doesn't list;
+ * - a key whose entry has a handling this function doesn't know;
+ * - a `full` key whose value is active. An `active` that is missing, throws, or answers anything
+ *   but `false` counts as active.
+ *
+ * `inputs` is `POLICY_INPUTS`; the tests pass others to check the fail-closed paths.
  */
-export function unreconstructedInput(config) {
+export function unreconstructedInput(config, inputs = POLICY_INPUTS) {
   for (const key of Object.keys(config).sort()) {
-    const input = Object.hasOwn(POLICY_INPUTS, key) ? POLICY_INPUTS[key] : undefined;
-    if (input === undefined) {
-      return `the verifier doesn't know the config key ${JSON.stringify(printable(key, 40))}: every job is required`;
+    const input = Object.hasOwn(inputs, key) ? inputs[key] : undefined;
+    const name = JSON.stringify(printable(key, 40));
+    if (input === null || typeof input !== "object") {
+      return `the verifier doesn't know the config key ${name}: every job is required`;
     }
-    if (input.handling === "full" && input.active(config[key])) {
-      return `the verifier doesn't reconstruct ${key} yet: every job is required`;
+    if (SETTLED.has(input.handling)) {
+      continue;
+    }
+    if (input.handling !== "full") {
+      return `the verifier doesn't know how to read the config key ${name}: every job is required`;
+    }
+    let active = true;
+    try {
+      active = typeof input.active !== "function" || input.active(config[key]) !== false;
+    } catch {
+      active = true;
+    }
+    if (active) {
+      return `the verifier doesn't reconstruct ${name} yet: every job is required`;
     }
   }
   return "";
