@@ -49,7 +49,7 @@
       "id": "config-source",
       "level": "required",
       "status": "fail",
-      "detail": "the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)"
+      "detail": "the plan and result steps read the pull request's own config: set config-source: base on both (docs/guides/trusted-config.md)"
     },
     {
       "id": "pinned-actions",

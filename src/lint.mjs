@@ -747,6 +747,21 @@ function ciKitStep(wf, job, name) {
  * when it omits the input), or null when that job has no plan step. Read from the step's own
  * `with:`, so the same words in a run block or a comment don't count.
  */
+/**
+ * The `config-source` the ci-kit `name` step (`plan`, `result`) of job `jobId` reads, as
+ * `{ source, uncertain }` (`uncertain` when ci-kit can't decode the input with certainty), or null
+ * when the job has no such step.
+ */
+export function stepConfigSource(text, jobId, name) {
+  const wf = readWorkflow(text);
+  const found = configSourceOf(
+    wf,
+    wf.jobs.find((job) => job.id === jobId),
+    name
+  );
+  return found && { source: found.source, uncertain: found.uncertain };
+}
+
 export function planConfigSource(text, planJob) {
   const wf = readWorkflow(text);
   return (

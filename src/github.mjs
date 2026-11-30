@@ -646,11 +646,14 @@ export async function readSettings({ repository, branch, token, get = api, files
 /** At most this many workflow files are read; a directory with more is unknown, never cut short. */
 export const MAX_WORKFLOWS = 100;
 
+/** The most entries the contents API lists for a directory: a listing this long may be cut short. */
+export const CONTENTS_LISTING_LIMIT = 1000;
+
 /**
  * What `ci-kit policy check` (policy.mjs) reads besides readSettings, all through GET requests at
  * one commit of `branch`: the branch (its commit, and the summary of classic branch protection
  * that any token that can read the repository sees), every workflow file in `.github/workflows`,
- * the config at `configPath`, and the policy file. The policy file is read at the branch's commit,
+ * the paths of every file in the commit's tree, the config at `configPath`, and the policy file. The policy file is read at the branch's commit,
  * or, with `policyRepository`, at `policyRef` (a full commit SHA) of that repository: both
  * trusted refs, never the checkout. Each answer is `{ value }` or `{ unknown: why }`; a file that
  * isn't there is `{ value: null }` once the commit was seen. `get` is the API call, for tests.
@@ -722,6 +725,9 @@ export async function readPolicyInputs({
         return { value: [] };
       }
       if (!Array.isArray(listing)) return { unknown: ".github/workflows isn't a directory" };
+      if (listing.length >= CONTENTS_LISTING_LIMIT) {
+        return { unknown: `.github/workflows lists ${CONTENTS_LISTING_LIMIT} entries or more, maybe not all of them` };
+      }
       const names = listing
         .filter((entry) => entry?.type === "file" && /\.ya?ml$/.test(entry.name ?? ""))
         .map((entry) => `.github/workflows/${entry.name}`);
@@ -731,10 +737,30 @@ export async function readPolicyInputs({
       for (const path of names.sort()) {
         const found = await file({ sha, path, repository });
         if (found.unknown) return { unknown: `${path}: ${found.unknown}` };
-        if (found.value) read.push(found.value);
+        // Listed at this commit, yet not there to read: the listing and the read disagree.
+        if (!found.value) return { unknown: `${path}: listed, but not there to read` };
+        read.push(found.value);
       }
       return { value: read };
     })();
+  }
+
+  // Every file's path at the commit, for the files CODEOWNERS must cover that are already there.
+  let tree = unread;
+  if (sha) {
+    try {
+      const body = await get(`/repos/${repository}/git/trees/${sha}?recursive=1`, token);
+      tree =
+        body?.truncated !== false || !Array.isArray(body.tree)
+          ? { unknown: body?.truncated ? "the tree is too large to list in one answer" : "an unexpected answer" }
+          : {
+              value: body.tree
+                .filter((entry) => entry?.type === "blob" && typeof entry.path === "string")
+                .map((entry) => entry.path),
+            };
+    } catch (error) {
+      tree = { unknown: why(error) };
+    }
   }
 
   const config = sha ? await file({ sha, path: configPath, repository }) : unread;
@@ -744,7 +770,7 @@ export async function readPolicyInputs({
   } else {
     policy = sha ? await file({ sha, path: policyPath, repository }) : unread;
   }
-  return { summary, workflows, config, policy };
+  return { summary, workflows, tree, config, policy };
 }
 
 /** Percent-encodes every byte outside `[A-Za-z0-9_.-]`, for a query value `API_PATH` accepts. */

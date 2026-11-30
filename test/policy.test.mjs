@@ -34,7 +34,7 @@ const base64 = (text) => ({ type: "file", encoding: "base64", content: Buffer.fr
 
 /**
  * A fake API for a fixture: `api` answers by path (no query), `files` are served by the contents
- * API at any ref, and a directory listing is made from them. `{ status, message }` throws. Every
+ * API at any ref, and a directory listing and the git tree are made from them. `{ status, message }` throws. Every
  * request is recorded with its method; `override` replaces answers.
  */
 function fakeApi(world, override = {}) {
@@ -59,6 +59,9 @@ function fakeApi(world, override = {}) {
     const rest = bare.slice(repo.length + 1);
     if (Object.hasOwn(api, rest)) return answer(api[rest]);
     if (rest.startsWith("commits/")) return { sha: rest.slice("commits/".length) };
+    if (rest.startsWith("git/trees/")) {
+      return { truncated: false, tree: Object.keys(world.files).map((path) => ({ path, type: "blob" })) };
+    }
     if (rest === "contents" || rest.startsWith("contents/")) {
       const path = rest.slice("contents/".length);
       if (rest !== "contents" && Object.hasOwn(world.files, path)) return base64(world.files[path]);
@@ -186,6 +189,41 @@ describe("policy check: what the token can read", () => {
     assert.equal(json.unknown, 1);
   });
 
+  it("is unknown for the review settings of classic protection a read-only token can't read", async () => {
+    // Classic protection and no rulesets: GitHub shows its review settings only to an admin read.
+    const { code, json } = await check("compliant", {
+      argv: ["--json"],
+      override: {
+        ...READ_ONLY,
+        "rules/branches/main": [],
+        "branches/main": {
+          ...fixture("compliant").api["branches/main"],
+          protection: { enabled: true, required_status_checks: { contexts: ["CI result"], checks: [] } },
+        },
+      },
+    });
+    assert.equal(code, EXIT.findings);
+    // The summary shows the required check, so that much passes.
+    assert.equal(statusOf(json)["required-check"], "pass");
+    assert.equal(statusOf(json)["pull-request"], "unknown");
+    assert.equal(statusOf(json)["code-owner-review"], "unknown");
+  });
+
+  it("is unknown for CODEOWNERS when the commit's files can't be listed", async () => {
+    for (const [answer, why] of [
+      [{ truncated: true, tree: [] }, /too large/],
+      [{ status: 403, message: "Forbidden" }, /HTTP 403/],
+      [{ tree: [] }, /an unexpected answer/],
+    ]) {
+      const { json } = await check("compliant", {
+        argv: ["--json"],
+        override: { [`git/trees/${"1".repeat(40)}`]: answer },
+      });
+      assert.equal(statusOf(json).codeowners, "unknown");
+      assert.match(detailOf(json, "codeowners"), why);
+    }
+  });
+
   it("is unknown when the rules can't be read", async () => {
     const { code, json } = await check("compliant", {
       argv: ["--json"],
@@ -221,6 +259,20 @@ describe("policy check: what the token can read", () => {
     const many = Array.from({ length: 101 }, (_, i) => ({ name: `w${i}.yml`, type: "file" }));
     const crowded = await check("compliant", { argv: ["--json"], override: { "contents/.github/workflows": many } });
     assert.match(detailOf(crowded.json, "pinned-actions"), /more than 100 workflow files/);
+    // The contents API lists at most 1,000 entries: a listing that long may leave a workflow out.
+    const capped = Array.from({ length: 1000 }, (_, i) => ({ name: `n${i}.txt`, type: "file" }));
+    const cut = await check("compliant", { argv: ["--json"], override: { "contents/.github/workflows": capped } });
+    assert.equal(statusOf(cut.json)["pinned-actions"], "unknown");
+    assert.match(detailOf(cut.json, "pinned-actions"), /1000 entries or more/);
+    // A listed workflow that isn't there to read is unknown, not left out.
+    const listed = [
+      { name: "ci.yml", type: "file" },
+      { name: "ghost.yml", type: "file" },
+      { name: "release.yml", type: "file" },
+    ];
+    const ghost = await check("compliant", { argv: ["--json"], override: { "contents/.github/workflows": listed } });
+    assert.equal(statusOf(ghost.json)["fork-secrets"], "unknown");
+    assert.match(detailOf(ghost.json, "fork-secrets"), /ghost\.yml: listed, but not there to read/);
   });
 
   it("is unknown when CODEOWNERS can't be read", async () => {
@@ -564,6 +616,37 @@ describe("policy check: the checks", () => {
     const bare = await check("compliant", { argv: ["--json"], files: { ".github/workflows/ci.yml": ci } });
     assert.equal(statusOf(bare.json)["config-source"], "fail");
     assert.match(detailOf(bare.json, "config-source"), /has no ci-kit plan step/);
+    // The result step reads the config too, and must read the base's.
+    const judged = world.files[".github/workflows/ci.yml"].replace(
+      /(uses: alipajand\/ci-kit\/result@[^\n]*\n(?:[^\n]*\n)*?\s+)config-source: base/,
+      "$1config-source: workspace"
+    );
+    assert.notEqual(judged, world.files[".github/workflows/ci.yml"]);
+    const workspace = await check("compliant", { argv: ["--json"], files: { ".github/workflows/ci.yml": judged } });
+    assert.equal(statusOf(workspace.json)["config-source"], "fail");
+    assert.match(detailOf(workspace.json, "config-source"), /the result step reads the pull request's own config/);
+    const noJudge = world.files[".github/workflows/ci.yml"].replace(/uses: alipajand\/ci-kit\/result@\S+/, "run: echo");
+    const unjudged = await check("compliant", { argv: ["--json"], files: { ".github/workflows/ci.yml": noJudge } });
+    assert.match(detailOf(unjudged.json, "config-source"), /has no ci-kit result step/);
+    const odd = world.files[".github/workflows/ci.yml"].replace(
+      /(uses: alipajand\/ci-kit\/result@[^\n]*\n(?:[^\n]*\n)*?\s+)config-source: base/,
+      "$1config-source: *anchor"
+    );
+    const uncertain = await check("compliant", { argv: ["--json"], files: { ".github/workflows/ci.yml": odd } });
+    assert.equal(statusOf(uncertain.json)["config-source"], "unknown");
+  });
+
+  it("fails a workflow without the config's result job, unless the check is named", async () => {
+    const world = fixture("compliant");
+    const ci = world.files[".github/workflows/ci.yml"].replace("\n  result:\n", "\n  judge:\n");
+    const gone = await check("compliant", { argv: ["--json"], files: { ".github/workflows/ci.yml": ci } });
+    assert.equal(statusOf(gone.json)["required-check"], "fail");
+    assert.match(detailOf(gone.json, "required-check"), /has no job result, the config's resultJob/);
+    const named = await check("compliant", {
+      argv: ["--json", "--check", "CI result"],
+      files: { ".github/workflows/ci.yml": ci },
+    });
+    assert.equal(statusOf(named.json)["required-check"], "pass");
   });
 
   it("fails ci-kit actions left on the placeholder", async () => {
@@ -593,14 +676,25 @@ describe("policy check: the checks", () => {
       summary: { value: { sha: "a".repeat(40), protection: null } },
       config: { value: null },
       workflows: { value: [] },
+      tree: { value: [] },
       policy: { value: null },
     };
-    const { checks } = assessPolicy({
-      settings,
-      inputs,
-      expect: { branch: "main", configPath: ".github/ci-kit.json", policyPath: ".github/ci-kit-policy.json" },
-    });
-    assert.match(checks.find((entry) => entry.id === "codeowners").detail, /gives no owner to CLAUDE\.md$/);
+    const expect = { branch: "main", configPath: ".github/ci-kit.json", policyPath: ".github/ci-kit-policy.json" };
+    const codeowners = (overrides) =>
+      assessPolicy({ settings, inputs: { ...inputs, ...overrides }, expect }).checks.find(
+        (entry) => entry.id === "codeowners"
+      );
+    assert.match(codeowners({}).detail, /gives no owner to CLAUDE\.md$/);
+    // An instruction file already in the commit is checked by its own path: a later ownerless
+    // line for it leaves it without an owner, which no sample path shows.
+    settings.codeowners.value.text = "* @o\n/src/tools/AGENTS.md\n";
+    assert.equal(codeowners({}).status, "pass");
+    const nested = codeowners({ tree: { value: ["README.md", "src/tools/AGENTS.md"] } });
+    assert.equal(nested.status, "fail");
+    assert.match(nested.detail, /gives no owner to src\/tools\/AGENTS\.md$/);
+    // A tree it couldn't list leaves those files unchecked: unknown, never pass.
+    const unlisted = codeowners({ tree: { unknown: "the tree is too large to list in one answer" } });
+    assert.deepEqual([unlisted.status, unlisted.detail.includes("too large")], ["unknown", true]);
   });
 });
 

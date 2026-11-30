@@ -15,7 +15,7 @@
  * - no-planned-required: no other job of the planned workflow is required on its own. CI result
  *   judges those, and a job the plan skips reports a skipped check, which satisfies a rule that
  *   requires it.
- * - config-source: the plan step reads the config from the base (`config-source: base`).
+ * - config-source: the plan and result steps read the config from the base (`config-source: base`).
  * - pinned-actions: every action in every workflow is pinned to a full commit SHA (lint's
  *   `pinned-uses`, with an inline `# ci-kit-ignore` honoured and the config's `lint.ignore` not),
  *   and no ci-kit action to the all-zero placeholder.
@@ -32,9 +32,9 @@ import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } fr
 import { DEFAULT_CONFIG_PATH, normalizeConfig, repositoryPath } from "./config.mjs";
 import { api, isPlainBranch, readPolicyInputs, readSettings } from "./github.mjs";
 import { loadSchema, validate } from "./json-schema.mjs";
-import { lintWorkflow, planConfigSource } from "./lint.mjs";
+import { lintWorkflow, stepConfigSource } from "./lint.mjs";
 import { ZERO_SHA, findPins, isCiKitRepository } from "./pins.mjs";
-import { AGENT_INSTRUCTIONS } from "./plan.mjs";
+import { AGENT_INSTRUCTIONS, isAgentInstruction } from "./plan.mjs";
 import { assessSettings } from "./settings.mjs";
 import { readWorkflow, scalarValue } from "./workflow.mjs";
 
@@ -167,11 +167,15 @@ function checkMatcher(wf, job) {
   return { id: job.id, exact: parts.length === 1, test: (context) => regex.test(context) };
 }
 
-/** The check name of the result job: its `name:`, or its id; null for a name with an expression. */
+/**
+ * The check name of the result job: its `name:`, or its id; null for a name with an expression,
+ * and undefined when the workflow has no such job.
+ */
 export function resultCheck(text, resultJob) {
   const wf = readWorkflow(text);
   const job = wf.jobs.find((entry) => entry.id === resultJob);
-  const entry = job?.keys.get("name");
+  if (!job) return undefined;
+  const entry = job.keys.get("name");
   const name = entry ? scalarValue(wf.lines, entry) : null;
   if (entry && (name === null || name.includes("${{"))) return null;
   return name || resultJob;
@@ -260,9 +264,13 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
   }
   const contexts = requiredContexts(patched, inputs.summary);
 
-  const expected =
-    expect.check || policy.requiredCheck || (planned ? resultCheck(planned.text, config.resultJob) : null);
-  if (expected && !CHECK_NAME.test(expected)) {
+  const named = planned ? resultCheck(planned.text, config.resultJob) : null;
+  const expected = expect.check || policy.requiredCheck || named || null;
+  if (!expect.check && !policy.requiredCheck && named === undefined) {
+    results["required-check"] = fail(
+      `${config.workflow} has no job ${config.resultJob}, the config's resultJob: there is no CI result to require`
+    );
+  } else if (expected && !CHECK_NAME.test(expected)) {
     results["required-check"] = fail(
       `the result job's check name has characters a check name can't: set requiredCheck`
     );
@@ -320,6 +328,7 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
     configPath,
     ...(expect.policyRepository ? [] : [policyPath]),
     ...agentPaths(),
+    ...(inputs.tree.value ?? []).filter(isAgentInstruction),
     ...REVIEWER_CONFIGS,
     ...policy.codeownersPaths,
   ];
@@ -337,20 +346,43 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
   }
   if (results.codeowners.status === "pass" && !workflows) {
     results.codeowners = unknown(`couldn't read the workflows to check their owners (${inputs.workflows.unknown})`);
+  } else if (results.codeowners.status === "pass" && inputs.tree.unknown) {
+    results.codeowners = unknown(
+      `couldn't list the commit's files to check the agent instruction files' owners (${inputs.tree.unknown})`
+    );
   }
 
   if (noWorkflow) {
     results["config-source"] = unknown(noWorkflow);
   } else {
-    const source = planConfigSource(planned.text, config.planJob);
+    // Both steps: the plan picks the jobs, and the judge reads the config to check them.
+    const steps = [
+      ["plan", config.planJob],
+      ["result", config.resultJob],
+    ].map(([name, job]) => ({ name, job, found: stepConfigSource(planned.text, job, name) }));
+    const missing = steps.filter((step) => !step.found);
+    const uncertain = steps.filter((step) => step.found?.uncertain);
+    const workspace = steps.filter((step) => step.found && !step.found.uncertain && step.found.source !== "base");
     results["config-source"] =
-      source === "base"
-        ? pass("the plan step reads the config from the base")
-        : source === null
-          ? fail(`job ${config.planJob} of ${config.workflow} has no ci-kit plan step to read config-source from`)
-          : fail(
-              "the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)"
-            );
+      missing.length > 0
+        ? fail(
+            missing
+              .map(
+                (step) =>
+                  `job ${step.job} of ${config.workflow} has no ci-kit ${step.name} step to read config-source from`
+              )
+              .join("; ")
+          )
+        : workspace.length > 0
+          ? fail(
+              `the ${workspace.map((step) => step.name).join(" and ")} step${workspace.length === 1 ? " reads" : "s read"} ` +
+                "the pull request's own config: set config-source: base on both (docs/guides/trusted-config.md)"
+            )
+          : uncertain.length > 0
+            ? unknown(
+                `ci-kit can't read the config-source of the ${uncertain.map((step) => step.name).join(" and ")} step`
+              )
+            : pass("the plan and result steps read the config from the base");
   }
 
   if (!workflows) {

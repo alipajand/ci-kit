@@ -49,7 +49,7 @@
       "id": "config-source",
       "level": "required",
       "status": "pass",
-      "detail": "the plan step reads the config from the base"
+      "detail": "the plan and result steps read the config from the base"
     },
     {
       "id": "pinned-actions",
