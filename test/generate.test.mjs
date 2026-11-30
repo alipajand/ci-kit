@@ -759,6 +759,67 @@ describe("ci-kit generate: the command", () => {
     }
   });
 
+  it("wires a draft profile as the template does: the plan runs on a draft, profile jobs follow it (#23)", () => {
+    const render = (draft) => {
+      const config = parseConfig(
+        JSON.stringify({ jobs: { a: { paths: ["a/**"] }, b: { paths: ["b/**"] } }, ...(draft ? { draft } : {}) })
+      );
+      const inventory = { components: [], unknown: [], nodeManager: "npm" };
+      const { text } = renderWorkflow({
+        config,
+        configPath: ".github/ci-kit.json",
+        inventory,
+        pins: loadPins(),
+        root: ROOT,
+      });
+      return { config, text };
+    };
+    const header = (text, id) => text.split(`\n  ${id}:\n`)[1].split("\n    steps:\n")[0];
+    const condition = (text, id) => header(text, id).match(/^ {4}if: \$\{\{ !cancelled\(\) && (.*) \}\}$/m)[1];
+
+    // Without a profile, nothing changes: the plan job and every job skip a draft.
+    const without = render(null);
+    assert.match(header(without.text, "changes"), /^ {4}if: github\.event\.pull_request\.draft != true$/m);
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", without.text, without.config), []);
+
+    const { config, text } = render({ jobs: ["a"] });
+    assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, config), []);
+    assert.doesNotMatch(header(text, "changes"), /^ {4}if:/m, "the plan job runs on a draft");
+    for (const draft of [false, true]) {
+      for (const plan of ["success", "failure"]) {
+        for (const selected of ["true", "false"]) {
+          const context = {
+            "github.event.pull_request.draft": draft,
+            "needs.changes.result": plan,
+            "needs.changes.outputs.a": selected,
+            "needs.changes.outputs.b": selected,
+          };
+          const runs = (id) =>
+            evaluateTemplate(`\${{ ${condition(text, id)} }}`, (path) =>
+              path.join(".") in context ? literal(context[path.join(".")]) : OPAQUE
+            ).value.value;
+          const asBefore = plan !== "success" || selected !== "false";
+          const where = JSON.stringify(context);
+          // The profile job: as before on a ready pull request; on a draft, only as a successful plan says.
+          assert.equal(runs("a"), draft ? plan === "success" && selected === "true" : asBefore, where);
+          // Any other job still skips every draft.
+          assert.equal(runs("b"), !draft && asBefore, where);
+        }
+      }
+    }
+    // And CI result still fails every draft, whatever ran.
+    const judged = verifyResults(
+      config,
+      {
+        changes: { result: "success", outputs: { mode: "impact", a: "true", b: "false" } },
+        a: { result: "success" },
+        b: { result: "skipped" },
+      },
+      { event: "pull_request", baseRef: "main", draft: true }
+    );
+    assert.equal(judged.ok, false);
+  });
+
   it("passes another config path to the plan, result and lint actions", () => {
     const repo = mkdtempSync(join(tmpdir(), "ci-kit-generate-config-"));
     mkdirSync(join(repo, "ci"));

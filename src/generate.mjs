@@ -548,6 +548,10 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
   const plan = config.planJob;
   const always = [...config.alwaysRun].sort(compare);
   const planned = Object.keys(config.jobs).sort(compare);
+  // A draft profile (#23) is wired as the template wires it: the plan job runs on a draft too, and
+  // each profile job follows the plan there (the plan selects exactly the profile on a draft). Lint
+  // checks both (`draft-profile`). Without one, a draft runs nothing but CI result, which fails it.
+  const profile = new Set(config.draft ? config.draft.jobs : []);
   const release = [...config.release.jobs].sort(compare);
   const notes = [];
   const types = ["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"];
@@ -588,7 +592,9 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     "jobs:",
     `  ${plan}:`,
     "    name: Change impact",
-    "    if: github.event.pull_request.draft != true",
+    ...(profile.size > 0
+      ? ["    # Runs on a draft too: its plan selects the draft profile's jobs."]
+      : ["    if: github.event.pull_request.draft != true"]),
     "    runs-on: ubuntu-24.04",
     "    timeout-minutes: 5",
     "    permissions:",
@@ -616,6 +622,8 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
 
   const job = (id, header, steps) => lines.push("", `  ${id}:`, ...header, "    steps:", ...stepLines(steps));
   const draft = "github.event.pull_request.draft != true";
+  // A profile job: on a draft it runs only when the plan succeeded, and then as the plan says.
+  const followsPlan = `(${draft} || needs.${plan}.result == 'success')`;
 
   for (const id of always) {
     const header = [
@@ -661,7 +669,7 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
       id,
       [
         `    needs: ${plan}`,
-        `    if: \${{ !cancelled() && ${draft} && (needs.${plan}.result != 'success' || needs.${plan}.outputs.${id} != 'false') }}`,
+        `    if: \${{ !cancelled() && ${profile.has(id) ? followsPlan : draft} && (needs.${plan}.result != 'success' || needs.${plan}.outputs.${id} != 'false') }}`,
         "    runs-on: ubuntu-24.04",
         "    timeout-minutes: 20",
       ],
