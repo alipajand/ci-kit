@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
+import { diagnoseRun, diagnosesMarkdown } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { commandData, jsonText, markdownText, plainText, workflowCommand } from "./encode.mjs";
 import {
@@ -375,6 +376,7 @@ export async function planEvidenceProblems({ mode, root, source, needs, context,
 }
 
 export async function runResult({
+  diagnose = diagnoseRun,
   root,
   configPath,
   configSource = "workspace",
@@ -414,6 +416,7 @@ export async function runResult({
     checked = await planEvidenceProblems({ mode: planEvidence, root, source, needs, context, payload, token, env });
   }
   let verdict;
+  let inventory = {};
   if (source.config) {
     verdict = verifyResults(
       source.config,
@@ -422,7 +425,7 @@ export async function runResult({
       { planProblems: checked.problems }
     );
   } else {
-    const inventory = await bootstrapInventory({
+    inventory = await bootstrapInventory({
       root,
       configPath,
       source,
@@ -444,7 +447,25 @@ export async function runResult({
   for (const line of lines) {
     log(line);
   }
-  summary([`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", ...codeBlock(lines)].join("\n"));
+  // Diagnostics come after the verdict and never change it: an error in them is a note.
+  let diagnostics;
+  try {
+    const found = diagnose(
+      source.config,
+      needs,
+      { ...context, sha, configOrigin: source.origin },
+      source.config ? { planProblems: checked.problems } : { inventory }
+    );
+    diagnostics = diagnosesMarkdown(found, markdownText);
+  } catch {
+    diagnostics = [
+      "",
+      "#### Diagnostics",
+      "",
+      "- Note: the diagnostics couldn't be worked out; the verdict above stands.",
+    ];
+  }
+  summary([`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", ...codeBlock(lines), ...diagnostics].join("\n"));
   return result.ok ? 0 : 1;
 }
 

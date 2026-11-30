@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.diagnose.v1.json",
+  "title": "ci-kit diagnose --json, version 1",
+  "description": "Why a run is in the state CI result found, and what to do about each part, from its saved needs, the jobs API or both. Diagnostics never change the verdict. Additive changes (a new property, a new class or cause) stay in version 1, so a reader ignores properties and values it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.diagnose/v1"
+    },
+    "ok": {
+      "description": "True when CI result passes (with --needs), or nothing was diagnosed (--run-id alone).",
+      "type": "boolean"
+    },
+    "error": {
+      "description": "Why there is no diagnosis (exit 3 or 4).",
+      "type": "string",
+      "minLength": 1
+    },
+    "config": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "object",
+      "required": ["needs", "runId", "repository"],
+      "properties": {
+        "needs": {
+          "description": "The --needs file, or null.",
+          "type": ["string", "null"]
+        },
+        "runId": {
+          "description": "The --run-id read from the jobs API, or null.",
+          "type": ["integer", "null"]
+        },
+        "repository": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": ["event", "branch", "draft", "labels"],
+      "properties": {
+        "event": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "description": "The pull request's base branch, or the run's branch; empty when unknown.",
+          "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "verdict": {
+      "description": "CI result's own verdict on the saved needs, with its lines; null without --needs, or for a manual run with pinnedSha, whose sha input isn't known locally.",
+      "type": ["object", "null"],
+      "required": ["ok", "lines"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": ["usable", "mode", "problems"],
+      "properties": {
+        "usable": {
+          "description": "Whether the plan was usable; null when it couldn't be told (no outputs from the jobs API, or no trusted config).",
+          "type": ["boolean", "null"]
+        },
+        "mode": {
+          "enum": ["draft", "conflict", "remerge", "markdown", "full", "impact", null]
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "diagnoses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/diagnosis"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "excerpt": {
+      "description": "A redacted excerpt of the --log file, or null: no log is read without --log.",
+      "type": ["object", "null"],
+      "required": ["file", "lines"],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "diagnosis": {
+      "type": "object",
+      "required": ["class", "cause", "job", "result", "detail", "todo"],
+      "properties": {
+        "class": {
+          "enum": [
+            "unusable-plan",
+            "wiring",
+            "failure",
+            "cancellation",
+            "timeout",
+            "required-skipped",
+            "conflict",
+            "draft"
+          ]
+        },
+        "cause": {
+          "description": "The class narrowed down; each cause has one what-to-do line.",
+          "enum": [
+            "plan-job",
+            "plan-outputs",
+            "not-in-needs",
+            "no-results",
+            "no-fail-open",
+            "ran-deselected",
+            "pinned-sha",
+            "inventory",
+            "failure",
+            "cancellation",
+            "timeout",
+            "required-skipped",
+            "conflict",
+            "draft"
+          ]
+        },
+        "job": {
+          "description": "The job the diagnosis is about, or null for the run as a whole.",
+          "type": ["string", "null"]
+        },
+        "result": {
+          "description": "The job's result as needs reports it (missing when it isn't there), or null.",
+          "type": ["string", "null"]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        },
+        "problems": {
+          "description": "For unusable-plan: each problem that discards the plan.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "step": {
+          "description": "The first failed step's name, from the jobs API.",
+          "type": "string"
+        },
+        "todo": {
+          "description": "What to do.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

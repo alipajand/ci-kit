@@ -25,6 +25,9 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
+ *   ci-kit diagnose [--needs <file>] [--run-id <id>] [--repository <owner/name>] [--event <name>]
+ *                   [--branch <name>] [--draft] [--label <name>]... [--log <file>] [--root <dir>]
+ *                   [--config <path>] [--json]     (GITHUB_TOKEN with --run-id; read-only)
  *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
  *   ci-kit upgrade --to vX.Y.Z [--repository <owner/name>] [--branch <name>] [--signers <file>]
  *                  [--root <dir>] [--dry-run] [--json]   (GITHUB_TOKEN optional, gh; writes only
@@ -49,6 +52,7 @@ import {
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
 import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
+import { runDiagnose } from "../src/diagnose.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { runGenerate } from "../src/generate.mjs";
@@ -60,7 +64,7 @@ import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|migrate|upgrade|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|diagnose|migrate|upgrade|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -86,6 +90,7 @@ const CONVENTION_COMMANDS = {
   validate: runValidate,
   doctor: runDoctor,
   explain: runExplain,
+  diagnose: runDiagnose,
   migrate: runMigrate,
   upgrade: runUpgrade,
 };
@@ -123,6 +128,7 @@ const FAILURE_DOCUMENT = {
   }),
   doctor: (_args, message) => ({ checks: [], error: message }),
   explain: (_args, message) => ({ error: message }),
+  diagnose: (_args, message) => ({ error: message }),
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   upgrade: (args, message) => ({
     dryRun: args.includes("--dry-run"),

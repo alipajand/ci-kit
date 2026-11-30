@@ -1,0 +1,634 @@
+// CI failure diagnostics (#25, src/diagnose.mjs): a golden diagnosis for each class, a property
+// that the diagnoses agree with the judge's own FAIL lines without changing its verdict, the
+// redaction of log excerpts, and `ci-kit diagnose` under the convention commands' rules.
+// `UPDATE_GOLDEN=1 node --test test/diagnose.test.mjs` rewrites the golden files.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import fc from "fast-check";
+import { EXIT } from "../src/cli.mjs";
+import { runResult } from "../src/commands.mjs";
+import { normalizeConfig } from "../src/config.mjs";
+import {
+  CLASSES,
+  TODO,
+  diagnoseRun,
+  diagnosesMarkdown,
+  jobsFromApi,
+  logExcerpt,
+  maskedValues,
+  needsFromApi,
+  redact,
+  runDiagnose,
+} from "../src/diagnose.mjs";
+import { markdownText } from "../src/encode.mjs";
+import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
+import { loadSchema } from "./json-schema.mjs";
+import { assertContract, assertGolden, capture, cli } from "./cli-helpers.mjs";
+import { CONFIG, FIXTURE, PLANNED, RAW_FIXTURE } from "./helpers.mjs";
+
+const success = { result: "success" };
+const skipped = { result: "skipped" };
+const READY = { event: "pull_request", baseRef: "develop", draft: false, labels: [] };
+const RELEASE = { ...READY, baseRef: "main" };
+const DRAFT = { ...READY, draft: true };
+const RELEASE_JOBS = CONFIG.release.jobs;
+const EXACT = normalizeConfig({ ...RAW_FIXTURE, exactPlan: true });
+
+const plan = (mode, run = []) => ({
+  result: "success",
+  outputs: { mode, reason: "test", ...Object.fromEntries(PLANNED.map((j) => [j, String(run.includes(j))])) },
+});
+const needs = (changes, results = {}) => {
+  const all = {
+    changes,
+    build: success,
+    ...Object.fromEntries([...PLANNED, ...RELEASE_JOBS].map((job) => [job, skipped])),
+    ...results,
+  };
+  for (const [job, value] of Object.entries(results)) if (value === undefined) delete all[job];
+  return all;
+};
+const ran = (jobs) => Object.fromEntries(jobs.map((job) => [job, success]));
+const failed = { result: "failure" };
+
+/** Every class, one case at least, with the state it diagnoses. */
+const CASES = {
+  pass: { needs: needs(plan("impact", ["worker"]), ran(["worker"])), context: READY },
+  "unusable-plan: the plan job failed, every job ran": {
+    needs: needs({ result: "failure" }, ran([...PLANNED])),
+    context: READY,
+  },
+  "unusable-plan: outputs that don't fit": {
+    needs: needs({ result: "success", outputs: { mode: "impact", reason: "x", worker: "maybe" } }, ran([...PLANNED])),
+    context: READY,
+  },
+  "unusable-plan: a skipping mode on a full branch": {
+    needs: needs(plan("impact", ["worker"]), ran(["worker", ...RELEASE_JOBS])),
+    context: RELEASE,
+  },
+  "wiring: a planned job isn't in needs": {
+    needs: needs(plan("impact", ["worker"]), { worker: undefined }),
+    context: READY,
+  },
+  "wiring: the plan job isn't in needs": {
+    needs: needs(undefined, ran([...PLANNED])),
+    context: READY,
+  },
+  "wiring: a guard that doesn't fail open": {
+    needs: needs({ result: "failure" }, ran(["test-api", "test-web", "worker"])),
+    context: READY,
+  },
+  "wiring: a deselected job ran under exactPlan": {
+    config: EXACT,
+    needs: needs(plan("impact", ["worker"]), ran(["worker", "test-api"])),
+    context: READY,
+  },
+  "wiring: no job results": { needs: null, context: READY },
+  "failure: a planned job failed": {
+    needs: needs(plan("impact", ["worker"]), { worker: failed }),
+    context: READY,
+  },
+  "failure: a job outside the config": {
+    needs: needs(plan("impact", []), { extra: { result: "neutral" } }),
+    context: READY,
+  },
+  "cancellation: a planned job was cancelled": {
+    needs: needs(plan("impact", ["worker"]), { worker: { result: "cancelled" } }),
+    context: READY,
+  },
+  "timeout: the jobs API says timed_out": {
+    needs: needs(plan("impact", ["worker"]), { worker: failed }),
+    context: READY,
+    api: [
+      ["worker", { conclusions: ["timed_out"], step: "Run the worker tests" }],
+      ["changes", { conclusions: ["success"], step: null }],
+    ],
+  },
+  "required-skipped: a planned job skipped": {
+    needs: needs(plan("impact", ["worker"])),
+    context: READY,
+  },
+  "required-skipped: an always-run job skipped": {
+    needs: needs(plan("impact", []), { build: skipped }),
+    context: READY,
+  },
+  "required-skipped: a release job skipped on a release pull request": {
+    needs: needs(plan("full", [...PLANNED]), ran([...PLANNED])),
+    context: RELEASE,
+  },
+  conflict: { needs: needs(plan("conflict")), context: READY },
+  draft: { needs: needs(plan("draft"), { build: skipped }), context: DRAFT },
+  "no trusted config: a failure and a draft": {
+    config: null,
+    needs: { changes: { result: "success", outputs: { mode: "draft" } }, build: { result: "failure" } },
+    context: DRAFT,
+  },
+  "no trusted config: a conflict and a missing inventory job": {
+    config: null,
+    needs: { changes: { result: "success", outputs: { mode: "conflict" } }, build: success },
+    context: READY,
+    inventory: { trusted: { where: "the base's ci.yml", jobs: ["build", "test"] } },
+  },
+};
+
+const diagnosisOf = (spec) =>
+  diagnoseRun(spec.config === undefined ? CONFIG : spec.config, spec.needs, spec.context, {
+    api: spec.api ? new Map(spec.api) : null,
+    inventory: spec.inventory,
+  });
+
+const verdictOf = (spec) => {
+  const config = spec.config === undefined ? CONFIG : spec.config;
+  return config
+    ? verifyResults(config, spec.needs, spec.context)
+    : verifyAllSucceeded(spec.needs, spec.context, "no config", spec.inventory ?? {});
+};
+
+/** The jobs the judge failed by name: its `FAIL <job>: <result> (…)` lines. */
+const failedJobs = (config, verdict, needsValue) => {
+  const known = new Set([...Object.keys(needsValue ?? {}), ...(config ? [...PLANNED, "build", ...RELEASE_JOBS] : [])]);
+  return verdict.lines
+    .map((line) => line.match(/^FAIL ([^\s:]+): /)?.[1])
+    .filter((job) => job !== undefined && known.has(job));
+};
+
+describe("diagnose: golden diagnostics", () => {
+  it("diagnoses each class, with its what-to-do line", () => {
+    const golden = {};
+    for (const [name, spec] of Object.entries(CASES)) {
+      const verdict = verdictOf(spec);
+      const result = diagnosisOf(spec);
+      golden[name] = { verdict: verdict.ok ? "pass" : "fail", ...result };
+    }
+    assertGolden("../diagnose/classes", golden);
+    const seen = new Set(Object.values(golden).flatMap((entry) => entry.diagnoses.map((item) => item.class)));
+    assert.deepEqual([...seen].sort(), [...CLASSES].sort(), "every class has a golden case");
+  });
+
+  it("agrees with the judge on every golden case: a failing verdict is always diagnosed", () => {
+    for (const [name, spec] of Object.entries(CASES)) {
+      const verdict = verdictOf(spec);
+      const { diagnoses } = diagnosisOf(spec);
+      if (!verdict.ok) assert.ok(diagnoses.length > 0, name);
+      const config = spec.config === undefined ? CONFIG : spec.config;
+      for (const job of failedJobs(config, verdict, spec.needs)) {
+        assert.ok(
+          diagnoses.some((item) => item.job === job),
+          `${name}: ${job}`
+        );
+      }
+    }
+    assert.equal(diagnosisOf(CASES.pass).diagnoses.length, 0);
+  });
+
+  it("names every cause's what-to-do line, and the schema lists the same classes and causes", () => {
+    const schema = loadSchema("ci-kit.diagnose.v1.json");
+    assert.deepEqual(schema.$defs.diagnosis.properties.class.enum, CLASSES);
+    assert.deepEqual(schema.$defs.diagnosis.properties.cause.enum, Object.keys(TODO));
+  });
+
+  it("writes the diagnoses into the summary as escaped Markdown", () => {
+    const result = diagnoseRun(CONFIG, needs(plan("impact", ["worker"]), { worker: failed }), READY, {
+      api: new Map([["worker", { conclusions: ["failure"], step: "[click](https://example.com) <b>x</b>" }]]),
+    });
+    const text = diagnosesMarkdown(result, markdownText).join("\n");
+    assert.match(text, /^#### Diagnostics$/m);
+    assert.match(text, /^- \*\*failure\*\* worker: worker failed$/m);
+    assert.match(text, /What to do: Open the job's log/);
+    assert.doesNotMatch(text, /\[click\]\(|<b>/);
+    assert.deepEqual(diagnosesMarkdown({ diagnoses: [], notes: [] }, markdownText), []);
+  });
+});
+
+describe("diagnose: the judge stays the judge", () => {
+  const RESULTS = ["success", "failure", "cancelled", "skipped", "missing"];
+  const jobsArb = fc.record(
+    Object.fromEntries([...PLANNED, "build", ...RELEASE_JOBS, "extra"].map((job) => [job, fc.constantFrom(...RESULTS)]))
+  );
+  const planArb = fc.oneof(
+    fc.record({
+      result: fc.constant("success"),
+      outputs: fc.record({
+        mode: fc.constantFrom("impact", "full", "markdown", "draft", "conflict", "remerge", "bogus"),
+        reason: fc.constant("p"),
+        ...Object.fromEntries(PLANNED.map((job) => [job, fc.constantFrom("true", "false")])),
+      }),
+    }),
+    fc.record({ result: fc.constantFrom("failure", "cancelled", "skipped") }),
+    fc.constant(undefined)
+  );
+  const contextArb = fc.record({
+    event: fc.constantFrom("pull_request", "push", "schedule"),
+    baseRef: fc.constantFrom("develop", "main"),
+    draft: fc.boolean(),
+    labels: fc.constant([]),
+  });
+
+  it("diagnoses every job the judge fails, and every failing run, for any results", () => {
+    fc.assert(
+      fc.property(jobsArb, planArb, contextArb, fc.boolean(), (results, changes, context, exact) => {
+        const config = exact ? EXACT : CONFIG;
+        const value = { changes };
+        for (const [job, result] of Object.entries(results)) if (result !== "missing") value[job] = { result };
+        if (changes === undefined) delete value.changes;
+        const before = JSON.stringify(value);
+        const verdict = verifyResults(config, value, context);
+        const { diagnoses } = diagnoseRun(config, value, context);
+        // Diagnosing reads the needs, never changes them, and the judge's answer stays its own.
+        assert.equal(JSON.stringify(value), before);
+        assert.deepEqual(verifyResults(config, value, context), verdict);
+        if (!verdict.ok) assert.ok(diagnoses.length > 0, verdict.lines.join("\n"));
+        for (const job of failedJobs(config, verdict, value)) {
+          assert.ok(
+            diagnoses.some((item) => item.job === job),
+            `${job}\n${verdict.lines.join("\n")}`
+          );
+        }
+        // A job diagnosis is never invented: the judge fails that job too (the plan job aside,
+        // which the judge reports on its Plan line).
+        const failing = new Set(failedJobs(config, verdict, value));
+        for (const item of diagnoses) {
+          if (item.job === null || item.job === config.planJob || item.class === "unusable-plan") continue;
+          assert.ok(failing.has(item.job), `${item.class} ${item.job}\n${verdict.lines.join("\n")}`);
+        }
+      }),
+      { numRuns: 400, ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}) }
+    );
+  });
+
+  it("leaves CI result's exit code and log alone when the diagnostics throw", async () => {
+    const out = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    const payload = { pull_request: { number: 7, draft: false, base: { ref: "develop" } } };
+    const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: "o/r" };
+    const run = async (diagnose, value) => {
+      const summaryPath = join(out, `summary-${Math.random()}`);
+      writeFileSync(summaryPath, "");
+      const previous = process.env.GITHUB_STEP_SUMMARY;
+      const write = process.stdout.write;
+      const logged = [];
+      process.env.GITHUB_STEP_SUMMARY = summaryPath;
+      process.stdout.write = (chunk) => logged.push(String(chunk)) > 0;
+      try {
+        const code = await runResult({
+          ...(diagnose ? { diagnose } : {}),
+          root: FIXTURE,
+          configPath: ".github/ci-kit.json",
+          token: "",
+          needsJson: JSON.stringify(value),
+          sha: "",
+          payload,
+          env,
+        });
+        return { code, log: logged.join(""), summary: readFileSync(summaryPath, "utf8") };
+      } finally {
+        process.stdout.write = write;
+        if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+        else process.env.GITHUB_STEP_SUMMARY = previous;
+      }
+    };
+    const throwing = () => {
+      throw new Error("boom");
+    };
+    for (const value of [
+      needs(plan("impact", ["worker"]), ran(["worker"])),
+      needs(plan("impact", ["worker"]), { worker: failed }),
+      needs({ result: "failure" }),
+    ]) {
+      const normal = await run(undefined, value);
+      const broken = await run(throwing, value);
+      assert.equal(broken.code, normal.code);
+      assert.equal(broken.log, normal.log);
+      assert.match(broken.summary, /the diagnostics couldn't be worked out; the verdict above stands/);
+    }
+    const failing = await run(undefined, needs(plan("impact", ["worker"]), { worker: failed }));
+    assert.equal(failing.code, 1);
+    assert.match(failing.summary, /^- \*\*failure\*\* worker: worker failed$/m);
+    assert.match(failing.summary, /What to do: /);
+    const passing = await run(undefined, needs(plan("impact", ["worker"]), ran(["worker"])));
+    assert.equal(passing.code, 0);
+    assert.doesNotMatch(passing.summary, /Diagnostics/);
+    rmSync(out, { recursive: true, force: true });
+  });
+});
+
+// Synthetic secrets: shaped like the real thing, valid for nothing.
+const SECRETS = {
+  classic: `ghp_${"A1b2C3d4E5".repeat(4)}`,
+  fineGrained: `github_pat_${"11ABCDEFG0".repeat(3)}_${"x".repeat(40)}`,
+  server: `ghs_${"Z9y8X7w6V5".repeat(4)}`,
+  npm: `npm_${"a".repeat(36)}`,
+  aws: "AKIAIOSFODNN7EXAMPLE",
+  slack: "xoxb-123456789012-abcdefghijkl",
+  jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLXZhbHVl",
+  bearer: "abcdef0123456789abcdef",
+  urlPassword: "hunter2hunter2",
+  assigned: "s3cr3t-valu3",
+  masked: "my-own-masked-value",
+  maskedLine2: "second-line-of-mask",
+  pemBody: "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+};
+
+const SECRET_LOG = [
+  "2026-11-30T10:00:00.0000000Z ##[group]Run tests",
+  `2026-11-30T10:00:00.0000000Z ::add-mask::${SECRETS.masked}`,
+  `2026-11-30T10:00:00.0000000Z ::add-mask::${SECRETS.masked}x%0A${SECRETS.maskedLine2}`,
+  `2026-11-30T10:00:01.0000000Z token in output ${SECRETS.classic} and ${SECRETS.server}`,
+  `2026-11-30T10:00:01.0000000Z GH_PAT=${SECRETS.fineGrained}`,
+  `2026-11-30T10:00:01.0000000Z //registry.npmjs.org/:_authToken=${SECRETS.npm}`,
+  `2026-11-30T10:00:01.0000000Z aws ${SECRETS.aws} slack ${SECRETS.slack}`,
+  `2026-11-30T10:00:01.0000000Z jwt ${SECRETS.jwt}`,
+  `2026-11-30T10:00:01.0000000Z Authorization: Bearer ${SECRETS.bearer}`,
+  `2026-11-30T10:00:01.0000000Z cloning https://ci:${SECRETS.urlPassword}@example.com/repo.git`,
+  `2026-11-30T10:00:01.0000000Z password=${SECRETS.assigned}`,
+  `2026-11-30T10:00:01.0000000Z echo ${SECRETS.masked} and ${SECRETS.maskedLine2}`,
+  "-----BEGIN PRIVATE KEY-----",
+  SECRETS.pemBody,
+  "-----END PRIVATE KEY-----",
+  "2026-11-30T10:00:02.0000000Z \u001b[31mexpected 1, got 2\u001b[0m ‮evil",
+  "::error::not a command when shown",
+  "2026-11-30T10:00:02.0000000Z ##[error]Process completed with exit code 1.",
+  "2026-11-30T10:00:03.0000000Z cleanup after the error",
+].join("\n");
+
+describe("diagnose: log excerpts are redacted", () => {
+  it("masks every synthetic secret, and the log's own ::add-mask:: values", () => {
+    assert.deepEqual(
+      maskedValues(SECRET_LOG).sort(),
+      [SECRETS.masked, `${SECRETS.masked}x\n${SECRETS.maskedLine2}`, `${SECRETS.masked}x`, SECRETS.maskedLine2].sort()
+    );
+    const excerpt = logExcerpt(SECRET_LOG, 100);
+    const text = excerpt.join("\n");
+    for (const [name, secret] of Object.entries(SECRETS)) {
+      assert.ok(!text.includes(secret), `${name} leaked:\n${text}`);
+    }
+    assert.match(text, /Authorization: Bearer \*\*\*/);
+    assert.match(text, /https:\/\/ci:\*\*\*@example\.com|https:\/\/\*\*\*@example\.com/);
+    assert.match(text, /password=\*\*\*/);
+    assert.match(text, /::add-mask::\*\*\*/);
+  });
+
+  it("ends the excerpt at the last error and shows each line as plain text", () => {
+    const excerpt = logExcerpt(SECRET_LOG, 4);
+    assert.equal(excerpt.length, 4);
+    assert.match(excerpt.at(-1), /#\?\[error\]Process completed with exit code 1\.$/);
+    for (const line of excerpt) {
+      assert.doesNotMatch(line, /[\u0000-\u001f\u007f-\u009f‮]/);
+      assert.doesNotMatch(line, /^::|##\[/);
+    }
+    assert.ok(!excerpt.some((line) => line.includes("cleanup after the error")));
+    // Without an error the excerpt is the end of the log; a long line is cut.
+    assert.deepEqual(logExcerpt(`a\nb\n${"c".repeat(400)}\n`, 2), ["b", `${"c".repeat(300)}…`]);
+  });
+
+  it("redacts without a log's masks too, and keeps ordinary text", () => {
+    assert.equal(redact("nothing secret here: 42 tests passed"), "nothing secret here: 42 tests passed");
+    assert.equal(redact(`x ${SECRETS.classic} y`), "x *** y");
+    assert.equal(redact("value abc", ["abc"]), "value ***");
+  });
+
+  it("prints only the redacted excerpt from ci-kit diagnose --log", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "needs.json"), JSON.stringify(needs(plan("impact", ["worker"]), { worker: failed })));
+    writeFileSync(join(dir, "job.log"), SECRET_LOG);
+    for (const json of [false, true]) {
+      const args = ["--root", FIXTURE, "--needs", "needs.json", "--log", "job.log", ...(json ? ["--json"] : [])];
+      const result = await capture(runDiagnose, { argv: args, root: dir, env: {} });
+      assert.equal(result.code, EXIT.findings);
+      for (const [name, secret] of Object.entries(SECRETS)) {
+        assert.ok(!result.out.includes(secret) && !result.err.includes(secret), `${name} leaked (json ${json})`);
+      }
+      if (json) assertContract("diagnose", result.json);
+    }
+    // Without --log, no log is read and there is no excerpt.
+    const plain = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--needs", "needs.json", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(plain.json.excerpt, null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("ci-kit diagnose", () => {
+  const files = () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "fail.json"), JSON.stringify(needs(plan("impact", ["worker"]), { worker: failed })));
+    writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", ["worker"]), ran(["worker"]))));
+    writeFileSync(join(dir, "array.json"), "[]");
+    writeFileSync(join(dir, "bad.json"), "{");
+    mkdirSync(join(dir, "dir.json"));
+    return dir;
+  };
+
+  it("diagnoses a saved needs file (golden --json, exit 1) and passes a good one (exit 0)", async () => {
+    const dir = files();
+    const failing = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--needs", "fail.json", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(failing.code, EXIT.findings);
+    assertContract("diagnose", failing.json);
+    assertGolden("diagnose", failing.json);
+    const text = await capture(runDiagnose, { argv: ["--root", FIXTURE, "--needs", "fail.json"], root: dir, env: {} });
+    assert.equal(text.code, EXIT.findings);
+    assert.match(text.out, /^diagnose: pull_request, 1 diagnosis\(es\), CI result fails$/m);
+    assert.match(text.out, /^failure worker: worker failed$/m);
+    assert.match(text.out, /^ {2}what to do: Open the job's log/m);
+    const passing = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--needs", "pass.json", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(passing.code, EXIT.ok);
+    assert.equal(passing.json.ok, true);
+    assert.deepEqual(passing.json.diagnoses, []);
+    // --draft and --branch change the context the judge and the diagnoses read.
+    const draft = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--needs", "pass.json", "--draft", "--branch", "main", "--label", "x", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(draft.code, EXIT.findings);
+    assert.deepEqual(draft.json.context, { event: "pull_request", branch: "main", draft: true, labels: ["x"] });
+    assert.ok(draft.json.diagnoses.some((item) => item.class === "draft"));
+    // A manual run with pinnedSha isn't judged locally: its sha input isn't known.
+    const manual = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--needs", "pass.json", "--event", "workflow_dispatch", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(manual.json.verdict, null);
+    assert.ok(manual.json.notes.some((note) => /sha input wasn't given/.test(note)));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("exits 2 on usage errors, 3 on a config error and 4 on a file it can't read", async () => {
+    const dir = files();
+    const code = async (argv) => (await capture(runDiagnose, { argv, root: dir, env: {} })).code;
+    assert.equal(await code([]), EXIT.usage);
+    assert.equal(await code(["--needs"]), EXIT.usage);
+    assert.equal(await code(["--needs", "a", "--needs", "b"]), EXIT.usage);
+    assert.equal(await code(["--run-id", "0"]), EXIT.usage);
+    assert.equal(await code(["--run-id", "12"]), EXIT.usage, "no repository");
+    assert.equal(await code(["--needs", "fail.json", "--event", "Push!"]), EXIT.usage);
+    assert.equal(await code(["--needs", "fail.json", "--branch", "a b"]), EXIT.usage);
+    assert.equal(await code(["--needs", "fail.json", "--label", "x".repeat(51)]), EXIT.usage);
+    assert.equal(await code(["--needs", "fail.json", "--config", "../c.json"]), EXIT.usage);
+    assert.equal(await code(["--root", FIXTURE, "--needs", "fail.json", "--config", "none.json"]), EXIT.config);
+    const unreadableConfig = await capture(runDiagnose, {
+      argv: ["--root", dir, "--needs", "fail.json", "--config", "dir.json", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(unreadableConfig.code, EXIT.environment);
+    assertContract("diagnose", unreadableConfig.json);
+    for (const file of ["none.json", "bad.json", "array.json", "dir.json"]) {
+      const result = await capture(runDiagnose, {
+        argv: ["--root", FIXTURE, "--needs", file, "--json"],
+        root: dir,
+        env: {},
+      });
+      assert.equal(result.code, EXIT.environment, file);
+      assertContract("diagnose", result.json);
+    }
+    assert.equal(await code(["--root", FIXTURE, "--needs", "fail.json", "--log", "none.log"]), EXIT.environment);
+    // Through the CLI: a usage error goes to stderr with the shared exit codes.
+    const usage = cli(["diagnose", "--needs"]);
+    assert.equal(usage.status, EXIT.usage);
+    assert.equal(usage.stdout, "");
+    assert.match(usage.stderr, /^ci-kit diagnose: --needs needs a value\nusage: ci-kit diagnose /);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads a run from the jobs API: a timeout, the failed step, the pull request's context", async () => {
+    const dir = files();
+    const asked = [];
+    const job = (name, conclusion, steps = []) => ({ name, status: "completed", conclusion, steps });
+    const answers = {
+      "/repos/o/r/actions/runs/42": {
+        event: "pull_request",
+        head_sha: "a".repeat(40),
+        pull_requests: [{ number: 7 }],
+      },
+      "/repos/o/r/actions/runs/42/jobs": {
+        total_count: 9,
+        jobs: [
+          job("changes", "success"),
+          job("build", "success"),
+          job("worker", "timed_out", [
+            { name: "Set up job", conclusion: "success" },
+            { name: "Run the worker tests", conclusion: "failure" },
+          ]),
+          job("test-api", "cancelled"),
+          ...["test-web", "migrations", "e2e", "release-gate"].map((name) => job(name, "skipped")),
+          job("result", "failure"),
+        ],
+      },
+      "/repos/o/r/pulls/7": { base: { ref: "develop" }, draft: false, labels: [{ name: "ci:x" }] },
+    };
+    const get = async (path, token) => {
+      asked.push(path);
+      assert.equal(token, "t0ken");
+      const answer = answers[path.split("?")[0]];
+      if (!answer) throw Object.assign(new Error(`HTTP 404 for ${path.split("?")[0]}`), { status: 404 });
+      return answer;
+    };
+    const apiOnly = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--run-id", "42", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t0ken" },
+      get,
+    });
+    assert.equal(apiOnly.code, EXIT.findings);
+    assertContract("diagnose", apiOnly.json);
+    assert.ok(!apiOnly.out.includes("t0ken"));
+    assert.deepEqual(apiOnly.json.context, {
+      event: "pull_request",
+      branch: "develop",
+      draft: false,
+      labels: ["ci:x"],
+    });
+    assert.equal(apiOnly.json.verdict, null);
+    assert.equal(apiOnly.json.plan.usable, null);
+    assert.deepEqual(
+      apiOnly.json.diagnoses.map((item) => [item.class, item.job, item.step ?? null]),
+      [
+        ["cancellation", "test-api", null],
+        ["timeout", "worker", "Run the worker tests"],
+      ]
+    );
+    assert.ok(apiOnly.json.notes.some((note) => /no job outputs/.test(note)));
+    // Both: the saved needs give the plan, the API the timeout.
+    writeFileSync(
+      join(dir, "timeout.json"),
+      JSON.stringify(needs(plan("impact", ["worker"]), { worker: failed, "test-api": skipped }))
+    );
+    const both = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--run-id", "42", "--needs", "timeout.json", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t0ken", GITHUB_REPOSITORY: "o/r" },
+      get,
+    });
+    assert.equal(both.json.verdict.ok, false);
+    assert.deepEqual(
+      both.json.diagnoses.map((item) => [item.class, item.job]),
+      [["timeout", "worker"]]
+    );
+    // An API error is an environment error, and names no token.
+    const missing = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--run-id", "43", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t0ken" },
+      get,
+    });
+    assert.equal(missing.code, EXIT.environment);
+    assert.match(missing.json.error, /^can't read run 43 from the API \(HTTP 404/);
+    assert.ok(asked.every((path) => path.startsWith("/repos/o/r/")));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("maps the jobs API's display names to job ids through the workflow", () => {
+    const workflow = [
+      "on: pull_request",
+      "jobs:",
+      "  unit:",
+      "    name: Unit tests",
+      "    strategy:",
+      "      matrix:",
+      "        os: [a, b]",
+      "    runs-on: ubuntu-latest",
+      "    steps: [{ run: 'true' }]",
+      "  lint:",
+      "    runs-on: ubuntu-latest",
+      "    steps: [{ run: 'true' }]",
+      "",
+    ].join("\n");
+    const { byJob, notes } = jobsFromApi(
+      [
+        { name: "Unit tests (a)", status: "completed", conclusion: "success" },
+        { name: "Unit tests (b)", status: "completed", conclusion: "timed_out" },
+        { name: "lint", status: "in_progress", conclusion: null },
+        { name: "someone else", status: "completed", conclusion: "success" },
+        { name: "odd", status: "completed", conclusion: "Not A Conclusion" },
+      ],
+      workflow
+    );
+    assert.deepEqual(Object.fromEntries(byJob), {
+      unit: { conclusions: ["success", "timed_out"], step: null },
+      lint: { conclusions: ["in_progress"], step: null },
+    });
+    assert.deepEqual(notes, ["2 job(s) of the run don't match a job of the workflow and were left out"]);
+    assert.deepEqual(needsFromApi(byJob, "result"), { unit: { result: "failure" }, lint: { result: "in_progress" } });
+    // Without a workflow, a job is matched by its id.
+    assert.deepEqual(
+      [...jobsFromApi([{ name: "odd", status: "completed", conclusion: "x!" }], null).byJob],
+      [["odd", { conclusions: ["unknown"], step: null }]]
+    );
+  });
+});

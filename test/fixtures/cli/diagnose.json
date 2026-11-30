@@ -1,0 +1,48 @@
+{
+  "version": "ci-kit.diagnose/v1",
+  "ok": false,
+  "config": ".github/ci-kit.json",
+  "source": {
+    "needs": "fail.json",
+    "runId": null,
+    "repository": null
+  },
+  "context": {
+    "event": "pull_request",
+    "branch": "",
+    "draft": false,
+    "labels": []
+  },
+  "verdict": {
+    "ok": false,
+    "lines": [
+      "Plan: impact (test).",
+      "ok   build: success (required)",
+      "ok   test-api: skipped (not needed)",
+      "ok   test-web: skipped (not needed)",
+      "FAIL worker: failure (required)",
+      "ok   migrations: skipped (not needed)",
+      "ok   e2e: skipped (not needed)",
+      "ok   release-gate: skipped (not needed)"
+    ]
+  },
+  "plan": {
+    "usable": true,
+    "mode": "impact",
+    "problems": []
+  },
+  "diagnoses": [
+    {
+      "class": "failure",
+      "cause": "failure",
+      "job": "worker",
+      "result": "failure",
+      "detail": "worker failed",
+      "todo": "Open the job's log at the failed step, fix the cause, and push the fix or re-run."
+    }
+  ],
+  "notes": [
+    "the working tree's config is used: a run with config-source base or plan-evidence can differ"
+  ],
+  "excerpt": null
+}

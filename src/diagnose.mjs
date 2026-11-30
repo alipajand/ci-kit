@@ -1,0 +1,693 @@
+/**
+ * CI failure diagnostics (#25): why a run is in the state the result judge found, and what to do
+ * about it. Deterministic: the same `needs`, plan, config and (optionally) jobs-API answer give
+ * the same diagnoses, in the order the judge checks the jobs.
+ *
+ * Diagnostics never change a verdict. The judge (src/result.mjs) is not called from here and does
+ * not call this; CI result computes its verdict first and only then, separately, its diagnoses,
+ * and an error in them is reported as a note. The classes:
+ *
+ * - `unusable-plan`: the plan job didn't succeed, or its outputs don't fit the event (each
+ *   problem listed), so every planned job had to run.
+ * - `wiring`: the workflow's shape doesn't match the config: a job the judge needs isn't in the
+ *   result job's `needs`, a job skipped although the plan was unusable (its guard doesn't fail
+ *   open), a job ran that the plan deselected under `exactPlan`, or the manual run's sha input.
+ * - `failure`, `cancellation`, `timeout`: a job that had to succeed failed, was cancelled, or hit
+ *   its `timeout-minutes` (told apart from a failure only through the jobs API: `needs` reports a
+ *   timeout as `failure`).
+ * - `required-skipped`: a usable plan required a job and something (its `if:`, a job it needs)
+ *   skipped it.
+ * - `conflict`, `draft`: the pull request can't merge as it is.
+ *
+ * Log contents are never read by default. `logExcerpt` is for a log file the user names: every
+ * line goes through `redact` (token patterns and the log's own `::add-mask::` values) and then
+ * the plain-text encoder (src/encode.mjs) before it is shown.
+ */
+
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import { isPlainBranch, verifierApi } from "./github.mjs";
+import { draftProfile, planProblems } from "./plan.mjs";
+import { PINNED_SHA, verifyResults } from "./result.mjs";
+import { jobNames } from "./verify.mjs";
+
+/** Every diagnosis class, in no particular order. schema/ci-kit.diagnose.v1.json lists the same. */
+export const CLASSES = [
+  "unusable-plan",
+  "wiring",
+  "failure",
+  "cancellation",
+  "timeout",
+  "required-skipped",
+  "conflict",
+  "draft",
+];
+
+/**
+ * What to do, per cause. A cause narrows a class; the text is fixed, so the same state always
+ * reads the same. `{plan}` is the plan job's id.
+ */
+export const TODO = {
+  "plan-job": "Open the plan job's log and make it succeed. Until it does, every planned job has to run and succeed.",
+  "plan-outputs":
+    "Each problem listed discards the plan. Check the plan job's wiring with `ci-kit lint` and the config with `ci-kit validate`, then re-run.",
+  "not-in-needs": "Add the job to the result job's `needs:` (ci-kit lint reports it), or remove it from the config.",
+  "no-results":
+    "Pass `${{ toJSON(needs) }}` as the result action's `needs` input, and list every job in the result job's `needs:`.",
+  "no-fail-open":
+    "Make the job's `if:` run it when the plan job didn't succeed (`needs.{plan}.result != 'success' || …`, as the template does); `ci-kit lint` reports the guard.",
+  "ran-deselected":
+    "Guard the job with the plan's output (`needs.{plan}.outputs.<job> == 'true'`) so it skips when deselected, or turn `exactPlan` off.",
+  "pinned-sha": "Dispatch the run again with the full 40-character lowercase SHA of the commit it runs on.",
+  inventory: "Add the job to the result job's `needs:`, as the base's workflow or the config lists it.",
+  failure: "Open the job's log at the failed step, fix the cause, and push the fix or re-run.",
+  cancellation:
+    "Re-run the job. If a newer run cancelled it (a concurrency group with cancel-in-progress), that run's result is the one that counts; a cancelled job never passes.",
+  timeout: "The job hit its `timeout-minutes`: make it faster, split it, or raise the limit, then re-run.",
+  "required-skipped":
+    "The plan required this job and something skipped it. Check its `if:` against the template's guard (`ci-kit lint`) and the jobs it needs: a job skips when one it needs fails.",
+  conflict: "Merge or rebase the base branch, resolve the conflict and push; re-run if the base no longer conflicts.",
+  draft: "Mark the pull request ready for review: a draft never passes CI result.",
+};
+
+const todo = (cause, config) => TODO[cause].replaceAll("{plan}", config?.planJob ?? "<plan>");
+
+/** A job's result as `needs` reports it, or "missing". */
+const resultOf = (needs, job) => {
+  const result = needs[job]?.result;
+  return typeof result === "string" ? result : "missing";
+};
+
+/**
+ * The diagnoses of one run. `config` null is the judge without a trusted config
+ * (`verifyAllSucceeded`): every job in `needs` had to succeed.
+ *
+ * @param {object | null} config normalised configuration
+ * @param {Record<string, { result?: string, outputs?: Record<string, string> }>} needs
+ * @param {{ event: string, baseRef: string, draft: boolean, labels?: string[], sha?: string,
+ *   runSha?: string }} context as the judge reads it
+ * @param {{ planProblems?: string[], api?: Map<string, { conclusions: string[], step: string | null }> | null,
+ *   outputsKnown?: boolean, inventory?: { trusted?: { where: string, jobs: string[] } | null,
+ *   declared?: { where: string, jobs: string[] } | null } }} [options]
+ *   `planProblems`: problems found outside the outputs (plan evidence), as the judge takes them.
+ *   `api`: per job id, the jobs API's conclusions (one per matrix leg) and the first failed step.
+ *   `outputsKnown`: false when `needs` came from the jobs API, which has no outputs: the plan
+ *   can't be classified then, and a note says so.
+ * @returns {{ diagnoses: object[], notes: string[], plan: { usable: boolean | null, mode: string | null, problems: string[] } }}
+ */
+export function diagnoseRun(config, needs, context, options = {}) {
+  const { planProblems: extra = [], api = null, outputsKnown = true, inventory = {} } = options;
+  const diagnoses = [];
+  const notes = [];
+  const plan = { usable: null, mode: null, problems: [] };
+  const add = (cls, cause, job, fields) =>
+    diagnoses.push({ class: cls, cause, job, ...fields, todo: todo(cause, config) });
+
+  if (!needs || typeof needs !== "object" || Array.isArray(needs)) {
+    add("wiring", "no-results", null, { result: null, detail: "the job results (needs) are missing or not an object" });
+    return { diagnoses, notes, plan };
+  }
+  const pullRequest = context.event === "pull_request";
+  const isDraft = pullRequest && context.draft;
+
+  /** A job that didn't end as it had to: its class from its result, refined by the jobs API. */
+  const classify = (job, result, required, why) => {
+    const seen = api?.get(job);
+    const step = seen?.step ?? null;
+    const extraFields = step ? { step } : {};
+    if (result === "missing") {
+      add("wiring", "not-in-needs", job, { result, detail: `${job} isn't in the result job's needs${why}` });
+    } else if (result === "cancelled") {
+      add("cancellation", "cancellation", job, { result, detail: `${job} was cancelled${why}`, ...extraFields });
+    } else if (result === "skipped") {
+      if (required === "fail-open") {
+        add("wiring", "no-fail-open", job, {
+          result,
+          detail: `${job} skipped although there was no usable plan, so it had to run${why}`,
+        });
+      } else {
+        add("required-skipped", "required-skipped", job, { result, detail: `${job} skipped, but it had to run${why}` });
+      }
+    } else if (seen?.conclusions.includes("timed_out")) {
+      add("timeout", "timeout", job, { result, detail: `${job} timed out${why}`, ...extraFields });
+    } else {
+      const shown = result === "failure" ? "failed" : `ended ${result}, which never passes`;
+      add("failure", "failure", job, { result, detail: `${job} ${shown}${why}`, ...extraFields });
+    }
+  };
+
+  if (!config) {
+    diagnoseWithoutConfig(needs, { add, classify, inventory, isDraft });
+    notes.push("there is no trusted config, so the plan isn't classified");
+    return { diagnoses, notes, plan };
+  }
+
+  const manual = config.manual && context.event === config.manual.event;
+  const release = pullRequest && config.fullBranches.includes(context.baseRef);
+  if (manual && config.manual.pinnedSha) {
+    if (context.sha === undefined) {
+      notes.push("the manual run's sha input wasn't given, so it isn't checked here");
+    } else if (!PINNED_SHA.test(context.sha) || context.sha !== context.runSha) {
+      // Never echo the input: it may not be a SHA.
+      add("wiring", "pinned-sha", null, {
+        result: null,
+        detail: "the manual run's sha input isn't the full SHA of the commit the run started on",
+      });
+    }
+  }
+
+  const planJob = config.planJob;
+  const planResult = resultOf(needs, planJob);
+  let planned = null;
+  if (planResult !== "success") {
+    plan.usable = false;
+    plan.problems = [`${planJob} ended ${planResult}`];
+    if (planResult === "missing") {
+      add("wiring", "not-in-needs", planJob, {
+        result: planResult,
+        detail: `the plan job ${planJob} isn't in the result job's needs, so there is no plan`,
+      });
+    }
+    const seen = api?.get(planJob);
+    const how = seen?.conclusions.includes("timed_out")
+      ? "timed out"
+      : planResult === "missing"
+        ? "isn't in needs"
+        : `ended ${planResult}`;
+    add("unusable-plan", "plan-job", planJob, {
+      result: planResult,
+      detail: `the plan job ${planJob} ${how}, so every planned job had to run${config.exactPlan ? ", and exactPlan fails the run" : ""}`,
+      problems: plan.problems,
+      ...(seen?.step ? { step: seen.step } : {}),
+    });
+  } else if (!outputsKnown) {
+    notes.push(
+      `the jobs API has no job outputs, so the plan of ${planJob} isn't classified: pass --needs with the run's toJSON(needs) for that`
+    );
+  } else {
+    const problems = [...planProblems(config, needs[planJob].outputs, context), ...extra];
+    if (problems.length > 0) {
+      plan.usable = false;
+      plan.problems = problems;
+      add("unusable-plan", "plan-outputs", planJob, {
+        result: planResult,
+        detail: `the plan's outputs don't fit this run, so every planned job had to run${config.exactPlan ? ", and exactPlan fails the run" : ""}`,
+        problems,
+      });
+    } else {
+      planned = needs[planJob].outputs;
+      plan.usable = true;
+      plan.mode = planned.mode;
+    }
+  }
+  // Without the outputs nothing is known about what the plan required: only results that never
+  // pass are classified.
+  const unknownPlan = !outputsKnown && planResult === "success";
+
+  // `plannedJob`: a job the plan selects, whose guard must run it when there is no usable plan.
+  const check = (job, shouldRun, why = "", plannedJob = false) => {
+    const result = resultOf(needs, job);
+    if (unknownPlan && (result === "skipped" || result === "success")) return;
+    const good = shouldRun ? result === "success" : result === "skipped" || result === "success";
+    if (good) return;
+    classify(job, result, plannedJob && !planned && shouldRun ? "fail-open" : "plan", why);
+  };
+  const mustSkip = (job, why) => {
+    const result = resultOf(needs, job);
+    if (result === "skipped" || (unknownPlan && result === "success")) return;
+    if (result === "missing") {
+      classify(job, result, "plan", ` (${why})`);
+      return;
+    }
+    add("wiring", "ran-deselected", job, { result, detail: `${job} ran (${result}), but it had to skip: ${why}` });
+  };
+
+  const markdown = planned?.mode === "markdown";
+  for (const job of config.alwaysRun) {
+    check(job, !markdown && !isDraft, " (always-run)");
+  }
+  for (const job of Object.keys(config.jobs)) {
+    if (config.exactPlan && planned?.[job] === "false") {
+      mustSkip(job, "deselected by the plan, under exactPlan");
+    } else {
+      check(job, planned ? planned[job] === "true" : !isDraft, "", true);
+    }
+  }
+  const conflict = planned?.mode === "conflict";
+  for (const job of config.release.jobs) {
+    if (manual) {
+      if (config.manual.jobs.includes(job)) {
+        check(job, true, " (manual run)");
+      } else {
+        mustSkip(job, "a manual run skips it");
+      }
+      continue;
+    }
+    check(job, release && !isDraft && !conflict, " (release job)");
+  }
+  const known = new Set(knownJobs(config));
+  for (const job of Object.keys(needs)) {
+    if (!known.has(job)) {
+      const result = resultOf(needs, job);
+      if (result !== "success") classify(job, result, "plan", " (not in the ci-kit config)");
+    }
+  }
+
+  if (conflict) {
+    add("conflict", "conflict", null, {
+      result: null,
+      detail: "the plan found a merge conflict with the base branch, so no job ran",
+    });
+  }
+  if (isDraft) {
+    const profile = draftProfile(config);
+    const passed = profile.filter((job) => resultOf(needs, job) === "success").length;
+    add("draft", "draft", null, {
+      result: null,
+      detail:
+        profile.length === 0
+          ? "the pull request is a draft"
+          : `the pull request is a draft; its draft profile passed ${passed} of ${profile.length}`,
+    });
+  }
+  return { diagnoses, notes, plan };
+}
+
+/** The diagnoses when there is no trusted config: every job in needs had to succeed. */
+function diagnoseWithoutConfig(needs, { add, classify, inventory, isDraft }) {
+  const jobs = Object.keys(needs);
+  if (jobs.length === 0) {
+    add("wiring", "no-results", null, { result: null, detail: "the result job needs no jobs, so nothing was checked" });
+  }
+  let conflict = false;
+  for (const job of jobs) {
+    const result = resultOf(needs, job);
+    if (result !== "success") classify(job, result, "plan", " (no trusted config: every job in needs had to succeed)");
+    const mode = needs[job]?.outputs?.mode;
+    if (mode === "conflict") conflict = true;
+  }
+  for (const list of [inventory.trusted, inventory.declared]) {
+    for (const job of (list?.jobs ?? []).filter((name) => !Object.hasOwn(needs, name))) {
+      add("wiring", "inventory", job, {
+        result: "missing",
+        detail: `${list.where} lists ${job}, but it isn't in needs`,
+      });
+    }
+  }
+  if (conflict && !isDraft) {
+    add("conflict", "conflict", null, { result: null, detail: "a plan found a merge conflict with the base branch" });
+  }
+  if (isDraft || jobs.some((job) => needs[job]?.outputs?.mode === "draft")) {
+    add("draft", "draft", null, { result: null, detail: "the pull request is a draft" });
+  }
+}
+
+/**
+ * The jobs API's answer per workflow job id: `{ conclusions, step }`, where `conclusions` has one
+ * entry per matrix leg (its status while unfinished) and `step` is the first failed step's name.
+ * A job is matched by its display name: its `name:` in `workflowText`, or its id. A job the
+ * workflow doesn't name is left out, with a note.
+ *
+ * @param {object[]} runJobs the jobs API's `jobs`
+ * @param {string | null} workflowText the workflow, to map display names to ids
+ * @returns {{ byJob: Map<string, { conclusions: string[], step: string | null }>, notes: string[] }}
+ */
+export function jobsFromApi(runJobs, workflowText) {
+  const byName = new Map();
+  const notes = [];
+  if (workflowText !== null) {
+    try {
+      for (const job of jobNames(workflowText)) {
+        if (job.name !== null) byName.set(job.name, byName.has(job.name) ? null : job);
+      }
+    } catch {
+      notes.push("the workflow can't be read, so the jobs API's jobs are matched by id only");
+    }
+  }
+  const place = (name) => {
+    const exact = byName.get(name);
+    if (exact) return exact.id;
+    const matrix = name.match(/^(.+) \(.+\)$/);
+    const parent = matrix && byName.get(matrix[1]);
+    if (parent?.matrix) return parent.id;
+    return byName.size === 0 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(name) ? name : null;
+  };
+  const byJob = new Map();
+  let unplaced = 0;
+  for (const entry of Array.isArray(runJobs) ? runJobs : []) {
+    const name = typeof entry?.name === "string" ? entry.name : "";
+    const id = place(name);
+    if (id === null) {
+      unplaced++;
+      continue;
+    }
+    const conclusion =
+      entry.status === "completed"
+        ? /^[a-z_]{1,30}$/.test(entry.conclusion ?? "")
+          ? entry.conclusion
+          : "unknown"
+        : /^[a-z_]{1,30}$/.test(entry.status ?? "")
+          ? entry.status
+          : "unknown";
+    const failed = Array.isArray(entry.steps)
+      ? entry.steps.find((step) => ["failure", "timed_out", "cancelled"].includes(step?.conclusion))
+      : undefined;
+    const seen = byJob.get(id) ?? { conclusions: [], step: null };
+    seen.conclusions.push(conclusion);
+    if (seen.step === null && typeof failed?.name === "string") seen.step = failed.name.slice(0, 200);
+    byJob.set(id, seen);
+  }
+  if (unplaced > 0) notes.push(`${unplaced} job(s) of the run don't match a job of the workflow and were left out`);
+  return { byJob, notes };
+}
+
+/** `needs` as the jobs API answers it: one result per job id, as `needs` would report it. */
+export function needsFromApi(byJob, resultJob) {
+  const needs = {};
+  for (const [id, { conclusions }] of byJob) {
+    if (id === resultJob) continue;
+    const results = conclusions.map((conclusion) => (conclusion === "timed_out" ? "failure" : conclusion));
+    needs[id] = {
+      result: results.every((result) => result === results[0])
+        ? results[0]
+        : (results.find((result) => result !== "success" && result !== "skipped") ?? "success"),
+    };
+  }
+  return needs;
+}
+
+// Token shapes that a log can carry. Each match is replaced whole by `***`, as the runner masks.
+const SECRET_PATTERNS = [
+  /\bgh[pousr]_[A-Za-z0-9]{20,255}\b/g, // GitHub tokens
+  /\bgithub_pat_[A-Za-z0-9_]{20,255}\b/g, // GitHub fine-grained tokens
+  /\bnpm_[A-Za-z0-9]{36}\b/g, // npm tokens
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, // AWS access key ids
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, // Slack tokens
+  /\bglpat-[A-Za-z0-9_-]{20,}\b/g, // GitLab tokens
+  /\bsk-[A-Za-z0-9_-]{20,}\b/g, // API secret keys of the sk- shape
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, // PEM keys
+  /\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, // authorization values
+  /\b(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, // credentials in a URL
+  /\b((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi,
+];
+
+const ADD_MASK = /::add-mask::(.*)$/;
+
+/** `::add-mask::` values as the runner reads them: the command's data, unescaped. */
+const unescapeData = (text) => text.replace(/%0D/gi, "\r").replace(/%0A/gi, "\n").replace(/%25/g, "%");
+
+/**
+ * The secret values a log names with `::add-mask::`, longest first (so a value that contains
+ * another is masked whole). Each value's lines count too: a multi-line value is masked line by line.
+ */
+export function maskedValues(text) {
+  const values = new Set();
+  for (const line of String(text).split(/\r?\n/)) {
+    const match = line.match(ADD_MASK);
+    if (!match) continue;
+    const value = unescapeData(match[1]).trim();
+    if (value === "") continue;
+    values.add(value);
+    for (const part of value.split(/\r?\n/)) if (part.trim() !== "") values.add(part.trim());
+  }
+  return [...values].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * `text` with every secret replaced by `***`: the `masks` (exact values, such as a log's
+ * `::add-mask::` values) and every token pattern above. Whole `::add-mask::` commands are
+ * replaced too. Fails towards hiding: a false positive costs a word of the excerpt, a miss a secret.
+ */
+export function redact(text, masks = []) {
+  let out = String(text).replace(/::add-mask::.*$/gm, "::add-mask::***");
+  for (const value of masks) out = out.split(value).join("***");
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match, ...groups) => {
+      const prefix = typeof groups[0] === "string" ? groups[0] : "";
+      if (/^(Bearer|Basic|token)$/i.test(prefix)) return `${prefix} ***`;
+      return match.endsWith("@") ? `${prefix}***@` : `${prefix}***`;
+    });
+  }
+  return out;
+}
+
+const EXCERPT_LINES = 20;
+const EXCERPT_WIDTH = 300;
+
+/**
+ * At most `max` lines of a job log, ending at its last error (`##[error]`, or the last line when
+ * there is none), each redacted (`redact`, with the log's own `::add-mask::` values) and then
+ * encoded as one plain line (src/encode.mjs `plainText`), cut at 300 characters.
+ */
+export function logExcerpt(text, max = EXCERPT_LINES) {
+  const all = String(text);
+  const masks = maskedValues(all);
+  // Redact the whole log first, so a PEM key or a value spanning lines is caught before the cut.
+  const lines = redact(all, masks).split(/\r?\n/);
+  while (lines.length > 0 && lines.at(-1) === "") lines.pop();
+  let end = lines.length;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].includes("##[error]")) {
+      end = i + 1;
+      break;
+    }
+  }
+  return lines.slice(Math.max(0, end - max), end).map((line) => {
+    const plain = printable(line);
+    return plain.length > EXCERPT_WIDTH ? `${plain.slice(0, EXCERPT_WIDTH)}…` : plain;
+  });
+}
+
+/**
+ * The diagnoses as Markdown for the job summary: one list item per diagnosis, with its what-to-do
+ * line. Every value goes through `markdownText`, so nothing from a job name or a problem renders.
+ */
+export function diagnosesMarkdown(result, markdownText) {
+  if (result.diagnoses.length === 0 && result.notes.length === 0) return [];
+  const lines = ["", "#### Diagnostics", ""];
+  for (const item of result.diagnoses) {
+    const where = item.job ? ` ${markdownText(item.job)}` : "";
+    lines.push(`- **${item.class}**${where}: ${markdownText(item.detail)}`);
+    for (const problem of item.problems ?? []) lines.push(`  - ${markdownText(problem)}`);
+    if (item.step) lines.push(`  - failed step: ${markdownText(item.step)}`);
+    lines.push(`  - What to do: ${markdownText(item.todo)}`);
+  }
+  for (const note of result.notes) lines.push(`- Note: ${markdownText(note)}`);
+  return lines;
+}
+
+/** One plain line per diagnosis, for a terminal. */
+export function diagnosesText(result) {
+  const lines = [];
+  for (const item of result.diagnoses) {
+    lines.push(printable(`${item.class}${item.job ? ` ${item.job}` : ""}: ${item.detail}`));
+    for (const problem of item.problems ?? []) lines.push(printable(`  problem: ${problem}`));
+    if (item.step) lines.push(printable(`  failed step: ${item.step}`));
+    lines.push(printable(`  what to do: ${item.todo}`));
+  }
+  for (const note of result.notes) lines.push(printable(`note: ${note}`));
+  return lines;
+}
+
+export const DIAGNOSE_USAGE = usageText(
+  "ci-kit diagnose [--needs <file>] [--run-id <id>] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft] [--label <name>]... [--log <file>] [--root <dir>] [--config <path>] [--json]"
+);
+
+const RUN_ID = /^[1-9][0-9]{0,15}$/;
+const EVENT = /^[a-z_]{1,40}$/;
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const MAX_FILE = 16 * 1024 * 1024;
+
+/** A file the user names, as text, at most 16 MiB: `{ text }` or `{ error }`. */
+function readUserFile(cwd, path) {
+  try {
+    const text = readFileSync(resolve(cwd, path), "utf8");
+    if (text.length > MAX_FILE) return { error: `${path} is larger than 16 MiB` };
+    return { text };
+  } catch (problem) {
+    return { error: `can't read ${path} (${problem.code ?? "error"})` };
+  }
+}
+
+/**
+ * `ci-kit diagnose`: the diagnoses of a run, from a saved `toJSON(needs)` (`--needs`), the jobs
+ * API (`--run-id`, with `GITHUB_TOKEN` and `actions: read`), or both: the saved needs give the
+ * plan's outputs, the API tells a timeout from a failure and names the failed step. The context
+ * (event, base branch, draft, labels) comes from the options, else from the run and its pull
+ * request. The config is the working tree's, as in `explain`. Read-only; the network only
+ * through src/github.mjs. `--log <file>` adds a redacted excerpt of a job log saved locally;
+ * without it no log is read.
+ */
+export async function runDiagnose({
+  argv = [],
+  root: cwd = process.cwd(),
+  out = STDIO.out,
+  err = STDIO.err,
+  env = process.env,
+  get,
+} = {}) {
+  const { options, error } = parseArgs(argv, {
+    values: ["root", "config", "needs", "run-id", "repository", "event", "branch", "log"],
+    lists: ["label"],
+    flags: ["json", "draft"],
+  });
+  const usage = (message) => {
+    err(`ci-kit diagnose: ${printable(message)}`);
+    err(DIAGNOSE_USAGE);
+    return EXIT.usage;
+  };
+  if (error) return usage(error);
+  if (options.needs === undefined && options["run-id"] === undefined) return usage("--needs or --run-id is required");
+  if (options["run-id"] !== undefined && !RUN_ID.test(options["run-id"])) return usage("--run-id must be a run number");
+  if (options.event !== undefined && !EVENT.test(options.event)) return usage("--event must be an event name");
+  if (options.branch !== undefined && !isPlainBranch(options.branch))
+    return usage("--branch isn't a plain branch name");
+  const labels = options.label ?? [];
+  if (labels.some((label) => label.length > 50 || /[\u0000-\u001f\u007f]/.test(label))) {
+    return usage("--label must be a label name of at most 50 printable characters");
+  }
+  const repository = options.repository ?? env.GITHUB_REPOSITORY ?? "";
+  if (options["run-id"] !== undefined && !REPOSITORY.test(repository)) {
+    return usage("--run-id needs --repository <owner/name> (or GITHUB_REPOSITORY)");
+  }
+  let configPath;
+  try {
+    configPath = repositoryPath(options.config ?? DEFAULT_CONFIG_PATH);
+  } catch {
+    return usage("--config must be a plain path inside the repository");
+  }
+  const root = options.root === undefined ? cwd : resolve(cwd, options.root);
+  const failWith = (code, message) => {
+    if (options.json) {
+      out(jsonText({ version: contractOf("diagnose"), ok: false, error: printable(message) }));
+    } else {
+      err(`ci-kit diagnose: ${printable(message)}`);
+    }
+    return code;
+  };
+
+  try {
+    readFileSync(join(root, configPath));
+  } catch (problem) {
+    if (problem.code !== "ENOENT") {
+      return failWith(EXIT.environment, `can't read ${configPath} (${problem.code ?? "error"})`);
+    }
+  }
+  let config;
+  try {
+    config = loadConfig(root, configPath);
+  } catch (problem) {
+    return failWith(EXIT.config, problem.message);
+  }
+
+  let needs = null;
+  if (options.needs !== undefined) {
+    const file = readUserFile(cwd, options.needs);
+    if (file.error) return failWith(EXIT.environment, file.error);
+    try {
+      needs = JSON.parse(file.text);
+    } catch {
+      return failWith(EXIT.environment, `${options.needs} isn't JSON (save it with toJSON(needs))`);
+    }
+    if (!needs || typeof needs !== "object" || Array.isArray(needs)) {
+      return failWith(EXIT.environment, `${options.needs} isn't a JSON object of job results`);
+    }
+  }
+  let excerpt = null;
+  if (options.log !== undefined) {
+    const file = readUserFile(cwd, options.log);
+    if (file.error) return failWith(EXIT.environment, file.error);
+    excerpt = { file: options.log, lines: logExcerpt(file.text) };
+  }
+
+  const notes = [];
+  const context = {
+    event: options.event ?? "pull_request",
+    baseRef: options.branch ?? "",
+    draft: options.draft === true,
+    labels,
+  };
+  let api = null;
+  let runId = null;
+  if (options["run-id"] !== undefined) {
+    runId = Number(options["run-id"]);
+    const client = verifierApi({ repository, token: env.GITHUB_TOKEN ?? "", ...(get ? { get } : {}) });
+    try {
+      const run = await client.run(runId);
+      const jobs = await client.jobs(runId);
+      if (!jobs.complete) notes.push("the run has more jobs than ci-kit reads; the rest aren't diagnosed");
+      if (options.event === undefined && typeof run?.event === "string" && EVENT.test(run.event)) {
+        context.event = run.event;
+      }
+      if (typeof run?.head_sha === "string" && /^[0-9a-f]{40,64}$/.test(run.head_sha)) context.runSha = run.head_sha;
+      const pull = Array.isArray(run?.pull_requests) ? run.pull_requests[0] : undefined;
+      if (context.event === "pull_request" && Number.isSafeInteger(pull?.number) && pull.number > 0) {
+        const answer = await client.pull(pull.number);
+        if (options.branch === undefined && isPlainBranch(answer?.base?.ref ?? "")) context.baseRef = answer.base.ref;
+        if (options.draft === undefined) context.draft = answer?.draft === true;
+        if (options.label === undefined && Array.isArray(answer?.labels)) {
+          context.labels = answer.labels.map((label) => label?.name).filter((name) => typeof name === "string");
+        }
+        notes.push("the pull request's draft state and labels are read now, not as they were when the run started");
+      } else if (context.event === "pull_request" && options.branch === undefined) {
+        notes.push("the run names no pull request (a fork's?): pass --branch with its base branch");
+      }
+      let workflowText = null;
+      try {
+        workflowText = readFileSync(join(root, config.workflow), "utf8");
+      } catch {
+        notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
+      }
+      const mapped = jobsFromApi(jobs.items, workflowText);
+      notes.push(...mapped.notes);
+      api = mapped.byJob;
+    } catch (problem) {
+      return failWith(EXIT.environment, `can't read run ${runId} from the API (${problem.message ?? "error"})`);
+    }
+  }
+  const outputsKnown = needs !== null;
+  if (needs === null) needs = needsFromApi(api, config.resultJob);
+
+  const result = diagnoseRun(config, needs, context, { api, outputsKnown });
+  // The verdict comes from the judge itself, only when the saved needs carry the plan's outputs. A
+  // manual run with pinnedSha isn't judged here: its sha input isn't known locally.
+  const pinned = config.manual?.pinnedSha && context.event === config.manual.event;
+  const verdict = outputsKnown && !pinned ? verifyResults(config, needs, context) : null;
+  const allNotes = [
+    ...notes,
+    ...result.notes,
+    "the working tree's config is used: a run with config-source base or plan-evidence can differ",
+  ];
+  const failing = verdict ? !verdict.ok : result.diagnoses.length > 0;
+  const document = {
+    version: contractOf("diagnose"),
+    ok: !failing,
+    config: configPath,
+    source: { needs: options.needs ?? null, runId, repository: runId === null ? null : repository },
+    context: { event: context.event, branch: context.baseRef, draft: context.draft, labels: context.labels },
+    verdict,
+    plan: result.plan,
+    diagnoses: result.diagnoses,
+    notes: allNotes,
+    excerpt,
+  };
+  if (options.json) {
+    out(jsonText(document));
+    return failing ? EXIT.findings : EXIT.ok;
+  }
+  out(
+    printable(
+      `diagnose: ${context.event}${context.baseRef ? ` into ${context.baseRef}` : ""}${context.draft ? " (draft)" : ""}, ` +
+        `${result.diagnoses.length} diagnosis(es)${verdict ? `, CI result ${verdict.ok ? "passes" : "fails"}` : ""}`
+    )
+  );
+  for (const line of diagnosesText({ diagnoses: result.diagnoses, notes: allNotes })) out(line);
+  if (excerpt) {
+    out(printable(`log excerpt (${excerpt.file}, redacted):`));
+    for (const line of excerpt.lines) out(`  ${line}`);
+  }
+  return failing ? EXIT.findings : EXIT.ok;
+}
