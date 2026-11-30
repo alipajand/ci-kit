@@ -526,6 +526,7 @@ describe("ci-kit diagnose", () => {
       "/repos/o/r/actions/runs/42": {
         event: "pull_request",
         status: "completed",
+        run_attempt: 1,
         head_sha: "a".repeat(40),
         pull_requests: [{ number: 7 }],
       },
@@ -545,6 +546,7 @@ describe("ci-kit diagnose", () => {
       },
       "/repos/o/r/pulls/7": { base: { ref: "develop" }, draft: false, labels: [{ name: "ci:x" }] },
     };
+    answers["/repos/o/r/actions/runs/42/attempts/1/jobs"] = answers["/repos/o/r/actions/runs/42/jobs"];
     const get = async (path, token) => {
       asked.push(path);
       assert.equal(token, "t0ken");
@@ -886,7 +888,7 @@ describe("diagnose: review comments on #86", () => {
           head_sha: "d".repeat(40),
           pull_requests: [{ number: 3 }],
         },
-        "/repos/o/r/actions/runs/5/jobs": {
+        "/repos/o/r/actions/runs/5/attempts/2/jobs": {
           total_count: 1,
           jobs: [{ name: "worker", status: "completed", conclusion: "timed_out", steps: [] }],
         },
@@ -934,6 +936,122 @@ describe("diagnose: review comments on #86", () => {
       EXIT.usage
     );
     assert.equal((await run(["--attempt", "0"])).code, EXIT.usage);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("diagnose: follow-up review comments on #86", () => {
+  it("never calls an unfinished job one that ran, and lets an ended leg decide over a queued one", () => {
+    const manualConfig = normalizeConfig({ ...RAW_FIXTURE, manual: { event: "workflow_dispatch", jobs: [] } });
+    const value = { changes: success, build: success, e2e: { result: "queued" }, "release-gate": skipped };
+    const api = diagnoseRun(manualConfig, value, { ...READY, event: "workflow_dispatch" }, { outputsKnown: false });
+    assert.ok(!api.diagnoses.some((item) => item.cause === "ran-deselected"));
+    assert.ok(api.notes.some((note) => /^e2e haven't finished/.test(note)));
+    assert.deepEqual(
+      needsFromApi(new Map([["worker", { conclusions: ["queued", "failure"], steps: [null, "Compile"] }]]), "result"),
+      { worker: { result: "failure" } }
+    );
+    assert.deepEqual(
+      needsFromApi(new Map([["worker", { conclusions: ["success", "in_progress"], steps: [null, null] }]]), "result"),
+      { worker: { result: "in_progress" } }
+    );
+  });
+
+  it("takes a ready pull request with no labels from the options, and names what it assumes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", ["worker"]), ran(["worker"]))));
+    const asked = [];
+    const get = async (path) => {
+      asked.push(path);
+      const answers = {
+        "/repos/o/r/actions/runs/8": {
+          event: "pull_request",
+          status: "completed",
+          run_attempt: 1,
+          pull_requests: [{ number: 4 }],
+        },
+        "/repos/o/r/actions/runs/8/attempts/1/jobs": { total_count: 0, jobs: [] },
+      };
+      const answer = answers[path.split("?")[0]];
+      if (!answer) throw Object.assign(new Error("HTTP 403"), { status: 403 });
+      return answer;
+    };
+    const run = (extra) =>
+      capture(runDiagnose, {
+        argv: ["--root", FIXTURE, "--run-id", "8", "--repository", "o/r", "--needs", "pass.json", ...extra, "--json"],
+        root: dir,
+        env: { GITHUB_TOKEN: "t" },
+        get,
+      });
+    const ready = await run(["--branch", "develop", "--ready", "--no-labels"]);
+    assert.equal(ready.code, EXIT.ok);
+    assert.deepEqual(ready.json.context, { event: "pull_request", branch: "develop", draft: false, labels: [] });
+    assert.ok(!asked.some((path) => path.includes("/pulls/")));
+    const partly = await run(["--branch", "develop"]);
+    assert.ok(
+      partly.json.notes.some((note) =>
+        /can't be read \(the token needs pull-requests: read\), so this assumes not a draft, no labels:/.test(note)
+      )
+    );
+    const usage = (argv) => capture(runDiagnose, { argv: ["--needs", "pass.json", ...argv], root: dir, env: {} });
+    assert.equal((await usage(["--draft", "--ready"])).code, EXIT.usage);
+    assert.equal((await usage(["--no-labels", "--label", "x"])).code, EXIT.usage);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads the jobs of the attempt the run reports, and leaves saved needs alone when it reports none", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "fail.json"), JSON.stringify(needs(plan("impact", ["worker"]), { worker: failed })));
+    let attempt = 1;
+    const asked = [];
+    const get = async (path) => {
+      asked.push(path.split("?")[0]);
+      const run = { event: "pull_request", status: "completed", ...(attempt === null ? {} : { run_attempt: attempt }) };
+      const answers = {
+        "/repos/o/r/actions/runs/6": run,
+        // A re-run started after the run was read: the latest jobs are attempt 2's.
+        "/repos/o/r/actions/runs/6/jobs": {
+          total_count: 1,
+          jobs: [{ name: "worker", status: "completed", conclusion: "timed_out", steps: [] }],
+        },
+        "/repos/o/r/actions/runs/6/attempts/1/jobs": {
+          total_count: 1,
+          jobs: [
+            {
+              name: "worker",
+              status: "completed",
+              conclusion: "failure",
+              steps: [{ name: "Build", conclusion: "failure" }],
+            },
+          ],
+        },
+      };
+      return answers[path.split("?")[0]];
+    };
+    const run = () =>
+      capture(runDiagnose, {
+        argv: [
+          ...["--root", FIXTURE, "--run-id", "6", "--repository", "o/r", "--needs", "fail.json"],
+          ...["--branch", "develop", "--ready", "--no-labels", "--json"],
+        ],
+        root: dir,
+        env: { GITHUB_TOKEN: "t" },
+        get,
+      });
+    const first = await run();
+    assert.deepEqual(
+      first.json.diagnoses.map((item) => [item.class, item.step ?? null]),
+      [["failure", "Build"]]
+    );
+    assert.ok(asked.includes("/repos/o/r/actions/runs/6/attempts/1/jobs"));
+    assert.ok(!asked.includes("/repos/o/r/actions/runs/6/jobs"));
+    attempt = null;
+    const unknown = await run();
+    assert.deepEqual(
+      unknown.json.diagnoses.map((item) => [item.class, item.step ?? null]),
+      [["failure", null]]
+    );
+    assert.ok(unknown.json.notes.some((note) => /doesn't say its attempt.*pass --attempt/.test(note)));
     rmSync(dir, { recursive: true, force: true });
   });
 });

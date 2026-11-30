@@ -28,7 +28,7 @@
  *   ci-kit diff --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *               [--config <path>] [--json]               (the plan with the base's config and the head's)
  *   ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>]
- *                   [--branch <name>] [--draft] [--label <name>]... [--log <file>] [--root <dir>]
+ *                   [--branch <name>] [--draft|--ready] [--label <name>... | --no-labels] [--log <file>] [--root <dir>]
  *                   [--config <path>] [--json]     (GITHUB_TOKEN with --run-id; read-only)
  *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
  *   ci-kit upgrade --to vX.Y.Z [--repository <owner/name>] [--branch <name>] [--signers <file>]

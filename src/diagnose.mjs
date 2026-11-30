@@ -271,8 +271,8 @@ export function diagnoseRun(config, needs, context, options = {}) {
   const mustSkip = (job, why, fromPlan = true) => {
     const result = resultOf(needs, job);
     if (result === "skipped" || (fromPlan && unknownPlan && result === "success")) return;
-    // Missing, or cancelled (perhaps before it started): not a job that ran.
-    if (result === "missing" || result === "cancelled") {
+    // Missing, cancelled (perhaps before it started) or not finished: not a job that ran.
+    if (result === "missing" || result === "cancelled" || UNFINISHED.has(result)) {
       classify(job, result, "plan", ` (${why}, so it had to skip)`);
       return;
     }
@@ -430,10 +430,11 @@ export function needsFromApi(byJob, resultJob) {
   for (const [id, { conclusions }] of byJob) {
     if (id === resultJob) continue;
     const results = conclusions.map((conclusion) => (conclusion === "timed_out" ? "failure" : conclusion));
+    // A leg that ended without passing decides the job, even while another leg is unfinished.
+    const ended = results.find((result) => result !== "success" && result !== "skipped" && !UNFINISHED.has(result));
+    const pending = results.find((result) => UNFINISHED.has(result));
     needs[id] = {
-      result: results.every((result) => result === results[0])
-        ? results[0]
-        : (results.find((result) => result !== "success" && result !== "skipped") ?? "success"),
+      result: results.every((result) => result === results[0]) ? results[0] : (ended ?? pending ?? "success"),
     };
   }
   return needs;
@@ -558,7 +559,7 @@ export function diagnosesText(result) {
 }
 
 export const DIAGNOSE_USAGE = usageText(
-  "ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft] [--label <name>]... [--log <file>] [--root <dir>] [--config <path>] [--json]"
+  "ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft|--ready] [--label <name>... | --no-labels] [--log <file>] [--root <dir>] [--config <path>] [--json]"
 );
 
 const RUN_ID = /^[1-9][0-9]{0,15}$/;
@@ -614,7 +615,7 @@ export async function runDiagnose({
   const { options, error } = parseArgs(argv, {
     values: ["root", "config", "needs", "run-id", "attempt", "repository", "event", "branch", "log"],
     lists: ["label"],
-    flags: ["json", "draft"],
+    flags: ["json", "draft", "ready", "no-labels"],
   });
   const usage = (message) => {
     err(`ci-kit diagnose: ${printable(message)}`);
@@ -633,6 +634,8 @@ export async function runDiagnose({
   if (options.event !== undefined && !EVENT.test(options.event)) return usage("--event must be an event name");
   if (options.branch !== undefined && !isPlainBranch(options.branch))
     return usage("--branch isn't a plain branch name");
+  if (options.draft && options.ready) return usage("--draft and --ready can't both be given");
+  if (options["no-labels"] && options.label !== undefined) return usage("--no-labels and --label can't both be given");
   const labels = options.label ?? [];
   if (labels.some((label) => label.length > 50 || /[\u0000-\u001f\u007f]/.test(label))) {
     return usage("--label must be a label name of at most 50 printable characters");
@@ -709,7 +712,10 @@ export async function runDiagnose({
     try {
       const run = await client.run(runId);
       const attempt = options.attempt === undefined ? null : Number(options.attempt);
-      const jobs = attempt === null ? await client.jobs(runId) : await client.attemptJobs(runId, attempt);
+      // The jobs of the attempt the run reports, not the latest: a re-run may start between the calls.
+      const reported = Number.isSafeInteger(run?.run_attempt) && run.run_attempt > 0 ? run.run_attempt : null;
+      const which = attempt ?? reported;
+      const jobs = which === null ? await client.jobs(runId) : await client.attemptJobs(runId, which);
       if (!jobs.complete) notes.push("the run has more jobs than ci-kit reads; the rest aren't diagnosed");
       if (options.event === undefined && typeof run?.event === "string" && EVENT.test(run.event)) {
         context.event = run.event;
@@ -721,28 +727,37 @@ export async function runDiagnose({
         notes.push(`run ${runId} hasn't completed: diagnose it again when it has`);
       }
       // Saved needs from an earlier attempt can't be refined with the latest attempt's jobs.
-      const attempts = Number.isSafeInteger(run?.run_attempt) ? run.run_attempt : 1;
-      if (needs !== null && attempt === null && attempts > 1) {
+      if (needs !== null && attempt === null && (reported === null || reported > 1)) {
         stale = true;
         notes.push(
-          `run ${runId} has ${attempts} attempts, and the saved needs don't say which: pass --attempt to use the jobs API`
+          reported === null
+            ? `run ${runId} doesn't say its attempt, so the jobs API doesn't refine the saved needs: pass --attempt`
+            : `run ${runId} has ${reported} attempts, and the saved needs don't say which: pass --attempt to use the jobs API`
         );
       }
       const pull = Array.isArray(run?.pull_requests) ? run.pull_requests[0] : undefined;
-      const given = options.branch !== undefined && options.draft !== undefined && options.label !== undefined;
+      // What the options already say about the pull request; the rest comes from the API.
+      const draftGiven = options.draft === true || options.ready === true;
+      const labelsGiven = options.label !== undefined || options["no-labels"] === true;
+      const given = options.branch !== undefined && draftGiven && labelsGiven;
       if (context.event === "pull_request" && Number.isSafeInteger(pull?.number) && pull.number > 0 && !given) {
         let answer = null;
         try {
           answer = await client.pull(pull.number);
         } catch {
+          const assumed = [
+            ...(options.branch === undefined ? ["no base branch"] : []),
+            ...(draftGiven ? [] : ["not a draft"]),
+            ...(labelsGiven ? [] : ["no labels"]),
+          ];
           notes.push(
-            "the pull request can't be read (the token needs pull-requests: read): pass --branch, --draft and --label"
+            `the pull request can't be read (the token needs pull-requests: read), so this assumes ${assumed.join(", ")}: pass --branch, --draft or --ready, and --label or --no-labels`
           );
         }
         if (answer !== null) {
           if (options.branch === undefined && isPlainBranch(answer?.base?.ref ?? "")) context.baseRef = answer.base.ref;
-          if (options.draft === undefined) context.draft = answer?.draft === true;
-          if (options.label === undefined && Array.isArray(answer?.labels)) {
+          if (!draftGiven) context.draft = answer?.draft === true;
+          if (!labelsGiven && Array.isArray(answer?.labels)) {
             context.labels = answer.labels.map((label) => label?.name).filter((name) => typeof name === "string");
           }
           notes.push("the pull request's draft state and labels are read now, not as they were when the run started");
