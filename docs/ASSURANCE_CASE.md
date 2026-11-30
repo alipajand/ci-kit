@@ -16,7 +16,7 @@ What users can't expect:
 
 - ci-kit doesn't make an unsafe workflow safe. It lints for the rules in [RULES.md](../RULES.md), but a repository can configure jobs, permissions and triggers against them.
 - ci-kit doesn't protect against a compromised runner, GitHub itself, or a token with more permissions than the workflow grants.
-- The CLI's file writes and the repository readers don't protect against a process that changes the checkout while they run. They refuse a symbolic link they find, but check a path before they use it, so a directory replaced in between can redirect a write or a read outside the root ([#82](https://github.com/alipajand/ci-kit/issues/82)).
+- The CLI's file writes and the repository readers assume a trusted checkout. The writer refuses a directory replaced while it runs when its checks see it, and on Linux binds every name to the directory it checked; on macOS and Windows a directory replaced inside one rename can still move a written file outside the root, which it reports. The readers refuse a symbolic link they find, but check a path before they read it, so a directory replaced in between can redirect a read ([README](../README.md#onboarding-commands), [#82](https://github.com/alipajand/ci-kit/issues/82)).
 - Only the latest release gets security fixes.
 
 ## Threat model

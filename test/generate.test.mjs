@@ -1018,7 +1018,7 @@ describe("ci-kit generate: the command", () => {
   });
 
   it(
-    "reports the config it wrote when the workflow write fails",
+    "writes neither file when the workflow can't be staged",
     {
       skip: process.platform === "win32" || process.getuid?.() === 0,
     },
@@ -1032,15 +1032,23 @@ describe("ci-kit generate: the command", () => {
         const json = JSON.parse(result.out);
         assert.deepEqual(validate(json, SCHEMA), []);
         assert.deepEqual(json.config, { path: ".github/ci-kit.json", source: "derived" });
-        // The config was written and the workflow wasn't: a second run writes the rest.
-        assert.deepEqual(
-          json.files.map(({ path, written }) => [path, written]),
-          [[".github/ci-kit.json", true]]
-        );
-        assert.ok(existsSync(join(repo, ".github/ci-kit.json")));
+        // Both files are staged before either is published: the workflow's failure writes
+        // neither, and a second run writes both.
+        assert.deepEqual(json.files, []);
+        assert.ok(!existsSync(join(repo, ".github/ci-kit.json")));
+        assert.deepEqual(readdirSync(join(repo, ".github")).sort(), ["workflows"], "no temporary file is left");
       } finally {
         chmodSync(join(repo, ".github/workflows"), 0o755);
       }
+      const again = run(["--root", repo, "--write", "--json"]);
+      assert.equal(again.code, EXIT.ok, again.err);
+      assert.deepEqual(
+        JSON.parse(again.out).files.map(({ path, written }) => [path, written]),
+        [
+          [".github/ci-kit.json", true],
+          [".github/workflows/ci.yml", true],
+        ]
+      );
     }
   );
 
