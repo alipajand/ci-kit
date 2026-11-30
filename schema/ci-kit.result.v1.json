@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.result.v1.json",
+  "title": "ci-kit result --json, version 1",
+  "description": "CI result's verdict on a run: whether every job ran as the plan required, and the lines that say why. The exit code is the verdict's: 0 pass, 1 fail. An error before a verdict (an option without a value, a config that can't be read) prints an ::error:: line instead and exits 1, as without --json. Additive changes (a new property) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "lines"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.result/v1"
+    },
+    "ok": {
+      "description": "true when the run passes: every job ran as the plan required.",
+      "type": "boolean"
+    },
+    "lines": {
+      "description": "The verdict, one line each, as the log prints them without --json.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

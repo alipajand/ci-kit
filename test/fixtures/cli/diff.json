@@ -1,0 +1,137 @@
+{
+  "version": "ci-kit.diff/v1",
+  "ok": true,
+  "base": "<base>",
+  "head": "<head>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "configs": {
+    "base": {
+      "status": "valid"
+    },
+    "head": {
+      "status": "valid"
+    }
+  },
+  "changedFiles": [
+    ".github/ci-kit.json",
+    "packages/shared/src/util.ts"
+  ],
+  "changes": [
+    {
+      "pointer": "/fullLabels",
+      "change": "changed",
+      "base": [],
+      "head": [
+        "full-ci"
+      ]
+    },
+    {
+      "pointer": "/jobs/test-api/workspaces",
+      "change": "changed",
+      "base": [
+        "api"
+      ],
+      "head": [
+        "worker"
+      ]
+    },
+    {
+      "pointer": "/jobs/migrations/paths",
+      "change": "changed",
+      "base": [
+        "db/migrations/**",
+        "scripts/db/**"
+      ],
+      "head": [
+        "db/migrations/**",
+        "scripts/db/**",
+        "packages/shared/**"
+      ]
+    },
+    {
+      "pointer": "/jobs/docs",
+      "change": "added",
+      "head": {
+        "workspaces": [],
+        "paths": [
+          "docs/**"
+        ]
+      }
+    },
+    {
+      "pointer": "/jobs/worker",
+      "change": "removed",
+      "base": {
+        "workspaces": [
+          "worker"
+        ],
+        "paths": []
+      }
+    }
+  ],
+  "plans": {
+    "base": {
+      "mode": "impact",
+      "reason": "affects @acme/shared, @acme/ui, api, web",
+      "jobs": {
+        "test-api": true,
+        "test-web": true,
+        "worker": false,
+        "migrations": false,
+        "ci": true
+      }
+    },
+    "head": {
+      "mode": "impact",
+      "reason": "affects @acme/shared, @acme/ui, api, web",
+      "jobs": {
+        "test-api": false,
+        "test-web": true,
+        "migrations": true,
+        "ci": true,
+        "docs": false
+      }
+    }
+  },
+  "jobs": [
+    {
+      "id": "test-api",
+      "base": true,
+      "head": false,
+      "change": "skipped"
+    },
+    {
+      "id": "test-web",
+      "base": true,
+      "head": true,
+      "change": "same"
+    },
+    {
+      "id": "migrations",
+      "base": false,
+      "head": true,
+      "change": "runs"
+    },
+    {
+      "id": "ci",
+      "base": true,
+      "head": true,
+      "change": "same"
+    },
+    {
+      "id": "docs",
+      "base": null,
+      "head": false,
+      "change": "added"
+    },
+    {
+      "id": "worker",
+      "base": false,
+      "head": null,
+      "change": "removed"
+    }
+  ],
+  "differs": true
+}

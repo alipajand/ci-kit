@@ -1,0 +1,58 @@
+{
+  "contract": "ci-kit.actions/v1",
+  "action": "plan",
+  "outputs": {
+    "mode": "impact",
+    "reason": "affects api",
+    "jobs": {
+      "test-api": true,
+      "test-web": false,
+      "worker": false,
+      "migrations": false
+    },
+    "evidence": {
+      "changes": {
+        "count": 1,
+        "digest": "sha256:<digest>"
+      },
+      "checkout": "<merge>",
+      "ciKit": "<version>",
+      "compared": {
+        "base": "<base>",
+        "head": "<merge>"
+      },
+      "config": {
+        "digest": "sha256:<digest>",
+        "origin": "workspace",
+        "path": ".github/ci-kit.json",
+        "sha": ""
+      },
+      "event": {
+        "baseRef": "develop",
+        "draft": false,
+        "name": "pull_request"
+      },
+      "jobs": {
+        "migrations": false,
+        "test-api": true,
+        "test-web": false,
+        "worker": false
+      },
+      "mode": "impact",
+      "pullRequest": {
+        "baseSha": "<base>",
+        "headSha": "<head>",
+        "number": 7
+      },
+      "run": {
+        "repository": "",
+        "runId": "",
+        "sha": "",
+        "workflowRef": "",
+        "workflowSha": ""
+      },
+      "v": 1
+    },
+    "evidence-digest": "sha256:<digest>"
+  }
+}

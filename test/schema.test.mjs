@@ -11,6 +11,7 @@ import { ADAPTER_IDS } from "../src/adapters/patterns.mjs";
 import { CONFIG_KEYS, CONFIG_VERSIONS, normalizeConfig, normalizeConfigShape } from "../src/config.mjs";
 import { CONFIG_SOURCES } from "../src/config-source.mjs";
 import { BOOTSTRAP, CHECK_NAME, ID } from "../src/commands.mjs";
+import { CONFIG_CHANGES, JOB_CHANGES } from "../src/diff.mjs";
 import { PLAN_EVIDENCE } from "../src/evidence.mjs";
 import { MODES } from "../src/plan.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -579,5 +580,22 @@ describe("actions contract", () => {
     assert.equal(planned.status, 1);
     assert.match(planned.stdout, /::error::ci-kit config: version 2 isn't supported/);
     assert.equal(planned.outputs.jobs, undefined);
+  });
+});
+
+describe("ci-kit diff contract", () => {
+  const DIFF = loadSchema("ci-kit.diff.v1.json");
+
+  it("names the changes and modes the code gives", () => {
+    assert.deepEqual(unknownKeywords(DIFF), []);
+    assert.deepEqual(DIFF.$defs.change.properties.change.enum, CONFIG_CHANGES);
+    assert.deepEqual(DIFF.$defs.job.properties.change.enum, JOB_CHANGES);
+    assert.deepEqual(DIFF.$defs.plan.properties.mode.enum, MODES);
+    // A plan's jobs are the plan action's jobs output: one boolean per job.
+    assert.deepEqual(
+      validate({ mode: "impact", reason: "r", jobs: { a: true } }, { ...DIFF.$defs.plan, $defs: {} }),
+      []
+    );
+    assert.notDeepEqual(validate({ mode: "impact", reason: "r", jobs: { a: "true" } }, DIFF.$defs.plan), []);
   });
 });

@@ -154,7 +154,7 @@ ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of eve
 | `ci-kit.config.v1.json` | `.github/ci-kit.json`, version 1 (JSON Schema 2020-12). |
 | `ci-kit.actions.v1.json` | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
 | `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12). |
-| `ci-kit.<command>.v1.json` | The `--json` document of `init`, `generate`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` (`ci-kit.<command>/v1`), see [Onboarding commands](docs/CLI.md#onboarding-commands). |
+| `ci-kit.<command>.v1.json` | The `--json` document of `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `migrate` and `upgrade` (`ci-kit.<command>/v1`), see [Onboarding commands](docs/CLI.md#onboarding-commands), and of `lint`, `settings`, `release` and `result`, which take `--json` too. |
 
 The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
 
@@ -243,7 +243,7 @@ The actions' logic also runs as a CLI, from GitHub at a pinned commit:
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
-npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--config .github/ci-kit.json]
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--config .github/ci-kit.json] [--json]
 ```
 
 | Command | Since | What it does |
@@ -256,6 +256,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 | `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification ([Release commands](docs/CLI.md#release-commands)) |
 | `generate` | Unreleased | The planned workflow from the config and the manifests ([Workflow generation](docs/CLI.md#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
+| `diff` | Unreleased | How the head's config plans a change differently from the base's ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there. [docs/CLI.md](docs/CLI.md) has every command's options, its `--json` contract and its exit codes.
