@@ -30,6 +30,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { jsonText as encodeJson, plainText } from "./encode.mjs";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
 
@@ -93,16 +94,13 @@ export function parseArgs(argv, { values = [], flags = [], lists = [] } = {}) {
 }
 
 /**
- * Control characters (and Unicode line separators) shown as `?`, and the runner's `##[` command
- * marker broken up: text from a file can't start a line or a workflow command.
+ * Text from a file or the API as one plain line (src/encode.mjs `plainText`): controls, Unicode
+ * line and bidirectional characters shown as `?`, and the runner's command markers broken up.
  */
-export const printable = (value) =>
-  String(value)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?")
-    .replace(/##\[/g, "#?[");
+export const printable = plainText;
 
-/** JSON with each `##[` written `##[`: the same value to a parser, no command marker in a line. */
-export const jsonText = (value) => JSON.stringify(value, null, 2).replace(/##\[/g, "\\u0023#[");
+/** JSON (src/encode.mjs `jsonText`): the same value to a parser, nothing a terminal acts on. */
+export const jsonText = (value) => encodeJson(value, 2);
 
 /**
  * The lines of `text`, each with its `\n`: a last line without one stays without, so a diff sees

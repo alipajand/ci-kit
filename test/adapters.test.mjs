@@ -20,7 +20,7 @@ import {
 import { imageKey, readDockerfile } from "../src/adapters/docker.mjs";
 import { msbuildPath, readSolution } from "../src/adapters/dotnet.mjs";
 import { readGoDirectives } from "../src/adapters/go.mjs";
-import { accessorOf, tokenizeGradle } from "../src/adapters/jvm.mjs";
+import { accessorOf, scanScript, tokenizeGradle } from "../src/adapters/jvm.mjs";
 import { readXml } from "../src/adapters/xml.mjs";
 import { expandGlob, expandMembers, MAX_RECURSIVE_DIRS, parsePattern, resolveRel } from "../src/adapters/patterns.mjs";
 import { normalizeName } from "../src/adapters/python.mjs";
@@ -122,7 +122,15 @@ describe("adapter readers", () => {
     mkdirSync(join(root, "apps"));
     symlinkSync(missing, join(root, "apps/package.json"), "file");
     symlinkSync(missing, join(root, "linked"), "dir");
+    // On Windows a junction is a link to Node too; elsewhere the type is ignored.
+    symlinkSync(missing, join(root, "junction"), "junction");
+    writeFileSync(join(root, "file.json"), "{}");
     const reader = checkoutReader(root);
+    assert.throws(() => reader.read("junction/package.json"), /junction\/package\.json is or passes through/);
+    assert.throws(() => reader.listDirs("junction"), /symbolic link/);
+    // A path through a file is absent, as it is in git, never an error naming the checkout.
+    assert.equal(reader.read("file.json/package.json"), null);
+    assert.deepEqual(reader.listDirs("file.json/x"), []);
     assert.throws(() => reader.read("apps/package.json"), /apps\/package\.json is or passes through a symbolic link/);
     assert.throws(
       () => reader.read("linked/package.json"),
@@ -137,6 +145,83 @@ describe("adapter readers", () => {
     assert.equal(reader.read("apps/missing/package.json"), null);
     assert.equal(reader.read("nowhere.json"), null);
     assert.deepEqual(reader.listDirs("nowhere"), []);
+  });
+
+  it("every reader refuses a link anywhere on a path, and a path that isn't plain, alike", () => {
+    // The checkout, a commit and a test's memory are the same tree here, and must answer alike: a
+    // path one or more levels below a linked directory throws (git, which finds no tree below a
+    // link, used to read it as absent), and so does a path that could leave the repository.
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-contract-"));
+    mkdirSync(join(root, "real/sub/deep"), { recursive: true });
+    writeFileSync(join(root, "real/sub/deep/package.json"), "{}");
+    writeFileSync(join(root, "real/package.json"), "{}");
+    symlinkSync("real", join(root, "link"), "dir");
+    writeFileSync(join(root, "file.json"), "{}");
+    const git = (...args) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@example.com",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.symlinks=true",
+          ...args,
+        ],
+        { cwd: root, encoding: "utf8" }
+      ).trim();
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "tree");
+    const readers = {
+      checkout: checkoutReader(root),
+      commit: commitReader(root, git("rev-parse", "HEAD")),
+      memory: memoryReader({
+        "real/sub/deep/package.json": "{}",
+        "real/package.json": "{}",
+        "file.json": "{}",
+        link: SYMLINK,
+      }),
+    };
+    for (const [name, reader] of Object.entries(readers)) {
+      assert.equal(reader.read("real/sub/deep/package.json"), "{}", name);
+      assert.equal(reader.read("real/missing/package.json"), null, name);
+      // A path through a regular file is absent everywhere, never an error.
+      assert.equal(reader.read("file.json/package.json"), null, name);
+      assert.equal(reader.read("file.json/x/package.json"), null, name);
+      assert.deepEqual(reader.listDirs("file.json"), [], name);
+      assert.deepEqual(reader.listDirs("file.json/x"), [], name);
+      assert.deepEqual(reader.listFiles("file.json/x"), [], name);
+      assert.deepEqual(reader.listLinks(""), ["link"], name);
+      for (const path of ["link", "link/package.json", "link/sub/deep/package.json"]) {
+        assert.throws(() => reader.read(path), /is or passes through a symbolic link/, `${name}: ${path}`);
+      }
+      for (const dir of ["link", "link/sub", "link/sub/deep"]) {
+        assert.throws(() => reader.listDirs(dir), /symbolic link/, `${name}: ${dir}`);
+        assert.throws(() => reader.listFiles(dir), /symbolic link/, `${name}: ${dir}`);
+        assert.throws(() => reader.listLinks(dir), /symbolic link/, `${name}: ${dir}`);
+      }
+      for (const path of [
+        "../outside",
+        "real/../../outside",
+        "/etc/hosts",
+        "C:/x",
+        "real\\x",
+        "./real",
+        "real//x",
+        "a\0b",
+      ]) {
+        assert.throws(() => reader.read(path), /isn't plain repository-relative/, `${name}: ${JSON.stringify(path)}`);
+        assert.throws(
+          () => reader.listDirs(path),
+          /isn't plain repository-relative/,
+          `${name}: ${JSON.stringify(path)}`
+        );
+      }
+    }
   });
 
   it("a cached reader reads once and remembers errors, and tryRead says which", () => {
@@ -1258,14 +1343,39 @@ describe("jvm adapter", () => {
   });
 
   it("reads many project(...) calls in one script in linear time", () => {
-    // Each call's closing ) is found from its argument on, not from the script's first token.
-    const deps = Array.from({ length: 40000 }, () => '    implementation(project(":lib"))').join("\n");
-    const started = performance.now();
+    // Each call's closing ) is found from its argument on, not from the script's first token. The
+    // test counts the scan's token reads, not the time it takes, so a slow runner can't fail it:
+    // a scan from the first token reads about calls² / 2 tokens, one from the argument a few per
+    // token.
+    const script = (calls) =>
+      `dependencies {\n${'    implementation(project(":lib"))\n'.repeat(calls)}}\nproject(":lib") {\n}\n`;
+    const readsFor = (calls) => {
+      const text = script(calls);
+      const { tokens } = tokenizeGradle(text);
+      let reads = 0;
+      const counted = new Proxy(tokens, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) {
+            reads++;
+          }
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const scanned = scanScript(counted, text, "app", ":app");
+      assert.equal(scanned.unknown, undefined);
+      assert.deepEqual([...scanned.configures], [":lib"]);
+      return { reads, tokens: tokens.length };
+    };
+    const small = readsFor(2000);
+    const large = readsFor(4000);
+    // A bounded number of reads per token, and twice the calls no more than twice the reads.
+    assert.ok(large.reads <= 8 * large.tokens, `${large.reads} reads of ${large.tokens} tokens`);
+    assert.ok(large.reads <= 2.2 * small.reads, `${small.reads} reads, then ${large.reads} for twice the calls`);
+    // The whole adapter, on a script that large, still reads the edges.
     const found = scan("jvm", {
       "settings.gradle.kts": 'include(":app", ":lib")\n',
-      "app/build.gradle.kts": `dependencies {\n${deps}\n}\nproject(":lib") {\n}\n`,
+      "app/build.gradle.kts": script(40000),
     });
-    assert.ok(performance.now() - started < 2000, "one scan per script, not one per call");
     assert.deepEqual(found.unknown, []);
     assert.deepEqual(edgesOf(found), ["app>lib", "lib>app"]);
   });
@@ -2849,7 +2959,7 @@ describe("docker adapter", () => {
       [
         { ...compose("  a:\n    build: a\n"), "a/Dockerfile": SYMLINK },
         [],
-        ["a: unreadable: a/Dockerfile is a symbolic link"],
+        ["a: unreadable: a/Dockerfile is or passes through a symbolic link"],
       ],
       [
         { ...compose("  a:\n    build: .\n"), Dockerfile: "FROM x\nCOPY ../etc /etc\n" },
