@@ -154,6 +154,8 @@ describe("config schema", () => {
       workspaces: ["apps/*"],
       jobs: { a: { workspaces: ["*"] }, b: { paths: ["b/**"] }, c: { workspaces: ["x"], paths: [] } },
       workspaceInputs: { api: ["db/**"] },
+      workspaceDependencies: { web: ["api", { on: "spec" }, { on: "infra", kind: "runtime" }], api: [] },
+      crossEcosystemEdges: true,
       noImpact: ["docs/**"],
       alwaysRun: ["build"],
       alwaysRunPaths: ["scripts/**"],
@@ -218,6 +220,20 @@ describe("config schema", () => {
     { ...base, workspaceInputs: [] },
     { ...base, workspaceInputs: null },
     { ...base, workspaceInputs: { api: "db/**" } },
+    { ...base, workspaceDependencies: [] },
+    { ...base, workspaceDependencies: null },
+    { ...base, workspaceDependencies: { web: "api" } },
+    { ...base, workspaceDependencies: { web: [""] } },
+    { ...base, workspaceDependencies: { web: [null] } },
+    { ...base, workspaceDependencies: { web: [1] } },
+    { ...base, workspaceDependencies: { web: [{}] } },
+    { ...base, workspaceDependencies: { web: [{ on: "" }] } },
+    { ...base, workspaceDependencies: { web: [{ on: "api", kind: "Build" }] } },
+    { ...base, workspaceDependencies: { web: [{ on: "api", kind: null }] } },
+    { ...base, workspaceDependencies: { web: [{ on: "api", typo: 1 }] } },
+    { ...base, workspaceDependencies: { "": ["api"] } },
+    { ...base, crossEcosystemEdges: "true" },
+    { ...base, crossEcosystemEdges: null },
     { ...base, noImpact: [""] },
     { ...base, alwaysRun: "build" },
     { ...base, alwaysRunPaths: [3] },
@@ -409,7 +425,23 @@ describe("config schema", () => {
 
   it("agrees with the validator on generated configs", () => {
     const leaf = fc.oneof(
-      fc.constantFrom(null, true, false, 0, 1, "", "x", "src/**", "ci.yml", "a/ci.yml", "../x", "*", "test", "e2e"),
+      fc.constantFrom(
+        null,
+        true,
+        false,
+        0,
+        1,
+        "",
+        "x",
+        "src/**",
+        "ci.yml",
+        "a/ci.yml",
+        "../x",
+        "*",
+        "test",
+        "e2e",
+        "runtime"
+      ),
       fc.string({ maxLength: 4 })
     );
     const value = fc.letrec((tie) => ({
@@ -425,7 +457,10 @@ describe("config schema", () => {
           "paths",
           "workspaces",
           "x",
-          "e2e"
+          "e2e",
+          "on",
+          "kind",
+          ""
         ),
         tie("value"),
         { maxKeys: 3 }

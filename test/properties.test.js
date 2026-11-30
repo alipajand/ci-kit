@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import fc from "fast-check";
-import { normalizeConfig } from "../src/config.mjs";
+import { EDGE_KINDS, normalizeConfig } from "../src/config.mjs";
+import { closure, plannedEdges } from "../src/graph.mjs";
+import { withDependents } from "../src/workspaces.mjs";
 import { api } from "../src/github.mjs";
 import { globToRegExp, matchesAny } from "../src/glob.mjs";
 import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs, planProblems } from "../src/plan.mjs";
@@ -196,6 +198,131 @@ describe("properties", () => {
               }
             }
           }
+        }),
+        RUNS
+      );
+    });
+  });
+
+  // The cross-language graph (src/graph.mjs, #19): components of several ecosystems, from the base
+  // (`graphs` 0), the head (1) or both, with dependencies, declared edges and derived ones.
+  describe("dependency graph", () => {
+    const NAMES = ["a", "b", "c", "d", "e", "f"];
+    const name = fc.constantFrom(...NAMES);
+    const DIRS = ["a", "b", "b/x", "c", "d", "d/y/z", "e", ""];
+    const component = fc.record({
+      name,
+      dir: fc.constantFrom(...DIRS),
+      deps: fc.uniqueArray(name, { maxLength: 3 }),
+      ecosystem: fc.constantFrom(undefined, "docker", "go", "node"),
+      graphs: fc.constantFrom(undefined, [0], [1], [0, 1]),
+    });
+    const components = fc.array(component, { maxLength: 7 }).map((list) =>
+      list.map(({ ecosystem, graphs, ...rest }) => ({
+        ...rest,
+        ...(ecosystem ? { ecosystem } : {}),
+        ...(graphs ? { graphs } : {}),
+      }))
+    );
+    // Declared edges may also name `g` and `h`, which no component has: only a config names them.
+    const declaredName = fc.constantFrom(...NAMES, "g", "h");
+    const entry = fc.oneof(declaredName, fc.record({ on: declaredName, kind: fc.constantFrom(...EDGE_KINDS) }));
+    const declared = fc.dictionary(declaredName, fc.array(entry, { maxLength: 2 }), { maxKeys: 3 });
+    const changed = fc.array(
+      fc.constantFrom(...DIRS.filter(Boolean)).map((dir) => `${dir}/file.txt`),
+      {
+        minLength: 1,
+        maxLength: 3,
+      }
+    );
+    const configOf = (dependencies, cross) =>
+      normalizeConfig({
+        jobs: {
+          one: { workspaces: ["a", "b"] },
+          two: { workspaces: ["c"] },
+          three: { workspaces: ["d", "e"], paths: ["e/**"] },
+          four: { workspaces: ["g"] },
+          rest: { workspaces: ["*"] },
+        },
+        workspaceInputs: { f: ["d/y/**"] },
+        // Every changed file is placed, so most plans are `impact` and the edges decide the jobs.
+        noImpact: ["**/*.txt"],
+        workspaceDependencies: dependencies,
+        crossEcosystemEdges: cross,
+      });
+    const planOf = (config, workspaces, changedFiles) =>
+      planJobs(config, { event: "pull_request", baseRef: "develop", changedFiles, workspaces });
+    const ran = (plan) => Object.keys(plan.jobs).filter((job) => plan.jobs[job]);
+
+    // One more edge: a dependency in a component's manifest, a declared edge, or the derived edges.
+    const addition = fc.oneof(
+      fc.record({ type: fc.constant("dep"), index: fc.nat(), to: name }),
+      fc.record({ type: fc.constant("declared"), from: declaredName, entry }),
+      fc.record({ type: fc.constant("cross") })
+    );
+    const add = ({ workspaces, dependencies, cross }, change) => {
+      if (change.type === "dep" && workspaces.length > 0) {
+        const at = change.index % workspaces.length;
+        return {
+          workspaces: workspaces.map((ws, index) => (index === at ? { ...ws, deps: [...ws.deps, change.to] } : ws)),
+          dependencies,
+          cross,
+        };
+      }
+      if (change.type === "declared") {
+        const current = Object.hasOwn(dependencies, change.from) ? dependencies[change.from] : [];
+        return { workspaces, dependencies: { ...dependencies, [change.from]: [...current, change.entry] }, cross };
+      }
+      return { workspaces, dependencies, cross: change.type === "cross" ? true : cross };
+    };
+
+    it("adding an edge never removes a selected job (monotonic)", () => {
+      fc.assert(
+        fc.property(
+          components,
+          declared,
+          fc.boolean(),
+          changed,
+          addition,
+          (workspaces, dependencies, cross, files, change) => {
+            const before = { workspaces, dependencies, cross };
+            const after = add(before, change);
+            const planBefore = planOf(configOf(before.dependencies, before.cross), before.workspaces, files);
+            const planAfter = planOf(configOf(after.dependencies, after.cross), after.workspaces, files);
+            for (const job of ran(planBefore)) {
+              assert.equal(planAfter.jobs[job], true, `${job}: ${planBefore.reason} → ${planAfter.reason}`);
+            }
+            if (planBefore.mode === "full") {
+              assert.equal(planAfter.mode, "full");
+            }
+          }
+        ),
+        RUNS
+      );
+    });
+
+    it("a name only the pull request declares never clears an uncertain edge", () => {
+      fc.assert(
+        fc.property(components, declared, changed, name, (workspaces, dependencies, files, fresh) => {
+          const config = configOf(dependencies, false);
+          const headOnly = [...workspaces, { name: fresh, dir: "new", deps: [], graphs: [1], placesFiles: false }];
+          const planBefore = planOf(config, workspaces, files);
+          const planAfter = planOf(config, headOnly, files);
+          for (const job of ran(planBefore)) {
+            assert.equal(planAfter.jobs[job], true, `${job}: ${planBefore.reason} → ${planAfter.reason}`);
+          }
+        }),
+        RUNS
+      );
+    });
+
+    it("without declared or derived edges, the closure is withDependents: existing plans don't change", () => {
+      fc.assert(
+        fc.property(components, fc.uniqueArray(name, { maxLength: 3 }), (workspaces, seeds) => {
+          const { edges } = plannedEdges(configOf({}, false), workspaces);
+          const { affected, truncated } = closure(edges, seeds);
+          assert.equal(truncated, false);
+          assert.deepEqual([...affected].sort(), [...withDependents(workspaces, seeds)].sort());
         }),
         RUNS
       );

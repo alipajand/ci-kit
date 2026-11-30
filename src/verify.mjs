@@ -92,6 +92,8 @@ export const POLICY_INPUTS = Object.freeze({
   alwaysRun: { handling: "reconstructed" },
   alwaysRunPaths: { handling: "reconstructed" },
   release: { handling: "reconstructed" },
+  // Declared edges: `planJobs` applies them to the graph it is given, the verifier's own (#19).
+  workspaceDependencies: { handling: "reconstructed" },
   // The draft profile: `planJobs` plans it from the draft state the verifier reads, and the
   // judge fails every draft whatever ran (#23).
   draft: { handling: "reconstructed" },
@@ -103,6 +105,9 @@ export const POLICY_INPUTS = Object.freeze({
   // GHSA-65r6-pc6f-g83v: the plan merges the adapters' component graphs into its own, and the
   // verifier doesn't read them yet. (The step 6 check names this one itself.)
   components: { handling: "full", active: (value) => Array.isArray(value) && value.length > 0 },
+  // The edges it derives come from the components' graphs, which the verifier doesn't read. (The
+  // step 6 check names this one itself too.)
+  crossEcosystemEdges: { handling: "full", active: (value) => value === true },
 });
 
 /** The handlings that leave a key's value out of what the recomputed plan can't account for. */
@@ -920,11 +925,17 @@ export async function verifyRun({
     (config.components ?? []).length > 0
       ? "components is set and the verifier doesn't read the component graphs: every job is required"
       : "";
+  // Nor can it follow the edges `crossEcosystemEdges` derives between components: a job only such
+  // an edge selects would look optional here. Until it reads that graph, it requires every job.
+  const crossEcosystem =
+    config.crossEcosystemEdges === true
+      ? "crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required"
+      : "";
   const untrusted = approval
     ? `a policy change, approved at ${sha.slice(0, 9)}: every job is required`
     : label
       ? `label ${printable(label, 50)} requests full verification`
-      : (graph.untrusted ?? (components || unreconstructedInput(config)));
+      : (graph.untrusted ?? (components || crossEcosystem || unreconstructedInput(config)));
   const plan = planJobs(config, {
     event: "pull_request",
     baseRef,

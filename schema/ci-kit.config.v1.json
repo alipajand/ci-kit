@@ -70,6 +70,18 @@
       "additionalProperties": { "$ref": "#/$defs/globList" },
       "default": {}
     },
+    "workspaceDependencies": {
+      "description": "Workspace or component name → the names it depends on where no manifest says so: a change that affects one of them affects it too. An entry is a name or { on, kind }. A name the base's graph doesn't have makes the dependent uncertain, and it is then affected by every change.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/nonEmptyString" },
+      "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/declaredEdge" } },
+      "default": {}
+    },
+    "crossEcosystemEdges": {
+      "description": "Also follow the edges between ecosystems the graph derives: a Docker image depends on every other ecosystem's component in a directory its build reads.",
+      "type": "boolean",
+      "default": false
+    },
     "noImpact": {
       "description": "Globs that select no job.",
       "$ref": "#/$defs/globList",
@@ -205,6 +217,21 @@
           "properties": {
             "adapter": { "$ref": "#/$defs/adapterId" },
             "include": { "$ref": "#/$defs/stringList" }
+          }
+        }
+      ]
+    },
+    "edgeKind": { "enum": ["build", "runtime", "generated", "declared"] },
+    "declaredEdge": {
+      "anyOf": [
+        { "$ref": "#/$defs/nonEmptyString" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["on"],
+          "properties": {
+            "on": { "$ref": "#/$defs/nonEmptyString" },
+            "kind": { "$ref": "#/$defs/edgeKind", "default": "declared" }
           }
         }
       ]
