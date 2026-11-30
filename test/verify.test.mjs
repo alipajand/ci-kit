@@ -5,6 +5,7 @@ import { api, encodeQueryValue, listPages, verifierApi } from "../src/github.mjs
 import { readFileSync } from "node:fs";
 import { parseConfig } from "../src/config.mjs";
 import { planJobs } from "../src/plan.mjs";
+import { verifyResults } from "../src/result.mjs";
 import { readWorkspaces } from "../src/workspaces.mjs";
 import { FIXTURE } from "./helpers.mjs";
 import {
@@ -694,7 +695,8 @@ describe("verifier policy inputs (#26)", () => {
 
   // Behavior, not only presence: for each key, the verifier's recomputed plan (runVerify against
   // the fake API) must equal the planner's own plan for the same config, changed files, base,
-  // labels and workspace graph. A key classified `event`, `judge` or `inert` must also leave the
+  // labels and workspace graph: the same mode and reason, and the same required-job set, read
+  // from the judge's line for each job of a run in which every job succeeded. A key classified `event`, `judge` or `inert` must also leave the
   // pull request's plan exactly as it is without the key.
   const CHANGES = [
     ["apps/api/src/server.ts"],
@@ -765,15 +767,37 @@ describe("verifier policy inputs (#26)", () => {
     assert.deepEqual(Object.keys(VARIANTS).sort(), Object.keys(POLICY_INPUTS).sort());
   });
 
+  const ALL_SUCCESS = () => IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" }));
+  // The judge's line for a job, such as `ok  api: success (required)` or `ok  web: success (not
+  // needed …)`; not the result job's own line, which the verifier adds.
+  const JOB_LINE = /^(ok {2}|FAIL|skip) [^\s:]+: [a-z_]+ \((?!the workflow's own verdict)/;
+  const judgedJobs = (lines) => lines.map((line) => line.trim()).filter((line) => JOB_LINE.test(line));
   const recomputed = async (config, files, labels = []) => {
-    const { text } = await verify({
+    const { text, lines } = await verify({
+      jobs: ALL_SUCCESS(),
       files: files.map((name) => changed(name)),
       pull: { ...PULL, labels: labels.map((name) => ({ name })) },
       routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
     });
     const line = /Plan \(recomputed\): (.*)\.$/m.exec(text);
     assert.ok(line, text);
-    return line[1];
+    return { text: line[1], jobs: judgedJobs(lines) };
+  };
+  // What the judge requires under the planner's plan, every job of the run having succeeded: the
+  // job ids are those the verifier judged, so a job it leaves out is judged "missing" here.
+  const judgedUnderPlan = (config, plan, judged, labels) => {
+    const parsed = parseConfig(JSON.stringify(config));
+    const needs = {};
+    for (const line of judged) {
+      needs[/^\S+\s+([^\s:]+):/.exec(line)[1]] = { result: "success" };
+    }
+    const outputs = { mode: plan.mode, reason: plan.reason };
+    for (const [job, runs] of Object.entries(plan.jobs)) {
+      outputs[job] = String(runs);
+    }
+    needs[parsed.planJob] = { result: "success", outputs };
+    const context = { event: "pull_request", baseRef: PULL.base.ref, draft: PULL.draft, labels };
+    return judgedJobs(verifyResults(parsed, needs, context).lines);
   };
   const planned = (config, files, labels = []) => {
     const parsed = parseConfig(JSON.stringify(config));
@@ -799,7 +823,11 @@ describe("verifier policy inputs (#26)", () => {
         for (const files of CHANGES) {
           for (const labels of [[], ["ci:full"]]) {
             const expected = planned(config, files, labels);
-            assert.equal(await recomputed(config, files, labels), expected.text, `${key} ${JSON.stringify(files)}`);
+            const got = await recomputed(config, files, labels);
+            const where = `${key} ${JSON.stringify(files)} ${JSON.stringify(labels)}`;
+            assert.equal(got.text, expected.text, where);
+            assert.ok(got.jobs.length > 0, where);
+            assert.deepEqual(got.jobs, judgedUnderPlan(config, expected.plan, got.jobs, labels), where);
             if (handling === "event" || handling === "judge" || handling === "inert") {
               const without = planned(key in raw ? raw : omit(key), files, labels);
               assert.deepEqual(expected.plan, without.plan, `${key} changed a pull request's plan`);
@@ -890,7 +918,7 @@ describe("verifier policy inputs (#26)", () => {
   it("keeps the 1.4.1 regression: components require every job, with 1.4.1's own reason", async () => {
     const config = { ...raw, components: ["go"] };
     assert.equal(
-      await recomputed(config, ["apps/api/src/server.ts"]),
+      (await recomputed(config, ["apps/api/src/server.ts"])).text,
       "full (components is set and the verifier doesn't read the component graphs: every job is required)"
     );
   });
