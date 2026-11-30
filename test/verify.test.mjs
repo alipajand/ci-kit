@@ -714,8 +714,14 @@ describe("verifier policy inputs (#26)", () => {
     $schema: [omit("$schema")],
     version: [omit("version")],
     workflow: [raw],
-    planJob: [{ ...raw, planJob: "changes" }, { ...raw, planJob: "plan" }],
-    resultJob: [{ ...raw, resultJob: "result" }, { ...raw, resultJob: "gate" }],
+    planJob: [
+      { ...raw, planJob: "changes" },
+      { ...raw, planJob: "plan" },
+    ],
+    resultJob: [
+      { ...raw, resultJob: "result" },
+      { ...raw, resultJob: "gate" },
+    ],
     jobs: [{ ...raw, jobs: { ...raw.jobs, migrations: { paths: ["db/**", "unmapped/**"] } } }],
     workspaces: [{ ...raw, workspaces: ["apps/*"] }],
     workspaceInputs: [
