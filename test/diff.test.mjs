@@ -136,6 +136,24 @@ describe("ci-kit diff", () => {
     assert.ok(json.jobs.every((job) => job.change === "same" || job.change === "skipped"));
   });
 
+  it("reads a null kept in both legacy configs as unchanged, not as a key the head added", async () => {
+    // The validator keeps a legacy "$schema": null; before fac094b diff listed it as added.
+    const withNull = (config) => ({ $schema: null, ...config });
+    const { root, base, head } = checkout(withNull(headConfig()), {
+      onBase: { [CONFIG]: configText(withNull(baseConfig())) },
+    });
+    const { code, json } = await capture(runDiff, { argv: ["--base", base, "--head", head, "--json"], root });
+    assert.equal(code, EXIT.ok);
+    assertContract("diff", json);
+    assert.ok(!json.changes.some((change) => change.pointer === "/$schema"), JSON.stringify(json.changes));
+    const plain = checkout(headConfig());
+    const expected = await capture(runDiff, {
+      argv: ["--base", plain.base, "--head", plain.head, "--json"],
+      root: plain.root,
+    });
+    assert.deepEqual(json.changes, expected.json.changes);
+  });
+
   it("exits 0, 2 (usage), 3 (config) or 4 (git can't resolve, compare or read)", () => {
     const { root, base, head } = checkout();
     assert.equal(cli(["diff", "--root", root, "--base", base, "--head", head]).status, EXIT.ok);
