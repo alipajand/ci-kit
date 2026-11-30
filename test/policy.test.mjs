@@ -13,6 +13,7 @@ import { readPolicyInputs } from "../src/github.mjs";
 import {
   EMPTY_POLICY,
   POLICY_CHECKS,
+  RECOMMENDABLE,
   agentPaths,
   assessPolicy,
   parsePolicyFile,
@@ -279,6 +280,15 @@ describe("policy check: the policy file", () => {
     assert.deepEqual([entry.level, entry.status], ["recommended", "fail"]);
   });
 
+  it("keeps the checks CI result's verdict relies on required", async () => {
+    for (const id of ["config", "pull-request", "required-check", "code-owner-review", "codeowners", "config-source"]) {
+      const text = JSON.stringify({ version: 1, recommended: [id] });
+      assert.throws(() => parsePolicyFile(text), /recommended/, id);
+      const { code } = await check("noncompliant", { files: { ".github/ci-kit-policy.json": text } });
+      assert.equal(code, EXIT.config, id);
+    }
+  });
+
   it("adds CODEOWNERS paths and names the required check", async () => {
     const text = JSON.stringify({ version: 1, requiredCheck: "ci-kit verify", codeownersPaths: ["deploy/prod.tf"] });
     const owners = "/.github/ @example/maintainers\n*.md @example/docs\n/agent-pr-reviewer-lite.config.json @x\n";
@@ -330,15 +340,37 @@ describe("policy check: the policy file", () => {
     assert.deepEqual(policy.forkSecrets, { ".github/workflows/ci-kit-verify.yml": ["CI_KIT_VERIFY_PRIVATE_KEY"] });
   });
 
+  it("reads CODEOWNERS and every file at the branch's commit, for a branch name with a / too", async () => {
+    const world = fixture("compliant");
+    const { asked } = await check("compliant");
+    const files = asked.filter((request) => /\/(contents|codeowners)\b/.test(request.path));
+    assert.ok(files.length > 5);
+    for (const request of files) assert.ok(request.path.endsWith(`?ref=${world.commit}`), request.path);
+    const override = {};
+    for (const [path, answer] of Object.entries(world.api)) {
+      if (path.includes("branches/main")) override[path.replace("branches/main", "branches/release/1.x")] = answer;
+    }
+    const slash = await check("compliant", { argv: ["--json", "--branch", "release/1.x"], override });
+    assert.equal(statusOf(slash.json).codeowners, "pass", detailOf(slash.json, "codeowners"));
+  });
+
+  it("takes any printable check name, from the policy and from --check", async () => {
+    const name = "CI result & gate, [all]";
+    assert.equal(parsePolicyFile(JSON.stringify({ version: 1, requiredCheck: name })).requiredCheck, name);
+    const { json } = await check("compliant", { argv: ["--json", "--check", name] });
+    assert.match(detailOf(json, "required-check"), /"CI result & gate, \[all\]" isn't a required check/);
+  });
+
   it("parses and checks the policy file against its schema", () => {
     assert.deepEqual(parsePolicyFile('{"version":1}'), { ...EMPTY_POLICY, requiredCheck: undefined });
     assert.throws(() => parsePolicyFile('{"version":1,"forkSecrets":{"x.yml":["A"]}}'), /forkSecrets/);
     assert.throws(() => parsePolicyFile('{"version":1,"codeownersPaths":["../x"]}'), /codeownersPaths\/0/);
     assert.deepEqual(
       loadSchema("ci-kit.policy-file.v1.json").properties.recommended.items.enum,
-      POLICY_CHECKS,
-      "the policy file names every check id"
+      RECOMMENDABLE,
+      "the policy file names the checks it may recommend"
     );
+    assert.ok(RECOMMENDABLE.every((id) => POLICY_CHECKS.includes(id)));
     assert.deepEqual(loadSchema("ci-kit.policy.v1.json").$defs.check.properties.id.enum, POLICY_CHECKS);
   });
 });
@@ -365,6 +397,21 @@ describe("policy check: the checks", () => {
       { line: 7, name: "*" },
       { line: 8, name: "*" },
       { line: 9, name: "inherit" },
+    ]);
+    // An `if:` block scalar is an expression on every line under it, comments included.
+    const block = [
+      "    if: |",
+      "      github.event_name == 'pull_request_target' &&",
+      "      contains(toJSON(secrets), 'x')",
+      "    run: echo secrets are fine here",
+      "    if: >-",
+      "",
+      "      # toJSON(secrets)",
+      "      always()",
+    ].join("\n");
+    assert.deepEqual(secretReferences(block), [
+      { line: 3, name: "*" },
+      { line: 7, name: "*" },
     ]);
   });
 
@@ -427,6 +474,35 @@ describe("policy check: the checks", () => {
     const possible = await run(["CI result", "Test ubuntu"]);
     assert.equal(statusOf(possible.json)["no-planned-required"], "unknown");
     assert.match(detailOf(possible.json, "no-planned-required"), /test-api, whose name is an expression/);
+  });
+
+  it("matches a job that calls a reusable workflow by its `caller / job` check names", async () => {
+    const world = fixture("compliant");
+    const ci = world.files[".github/workflows/ci.yml"].replace(
+      "\n  result:\n",
+      "\n  deploy:\n    name: Deploy\n    needs: changes\n    uses: ./.github/workflows/deploy.yml\n\n  result:\n"
+    );
+    const run = (checks) =>
+      check("compliant", {
+        argv: ["--json"],
+        files: { ".github/workflows/ci.yml": ci },
+        override: {
+          "rules/branches/main": [
+            { type: "pull_request", ruleset_id: 1, parameters: { require_code_owner_review: true } },
+            {
+              type: "required_status_checks",
+              ruleset_id: 1,
+              parameters: { required_status_checks: checks.map((context) => ({ context })) },
+            },
+          ],
+        },
+      });
+    const called = await run(["CI result", "Deploy / production"]);
+    assert.equal(statusOf(called.json)["no-planned-required"], "fail");
+    assert.match(detailOf(called.json, "no-planned-required"), /^deploy is required on its own/);
+    // Only a job that calls a reusable workflow gets checks named after it that way.
+    const other = await run(["CI result", "Migrations / production"]);
+    assert.equal(statusOf(other.json)["no-planned-required"], "pass");
   });
 
   it("finds required contexts in classic protection, read in full or from the branch summary", () => {

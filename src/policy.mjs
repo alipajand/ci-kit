@@ -62,7 +62,8 @@ export const FORK_TRIGGERS = ["pull_request_target", "workflow_run", "issue_comm
 /** A workflow a pull request could add: CODEOWNERS must give it an owner too. */
 export const NEW_WORKFLOW = ".github/workflows/<new>.yml";
 
-const CHECK_NAME = /^[A-Za-z0-9 _.:()/-]{1,100}$/;
+/** A check name: printable text, no control or bidirectional characters (GitHub allows up to 255). */
+const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]{1,255}$/;
 const FULL_SHA = /^[0-9a-f]{40,64}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -103,6 +104,13 @@ export function parsePolicyFile(text) {
   };
 }
 
+/**
+ * The checks a policy file may report as recommended. The others are what CI result's verdict
+ * relies on: a branch that fails them can merge a change CI result never judged, so they stay
+ * required whatever the policy says.
+ */
+export const RECOMMENDABLE = ["no-planned-required", "pinned-actions", "fork-secrets"];
+
 export const EMPTY_POLICY = Object.freeze({ codeownersPaths: [], forkSecrets: {}, recommended: [] });
 
 /**
@@ -114,8 +122,16 @@ export const EMPTY_POLICY = Object.freeze({ codeownersPaths: [], forkSecrets: {}
  */
 export function secretReferences(text) {
   const found = [];
+  // The indentation of an `if:` block scalar (`if: |`, `if: >-`) whose lines are being read: each
+  // more-indented line under it is expression text.
+  let ifBlock = -1;
   text.split(/\r\n|\r|\n/).forEach((line, index) => {
-    if (/^\s*#/.test(line)) return;
+    const indent = line.search(/\S/);
+    const inIfBlock = ifBlock >= 0 && (indent < 0 || indent > ifBlock);
+    if (!inIfBlock) ifBlock = -1;
+    if (/^\s*#/.test(line) && !inIfBlock) return;
+    const opens = /^(\s*)(?:-\s+)?if\s*:\s*[|>][-+0-9]*\s*(?:#.*)?$/.exec(line);
+    if (opens) ifBlock = indent;
     const add = (name) => found.push({ line: index + 1, name });
     if (/^\s*(?:-\s+)?secrets\s*:\s*inherit\b/i.test(line)) {
       add("inherit");
@@ -127,6 +143,7 @@ export function secretReferences(text) {
     // The whole context: indexed, or bare inside an expression (`${{ toJSON(secrets) }}`, `if:`).
     const expressions = [...line.matchAll(/\$\{\{([^]*?)(?:\}\}|$)/g)].map((match) => match[1]);
     if (/^\s*(?:-\s+)?if\s*:/.test(line)) expressions.push(line.replace(/^\s*(?:-\s+)?if\s*:/, ""));
+    if (inIfBlock) expressions.push(line);
     if (/\bsecrets\s*\[/i.test(line) || expressions.some((expression) => /\bsecrets\b(?!\s*[.[])/i.test(expression))) {
       add("*");
     }
@@ -136,15 +153,17 @@ export function secretReferences(text) {
 
 /**
  * The check names GitHub gives `job` of a parsed workflow, as a matcher: its `name:` or its id,
- * and with a matrix `<name> (<values>)`. An expression in `name:` matches anything in its place.
- * `exact` is false when it has one, so a match is possible rather than certain.
+ * with a matrix `<name> (<values>)`, and for a job that calls a reusable workflow
+ * `<name> / <called job>`. An expression in `name:` matches anything in its place. `exact` is
+ * false when it has one, so a match is possible rather than certain.
  */
 function checkMatcher(wf, job) {
   const entry = job.keys.get("name");
   const name = (entry && scalarValue(wf.lines, entry)) || job.id;
   const parts = name.split(/\$\{\{[^]*?\}\}/);
   const pattern = parts.map((part) => part.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join(".*");
-  const regex = new RegExp(`^${pattern}(?: \\(.*\\))?$`);
+  const called = job.keys.has("uses") ? "(?: / .+)?" : "";
+  const regex = new RegExp(`^${pattern}(?: \\(.*\\))?${called}$`, "s");
   return { id: job.id, exact: parts.length === 1, test: (context) => regex.test(context) };
 }
 
@@ -503,7 +522,6 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
   let settings;
   let inputs;
   try {
-    settings = await readSettings({ repository, branch, token, get });
     inputs = await readPolicyInputs({
       repository,
       branch,
@@ -514,6 +532,8 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
       policyRepository,
       policyRef,
     });
+    // CODEOWNERS and the rest at the commit the workflows and the config were read at.
+    settings = await readSettings({ repository, branch, token, get, ref: inputs.summary.value?.sha ?? "" });
   } catch (problem) {
     // Every answer the API gives is unknown, not an error; this is a fault of ci-kit's own.
     return stop(EXIT.environment, problem instanceof Error ? problem.message : String(problem));

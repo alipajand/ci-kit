@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.policy-file.v1.json",
   "title": "ci-kit policy file, version 1",
-  "description": "The optional policy `ci-kit policy check` applies, read from a trusted ref: the checked branch's commit (.github/ci-kit-policy.json by default) or a pinned commit of another repository. It can name the required check, add paths CODEOWNERS must cover, allow named secrets in a workflow a fork can start, and report checks as recommended. It can't turn a check off or turn an unknown into a pass.",
+  "description": "The optional policy `ci-kit policy check` applies, read from a trusted ref: the checked branch's commit (.github/ci-kit-policy.json by default) or a pinned commit of another repository. It can name the required check, add paths CODEOWNERS must cover, allow named secrets in a workflow a fork can start, and report three checks (no-planned-required, pinned-actions, fork-secrets) as recommended. It can't turn a check off or turn an unknown into a pass.",
   "type": "object",
   "required": ["version"],
   "additionalProperties": false,
@@ -16,7 +16,7 @@
     "requiredCheck": {
       "description": "The check name branch rules must require, in place of the result job's check name.",
       "type": "string",
-      "pattern": "^[A-Za-z0-9 _.:()/-]{1,100}$"
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]{1,255}$"
     },
     "codeownersPaths": {
       "description": "More repository paths CODEOWNERS must give an owner GitHub can assign.",
@@ -41,20 +41,10 @@
       }
     },
     "recommended": {
-      "description": "Check ids reported at the recommended level: a fail or unknown there doesn't fail the report.",
+      "description": "Check ids reported at the recommended level: a fail or unknown there doesn't fail the report. Only the checks CI result's verdict doesn't rely on can be recommended; the rest stay required.",
       "type": "array",
       "items": {
-        "enum": [
-          "config",
-          "pull-request",
-          "required-check",
-          "no-planned-required",
-          "code-owner-review",
-          "codeowners",
-          "config-source",
-          "pinned-actions",
-          "fork-secrets"
-        ]
+        "enum": ["no-planned-required", "pinned-actions", "fork-secrets"]
       }
     }
   },
