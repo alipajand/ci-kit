@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import {
   ADAPTER_IDS,
@@ -11,8 +12,8 @@ import {
 } from "../src/adapters/index.mjs";
 import { MAX_MANIFEST_BYTES, treeReader } from "../src/adapters/reader.mjs";
 import { loadConfig, parseConfig } from "../src/config.mjs";
-import { verifierApi } from "../src/github.mjs";
-import { planJobs } from "../src/plan.mjs";
+import { GIT_READ_BYTES, verifierApi } from "../src/github.mjs";
+import { planBeforeSelection, planJobs } from "../src/plan.mjs";
 import { POLICY_INPUTS, unreconstructedInput } from "../src/verify.mjs";
 import { GRAPH_LIMITS, componentGraphs, componentsAtCommit } from "../src/verify-graph.mjs";
 import { filesOf, gitStore, link, submodule } from "./git-api.mjs";
@@ -167,6 +168,16 @@ describe("component graph reconstruction: planner/verifier parity", () => {
     });
   }
 
+  it("reads a tree whose paths hold a newline as the planner does", async () => {
+    const dir = join(ECOSYSTEMS, "go");
+    const selection = loadConfig(dir).components;
+    const sha = store.commit({ ...filesOf(dir), "docs/line\nbreak.md": "x\n", "odd\ndir/go.mod": "module odd\n" });
+    assert.match(store.git(["ls-tree", "-r", "--name-only", "-z", sha]), /docs\/line\nbreak\.md\0/);
+    const planner = readComponents(commitReader(store.root, sha), selection);
+    assert.deepEqual(await graphOf(store.api(), sha, selection), planner);
+    assert.deepEqual(await graphOf(store.api({ truncate: true }), sha, selection), planner);
+  });
+
   it("reads only the blobs the adapters ask for", async () => {
     const files = { ...filesOf(join(ECOSYSTEMS, "go")), "docs/huge.txt": "x".repeat(4096) };
     const sha = store.commit(files);
@@ -319,6 +330,57 @@ describe("component graph reconstruction: manifests it can't read", () => {
     );
     assert.equal(api.count.blob, 1, "only go.work is fetched");
   });
+
+  it("reads each commit with its planner reader's limit: commitReader's for the base, the checkout's for the head", async () => {
+    const files = {
+      "go.work": "go 1.22\n\nuse ./a\n",
+      "a/go.mod": `module a\n//${"x".repeat(MAX_MANIFEST_BYTES)}\n`,
+    };
+    const sha = store.commit(files);
+    const checkout = mkdtempSync(join(tmpdir(), "ci-kit-checkout-"));
+    try {
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(checkout, path)), { recursive: true });
+        writeFileSync(join(checkout, path), text);
+      }
+      const planBase = readComponents(commitReader(store.root, sha), selection);
+      const planHead = readComponents(checkoutReader(checkout), selection);
+      assert.equal(planBase.unknown.length, 0, "git reads a base manifest over 1 MiB");
+      assert.ok(
+        planHead.unknown.some((item) => /larger than/.test(item.reason)),
+        JSON.stringify(planHead.unknown)
+      );
+      const { stats, ...base } = await componentsAtCommit(store.api(), sha, selection, GRAPH_LIMITS, {
+        maxBytes: GIT_READ_BYTES,
+      });
+      assert.deepEqual(base, planBase);
+      assert.ok(stats.largest > MAX_MANIFEST_BYTES);
+      // The same commit as base and head: the head is read again, with the checkout's limit.
+      const api = store.api();
+      const { graph } = await componentGraphs(api, { baseSha: sha, headSha: sha, selection });
+      assert.deepEqual(graph, mergeComponentGraphs(planBase, planHead));
+      assert.equal(api.count.tree, 2);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a base manifest larger than a git read, as commitReader does", async () => {
+    const sha = store.commit({
+      "go.work": "go 1.22\n\nuse ./a\n",
+      "a/go.mod": `module a\n//${"x".repeat(GIT_READ_BYTES)}\n`,
+    });
+    const planBase = readComponents(commitReader(store.root, sha), selection);
+    assert.ok(
+      planBase.unknown.some((item) => item.dir === "a"),
+      JSON.stringify(planBase.unknown)
+    );
+    const { graph } = await componentGraphs(store.api(), { baseSha: sha, headSha: sha, selection });
+    assert.deepEqual(
+      graph.unknown.map(({ dir, manifest }) => ({ dir, manifest })),
+      planBase.unknown.map(({ dir, manifest }) => ({ dir, manifest }))
+    );
+  });
 });
 
 describe("component graph reconstruction: the API's answers", () => {
@@ -337,7 +399,11 @@ describe("component graph reconstruction: the API's answers", () => {
     await fails(editing("blob", http(404)), /HTTP 404/);
     await fails(
       editing("tree", () => ({ message: "Not Found" })),
-      /didn't return the commit's tree/
+      /didn't name the commit's tree/
+    );
+    await fails(
+      editing("tree", ({ sha: _sha, ...answer }) => answer),
+      /didn't name the commit's tree/
     );
     await fails(
       editing("tree", (answer) => ({ ...answer, truncated: undefined })),
@@ -356,6 +422,39 @@ describe("component graph reconstruction: the API's answers", () => {
       { truncate: true, ...editing("treeAt", (answer) => ({ ...answer, sha: "8".repeat(40) })) },
       /complete tree/
     );
+  });
+
+  it("reads a truncated root again by the tree SHA the listing names, and requires the answer to name it", async () => {
+    const root = store.git(["rev-parse", `${sha}^{tree}`]).trim();
+    const asked = [];
+    const api = store.api({
+      truncate: true,
+      edit: (kind, object, answer) => (kind === "treeAt" && asked.push(object), answer),
+    });
+    await componentsAtCommit(api, sha, selection);
+    assert.equal(asked[0], root);
+    await fails(
+      {
+        truncate: true,
+        edit: (kind, object, answer) =>
+          kind === "treeAt" && object === root ? { ...answer, sha: "8".repeat(40) } : answer,
+      },
+      /complete tree/
+    );
+  });
+
+  it("doesn't fetch a blob that can't fit what is left of the byte budget", async () => {
+    const whole = store.api();
+    const { stats } = await componentsAtCommit(whole, sha, selection);
+    const exact = store.api();
+    await componentsAtCommit(exact, sha, selection, { ...GRAPH_LIMITS, bytes: stats.bytes });
+    assert.equal(exact.count.blob, whole.count.blob, "an exact fit is read");
+    const over = store.api();
+    await assert.rejects(
+      componentsAtCommit(over, sha, selection, { ...GRAPH_LIMITS, bytes: stats.bytes - 1 }),
+      /bytes of manifests/
+    );
+    assert.equal(over.count.blob, whole.count.blob - 1, "the blob that doesn't fit isn't fetched");
   });
 
   it("refuses a tree entry that could leave the repository or isn't a git entry", async () => {
@@ -589,6 +688,45 @@ describe("verifier with the component graph reconstructed (#26)", () => {
     const { code, asked } = await verify(labelled.scenario, reconstruct);
     assert.equal(code, 1);
     assert.ok(!asked.some((path) => path.includes("/git/")), asked.join("\n"));
+  });
+
+  it("reads nothing for a plan made before selection: a pull request into a full branch", async () => {
+    const head = headOf({ "web/app/index.js": "export const x = 2;\n" });
+    const full = scenario(head, ["web/app/index.js"], { jobs: MIXED_JOBS({ "test-web": "success" }) });
+    full.scenario.routes[`${R}/contents/.github/ci-kit.json`] = file(
+      ".github/ci-kit.json",
+      JSON.stringify({ ...JSON.parse(MIXED_RAW), fullBranches: ["main", "develop"] })
+    );
+    const { code, text, asked } = await verify(full.scenario, reconstruct);
+    assert.equal(code, 1);
+    assert.match(text, /Plan \(recomputed\): full \(pull request into develop\)/);
+    assert.ok(!asked.some((path) => path.includes("/git/")), asked.join("\n"));
+    // A scoped branch still reads the graphs.
+    const scoped = scenario(head, ["web/app/index.js"], { jobs: MIXED_JOBS({ "test-web": "success" }) });
+    const again = await verify(scoped.scenario, reconstruct);
+    assert.equal(again.code, 0, again.text);
+    assert.ok(again.asked.some((path) => path.includes("/git/")));
+  });
+});
+
+describe("planBeforeSelection", () => {
+  const input = { event: "pull_request", baseRef: "develop", changedFiles: ["web/app/index.js"], labels: [] };
+  const config = parseConfig(JSON.stringify({ ...JSON.parse(MIXED_RAW), markdownOnly: true }));
+  it("answers the plans planJobs makes before it reads the graph, and null otherwise", () => {
+    assert.equal(planBeforeSelection(config, input), null);
+    for (const change of [
+      { baseRef: "main" },
+      { draft: true },
+      { conflict: true },
+      { untrusted: "no config" },
+      { changedFiles: null },
+      { changedFiles: ["README.md"] },
+      { event: "push" },
+    ]) {
+      const early = planBeforeSelection(config, { ...input, ...change });
+      assert.ok(early, JSON.stringify(change));
+      assert.deepEqual(planJobs(config, { ...input, ...change, workspaces: [] }), early);
+    }
   });
 });
 

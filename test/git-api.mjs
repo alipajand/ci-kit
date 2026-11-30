@@ -91,7 +91,11 @@ export function gitStore() {
       }
     }
     rmSync(index, { force: true });
-    git(["update-index", "--add", "--index-info"], { input: `${lines.join("\n")}\n`, env: { GIT_INDEX_FILE: index } });
+    // NUL-terminated records (-z), so a path may hold a newline, as a git path can.
+    git(["update-index", "-z", "--add", "--index-info"], {
+      input: lines.map((line) => `${line}\0`).join(""),
+      env: { GIT_INDEX_FILE: index },
+    });
     const tree = git(["write-tree"], { env: { GIT_INDEX_FILE: index } }).trim();
     return git(["commit-tree", tree, "-m", "test", ...(parent ? ["-p", parent] : [])]).trim();
   };

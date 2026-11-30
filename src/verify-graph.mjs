@@ -5,9 +5,9 @@
  * the pull request's code.
  *
  * It adds no graph logic of its own. The adapters (`readComponents`, src/adapters/index.mjs) read
- * each commit through `treeReader` (src/adapters/reader.mjs), which answers as `commitReader`, the
- * planner's reader of the base, does; `mergeComponentGraphs` keeps both graphs as the planner
- * does; and `planJobs` derives the edges and follows the closure (src/graph.mjs). Only how the
+ * each commit through `treeReader` (src/adapters/reader.mjs), which answers as the planner's
+ * readers do, with the same limit on a file: `commitReader`'s for the base and `checkoutReader`'s
+ * for the head; `mergeComponentGraphs` keeps both graphs as the planner does; and `planJobs` derives the edges and follows the closure (src/graph.mjs). Only how the
  * bytes arrive differs: git objects addressed by SHA from the commit down, never a path at a
  * branch.
  *
@@ -21,14 +21,15 @@
  * Anything that isn't a clear, complete answer throws: an API error, an answer of an unexpected
  * shape, a tree GitHub truncates below the root, a blob whose bytes don't hash to its SHA, or a
  * limit reached. The verifier then requires every job. What a reader of a commit would itself
- * refuse (a path through a symbolic link, a file larger than `MAX_MANIFEST_BYTES`, a submodule)
+ * refuse (a path through a symbolic link, a file larger than its limit, a submodule)
  * the adapters report as unknown, as they do in the plan, and a change that reaches it plans
  * `full`.
  */
 
 import { createHash } from "node:crypto";
 import { mergeComponentGraphs, readComponents } from "./adapters/index.mjs";
-import { treeReader } from "./adapters/reader.mjs";
+import { MAX_MANIFEST_BYTES, treeReader } from "./adapters/reader.mjs";
+import { GIT_READ_BYTES } from "./github.mjs";
 
 /** The most the verifier reads to reconstruct one commit's component graph. */
 export const GRAPH_LIMITS = Object.freeze({
@@ -89,14 +90,15 @@ const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
 /**
  * The component graph `selection` (the normalized `components` config) reads at commit `sha`, as
  * `readComponents` returns it (`{ components, unknown }`), with `stats` (`{ requests, passes,
- * bytes }`). `api` is `verifierApi` (src/github.mjs): `tree`, `treeAt` and `blob`. Throws when
- * the graph can't be read completely within `limits`.
+ * bytes, largest }`, `largest` the size of the largest file read). `api` is `verifierApi`
+ * (src/github.mjs): `tree`, `treeAt` and `blob`. `maxBytes` is the largest file the reader reads
+ * (`treeReader`). Throws when the graph can't be read completely within `limits`.
  */
-export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIMITS) {
+export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIMITS, { maxBytes } = {}) {
   if (!OBJECT.test(sha ?? "")) {
     throw new Error("refusing a commit that isn't a full SHA");
   }
-  const stats = { requests: 0, passes: 0, bytes: 0 };
+  const stats = { requests: 0, passes: 0, bytes: 0, largest: 0 };
   let entries = 0;
   const ask = (call) => {
     if (++stats.requests > limits.requests) {
@@ -123,8 +125,13 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     return answer.tree.map((raw) => entryOf(raw, raw?.path));
   };
 
+  // The commit's root tree, named by its own SHA: a truncated listing is read again by that SHA,
+  // and the answer must name the same tree, as each subtree's does.
   const top = await ask(() => api.tree(sha));
-  if (top?.truncated === false && Array.isArray(top.tree)) {
+  if (!OBJECT.test(top?.sha ?? "")) {
+    throw new Error("the API didn't name the commit's tree");
+  }
+  if (top.truncated === false && Array.isArray(top.tree)) {
     // The whole tree at once: each entry under its directory, every directory listed (an empty
     // one too), and nothing under a directory the tree doesn't have.
     const byDir = new Map([["", []]]);
@@ -147,9 +154,9 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     for (const [dir, list] of byDir) {
       add(dir, list);
     }
-  } else if (top?.truncated === true) {
+  } else if (top.truncated === true) {
     // GitHub truncates a large recursive listing: read the trees one at a time, as needed.
-    add("", flat(await ask(() => api.treeAt(sha))));
+    add("", flat(await ask(() => api.treeAt(top.sha)), top.sha));
   } else {
     throw new Error("the API didn't return the commit's tree");
   }
@@ -162,6 +169,10 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     add(dir, flat(await ask(() => api.treeAt(entry.sha)), entry.sha));
   };
   const loadBlob = async (path, entry) => {
+    // The tree gives each blob's size: one that can't fit what is left of the budget isn't fetched.
+    if (stats.bytes + entry.size > limits.bytes) {
+      throw new Error(`it has more than ${limits.bytes} bytes of manifests`);
+    }
     const answer = await ask(() => api.blob(entry.sha));
     const content = typeof answer?.content === "string" ? answer.content.replace(/\n/g, "") : null;
     if (
@@ -178,9 +189,7 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
       throw new Error("a blob's bytes don't match its SHA");
     }
     stats.bytes += bytes.length;
-    if (stats.bytes > limits.bytes) {
-      throw new Error(`it has more than ${limits.bytes} bytes of manifests`);
-    }
+    stats.largest = Math.max(stats.largest, bytes.length);
     blobs.set(path, bytes.toString("utf8"));
   };
 
@@ -188,22 +197,25 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     stats.passes += 1;
     const wantDirs = new Set();
     const wantBlobs = new Map();
-    const reader = treeReader({
-      entries(dir) {
-        if (dirs.has(dir)) {
-          return dirs.get(dir);
-        }
-        wantDirs.add(dir);
-        throw new Pending(`${dir} isn't fetched yet`);
+    const reader = treeReader(
+      {
+        entries(dir) {
+          if (dirs.has(dir)) {
+            return dirs.get(dir);
+          }
+          wantDirs.add(dir);
+          throw new Pending(`${dir} isn't fetched yet`);
+        },
+        text(path, entry) {
+          if (blobs.has(path)) {
+            return blobs.get(path);
+          }
+          wantBlobs.set(path, entry);
+          throw new Pending(`${path} isn't fetched yet`);
+        },
       },
-      text(path, entry) {
-        if (blobs.has(path)) {
-          return blobs.get(path);
-        }
-        wantBlobs.set(path, entry);
-        throw new Pending(`${path} isn't fetched yet`);
-      },
-    });
+      { maxBytes }
+    );
     let graph = null;
     let failure = null;
     try {
@@ -233,8 +245,14 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
  * throws when either can't be read completely.
  */
 export async function componentGraphs(api, { baseSha, headSha, selection, limits = GRAPH_LIMITS }) {
-  const base = await componentsAtCommit(api, baseSha, selection, limits);
-  const head = headSha === baseSha ? base : await componentsAtCommit(api, headSha, selection, limits);
+  // The planner reads the base with `commitReader` and the head from the checkout, each with its
+  // own limit on a file. The base's graph serves for the same commit as the head only when it read
+  // no file larger than the head's limit.
+  const base = await componentsAtCommit(api, baseSha, selection, limits, { maxBytes: GIT_READ_BYTES });
+  const head =
+    headSha === baseSha && base.stats.largest <= MAX_MANIFEST_BYTES
+      ? base
+      : await componentsAtCommit(api, headSha, selection, limits, { maxBytes: MAX_MANIFEST_BYTES });
   const stats = {
     requests: base.stats.requests + (head === base ? 0 : head.stats.requests),
     bytes: base.stats.bytes + (head === base ? 0 : head.stats.bytes),

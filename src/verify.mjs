@@ -40,7 +40,7 @@ import { parseConfig, repositoryPath } from "./config.mjs";
 import { plainText } from "./encode.mjs";
 import { matchesAny } from "./glob.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
-import { planJobs } from "./plan.mjs";
+import { planBeforeSelection, planJobs } from "./plan.mjs";
 import { verifyResults } from "./result.mjs";
 import { componentGraphs } from "./verify-graph.mjs";
 import { readWorkflow, splitLines, usesLines } from "./workflow.mjs";
@@ -975,10 +975,13 @@ export async function verifyRun({
           crossEcosystem ||
           unreconstructedInput(config, POLICY_INPUTS, { reconstructs: reconstruct ? ["component-graph"] : [] })));
   // The component graphs, the base tip's and the head's merged as the planner merges them, read
-  // only when nothing else already requires every job. One that can't be read completely
-  // requires every job: an incomplete graph could leave out a dependent the plan would select.
+  // only when the plan selects jobs by them: not when something already requires every job, nor
+  // for a plan made before selection (a full branch, a draft, a conflict, a Markdown-only change).
+  // One that can't be read completely requires every job: an incomplete graph could leave out a
+  // dependent the plan would select.
+  const planInput = { event: "pull_request", baseRef, draft, conflict, changedFiles: files, labels, untrusted };
   let componentPlan = { components: [], unknown: [] };
-  if (reconstruct && adapters.length > 0 && !untrusted) {
+  if (reconstruct && adapters.length > 0 && !untrusted && !planBeforeSelection(config, planInput)) {
     try {
       const read = await componentGraphs(api, { baseSha, headSha: sha, selection: adapters, limits: graphLimits });
       componentPlan = read.graph;
@@ -991,14 +994,9 @@ export async function verifyRun({
     }
   }
   const plan = planJobs(config, {
-    event: "pull_request",
-    baseRef,
-    draft,
-    conflict,
-    changedFiles: files,
+    ...planInput,
     workspaces: [...(graph.workspaces ?? []), ...componentPlan.components],
     unknown: componentPlan.unknown,
-    labels,
     untrusted,
   });
   lines.push(`Plan (recomputed): ${plan.mode} (${plan.reason}).`);

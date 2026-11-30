@@ -347,13 +347,26 @@ export function changedFilesBetween(root, base, head, { threeDot = false } = {})
   }
 }
 
-const gitRead = (root, args) =>
-  spawnSync("git", [...GIT, ...args], {
+/**
+ * The most a git read returns. A larger answer fails, so `commitReader` (src/adapters/reader.mjs)
+ * refuses a blob larger than this, and the verifier's `treeReader` of the base does too.
+ */
+export const GIT_READ_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Runs a read-only git command. An answer larger than `GIT_READ_BYTES` sets `error` (ENOBUFS) but
+ * can still leave `status` 0, so any `error` reads as a failed status: the limit is the same on
+ * every run, and no caller takes an answer past it.
+ */
+const gitRead = (root, args) => {
+  const result = spawnSync("git", [...GIT, ...args], {
     cwd: root,
     encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: GIT_READ_BYTES,
     stdio: ["ignore", "pipe", "ignore"],
   });
+  return result.error ? { ...result, status: null } : result;
+};
 
 /** Throws unless `sha` is a full commit SHA the clone holds. */
 function requireCommit(root, sha) {

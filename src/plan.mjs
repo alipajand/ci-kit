@@ -136,30 +136,23 @@ export function mergeQueuePlan(config, { event, mergeGroup = null, runSha = "", 
 }
 
 /**
+ * The plan `planJobs` makes without the workspaces and components, or null when it selects jobs by
+ * them: a draft, a conflict, a config that isn't trusted, a full label or branch, an event that
+ * runs every job, no comparison base, a Markdown-only change. The protected verifier asks it
+ * first, so it doesn't read the component graphs for a plan that doesn't use them.
  * @param {object} config normalised configuration
- * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
- *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
- *   labels?: string[], untrusted?: string,
- *   unknown?: { ecosystem: string, dir: string, manifest: string, reason: string }[],
- *   queue?: { impact: boolean, why: string } }} input
- *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
- *   reason why, and the plan is then `full` whatever the change. `unknown` lists the components an
- *   ecosystem adapter couldn't read; a change that reaches one plans `full` (see `selectJobs`).
- *   `queue` is `mergeQueuePlan`'s answer for a `merge_group` run: with `impact`, the merge group
- *   is planned from `changedFiles` as a scoped pull request is; otherwise it runs every job.
- * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
+ * @param {object} input as `planJobs` takes it
+ * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> } | null}
  */
-export function planJobs(config, input) {
+export function planBeforeSelection(config, input) {
   const {
     event,
     baseRef = "",
     draft = false,
     conflict = false,
     changedFiles,
-    workspaces = [],
     labels = [],
     untrusted = "",
-    unknown = [],
     queue = { impact: false, why: "" },
   } = input;
   const pullRequest = event === "pull_request";
@@ -196,7 +189,29 @@ export function planJobs(config, input) {
       jobs: allJobs(config, false),
     };
   }
+  return null;
+}
 
+/**
+ * @param {object} config normalised configuration
+ * @param {{ event: string, baseRef?: string, draft?: boolean, conflict?: boolean,
+ *   changedFiles: string[] | null, workspaces?: { name: string, dir: string, deps: string[] }[],
+ *   labels?: string[], untrusted?: string,
+ *   unknown?: { ecosystem: string, dir: string, manifest: string, reason: string }[],
+ *   queue?: { impact: boolean, why: string } }} input
+ *   `untrusted` is set when the config isn't from a trusted source (the base has none yet): the
+ *   reason why, and the plan is then `full` whatever the change. `unknown` lists the components an
+ *   ecosystem adapter couldn't read; a change that reaches one plans `full` (see `selectJobs`).
+ *   `queue` is `mergeQueuePlan`'s answer for a `merge_group` run: with `impact`, the merge group
+ *   is planned from `changedFiles` as a scoped pull request is; otherwise it runs every job.
+ * @returns {{ mode: string, reason: string, jobs: Record<string, boolean> }}
+ */
+export function planJobs(config, input) {
+  const early = planBeforeSelection(config, input);
+  if (early) {
+    return early;
+  }
+  const { changedFiles, workspaces = [], unknown = [] } = input;
   const selection = selectJobs(config, changedFiles, workspaces, unknown);
   if (selection.unknown.length > 0) {
     return {

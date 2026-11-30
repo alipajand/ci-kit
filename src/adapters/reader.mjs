@@ -189,9 +189,12 @@ const REGULAR = new Set(["100644", "100755"]);
  * It answers as `commitReader` does: a path through a symbolic link throws, a path through a
  * regular file or a missing directory is absent, a submodule is neither a file nor a directory.
  * Reading a path that isn't a regular file (a directory or a submodule) throws, and so does a file
- * larger than `MAX_MANIFEST_BYTES`, as in the checkout, before its text is asked for.
+ * larger than `maxBytes`, before its text is asked for. `maxBytes` is the limit of the reader the
+ * planner reads that commit with: `MAX_MANIFEST_BYTES` (the default) for the head, which it reads
+ * from the checkout, and `GIT_READ_BYTES` (src/github.mjs) for the base, which `commitReader`
+ * reads through git.
  */
-export function treeReader(tree) {
+export function treeReader(tree, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
   const names = (dir, keep) =>
     tree
       .entries(dir)
@@ -218,8 +221,8 @@ export function treeReader(tree) {
       if (entry.type !== "blob" || !REGULAR.has(entry.mode)) {
         throw new Error(`${path} isn't a regular file`);
       }
-      if (!(Number.isSafeInteger(entry.size) && entry.size <= MAX_MANIFEST_BYTES)) {
-        throw new Error(`${path} is larger than ${MAX_MANIFEST_BYTES} bytes`);
+      if (!(Number.isSafeInteger(entry.size) && entry.size <= maxBytes)) {
+        throw new Error(`${path} is larger than ${maxBytes} bytes`);
       }
       return tree.text(path, entry);
     },
