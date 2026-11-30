@@ -16,7 +16,8 @@ src/commands.mjs                       runPlan, runResult, runMergeConflict, run
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
 src/cli.mjs                            the onboarding commands' conventions: strict arguments,
-                                       contract ids, exit codes, idempotent confined writes, diffs
+                                       contract ids, exit codes, idempotent writes that refuse
+                                       symbolic links (a trusted checkout), diffs
 src/init.mjs, validate.mjs,            ci-kit init, validate, doctor and explain (local; git and
     doctor.mjs, explain.mjs            the checkout only, no network)
 src/migrate.mjs                        ci-kit migrate: config version steps (none yet), local

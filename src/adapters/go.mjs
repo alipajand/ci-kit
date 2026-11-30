@@ -138,9 +138,12 @@ function readModule(reader, dir) {
   return { module: modules[0].args[0], requires, replaces };
 }
 
-/** The root `go.work` as `{ absent }`, `{ unknown }`, or `{ uses, replaces }`. */
-function readWork(reader) {
-  const got = tryRead(reader, "go.work");
+/**
+ * The `go.work` in `dir` (the root by default) as `{ absent }`, `{ unknown }`, or
+ * `{ uses, replaces }`, its paths resolved from `dir`.
+ */
+function readWork(reader, dir = "") {
+  const got = tryRead(reader, joinPath(dir, "go.work"));
   if (got.absent) {
     return { absent: true };
   }
@@ -155,12 +158,12 @@ function readWork(reader) {
   const replaces = [];
   for (const { verb, args } of parsed.directives) {
     if (verb === "use") {
-      const dir = resolveRel("", args[0]);
-      if (dir !== null) {
-        uses.push(dir);
+      const used = resolveRel(dir, args[0]);
+      if (used !== null) {
+        uses.push(used);
       }
     } else if (verb === "replace") {
-      const target = localTarget("", args);
+      const target = localTarget(dir, args);
       if (target.bad) {
         return { unknown: "a replace directive without a target" };
       }
@@ -263,14 +266,34 @@ function dependencies(reader, found) {
   return { edges: dedupeEdges(edges), unknown: [] };
 }
 
+/**
+ * The `go.work` Go uses for a command run in `dir`: the nearest one in `dir` or a parent, up to the
+ * root, as readWork returns it, or `{ absent }` when there is none.
+ */
+function nearestWork(reader, dir) {
+  for (let at = dir; ; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
+    const work = readWork(reader, at);
+    if (!work.absent || at === "") {
+      return work;
+    }
+  }
+}
+
 function commands(reader, found) {
+  // Go uses the nearest go.work in the directory it runs in or a parent (cmd/go's
+  // findWorkspaceFile), and refuses a module that workspace doesn't use. A module the nearest
+  // go.work doesn't list (a config include, a replace target) runs with workspace mode off, as its
+  // own module. A go.work ci-kit can't read leaves the command as it is: Go decides, and fails
+  // rather than pass.
   const out = {};
   for (const component of found) {
     const dir = component.dir === "" ? "." : component.dir;
+    const work = nearestWork(reader, component.dir);
+    const go = work.uses && !work.uses.includes(component.dir) ? "GOWORK=off go" : "go";
     out[component.dir] = {
-      build: `go -C ${dir} build ./...`,
-      lint: `go -C ${dir} vet ./...`,
-      test: `go -C ${dir} test ./...`,
+      build: `${go} -C ${dir} build ./...`,
+      lint: `${go} -C ${dir} vet ./...`,
+      test: `${go} -C ${dir} test ./...`,
     };
   }
   return out;

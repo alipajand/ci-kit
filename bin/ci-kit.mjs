@@ -20,6 +20,7 @@
  *                                                           (GITHUB_TOKEN optional, gh; read-only)
  *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
  *   ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ *   ci-kit generate [--root <dir>] [--config <path>] [--write] [--dry-run] [--json]
  *   ci-kit validate [--root <dir>] [--config <path>] [--json]
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
@@ -50,6 +51,7 @@ import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
 import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
+import { runGenerate } from "../src/generate.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 import { runInit } from "../src/init.mjs";
 import { runMigrate } from "../src/migrate.mjs";
@@ -58,7 +60,7 @@ import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|validate|doctor|explain|migrate|upgrade|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|migrate|upgrade|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -80,6 +82,7 @@ function arg(args, name, fallback = "") {
 /** The commands that follow src/cli.mjs's conventions. Each parses its own arguments. */
 const CONVENTION_COMMANDS = {
   init: runInit,
+  generate: runGenerate,
   validate: runValidate,
   doctor: runDoctor,
   explain: runExplain,
@@ -104,6 +107,13 @@ function configArgument(args) {
  */
 const FAILURE_DOCUMENT = {
   init: (args, message) => ({ dryRun: args.includes("--dry-run"), files: [], error: message, notes: [] }),
+  generate: (args, message) => ({
+    dryRun: !args.includes("--write") || args.includes("--dry-run"),
+    config: null,
+    files: [],
+    notes: [],
+    error: message,
+  }),
   validate: (args, message) => ({
     config: configArgument(args),
     declaredVersion: null,

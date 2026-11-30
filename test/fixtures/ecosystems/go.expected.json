@@ -63,9 +63,9 @@
       "test": "go -C pkg/store test ./..."
     },
     "tools/gen": {
-      "build": "go -C tools/gen build ./...",
-      "lint": "go -C tools/gen vet ./...",
-      "test": "go -C tools/gen test ./..."
+      "build": "GOWORK=off go -C tools/gen build ./...",
+      "lint": "GOWORK=off go -C tools/gen vet ./...",
+      "test": "GOWORK=off go -C tools/gen test ./..."
     }
   },
   "unknown": []

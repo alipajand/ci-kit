@@ -794,7 +794,7 @@ function commands(reader, found) {
     const dir = shellQuote(operand(component.dir === "" ? "." : component.dir));
     out.set(component.dir, {
       lint: `${tool} fmt -check ${dir}`,
-      test: `${tool} -chdir=${dir} test`,
+      test: `${tool} -chdir=${dir} init -backend=false -input=false && ${tool} -chdir=${dir} test`,
       validate: `${tool} -chdir=${dir} init -backend=false -input=false && ${tool} -chdir=${dir} validate`,
     });
   }

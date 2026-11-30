@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.generate.v1.json",
+  "title": "ci-kit generate --json, version 1",
+  "description": "What ci-kit generate would write or, with --write, wrote: one entry per file (the derived config when there was none, then the workflow). generate never overwrites a file: one that exists with other content is kept, and then --write writes nothing and exits 1. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "dryRun", "config", "files", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "ci-kit.generate/v1"
+    },
+    "ok": {
+      "description": "False on an error (exit 1 for a kept file with --write, 3 for the config, 4 for the environment); error says why.",
+      "type": "boolean"
+    },
+    "dryRun": {
+      "description": "True unless --write was given without --dry-run.",
+      "type": "boolean"
+    },
+    "config": {
+      "description": "The config the workflow comes from, or null when generate stopped before it had one.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": ["path", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "description": "Relative to the root, /-separated.",
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "description": "file: read from the repository. derived: there was none, so generate derived one from discovery and writes it too.",
+              "enum": ["file", "derived"]
+            }
+          }
+        }
+      ]
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file"
+      }
+    },
+    "notes": {
+      "description": "What to review or replace before committing, as text.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "required": ["path", "action", "diff", "written"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "Relative to the root, /-separated.",
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "description": "create: absent, so --write creates it. unchanged: already the generated text. kept: other content, which generate never overwrites.",
+          "enum": ["create", "unchanged", "kept"]
+        },
+        "diff": {
+          "description": "A unified diff from the file's current text (or /dev/null) to the generated text; empty when unchanged.",
+          "type": "string"
+        },
+        "written": {
+          "description": "Whether this run wrote the file (never in a dry run).",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

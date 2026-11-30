@@ -652,6 +652,58 @@ describe("go adapter", () => {
       ["libs/missing: no go.mod where a use or replace points"]
     );
   });
+
+  it("runs a module outside the root go.work's use list with workspace mode off", () => {
+    // Go finds the root go.work from any directory below it and refuses a module it doesn't use.
+    const files = {
+      "go.work": "go 1.22\nuse ./app\nreplace example.com/lib => ./lib\n",
+      "app/go.mod": "module example.com/app\nrequire example.com/lib v0\n",
+      "lib/go.mod": "module example.com/lib\n",
+      "tools/cli/go.mod": "module example.com/cli\n",
+    };
+    const { commands } = scan("go", files, ["tools/cli"]);
+    assert.deepEqual(commands.app.test, "go -C app test ./...");
+    assert.deepEqual(commands.lib.test, "GOWORK=off go -C lib test ./...");
+    assert.deepEqual(commands["tools/cli"], {
+      build: "GOWORK=off go -C tools/cli build ./...",
+      lint: "GOWORK=off go -C tools/cli vet ./...",
+      test: "GOWORK=off go -C tools/cli test ./...",
+    });
+    // Without a go.work there is no workspace to leave.
+    const alone = scan(
+      "go",
+      { "go.mod": "module example.com/root\n", "tools/cli/go.mod": "module example.com/cli\n" },
+      ["tools/cli"]
+    );
+    assert.deepEqual(alone.commands["tools/cli"].test, "go -C tools/cli test ./...");
+  });
+
+  it("decides workspace mode by the nearest go.work above a module, its use paths from its own directory", () => {
+    // Go uses the nearest go.work (cmd/go's findWorkspaceFile), not the root one: tools/go.work
+    // governs tools/cli and tools/lib, and its `use ./cli` means tools/cli.
+    const files = {
+      "go.work": "go 1.22\nuse ./app\n",
+      "app/go.mod": "module example.com/app\n",
+      "tools/go.work": "go 1.22\nuse (\n  ./cli\n  ./lib\n)\n",
+      "tools/cli/go.mod": "module example.com/cli\nrequire example.com/lib v0\n",
+      "tools/lib/go.mod": "module example.com/lib\n",
+      "tools/extra/go.mod": "module example.com/extra\n",
+      "tools/self/go.work": "go 1.22\nuse .\n",
+      "tools/self/go.mod": "module example.com/self\n",
+      "tools/bad/go.work": "use (\n",
+      "tools/bad/go.mod": "module example.com/bad\n",
+    };
+    const { commands } = scan("go", files, ["tools/cli", "tools/lib", "tools/extra", "tools/self", "tools/bad"]);
+    assert.equal(commands.app.test, "go -C app test ./...");
+    assert.equal(commands["tools/cli"].test, "go -C tools/cli test ./...");
+    assert.equal(commands["tools/lib"].build, "go -C tools/lib build ./...");
+    // tools/go.work is the nearest for tools/extra too, and doesn't use it.
+    assert.equal(commands["tools/extra"].test, "GOWORK=off go -C tools/extra test ./...");
+    // A go.work in the module's own directory is the nearest; `use .` is that directory.
+    assert.equal(commands["tools/self"].test, "go -C tools/self test ./...");
+    // A go.work ci-kit can't read leaves the command to Go, which fails rather than pass.
+    assert.equal(commands["tools/bad"].test, "go -C tools/bad test ./...");
+  });
 });
 
 describe("rust adapter", () => {
@@ -3439,7 +3491,10 @@ describe("terraform adapter review fixes", () => {
     const got = scan("terraform", { "-recursive/main.tf": "", "__proto__/main.tf": "" }, ["-recursive", "__proto__"]);
     assert.ok(Object.hasOwn(got.commands, "__proto__"));
     assert.equal(got.commands["-recursive"].lint, "terraform fmt -check ./-recursive");
-    assert.equal(got.commands["-recursive"].test, "terraform -chdir=./-recursive test");
+    assert.equal(
+      got.commands["-recursive"].test,
+      "terraform -chdir=./-recursive init -backend=false -input=false && terraform -chdir=./-recursive test"
+    );
     assert.equal(got.commands.__proto__.lint, "terraform fmt -check __proto__");
   });
 

@@ -64,8 +64,9 @@ function walkPath(path, linksIn, dirsIn = null, isDir = false) {
 
 /**
  * A reader over the checkout at `root`. It refuses any path that is, or passes through, a
- * symbolic link, so a manifest can't be read from outside the checkout (git, reading a commit,
- * never follows one either).
+ * symbolic link when it checks it, so a link in the checkout can't make it read a manifest from
+ * outside (git, reading a commit, never follows one either). The read comes after the check, by
+ * name: a directory replaced in between isn't caught (#82).
  */
 export function checkoutReader(root) {
   const top = realpathSync(root);

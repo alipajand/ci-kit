@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
+  "version": 1,
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "node", "include": ["libs/legacy"] }],
+  "jobs": {
+    "test-apps-site": { "workspaces": ["site"] },
+    "test-libs-core-util": { "workspaces": ["@pnpm/util"] },
+    "test-libs-legacy": { "workspaces": ["@pnpm/legacy"] },
+    "test-root": { "workspaces": ["pnpm-root"] }
+  },
+  "alwaysRun": ["workflow-rules"]
+}
