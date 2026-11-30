@@ -45,11 +45,11 @@ export const SIGNERS_PATH = ".github/release-signers";
 
 export const RELEASE_USAGE = [
   "usage: ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--only <check,...>]",
-  "                            [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps]",
+  "                            [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps] [--json]",
   "       ci-kit release verify [--root <dir>] [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>]",
-  "                             [--signers <file>]",
+  "                             [--signers <file>] [--json]",
   "       ci-kit release verify-upgrade --from <sha> --to <sha> [--root <dir>] [--repository <owner/name>]",
-  "                             [--branch <name>] [--signers <file>]",
+  "                             [--branch <name>] [--signers <file>] [--json]",
 ].join("\n");
 
 // SemVer 2.0: no empty identifier, and a numeric prerelease identifier has no leading zero (build
@@ -65,9 +65,12 @@ export const isReleaseTag = (tag) =>
   typeof tag === "string" && tag.startsWith("v") && !tag.includes("+") && VERSION.test(tag.slice(1));
 
 const SUBCOMMANDS = {
-  check: { values: ["root", "tag", "branch", "only", "signers", "sbom", "tarball"], flags: ["no-runtime-deps"] },
-  verify: { values: ["root", "tag", "repository", "branch", "signers"], flags: [] },
-  "verify-upgrade": { values: ["root", "from", "to", "repository", "branch", "signers"], flags: [] },
+  check: {
+    values: ["root", "tag", "branch", "only", "signers", "sbom", "tarball"],
+    flags: ["no-runtime-deps", "json"],
+  },
+  verify: { values: ["root", "tag", "repository", "branch", "signers"], flags: ["json"] },
+  "verify-upgrade": { values: ["root", "from", "to", "repository", "branch", "signers"], flags: ["json"] },
 };
 const SHA = /^[0-9a-f]{40}$/;
 

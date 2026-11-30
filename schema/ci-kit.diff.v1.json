@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.diff.v1.json",
+  "title": "ci-kit diff --json, version 1",
+  "description": "How the head commit's config plans the change from base to head differently from the base commit's config, both planning it as a ready pull request. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.diff/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "error": {
+      "description": "Why there is no comparison (exit 3 or 4).",
+      "type": "string",
+      "minLength": 1
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "branch": {
+      "description": "The --branch the pull request is planned into, or null for one outside fullBranches.",
+      "type": ["string", "null"]
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "config": {
+      "description": "The config path, read from each commit.",
+      "type": "string",
+      "minLength": 1
+    },
+    "configs": {
+      "description": "The config on each side. With ok false, present when both commits were read.",
+      "type": "object",
+      "required": ["base", "head"],
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/configStatus"
+        },
+        "head": {
+          "$ref": "#/$defs/configStatus"
+        }
+      }
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "changes": {
+      "description": "Where the head's config differs from the base's, both with their defaults filled in, by JSON pointer (RFC 6901). Objects are compared key by key, any other value as a whole. A base without a config gives one change: the whole config (pointer \"\") added.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/change"
+      }
+    },
+    "plans": {
+      "type": "object",
+      "required": ["base", "head"],
+      "properties": {
+        "base": {
+          "description": "The plan with the base's config, as config-source base plans the pull request. Without a config on the base, the bootstrap plan: every job of the head's config runs.",
+          "$ref": "#/$defs/plan"
+        },
+        "head": {
+          "description": "The plan with the head's config, as config-source workspace plans the pull request.",
+          "$ref": "#/$defs/plan"
+        }
+      }
+    },
+    "jobs": {
+      "description": "Each job either plan names, the head's order first.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/job"
+      }
+    },
+    "differs": {
+      "description": "Whether the two plans differ: in their mode, or for any job.",
+      "type": "boolean"
+    }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      },
+      "required": [
+        "base",
+        "head",
+        "branch",
+        "labels",
+        "config",
+        "configs",
+        "changedFiles",
+        "changes",
+        "plans",
+        "jobs",
+        "differs"
+      ]
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"]
+    }
+  ],
+  "$defs": {
+    "configStatus": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "description": "valid: it parses and validates. missing: the commit has no file at the path. invalid: it doesn't parse or validate (error).",
+          "enum": ["valid", "missing", "invalid"]
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": ["pointer", "change"],
+      "properties": {
+        "pointer": {
+          "type": "string"
+        },
+        "change": {
+          "description": "added: only the head's config has it (head). removed: only the base's (base). changed: both, with different values (base and head).",
+          "enum": ["added", "removed", "changed"]
+        },
+        "base": {
+          "description": "The base's value."
+        },
+        "head": {
+          "description": "The head's value."
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": ["mode", "reason", "jobs"],
+      "properties": {
+        "mode": {
+          "enum": ["draft", "conflict", "remerge", "markdown", "full", "impact"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobs": {
+          "description": "One true or false per planned job of that config, as the plan action's jobs output.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["id", "base", "head", "change"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base": {
+          "description": "Whether it runs with the base's config; null when that config has no such job.",
+          "type": ["boolean", "null"]
+        },
+        "head": {
+          "description": "Whether it runs with the head's config; null when that config has no such job.",
+          "type": ["boolean", "null"]
+        },
+        "change": {
+          "description": "added or removed: only one config has the job. runs: skipped with the base's config, runs with the head's. skipped: the other way round. same: both plan it alike.",
+          "enum": ["added", "removed", "runs", "skipped", "same"]
+        }
+      }
+    }
+  }
+}

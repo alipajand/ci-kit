@@ -3,20 +3,20 @@
  * ci-kit command line. The same commands the actions run, for local use and for workflows that
  * prefer a pinned checkout of ci-kit over `uses:`.
  *
- *   ci-kit lint   [--root <dir>] [--config <path>]
+ *   ci-kit lint   [--root <dir>] [--config <path>] [--json]
  *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source workspace|base]
  *                                                           (reads the Actions environment)
  *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
- *                 [--plan-evidence off|verify|recompute] [--bootstrap allow|require-inventory]
+ *                 [--plan-evidence off|verify|recompute] [--bootstrap allow|require-inventory] [--json]
  *                                                           (NEEDS='${{ toJSON(needs) }}')
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
- *                   [--check <name>]                        (GITHUB_TOKEN; read-only)
+ *                   [--check <name>] [--json]               (GITHUB_TOKEN; read-only)
  *   ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--only <check,...>]
- *                        [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps]
+ *                        [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps] [--json]
  *                                                           (dry run: local git and npm, no network)
- *   ci-kit release verify [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>] [--signers <file>]
- *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>]
+ *   ci-kit release verify [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>] [--signers <file>] [--json]
+ *   ci-kit release verify-upgrade --from <sha> --to <sha> [--repository <owner/name>] [--signers <file>] [--json]
  *                                                           (GITHUB_TOKEN optional, gh; read-only)
  *   ci-kit discover [--root <dir>] [--json]                 (static: reads files, runs nothing)
  *   ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
@@ -25,6 +25,8 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
+ *   ci-kit diff --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
+ *               [--config <path>] [--json]               (the plan with the base's config and the head's)
  *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
  *   ci-kit upgrade --to vX.Y.Z [--repository <owner/name>] [--branch <name>] [--signers <file>]
  *                  [--root <dir>] [--dry-run] [--json]   (GITHUB_TOKEN optional, gh; writes only
@@ -52,6 +54,7 @@ import {
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
 import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
+import { runDiff } from "../src/diff.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { runGenerate } from "../src/generate.mjs";
@@ -64,7 +67,7 @@ import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|diff|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -90,6 +93,7 @@ const CONVENTION_COMMANDS = {
   validate: runValidate,
   doctor: runDoctor,
   explain: runExplain,
+  diff: runDiff,
   migrate: runMigrate,
   upgrade: runUpgrade,
   policy: runPolicy,
@@ -128,6 +132,7 @@ const FAILURE_DOCUMENT = {
   }),
   doctor: (_args, message) => ({ checks: [], error: message }),
   explain: (_args, message) => ({ error: message }),
+  diff: (_args, message) => ({ error: message }),
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
   upgrade: (args, message) => ({
@@ -173,7 +178,7 @@ async function main(argv) {
   const token = process.env.GITHUB_TOKEN ?? "";
   switch (command) {
     case "lint":
-      return runLint({ root, configPath });
+      return runLint({ root, configPath, json: args.includes("--json") });
     case "plan":
       return runPlan({ root, configPath, configSource, token, payload: eventPayload() });
     case "result":
@@ -186,6 +191,7 @@ async function main(argv) {
         sha: arg(args, "sha", process.env.PINNED_SHA ?? ""),
         planEvidence: arg(args, "plan-evidence", "off"),
         bootstrap: arg(args, "bootstrap", "allow"),
+        json: args.includes("--json"),
         payload: eventPayload(),
       });
     case "merge-conflict":
@@ -198,6 +204,7 @@ async function main(argv) {
         branch: arg(args, "branch", "main"),
         check: arg(args, "check", ""),
         token,
+        json: args.includes("--json"),
       });
     case "release":
       return runRelease({ argv: args, root: process.cwd() });
