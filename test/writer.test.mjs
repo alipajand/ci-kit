@@ -6,8 +6,8 @@
 // or between two calls with no hook between them, is documented instead of tested: a directory
 // replaced between its `lstat` and its `open` (the identity check after the open catches it, and
 // `openTree` explains why), and a directory replaced between the two lookups inside one `rename`
-// or `link` (the check after the publish reports it; on Linux the names are bound, so neither
-// lookup goes by path). A test that raced a second process against the writer would pass or fail
+// or `link` (the check after the publish reports it; the temporary file is looked up by path and,
+// on Linux, the target through the directory held open). A test that raced a second process against the writer would pass or fail
 // by timing, so there is none.
 //
 // The tests that replace a directory use a junction on Windows (no privilege needed) and a
@@ -401,12 +401,12 @@ describe("directories replaced while the writer runs (#82)", () => {
     });
 
     for (const action of ["overwrite", "create"]) {
-      it(`a directory moved outside the repository after the last check, ${action}: ${bound ? "the write follows it, and is reported" : "the publish fails"} (${mode})`, (t) => {
-        // The residual no platform closes. Bound (Linux), the rename or link resolves names in
-        // the directory held open, which is now outside the repository: the file is written
-        // there, and the check after the publish reports it (EUNSAFE, published). By path (macOS,
-        // Windows, and Linux unbound), it looks the temporary file up at the old path, doesn't
-        // find it, and fails with nothing written.
+      it(`a directory moved outside the repository after the last check, ${action}: the publish fails (${mode})`, (t) => {
+        // The rename or link names the temporary file by path, so it finds it only while its
+        // directory is still where it was checked: moved out, the call fails and nothing is
+        // written, bound or not. (Bound, the target is named through the directory held open; a
+        // move timed inside the one call, between its two lookups, is what's left, and can't be
+        // reproduced here.)
         const root = temp();
         const elsewhere = join(temp(), "a");
         mkdirSync(join(root, "a"));
@@ -426,36 +426,20 @@ describe("directories replaced while the writer runs (#82)", () => {
         report(t, swapped);
         if (!swapped) return assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
         assert.ok(!existsSync(join(root, "a")));
+        assert.equal(failure?.code, "ENOENT");
+        assert.deepEqual(failure.files, []);
+        if (action === "overwrite") assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "old\n");
+        else assert.ok(!existsSync(join(elsewhere, "b.txt")), "nothing written outside the repository");
+        // Bound, the cleanup reaches the temporary file through the directory held open and
+        // removes it. By path it looks where the directory was, so the file stays in the
+        // directory that moved; its name says what it is.
         const left = readdirSync(elsewhere).filter((name) => TEMPORARY.test(name));
-        if (bound) {
-          assert.equal(failure?.code, "EUNSAFE");
-          assert.match(failure.message, /^a was moved or replaced while ci-kit was writing/);
-          assert.equal(failure.published, true);
-          assert.deepEqual(
-            failure.files.map((file) => [file.path, file.written]),
-            [["a/b.txt", true]]
-          );
-          assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "mine\n", "written outside the repository");
-          // A rename moved the temporary file into place; after a link, its name is removed
-          // through the directory held open, so no second link to the file is left.
-          assert.deepEqual(left, []);
-        } else {
-          assert.equal(failure?.code, "ENOENT");
-          assert.deepEqual(failure.files, []);
-          if (action === "overwrite") assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "old\n");
-          else assert.ok(!existsSync(join(elsewhere, "b.txt")));
-          // ci-kit looks for the temporary file where the directory was, so it stays in the
-          // directory that moved; its name says what it is.
-          assert.equal(left.length, 1);
-        }
+        assert.equal(left.length, bound ? 0 : 1, left.join(", "));
       });
     }
 
-    it(`a directory replaced after the last check: ${bound ? "the file stays in the directory checked" : "the rename fails"} (${mode})`, (t) => {
-      // The residual window: after the last check, right before the rename. Bound (Linux), the
-      // rename resolves names in the directory held open, so the file lands there, wherever it
-      // is now, and the check after the publish reports the move. By path, the rename looks the
-      // temporary file up through the replaced directory too, doesn't find it, and fails.
+    it(`a directory replaced after the last check: the publish fails (${mode})`, (t) => {
+      // The temporary file is looked up by path, through the replacement, and isn't there.
       const root = temp();
       const outside = temp();
       mkdirSync(join(root, "a"));
@@ -474,19 +458,11 @@ describe("directories replaced while the writer runs (#82)", () => {
       assert.deepEqual(readdirSync(outside), [], "nothing written outside the root");
       report(t, swapped);
       if (!swapped) return assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
-      if (bound) {
-        assert.equal(failure?.code, "EUNSAFE");
-        assert.equal(failure.published, true);
-        assert.deepEqual(
-          failure.files.map((file) => [file.path, file.written]),
-          [["a/b.txt", true]]
-        );
-        assert.equal(readFileSync(join(root, "a.old/b.txt"), "utf8"), "mine\n");
-      } else {
-        assert.equal(failure?.code, "ENOENT");
-        assert.deepEqual(failure.files, []);
-        assert.equal(readFileSync(join(root, "a.old/b.txt"), "utf8"), "old\n");
-      }
+      assert.equal(failure?.code, "ENOENT");
+      assert.deepEqual(failure.files, []);
+      assert.equal(readFileSync(join(root, "a.old/b.txt"), "utf8"), "old\n");
+      const left = readdirSync(join(root, "a.old")).filter((name) => TEMPORARY.test(name));
+      assert.equal(left.length, bound ? 0 : 1, left.join(", "));
     });
   }
 

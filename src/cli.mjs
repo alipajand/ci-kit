@@ -336,10 +336,11 @@ export function bindsDirectories() {
  * on Windows, `lstat` reports only symbolic links, junctions to a drive path and app execution
  * aliases as links and follows every other reparse point (a junction to a `\\?\Volume{…}` path,
  * a volume mount point), so lookup and open agree on the target and only its real path shows it
- * leads elsewhere (libuv, src/win/fs.c). Where `bindsDirectories()` (Linux), every later name is
- * resolved from the directory the parent's descriptor holds, wherever that directory is now,
- * outside the repository included; elsewhere it is resolved by path. On every platform `verify`
- * is what finds a directory replaced or moved since: no platform confines a write to the root.
+ * leads elsewhere (libuv, src/win/fs.c). Where `bindsDirectories()` (Linux), `ref` names a
+ * directory through its descriptor, so a name below it is resolved in that directory wherever it
+ * is now, outside the repository included; elsewhere `ref` is its path. On every platform
+ * `verify` is what finds a directory replaced or moved since: no platform confines a write to
+ * the root.
  *
  * `verify()` looks the whole chain up by path again, from the file system's root down, and throws
  * `EUNSAFE` when a directory there isn't the one recorded: moved, replaced, or turned into a link.
@@ -543,19 +544,19 @@ function readWhole(fd, limit) {
  * - A directory below the root that is a symbolic link, a junction or another link Node.js
  *   reports, or is replaced between its lookup and its open, is refused, and so is one this
  *   process can't open for reading (mode 0300): it can't be held. On Linux with a working
- *   `/proc/self/fd` (`bindsDirectories`), every name is then resolved from the directory held
- *   open, so a directory swapped in at the same path later doesn't redirect the write by name:
- *   the file goes into the directory that was checked. That is `openat`, not containment
- *   (`RESOLVE_BENEATH`): a directory held open can still be moved outside the repository, and
- *   the file then goes there; the check after the publish reports it (`EUNSAFE`,
- *   `published: true`), but doesn't prevent it. Elsewhere (macOS, Windows, a Linux without
- *   `/proc`) names are resolved by path, and a replacement a check finds stops the write. The
- *   rename (or link) names the temporary file and the target in the same directory, so a directory replaced
- *   after the last check makes it fail, the temporary file not being there, rather than write
- *   elsewhere. What's left: a replacement timed between the two lookups inside that one call
- *   can still move the file out of the root, and the check after the publish reports it
- *   (`EUNSAFE`, `published: true`); a directory or temporary file created through a directory
- *   replaced just before can land outside the root, and the next check stops the write and
+ *   `/proc/self/fd` (`bindsDirectories`), the lookups, the directories created, the temporary
+ *   files and each publish's target are named through the directory held open, so a directory
+ *   swapped in at the same path doesn't redirect them (`openat`, not containment:
+ *   `RESOLVE_BENEATH` isn't available). Elsewhere (macOS, Windows, a Linux without `/proc`)
+ *   they are named by path, and a replacement a check finds stops the write.
+ * - Everywhere, the rename (or link) names the temporary file by path, so it finds it only while
+ *   its directory is still where it was checked: a directory moved or replaced after the last
+ *   check makes it fail rather than write elsewhere. What's left: a move or replacement timed
+ *   between the two lookups inside that one call. By path it can put the file outside the root;
+ *   bound, a directory held open and moved out of the repository in that instant takes the file
+ *   with it. The check after the publish reports either (`EUNSAFE`, `published: true`) but
+ *   doesn't undo it. A directory or temporary file created through a directory moved or
+ *   replaced just before can also land outside the root; the next check stops the write and
  *   removes the temporary file.
  * - The directories above the root are resolved once and checked by path, never bound. On Linux
  *   the root itself is held open and bound like the directories below it.
@@ -664,10 +665,15 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
   const replaced = () =>
     unsafe(`the temporary file for ${printable(plan.path)} was changed or replaced; nothing more is written`);
   tree.verify();
+  // The temporary file is named by path from here on, and the target through the directory held
+  // open (where bound). So the rename or link finds the temporary file only while its directory
+  // is still where it was checked: one moved or replaced since makes it fail, where a source named
+  // through the held directory too would follow that directory out of the repository.
+  const source = join(entry.parent.path, entry.temporary);
   // Opened again without following a link, and read only once it is the file this call created.
   let fd;
   try {
-    fd = openSync(temporaryOf(entry), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    fd = openSync(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     if (["ENOENT", "ENOTDIR", "ELOOP", "EMLINK"].includes(error.code)) throw replaced();
     throw error;
@@ -679,14 +685,14 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
   } finally {
     closeSync(fd);
   }
-  const now = lstatOrNull(temporaryOf(entry));
+  const now = lstatOrNull(source);
   if (now === null || !now.isFile() || !sameFile(now, entry.id) || now.nlink !== 1n) throw replaced();
   // The last check, as late as it can be: the file still holds what the plan was made against.
   if (before !== undefined && readIn(tree, plan.path) !== before) throw changedError(plan.path);
   at("publish", plan.path);
   const target = join(tree.ref(entry.parent), split(plan.path).name);
-  if (plan.action === "create") linkSync(temporaryOf(entry), target);
-  else renameSync(temporaryOf(entry), target);
+  if (plan.action === "create") linkSync(source, target);
+  else renameSync(source, target);
   try {
     tree.verify();
     if (plan.action === "create") {
