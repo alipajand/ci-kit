@@ -55,7 +55,9 @@ outputs:
     description: (plan) draft, conflict, remerge, markdown, full or impact.
     value: ${{ steps.plan.outputs.mode }}
   reason:
-    description: (plan) One line on why.
+    description: >-
+      (plan) Why, in one line of plain text. It quotes changed paths, which can hold quotes and
+      dollar signs: read it through env, never inside a run script.
     value: ${{ steps.plan.outputs.reason }}
   jobs:
     description: (plan) JSON object of planned job id to true or false.
