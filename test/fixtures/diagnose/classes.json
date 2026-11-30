@@ -78,28 +78,28 @@
         "todo": "Each problem listed discards the plan. Check the plan job's wiring with `ci-kit lint` and the config with `ci-kit validate`, then re-run."
       },
       {
-        "class": "wiring",
-        "cause": "no-fail-open",
+        "class": "required-skipped",
+        "cause": "rejected-plan",
         "job": "test-api",
         "result": "skipped",
-        "detail": "test-api skipped although there was no usable plan, so it had to run",
-        "todo": "Make the job's `if:` run it when the plan job didn't succeed (`needs.changes.result != 'success' || …`, as the template does); `ci-kit lint` reports the guard."
+        "detail": "test-api skipped as the plan said, but CI result rejected the plan, so it had to run",
+        "todo": "The plan job succeeded, so no guard can tell that CI result rejected its plan. Fix what the unusable-plan item lists (the plan job and CI result must read the same config), then re-run."
       },
       {
-        "class": "wiring",
-        "cause": "no-fail-open",
+        "class": "required-skipped",
+        "cause": "rejected-plan",
         "job": "test-web",
         "result": "skipped",
-        "detail": "test-web skipped although there was no usable plan, so it had to run",
-        "todo": "Make the job's `if:` run it when the plan job didn't succeed (`needs.changes.result != 'success' || …`, as the template does); `ci-kit lint` reports the guard."
+        "detail": "test-web skipped as the plan said, but CI result rejected the plan, so it had to run",
+        "todo": "The plan job succeeded, so no guard can tell that CI result rejected its plan. Fix what the unusable-plan item lists (the plan job and CI result must read the same config), then re-run."
       },
       {
-        "class": "wiring",
-        "cause": "no-fail-open",
+        "class": "required-skipped",
+        "cause": "rejected-plan",
         "job": "migrations",
         "result": "skipped",
-        "detail": "migrations skipped although there was no usable plan, so it had to run",
-        "todo": "Make the job's `if:` run it when the plan job didn't succeed (`needs.changes.result != 'success' || …`, as the template does); `ci-kit lint` reports the guard."
+        "detail": "migrations skipped as the plan said, but CI result rejected the plan, so it had to run",
+        "todo": "The plan job succeeded, so no guard can tell that CI result rejected its plan. Fix what the unusable-plan item lists (the plan job and CI result must read the same config), then re-run."
       }
     ],
     "notes": [],

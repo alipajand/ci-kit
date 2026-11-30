@@ -151,6 +151,7 @@
             "not-in-needs",
             "no-results",
             "no-fail-open",
+            "rejected-plan",
             "ran-deselected",
             "pinned-sha",
             "inventory",

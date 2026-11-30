@@ -104,8 +104,8 @@ const CASES = {
     needs: needs(plan("impact", ["worker"]), { worker: failed }),
     context: READY,
     api: [
-      ["worker", { conclusions: ["timed_out"], step: "Run the worker tests" }],
-      ["changes", { conclusions: ["success"], step: null }],
+      ["worker", { conclusions: ["timed_out"], steps: ["Run the worker tests"] }],
+      ["changes", { conclusions: ["success"], steps: [null] }],
     ],
   },
   "required-skipped: a planned job skipped": {
@@ -199,7 +199,7 @@ describe("diagnose: golden diagnostics", () => {
 
   it("writes the diagnoses into the summary as escaped Markdown", () => {
     const result = diagnoseRun(CONFIG, needs(plan("impact", ["worker"]), { worker: failed }), READY, {
-      api: new Map([["worker", { conclusions: ["failure"], step: "[click](https://example.com) <b>x</b>" }]]),
+      api: new Map([["worker", { conclusions: ["failure"], steps: ["[click](https://example.com) <b>x</b>"] }]]),
     });
     const text = diagnosesMarkdown(result, markdownText).join("\n");
     assert.match(text, /^#### Diagnostics$/m);
@@ -337,6 +337,7 @@ const SECRETS = {
   maskedLine2: "second-line-of-mask",
   pemBody: "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
   envToken: "plain-env-token-value",
+  quoted: "correct horse battery staple",
   dbPassword: "hunter3hunter3",
 };
 
@@ -354,6 +355,7 @@ const SECRET_LOG = [
   `2026-11-30T10:00:01.0000000Z password=${SECRETS.assigned}`,
   `2026-11-30T10:00:01.0000000Z   GITHUB_TOKEN=${SECRETS.envToken}`,
   `2026-11-30T10:00:01.0000000Z   DB_PASSWORD: "${SECRETS.dbPassword}"`,
+  `2026-11-30T10:00:01.0000000Z   client_secret = "${SECRETS.quoted}"`,
   `2026-11-30T10:00:01.0000000Z echo ${SECRETS.masked} and ${SECRETS.maskedLine2}`,
   "-----BEGIN PRIVATE KEY-----",
   SECRETS.pemBody,
@@ -631,15 +633,15 @@ describe("ci-kit diagnose", () => {
       workflow
     );
     assert.deepEqual(Object.fromEntries(byJob), {
-      unit: { conclusions: ["success", "timed_out"], step: null },
-      lint: { conclusions: ["in_progress"], step: null },
+      unit: { conclusions: ["success", "timed_out"], steps: [null, null] },
+      lint: { conclusions: ["in_progress"], steps: [null] },
     });
     assert.deepEqual(notes, ["2 job(s) of the run don't match a job of the workflow and were left out"]);
     assert.deepEqual(needsFromApi(byJob, "result"), { unit: { result: "failure" }, lint: { result: "in_progress" } });
     // Without a workflow, a job is matched by its id.
     assert.deepEqual(
       [...jobsFromApi([{ name: "odd", status: "completed", conclusion: "x!" }], null).byJob],
-      [["odd", { conclusions: ["unknown"], step: null }]]
+      [["odd", { conclusions: ["unknown"], steps: [null] }]]
     );
   });
 });
@@ -647,8 +649,8 @@ describe("ci-kit diagnose", () => {
 describe("diagnose: what the jobs API can't tell, and the review's edge cases", () => {
   it("leaves a job the jobs API doesn't name, or hasn't finished, to a note", () => {
     const api = new Map([
-      ["changes", { conclusions: ["success"], step: null }],
-      ["worker", { conclusions: ["in_progress"], step: null }],
+      ["changes", { conclusions: ["success"], steps: [null] }],
+      ["worker", { conclusions: ["in_progress"], steps: [null] }],
     ]);
     const apiNeeds = needsFromApi(api, "result");
     const result = diagnoseRun(CONFIG, apiNeeds, READY, { api, outputsKnown: false });
@@ -770,6 +772,138 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
     });
     assert.equal(apiOnly.code, EXIT.findings, "a run that hasn't completed isn't ok");
     assert.deepEqual(apiOnly.json.diagnoses, []);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("diagnose: review comments on #86", () => {
+  it("tells a rejected plan from a plan job that didn't succeed", () => {
+    // The plan job succeeded, but its impact plan doesn't fit a release pull request.
+    const value = needs(plan("impact", ["worker"]), ran(["worker"]));
+    const result = diagnoseRun(CONFIG, value, RELEASE);
+    const skippedJobs = result.diagnoses.filter((item) => item.result === "skipped" && PLANNED.includes(item.job));
+    assert.ok(skippedJobs.length > 0);
+    for (const item of skippedJobs) assert.equal(item.cause, "rejected-plan");
+    // A plan job that failed still points at the guard.
+    const failedPlan = diagnoseRun(CONFIG, needs({ result: "failure" }, ran(["worker"])), READY);
+    assert.ok(failedPlan.diagnoses.some((item) => item.cause === "no-fail-open"));
+  });
+
+  it("keeps a manual run's requirements when the plan's outputs aren't known", () => {
+    const manualConfig = normalizeConfig({
+      ...RAW_FIXTURE,
+      manual: { event: "workflow_dispatch", jobs: [RELEASE_JOBS[0]] },
+    });
+    const [required, ...others] = RELEASE_JOBS;
+    const value = {
+      changes: success,
+      build: success,
+      [required]: skipped,
+      ...(others[0] ? { [others[0]]: success } : {}),
+    };
+    const result = diagnoseRun(manualConfig, value, { ...READY, event: "workflow_dispatch" }, { outputsKnown: false });
+    const jobs = result.diagnoses.map((item) => [item.cause, item.job]);
+    assert.deepEqual(jobs[0], ["required-skipped", required]);
+    if (others[0]) assert.deepEqual(jobs[1], ["ran-deselected", others[0]]);
+  });
+
+  it("names the failed step of the matrix leg the diagnosis comes from", () => {
+    const { byJob } = jobsFromApi(
+      [
+        {
+          name: "worker",
+          status: "completed",
+          conclusion: "failure",
+          steps: [{ name: "Compile", conclusion: "failure" }],
+        },
+        {
+          name: "worker",
+          status: "completed",
+          conclusion: "timed_out",
+          steps: [{ name: "Integration tests", conclusion: "cancelled" }],
+        },
+      ],
+      null
+    );
+    const result = diagnoseRun(CONFIG, needs(plan("impact", ["worker"]), { worker: failed }), READY, { api: byJob });
+    assert.deepEqual(
+      result.diagnoses.map((item) => [item.class, item.step]),
+      [["timeout", "Integration tests"]]
+    );
+    const noStep = new Map([["worker", { conclusions: ["failure", "timed_out"], steps: ["Compile", null] }]]);
+    const bare = diagnoseRun(CONFIG, needs(plan("impact", ["worker"]), { worker: failed }), READY, { api: noStep });
+    assert.equal(bare.diagnoses[0].step, undefined);
+  });
+
+  it("masks a quoted value through its closing quote", () => {
+    assert.equal(redact('password="a b \\" c" next'), "password=*** next");
+    assert.equal(redact("token: 'two words'"), "token: ***");
+    assert.equal(redact('secret="never closed and spaced'), "secret=***");
+    assert.equal(redact("password=plainvalue tail"), "password=*** tail");
+  });
+
+  it("uses the jobs API with saved needs only for a known attempt, and survives an unreadable pull request", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "fail.json"), JSON.stringify(needs(plan("impact", ["worker"]), { worker: failed })));
+    const asked = [];
+    const get = async (path) => {
+      asked.push(path);
+      const answers = {
+        "/repos/o/r/actions/runs/5": {
+          event: "pull_request",
+          status: "completed",
+          run_attempt: 2,
+          head_sha: "d".repeat(40),
+          pull_requests: [{ number: 3 }],
+        },
+        "/repos/o/r/actions/runs/5/jobs": {
+          total_count: 1,
+          jobs: [{ name: "worker", status: "completed", conclusion: "timed_out", steps: [] }],
+        },
+        "/repos/o/r/actions/runs/5/attempts/1/jobs": {
+          total_count: 1,
+          jobs: [{ name: "worker", status: "completed", conclusion: "failure", steps: [] }],
+        },
+      };
+      const answer = answers[path.split("?")[0]];
+      if (!answer) throw Object.assign(new Error(`HTTP 403 for ${path.split("?")[0]}`), { status: 403 });
+      return answer;
+    };
+    const run = (extra) =>
+      capture(runDiagnose, {
+        argv: ["--root", FIXTURE, "--run-id", "5", "--repository", "o/r", "--needs", "fail.json", ...extra, "--json"],
+        root: dir,
+        env: { GITHUB_TOKEN: "t" },
+        get,
+      });
+    // No attempt: the latest attempt's timeout doesn't relabel the saved failure.
+    const latest = await run([]);
+    assert.equal(latest.code, EXIT.findings);
+    assert.deepEqual(
+      latest.json.diagnoses.map((item) => [item.class, item.job]),
+      [["failure", "worker"]]
+    );
+    assert.ok(latest.json.notes.some((note) => /has 2 attempts.*pass --attempt/.test(note)));
+    assert.ok(latest.json.notes.some((note) => /the token needs pull-requests: read/.test(note)));
+    const first = await run(["--attempt", "1"]);
+    assert.deepEqual(
+      first.json.diagnoses.map((item) => item.class),
+      ["failure"]
+    );
+    assert.ok(
+      asked.includes("/repos/o/r/actions/runs/5/attempts/1/jobs?per_page=100&page=1") ||
+        asked.some((p) => p.startsWith("/repos/o/r/actions/runs/5/attempts/1/jobs"))
+    );
+    // The whole context given: the pull request isn't read at all.
+    asked.length = 0;
+    await run(["--branch", "develop", "--draft", "--label", "x"]);
+    assert.ok(!asked.some((path) => path.includes("/pulls/")));
+    // --attempt needs --run-id and a number.
+    assert.equal(
+      (await capture(runDiagnose, { argv: ["--needs", "fail.json", "--attempt", "1"], root: dir, env: {} })).code,
+      EXIT.usage
+    );
+    assert.equal((await run(["--attempt", "0"])).code, EXIT.usage);
     rmSync(dir, { recursive: true, force: true });
   });
 });

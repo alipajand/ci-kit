@@ -25,7 +25,7 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
- *   ci-kit diagnose [--needs <file>] [--run-id <id>] [--repository <owner/name>] [--event <name>]
+ *   ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>]
  *                   [--branch <name>] [--draft] [--label <name>]... [--log <file>] [--root <dir>]
  *                   [--config <path>] [--json]     (GITHUB_TOKEN with --run-id; read-only)
  *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]

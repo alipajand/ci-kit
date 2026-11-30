@@ -735,6 +735,14 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
         key: "jobs",
         maxPages: 10,
       }),
+    /** Every job of one attempt of the run. */
+    attemptJobs: (id, attempt) =>
+      listPages(`${repo}/actions/runs/${number(id, "run id")}/attempts/${number(attempt, "run attempt")}/jobs`, {
+        token,
+        get,
+        key: "jobs",
+        maxPages: 10,
+      }),
     /** The completed pull_request runs of any workflow on head commit `sha`, newest first. */
     runsForHead: (sha) =>
       listPages(`${repo}/actions/runs?event=pull_request&status=completed&head_sha=${commit(sha)}`, {
