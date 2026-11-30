@@ -291,7 +291,7 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
-Since 1.7.0 (unreleased) the summary also has a **Diagnostics** section when something needs attention: each item names a class, the job, what happened and one "What to do" line. The classes are `unusable-plan` (each problem that discarded the plan is listed), `wiring` (a job missing from the result job's `needs`, a planned job whose guard skipped it when the plan job didn't succeed, a job that ran although `exactPlan` deselected it, the manual run's `sha` input), `failure`, `cancellation`, `timeout`, `required-skipped` (a usable plan required the job and something skipped it, or the plan job succeeded but CI result rejected its plan), `conflict` and `draft`. The diagnostics are worked out after the verdict, from the same `needs`, plan and config, and never change it: an error in them leaves the verdict, the log and the exit code as they were and adds a note. In the action a timeout reads as a `failure`, because `needs` reports it so; `ci-kit diagnose --run-id` tells them apart through the jobs API. No log is read.
+Since 1.7.0 (unreleased) the summary also has a **Diagnostics** section when something needs attention: each item names a class, the job, what happened and one "What to do" line. The classes are `unusable-plan` (each problem that discarded the plan is listed), `wiring` (a job missing from the result job's `needs`, a planned job whose guard skipped it when the plan job didn't succeed, a job that ran although `exactPlan` deselected it, a release job a manual run ran outside `manual.jobs`, the manual run's `sha` input), `failure`, `cancellation`, `timeout`, `required-skipped` (a usable plan required the job and something skipped it, or the plan job succeeded but CI result rejected its plan), `conflict` and `draft`. The diagnostics are worked out after the verdict, from the same `needs`, plan and config, and never change it: an error in them leaves the verdict, the log and the exit code as they were and adds a note. In the action a timeout reads as a `failure`, because `needs` reports it so; `ci-kit diagnose --run-id` tells them apart through the jobs API. No log is read.
 
 ## Protected verifier
 
@@ -438,7 +438,7 @@ npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is 
 
 `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `diagnose`, `migrate` and `upgrade` run outside Actions and share one set of conventions ([`src/cli.mjs`](src/cli.mjs)):
 
-- Arguments are strict: an unknown or valueless option is a usage error, printed to stderr, and so is an option given twice, except one the synopsis marks `...` (`explain`'s and `diff`'s `--label`), which repeats.
+- Arguments are strict: an unknown or valueless option is a usage error, printed to stderr, and so is an option given twice, except one the synopsis marks `...` (`explain`'s, `diff`'s and `diagnose`'s `--label`), which repeats.
 - `--json` prints one document and nothing else. Its `version` is the command's contract id, `ci-kit.<command>/v1`, and `schema/ci-kit.<command>.v1.json` describes it ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#cli-contracts) lists them). Additive changes keep `v1`; read it ignoring properties you don't know.
 - Exit codes: `0` ok, `1` findings or a failed check, `2` usage error, `3` configuration error, `4` environment or I/O error (a file that can't be read, a commit git can't resolve, a check that couldn't run). The commands that came before keep their own codes: for the `release` commands, `3` still means `not verified`.
 - A command that writes takes `--dry-run`, which runs the same checks and writes nothing: it exits as the real run would, unless a write itself fails (a directory that isn't writable), which only the real run can find. Writes are idempotent and replace a file that exists with other content only with an explicit flag, after printing its diff. A write takes only a plain path below the root (no `..`, no absolute path), and is refused when a part of that path below the root is a symbolic link at the time ci-kit checks it.
@@ -452,7 +452,7 @@ ci-kit validate [--root <dir>] [--config <path>] [--json]
 ci-kit doctor [--root <dir>] [--config <path>] [--json]
 ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>] [--config <path>] [--json]
 ci-kit diff --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>] [--config <path>] [--json]
-ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft|--ready] [--label <name>... | --no-labels] [--log <file>] [--root <dir>] [--config <path>] [--json]
+ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft|--ready] [[--label <name>]... | --no-labels] [--log <file>] [--root <dir>] [--config <path>] [--json]
 ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
 ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--root <dir>] [--dry-run] [--json]
 ```

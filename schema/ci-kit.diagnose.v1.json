@@ -153,6 +153,7 @@
             "no-fail-open",
             "rejected-plan",
             "ran-deselected",
+            "manual-ran",
             "pinned-sha",
             "inventory",
             "no-inventory",
@@ -194,5 +195,20 @@
         }
       }
     }
-  }
+  },
+  "anyOf": [
+    {
+      "description": "A report: ok is false when there is something to fix.",
+      "required": ["config", "source", "context", "verdict", "plan", "diagnoses", "notes", "excerpt"]
+    },
+    {
+      "description": "No report, only why (exit 3 or 4).",
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"]
+    }
+  ]
 }

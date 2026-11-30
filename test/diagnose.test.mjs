@@ -4,6 +4,7 @@
 // `UPDATE_GOLDEN=1 node --test test/diagnose.test.mjs` rewrites the golden files.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,7 @@ import {
   TODO,
   diagnoseRun,
   diagnosesMarkdown,
+  diagnosesWithin,
   jobsFromApi,
   logExcerpt,
   maskedValues,
@@ -699,8 +701,9 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
     assert.deepEqual(result.plan, { usable: false, mode: null, problems: ["changes isn't in needs"] });
   });
 
-  it("reads at most one byte past 16 MiB, by bytes, whatever the file reports", async () => {
+  it("reads at most one byte past 16 MiB, by bytes, whatever the file reports", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", []))));
     const limit = 16 * 1024 * 1024;
     const log = (file) =>
@@ -717,15 +720,23 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
     assert.equal((await log("wide.log")).json.error, "wide.log is larger than 16 MiB");
     writeFileSync(join(dir, "wide-exact.log"), "é\n".repeat(limit / 3) + "x".repeat(limit % 3));
     assert.equal((await log("wide-exact.log")).code, EXIT.ok);
-    // A device that reports no size and never ends is refused after the limit.
+    // A device that never ends, and a named pipe with no writer, are refused without waiting.
     if (process.platform !== "win32") {
-      assert.equal((await log("/dev/zero")).json.error, "/dev/zero is larger than 16 MiB");
+      assert.equal((await log("/dev/zero")).json.error, "/dev/zero isn't a regular file");
+      execFileSync("mkfifo", [join(dir, "pipe.log")]);
+      assert.equal((await log("pipe.log")).json.error, "pipe.log isn't a regular file");
+      const saved = await capture(runDiagnose, {
+        argv: ["--root", FIXTURE, "--needs", "pipe.log", "--json"],
+        root: dir,
+        env: {},
+      });
+      assert.equal(saved.code, EXIT.environment);
     }
-    rmSync(dir, { recursive: true, force: true });
   });
 
-  it("refuses a file over 16 MiB before reading it", async () => {
+  it("refuses a file over 16 MiB before reading it", async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", []))));
     writeFileSync(join(dir, "huge.log"), "");
     truncateSync(join(dir, "huge.log"), 16 * 1024 * 1024 + 1);
@@ -736,7 +747,6 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
     });
     assert.equal(result.code, EXIT.environment);
     assert.equal(result.json.error, "huge.log is larger than 16 MiB");
-    rmSync(dir, { recursive: true, force: true });
   });
 
   it("judges a merge group's impact plan as CI result did, with the base's config", async () => {
@@ -836,7 +846,11 @@ describe("diagnose: review comments on #86", () => {
     const result = diagnoseRun(manualConfig, value, { ...READY, event: "workflow_dispatch" }, { outputsKnown: false });
     const jobs = result.diagnoses.map((item) => [item.cause, item.job]);
     assert.deepEqual(jobs[0], ["required-skipped", required]);
-    if (others[0]) assert.deepEqual(jobs[1], ["ran-deselected", others[0]]);
+    if (others[0]) {
+      assert.deepEqual(jobs[1], ["manual-ran", others[0]]);
+      assert.match(result.diagnoses[1].todo, /manual\.jobs/);
+      assert.doesNotMatch(result.diagnoses[1].todo, /exactPlan/);
+    }
   });
 
   it("names the failed step of the matrix leg the diagnosis comes from", () => {
@@ -1053,5 +1067,123 @@ describe("diagnose: follow-up review comments on #86", () => {
     );
     assert.ok(unknown.json.notes.some((note) => /doesn't say its attempt.*pass --attempt/.test(note)));
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("diagnose: third round of review comments on #86", () => {
+  it("masks each part of a value split at a lone carriage return, and overlapping values whole", () => {
+    const log = "::add-mask::alpha%0Dbravo\nuses alpha and bravo apart\n";
+    assert.deepEqual(maskedValues(log).sort(), ["alpha", "alpha\rbravo", "bravo"].sort());
+    assert.equal(redact("uses alpha and bravo apart", maskedValues(log)), "uses *** and *** apart");
+    // Hiding "abcdef" first would leave "gh" of the overlapping "efgh" showing.
+    assert.equal(redact("x abcdefgh y", ["abcdef", "efgh"]), "x *** y");
+    assert.equal(redact("aaaa", ["aa"]), "***");
+    assert.equal(redact("no mask here", ["absent"]), "no mask here");
+  });
+
+  it("calls a saved cancellation that the jobs API shows timed out a timeout, at its step", () => {
+    const value = needs(plan("impact", ["worker"]), { worker: { result: "cancelled" } });
+    const api = new Map([["worker", { conclusions: ["timed_out", "cancelled"], steps: ["Compile", "Wait"] }]]);
+    const found = diagnoseRun(CONFIG, value, READY, { api });
+    assert.deepEqual(
+      found.diagnoses.map((item) => [item.class, item.job, item.step ?? null]),
+      [["timeout", "worker", "Compile"]]
+    );
+    const plain = diagnoseRun(CONFIG, value, READY, {
+      api: new Map([["worker", { conclusions: ["cancelled"], steps: ["Wait"] }]]),
+    });
+    assert.deepEqual(
+      plain.diagnoses.map((item) => [item.class, item.step ?? null]),
+      [["cancellation", "Wait"]]
+    );
+  });
+
+  it("keeps the diagnostics within what the job summary has left, whole lines first", () => {
+    const lines = ["", "#### Diagnostics", "", "- **failure** a: x", "  - What to do: y", `- Note: ${"z".repeat(100)}`];
+    assert.deepEqual(diagnosesWithin(lines, 1000), lines);
+    const cut = diagnosesWithin(lines, 160);
+    assert.deepEqual(cut.slice(0, 4), lines.slice(0, 4));
+    assert.match(cut.at(-1), /don't fit in the job summary/);
+    assert.ok(cut.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0) <= 160);
+    assert.deepEqual(diagnosesWithin(lines, 20), []);
+  });
+
+  it("keeps CI result's summary under 1 MiB when a huge plan problem repeats in the diagnostics", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const summaryPath = join(dir, "summary.md");
+    writeFileSync(summaryPath, "");
+    const previous = process.env.GITHUB_STEP_SUMMARY;
+    const write = process.stdout.write;
+    process.env.GITHUB_STEP_SUMMARY = summaryPath;
+    process.stdout.write = () => true;
+    try {
+      await runResult({
+        root: FIXTURE,
+        configPath: ".github/ci-kit.json",
+        token: "",
+        needsJson: JSON.stringify(needs({ result: "success", outputs: { mode: "\\".repeat(300000), reason: "x" } })),
+        sha: "",
+        payload: { pull_request: { number: 7, draft: false, base: { ref: "develop" } } },
+        env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: "o/r" },
+      });
+    } finally {
+      process.stdout.write = write;
+      if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+      else process.env.GITHUB_STEP_SUMMARY = previous;
+    }
+    const text = readFileSync(summaryPath, "utf8");
+    assert.ok(Buffer.byteLength(text) <= 1024 * 1024, `${Buffer.byteLength(text)} bytes`);
+    assert.match(text, /^### ci-kit result: fail/);
+    assert.match(text, /don't fit in the job summary/);
+  });
+
+  it("reads no jobs it can't use, and fails a run whose result job failed on what the API can't show", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "fail.json"), JSON.stringify(needs(plan("impact", ["worker"]), { worker: failed })));
+    const asked = [];
+    const get = async (path) => {
+      const key = path.split("?")[0];
+      asked.push(key);
+      if (key === "/repos/o/r/actions/runs/7") return { event: "push", status: "completed", run_attempt: 2 };
+      if (key === "/repos/o/r/actions/runs/7/attempts/2/jobs") {
+        return {
+          total_count: 3,
+          jobs: [
+            { name: CONFIG.planJob, status: "completed", conclusion: "success", steps: [] },
+            { name: "build", status: "completed", conclusion: "success", steps: [] },
+            { name: CONFIG.resultJob, status: "completed", conclusion: "failure", steps: [] },
+          ],
+        };
+      }
+      throw Object.assign(new Error("HTTP 500"), { status: 500 });
+    };
+    const run = (extra) =>
+      capture(runDiagnose, {
+        argv: ["--root", FIXTURE, "--run-id", "7", "--repository", "o/r", "--branch", "main", ...extra, "--json"],
+        root: dir,
+        env: { GITHUB_TOKEN: "t" },
+        get,
+      });
+    // Saved needs, two attempts and no --attempt: the jobs aren't read, so their failure can't stop it.
+    const saved = await run(["--needs", "fail.json"]);
+    assert.equal(saved.code, EXIT.findings);
+    assert.ok(saved.json.diagnoses.some((item) => item.class === "failure" && item.job === "worker"));
+    assert.ok(!asked.some((key) => key.endsWith("/jobs")));
+    // From the API alone, CI result's own failure is a failure even with nothing diagnosed.
+    const alone = await run([]);
+    assert.equal(alone.code, EXIT.findings);
+    assert.equal(alone.json.ok, false);
+    assert.equal(alone.json.verdict, null);
+    assert.ok(
+      alone.json.notes.some((note) => /ended failure in this attempt, and the jobs API doesn't show why/.test(note))
+    );
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("holds the contract to a full report or an error", () => {
+    assert.throws(() => assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: true }));
+    assert.throws(() => assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: true, error: "x" }));
+    assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: false, error: "x" });
   });
 });

@@ -24,7 +24,7 @@
  * the plain-text encoder (src/encode.mjs) before it is shown.
  */
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
@@ -62,6 +62,8 @@ export const TODO = {
     "The plan job succeeded, so no guard can tell that CI result rejected its plan. Fix what the unusable-plan item lists (the plan job and CI result must read the same config), then re-run.",
   "ran-deselected":
     "Guard the job with the plan's output (`needs.{plan}.outputs.<job> == 'true'`) so it skips when deselected, or turn `exactPlan` off.",
+  "manual-ran":
+    "A manual run runs only the release jobs in `manual.jobs`: make the job's `if:` skip it on a manual run, or add it to `manual.jobs` if it should run there.",
   "pinned-sha": "Dispatch the run again with the full 40-character lowercase SHA of the commit it runs on.",
   inventory: "Add the job to the result job's `needs:`, as the base's workflow or the config lists it.",
   "no-inventory":
@@ -98,6 +100,8 @@ const stepOf = (seen, conclusion) => {
 
 /** The jobs API's statuses for a job that hasn't finished. */
 const UNFINISHED = new Set(["queued", "in_progress", "waiting", "pending", "requested"]);
+/** Conclusions that aren't a failure of the job itself: passed, skipped, or not ended yet. */
+const PASSING = new Set(["success", "skipped", ...UNFINISHED]);
 
 /**
  * The diagnoses of one run. `config` null is the judge without a trusted config
@@ -155,11 +159,13 @@ export function diagnoseRun(config, needs, context, options = {}) {
     }
     const seen = api?.get(job);
     const timedOut = seen?.conclusions.includes("timed_out") === true;
-    const step = stepOf(seen, result === "cancelled" ? "cancelled" : timedOut ? "timed_out" : null);
+    // A leg the jobs API shows timed out explains a saved cancellation too: the runner cancels a
+    // job that hits its timeout-minutes.
+    const step = stepOf(seen, timedOut ? "timed_out" : result === "cancelled" ? "cancelled" : null);
     const extraFields = step ? { step } : {};
     if (result === "missing") {
       add("wiring", "not-in-needs", job, { result, detail: `${job} isn't in the result job's needs${why}` });
-    } else if (result === "cancelled") {
+    } else if (result === "cancelled" && !timedOut) {
       add("cancellation", "cancellation", job, { result, detail: `${job} was cancelled${why}`, ...extraFields });
     } else if (result === "skipped") {
       if (required === "fail-open" && resultOf(needs, config.planJob) === "success") {
@@ -268,7 +274,7 @@ export function diagnoseRun(config, needs, context, options = {}) {
     if (good) return;
     classify(job, result, plannedJob && !planned && shouldRun ? "fail-open" : "plan", why);
   };
-  const mustSkip = (job, why, fromPlan = true) => {
+  const mustSkip = (job, why, fromPlan = true, cause = "ran-deselected") => {
     const result = resultOf(needs, job);
     if (result === "skipped" || (fromPlan && unknownPlan && result === "success")) return;
     // Missing, cancelled (perhaps before it started) or not finished: not a job that ran.
@@ -276,7 +282,7 @@ export function diagnoseRun(config, needs, context, options = {}) {
       classify(job, result, "plan", ` (${why}, so it had to skip)`);
       return;
     }
-    add("wiring", "ran-deselected", job, { result, detail: `${job} ran (${result}), but it had to skip: ${why}` });
+    add("wiring", cause, job, { result, detail: `${job} ran (${result}), but it had to skip: ${why}` });
   };
 
   const markdown = planned?.mode === "markdown";
@@ -296,7 +302,7 @@ export function diagnoseRun(config, needs, context, options = {}) {
       if (config.manual.jobs.includes(job)) {
         check(job, true, " (manual run)", false, false);
       } else {
-        mustSkip(job, "a manual run skips it", false);
+        mustSkip(job, "a manual run runs only the release jobs in manual.jobs", false, "manual-ran");
       }
       continue;
     }
@@ -466,8 +472,8 @@ const ADD_MASK = /::add-mask::(.*)$/;
 const unescapeData = (text) => text.replace(/%0D/gi, "\r").replace(/%0A/gi, "\n").replace(/%25/g, "%");
 
 /**
- * The secret values a log names with `::add-mask::`, longest first (so a value that contains
- * another is masked whole). Each value's lines count too: a multi-line value is masked line by line.
+ * The secret values a log names with `::add-mask::`, longest first. Each value's lines count too,
+ * split at CR, LF or CRLF as the runner splits them: a multi-line value is masked line by line.
  */
 export function maskedValues(text) {
   const values = new Set();
@@ -477,7 +483,7 @@ export function maskedValues(text) {
     const value = unescapeData(match[1]).trim();
     if (value === "") continue;
     values.add(value);
-    for (const part of value.split(/\r?\n/)) if (part.trim() !== "") values.add(part.trim());
+    for (const part of value.split(/\r\n|\r|\n/)) if (part.trim() !== "") values.add(part.trim());
   }
   return [...values].sort((a, b) => b.length - a.length);
 }
@@ -488,8 +494,7 @@ export function maskedValues(text) {
  * replaced too. Fails towards hiding: a false positive costs a word of the excerpt, a miss a secret.
  */
 export function redact(text, masks = []) {
-  let out = String(text).replace(/::add-mask::.*$/gm, "::add-mask::***");
-  for (const value of masks) out = out.split(value).join("***");
+  let out = hideMasks(String(text).replace(/::add-mask::.*$/gm, "::add-mask::***"), masks);
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, (match, ...groups) => {
       const prefix = typeof groups[0] === "string" ? groups[0] : "";
@@ -498,6 +503,39 @@ export function redact(text, masks = []) {
     });
   }
   return out;
+}
+
+/**
+ * `text` with every occurrence of every mask replaced by `***`. The occurrences are all found in
+ * the original text first and merged where they overlap or touch, so hiding one value can't break
+ * up another that overlaps it and leave part of it showing.
+ */
+function hideMasks(text, masks) {
+  const hidden = new Uint8Array(text.length);
+  let any = false;
+  for (const value of masks) {
+    if (value === "") continue;
+    let reach = 0;
+    for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
+      // Overlapping occurrences of one value: mark each character once.
+      for (let i = Math.max(at, reach); i < at + value.length; i++) hidden[i] = 1;
+      reach = at + value.length;
+      any = true;
+    }
+  }
+  if (!any) return text;
+  let out = "";
+  let start = 0;
+  for (let i = 0; i < text.length;) {
+    if (!hidden[i]) {
+      i++;
+      continue;
+    }
+    out += `${text.slice(start, i)}***`;
+    while (i < text.length && hidden[i]) i++;
+    start = i;
+  }
+  return out + text.slice(start);
 }
 
 const EXCERPT_LINES = 20;
@@ -545,6 +583,28 @@ export function diagnosesMarkdown(result, markdownText) {
   return lines;
 }
 
+/**
+ * The diagnostics' Markdown `lines` cut to fit in `bytes` of UTF-8 (each line with its newline):
+ * whole lines, in order, then a note that the rest didn't fit. None at all when not even the
+ * heading and that note fit.
+ */
+export function diagnosesWithin(lines, bytes) {
+  const size = (line) => Buffer.byteLength(line, "utf8") + 1;
+  const cut =
+    "- Note: the rest of the diagnostics don't fit in the job summary: run `ci-kit diagnose` with the saved needs.";
+  const total = lines.reduce((sum, line) => sum + size(line), 0);
+  if (total <= bytes) return lines;
+  const kept = [];
+  let used = size(cut);
+  for (const line of lines) {
+    if (used + size(line) > bytes) break;
+    kept.push(line);
+    used += size(line);
+  }
+  // The blank line and heading (three lines) and at least one item, or nothing.
+  return kept.length > 3 ? [...kept, cut] : [];
+}
+
 /** One plain line per diagnosis, for a terminal. */
 export function diagnosesText(result) {
   const lines = [];
@@ -559,7 +619,7 @@ export function diagnosesText(result) {
 }
 
 export const DIAGNOSE_USAGE = usageText(
-  "ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft|--ready] [--label <name>... | --no-labels] [--log <file>] [--root <dir>] [--config <path>] [--json]"
+  "ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>] [--branch <name>] [--draft|--ready] [[--label <name>]... | --no-labels] [--log <file>] [--root <dir>] [--config <path>] [--json]"
 );
 
 const RUN_ID = /^[1-9][0-9]{0,15}$/;
@@ -570,12 +630,16 @@ const MAX_FILE = 16 * 1024 * 1024;
 /** A file the user names, as text, at most 16 MiB: `{ text }` or `{ error }`. */
 function readUserFile(cwd, path) {
   try {
-    // The size first, so a huge file is refused before it is read; then the bytes read count.
-    const fd = openSync(resolve(cwd, path), "r");
+    // Opened without blocking, where the platform has the flag: opening a named pipe with no
+    // writer would otherwise wait forever. Then only a regular file is read.
+    const fd = openSync(resolve(cwd, path), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     try {
-      if (fstatSync(fd).size > MAX_FILE) return { error: `${path} is larger than 16 MiB` };
-      // At most one byte past the limit is read, whatever the size said: a file that grows, or a
-      // device or pipe that reports none, is refused without reading it all.
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) return { error: `${path} isn't a regular file` };
+      // The size first, so a huge file is refused before it is read; then the bytes read count.
+      if (stat.size > MAX_FILE) return { error: `${path} is larger than 16 MiB` };
+      // At most one byte past the limit is read, whatever the size said: a file that grows while
+      // it is read is refused without reading it all.
       const chunks = [];
       let total = 0;
       const chunk = Buffer.alloc(64 * 1024);
@@ -714,9 +778,20 @@ export async function runDiagnose({
       const attempt = options.attempt === undefined ? null : Number(options.attempt);
       // The jobs of the attempt the run reports, not the latest: a re-run may start between the calls.
       const reported = Number.isSafeInteger(run?.run_attempt) && run.run_attempt > 0 ? run.run_attempt : null;
+      // Saved needs from an earlier attempt can't be refined with the latest attempt's jobs, so
+      // those aren't read at all: a jobs request that fails then can't stop the saved needs' diagnosis.
+      if (needs !== null && attempt === null && (reported === null || reported > 1)) {
+        stale = true;
+        notes.push(
+          reported === null
+            ? `run ${runId} doesn't say its attempt, so the jobs API doesn't refine the saved needs: pass --attempt`
+            : `run ${runId} has ${reported} attempts, and the saved needs don't say which: pass --attempt to use the jobs API`
+        );
+      }
       const which = attempt ?? reported;
-      const jobs = which === null ? await client.jobs(runId) : await client.attemptJobs(runId, which);
-      if (!jobs.complete) notes.push("the run has more jobs than ci-kit reads; the rest aren't diagnosed");
+      const jobs = stale ? null : which === null ? await client.jobs(runId) : await client.attemptJobs(runId, which);
+      if (jobs !== null && !jobs.complete)
+        notes.push("the run has more jobs than ci-kit reads; the rest aren't diagnosed");
       if (options.event === undefined && typeof run?.event === "string" && EVENT.test(run.event)) {
         context.event = run.event;
       }
@@ -725,15 +800,6 @@ export async function runDiagnose({
       if (run?.status !== "completed") {
         running = true;
         notes.push(`run ${runId} hasn't completed: diagnose it again when it has`);
-      }
-      // Saved needs from an earlier attempt can't be refined with the latest attempt's jobs.
-      if (needs !== null && attempt === null && (reported === null || reported > 1)) {
-        stale = true;
-        notes.push(
-          reported === null
-            ? `run ${runId} doesn't say its attempt, so the jobs API doesn't refine the saved needs: pass --attempt`
-            : `run ${runId} has ${reported} attempts, and the saved needs don't say which: pass --attempt to use the jobs API`
-        );
       }
       const pull = Array.isArray(run?.pull_requests) ? run.pull_requests[0] : undefined;
       // What the options already say about the pull request; the rest comes from the API.
@@ -765,15 +831,17 @@ export async function runDiagnose({
       } else if (context.event === "pull_request" && options.branch === undefined) {
         notes.push("the run names no pull request (a fork's?): pass --branch with its base branch");
       }
-      let workflowText = null;
-      try {
-        workflowText = readFileSync(join(root, config.workflow), "utf8");
-      } catch {
-        notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
+      if (jobs !== null) {
+        let workflowText = null;
+        try {
+          workflowText = readFileSync(join(root, config.workflow), "utf8");
+        } catch {
+          notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
+        }
+        const mapped = jobsFromApi(jobs.items, workflowText);
+        notes.push(...mapped.notes);
+        api = mapped.byJob;
       }
-      const mapped = jobsFromApi(jobs.items, workflowText);
-      notes.push(...mapped.notes);
-      api = stale ? null : mapped.byJob;
     } catch (problem) {
       return failWith(EXIT.environment, `can't read run ${runId} from the API (${problem.message ?? "error"})`);
     }
@@ -813,7 +881,15 @@ export async function runDiagnose({
     ...result.notes,
     "the working tree's config is used: a run with config-source base or plan-evidence can differ",
   ];
-  const failing = verdict ? !verdict.ok : running || result.diagnoses.length > 0;
+  // From the jobs API alone, CI result's own job may have failed on what the API can't show (the
+  // plan's outputs, plan evidence): that run failed, though nothing here says why.
+  const judged = outputsKnown ? undefined : api?.get(config.resultJob)?.conclusions.find((c) => !PASSING.has(c));
+  if (judged !== undefined && result.diagnoses.length === 0) {
+    allNotes.push(
+      `${config.resultJob} ended ${judged} in this attempt, and the jobs API doesn't show why (the plan's outputs or its evidence): pass --needs with the result job's toJSON(needs)`
+    );
+  }
+  const failing = verdict ? !verdict.ok : running || result.diagnoses.length > 0 || judged !== undefined;
   const document = {
     version: contractOf("diagnose"),
     ok: !failing,

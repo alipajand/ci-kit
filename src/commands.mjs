@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
-import { diagnoseRun, diagnosesMarkdown } from "./diagnose.mjs";
+import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { commandData, jsonText, markdownText, plainText, workflowCommand } from "./encode.mjs";
 import {
@@ -68,6 +68,8 @@ export const BOOTSTRAP = ["allow", "require-inventory"];
 
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 const JOB_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+/** GitHub's limit on one step's job summary: past it, none of the summary is shown. */
+const SUMMARY_BYTES = 1024 * 1024;
 
 /**
  * The running workflow's path, from `GITHUB_WORKFLOW_REF` (`<owner>/<repo>/<path>@<ref>`, which
@@ -473,14 +475,15 @@ export async function runResult({
       "- Note: the diagnostics couldn't be worked out; the verdict above stands.",
     ];
   }
-  summary(
-    [
-      `### ci-kit result: ${result.ok ? "pass" : "fail"}`,
-      "",
-      ...codeBlock(result.lines.map(plainText)),
-      ...diagnostics,
-    ].join("\n")
-  );
+  const verdictBlock = [
+    `### ci-kit result: ${result.ok ? "pass" : "fail"}`,
+    "",
+    ...codeBlock(result.lines.map(plainText)),
+  ];
+  // GitHub drops a step's whole summary past 1 MiB: the diagnostics get only what the verdict
+  // leaves, so they can't push the verdict out.
+  const room = SUMMARY_BYTES - Buffer.byteLength(`${verdictBlock.join("\n")}\n`, "utf8");
+  summary([...verdictBlock, ...diagnosesWithin(diagnostics, room)].join("\n"));
   return report(result.ok, result.lines);
 }
 
