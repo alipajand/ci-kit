@@ -11,7 +11,7 @@ Each contract has a version of its own, separate from the package version.
 | `.github/ci-kit.json`                             | 1 (`"version": 1`, or no `version` key: legacy 1) | [`schema/ci-kit.config.v1.json`](../schema/ci-kit.config.v1.json)                               |
 | The actions' inputs and outputs                   | `ci-kit.actions/v1`                               | [`schema/ci-kit.actions.v1.json`](../schema/ci-kit.actions.v1.json)                             |
 | The plan's `jobs` output                          | 1                                                 | [`schema/ci-kit.plan-jobs.v1.json`](../schema/ci-kit.plan-jobs.v1.json)                         |
-| `ci-kit discover --json`                          | `ci-kit.discovery/v1`                             | the README's [Repository discovery](../README.md#repository-discovery)                          |
+| `ci-kit discover --json`                          | `ci-kit.discovery/v1`                             | the README's [Repository discovery](CLI.md#repository-discovery)                          |
 | The `--json` documents of the onboarding commands | `ci-kit.<command>/v1`                             | `schema/ci-kit.<command>.v1.json`, listed in [COMPATIBILITY.md](COMPATIBILITY.md#cli-contracts) |
 | The onboarding commands' exit codes               | 0 to 4                                            | [COMPATIBILITY.md](COMPATIBILITY.md#cli-contracts)                                              |
 | Ecosystem adapters                                | `adapter/v1`                                      | [ECOSYSTEMS.md](ECOSYSTEMS.md)                                                                  |
@@ -63,4 +63,4 @@ A key or input that is going away keeps working and warns first. It warns for at
 
 ## The CLI
 
-The commands that came before the onboarding conventions (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their arguments, output and exit codes; the `release` commands use 3 for `not verified`. The onboarding commands (`init`, `validate`, `doctor`, `explain`, `migrate`, `upgrade`) follow the conventions in the README's [Onboarding commands](../README.md#onboarding-commands): a new option or a new document property is additive, and changing an exit code's meaning or a property's meaning needs a new contract version.
+The commands that came before the onboarding conventions (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their arguments, output and exit codes; the `release` commands use 3 for `not verified`. The onboarding commands (`init`, `validate`, `doctor`, `explain`, `migrate`, `upgrade`) follow the conventions in the README's [Onboarding commands](CLI.md#onboarding-commands): a new option or a new document property is additive, and changing an exit code's meaning or a property's meaning needs a new contract version.

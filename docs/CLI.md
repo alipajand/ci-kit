@@ -1,0 +1,193 @@
+# CLI reference
+
+Every `ci-kit` command, its options and its exit codes. The [README](../README.md#cli) has the list in short, and the [actions](../README.md) run the same code in CI.
+
+| Command | Since | What it does |
+| --- | --- | --- |
+| `lint` | 1.0.0 | The workflow rules ([RULES.md](../RULES.md)) and the config against the planned workflow, like the `lint` action |
+| `plan`, `result`, `merge-conflict` | 1.0.0 | The actions' logic, reading the Actions environment |
+| `settings` | 1.4.0 | A read-only check of the branch rules, rulesets and CODEOWNERS ([Settings check](#settings-check)) |
+| `discover` | 1.4.0 | Static repository discovery ([Repository discovery](#repository-discovery)) |
+| `verify` | 1.4.0 | The [protected verifier](../README.md#protected-verifier), as the `verify` action runs it |
+| `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification ([below](#release-commands)) |
+| `generate` | Unreleased | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation)) |
+| `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
+| `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
+
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--config .github/ci-kit.json]
+```
+
+npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there.
+
+`lint` reads workflows only where it is certain of what GitHub reads ([RULES.md](../RULES.md) 34). A part a rule depends on that is written with an anchor, alias, tag, merge key, complex key, directive, an escape YAML 1.2 doesn't define or a flow form it doesn't model is a finding of that rule, never a pass; rewrite it as plain block YAML, or silence the line with `# ci-kit-ignore: <rule> <reason>`.
+
+## Onboarding commands
+
+`init`, `generate`, `validate`, `doctor`, `explain`, `migrate` and `upgrade` run outside Actions and share one set of conventions ([`src/cli.mjs`](../src/cli.mjs)):
+
+- Arguments are strict: an unknown or valueless option is a usage error, printed to stderr, and so is an option given twice, except one the synopsis marks `...` (`explain`'s `--label`), which repeats.
+- `--json` prints one document and nothing else. Its `version` is the command's contract id, `ci-kit.<command>/v1`, and `schema/ci-kit.<command>.v1.json` describes it ([docs/COMPATIBILITY.md](COMPATIBILITY.md#cli-contracts) lists them). Additive changes keep `v1`; read it ignoring properties you don't know.
+- Exit codes: `0` ok, `1` findings or a failed check, `2` usage error, `3` configuration error, `4` environment or I/O error (a file that can't be read, a commit git can't resolve, a check that couldn't run). The commands that came before keep their own codes: for the `release` commands, `3` still means `not verified`.
+- A command that writes takes `--dry-run`, which runs the same checks and writes nothing: it exits as the real run would, unless a write itself fails (a directory that isn't writable), which only the real run can find. Writes are idempotent and replace a file that exists with other content only with an explicit flag, after printing its diff. A write takes only a plain path below the root (no `..`, no absolute path), and is refused when a part of that path below the root is a symbolic link at the time ci-kit checks it.
+- The commands that write (`init`, `migrate`, `upgrade` and `generate --write`) need a trusted checkout: one that only you, or processes running as you, can change while the command runs. They check the path, then write by name, so a process that replaces a directory in the checkout between the check and the write can redirect the write outside the root, with your permissions. They don't protect against that, against the root or a directory above it being a link, or against a Windows junction or other reparse point that Node.js doesn't report as a symbolic link (not yet evaluated). Don't run them over a checkout another user can write, or with more privileges than the checkout's owner (as root, for example). The same check-then-read limit applies to the readers behind `discover`, `components` and `generate`. Hardening is tracked in [#82](https://github.com/alipajand/ci-kit/issues/82).
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit init [--root <dir>] [--force] [--dry-run] [--json]
+ci-kit generate [--root <dir>] [--config <path>] [--write] [--dry-run] [--json]
+ci-kit validate [--root <dir>] [--config <path>] [--json]
+ci-kit doctor [--root <dir>] [--config <path>] [--json]
+ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>] [--config <path>] [--json]
+ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
+ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--root <dir>] [--dry-run] [--json]
+```
+
+- `init` writes the starter `.github/ci-kit.json` and `.github/workflows/ci.yml` from [`templates/`](../templates/) where they're absent. The config's `workspaces` is [discovery's](#repository-discovery) suggestion when the root declares JavaScript workspaces, otherwise the template's. A file that's already there is reported as `unchanged` or `kept` (with its diff), and `--force` replaces a `kept` one. Run it twice and the second run writes nothing. Its ci-kit pins are the all-zero placeholder, which `ci-kit doctor` fails until you pin a release.
+- `validate` loads the config with the validator the plan uses and checks it against [`ci-kit.config.v1.json`](../schema/ci-kit.config.v1.json): exit 0 when it loads, 3 when it doesn't (or there is none), 4 when it can't be read. Each problem has a JSON pointer into the config and says which check found it (`schema` or `validator`). On a legacy config (no `version` key) a place only the schema rejects is a warning: the plan accepts it, and `"version": 1` would make it an error ([docs/VERSIONING.md](VERSIONING.md#the-configs-version)).
+- `doctor` checks the setup without the network: the Node.js version, a git repository, the config, its workflow, `ci-kit lint`, and the ci-kit pins (one full commit SHA, not the placeholder) fail it (exit 1); three governance hints only warn (`config-source: base`, a CODEOWNERS owner for the config and the workflow, a [protected verifier](../README.md#protected-verifier)). [Settings check](#settings-check) reads what GitHub holds.
+- `explain` plans the change from `--base` to `--head` (default `HEAD`) as a ready pull request, with the same planner, both commits' workspace and component graphs and the working tree's config, then traces each affected workspace to a changed file, a dependency (with its kind when the config declares the edge or `crossEcosystemEdges` derives it) or an uncertain edge, and each planned job to what selects it. `--branch` names the base branch (default: one outside `fullBranches`) and `--label` adds a pull request label. It reads git and writes nothing. CI can still differ where the run reads the config from the base, or the pull request is a draft or conflicts.
+- `migrate` rewrites the config as a newer config version, one step per version ([docs/VERSIONING.md](VERSIONING.md#migrations)). Version 1 is the only one today, so it checks the config and writes nothing. A config that doesn't load, or is newer than this ci-kit reads, exits 3, and a migrated config that wouldn't load isn't written.
+- `upgrade` moves the workflows' ci-kit pins to the commit of release `--to`, and only after verifying that release. From each old pin that is a release commit it runs the [`release verify-upgrade`](#release-commands) checks, with the signers that release's `.github/release-signers` names: the new commit is the tag's, a newer release descending from the old pin, and every `release verify` check passes, the provenance attestation included. A pin no release vouches for (the templates' all-zero placeholder) needs `--signers <file>`, and the release is checked with `release verify`. A failed check exits 1 and one that couldn't run (no `gh`, no network) exits 4; either way nothing is written, and there is no option to skip the verification. It rewrites only the SHA and its `# vX.Y.Z` comment, leaves pins of another repository alone (pass `--repository` when the workflows pin more than one), and `--dry-run` verifies and shows the diff without writing. A workflow saved after `upgrade` read it (while the release was being verified, say) stops the upgrade before any file is written: every target is read again before the first write, and each once more right before it is replaced. A write that fails part way exits 4 and the report lists the files already written (`partially applied: …`). What's left is the moment between that last check and the rename, where a concurrent write would be lost: a plain file system has no compare-and-swap. It reads GitHub with `GITHUB_TOKEN` when set, as `release verify` does.
+
+
+## Workflow generation
+
+`ci-kit generate` writes the planned workflow, at the config's `workflow` path (`.github/workflows/ci.yml` by default), from the config and the repository's manifests, wired the way the template is, so it passes `ci-kit lint` as written: the plan job's outputs, the fail-open guard on each planned job, the always-run guard, the release-job conditions and the result job that needs every job. It checks its own output with `ci-kit lint` before printing it. Each planned job runs the test command the ecosystem adapters ([docs/ECOSYSTEMS.md](ECOSYSTEMS.md)) find for each component it selects. Without a `.github/ci-kit.json`, it derives one from [discovery](#repository-discovery) (the adapters of the ecosystems it finds, each with an `include` for a component discovery finds that the adapter's own scan doesn't, such as a Go module no `go.work` names, a `test-<dir>` job per component and a `workflow-rules` always-run job) and writes it too; review its jobs before you commit it. With `--config <path>`, the workflow passes that path to the plan, result and lint actions.
+
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> generate [--root .] [--config .github/ci-kit.json] [--write] [--dry-run] [--json]
+```
+
+- It previews by default: it prints each file it would create, or the diff against one that's there. `--write` creates the files that are absent and never overwrites one: when a file exists with other content, it writes nothing and exits 1. An I/O error part way can leave the derived config written without the workflow; the output says which files were written (exit 4), and a second run writes the rest. `--write --dry-run` says what `--write` would do and runs its checks: a file that exists with other content exits 1 in both. It can't foresee a failure while writing (a directory that isn't writable, say), where `--write` exits 4 and the config it wrote first stays written. Before writing, `--write` reads the config again: one edited since generate read it exits 4 with nothing written (an edit in the moment between that check and the writes isn't seen). It follows the [onboarding commands'](#onboarding-commands) conventions otherwise: `--json` prints a `ci-kit.generate/v1` document ([schema](../schema/ci-kit.generate.v1.json)), and the exit codes are theirs.
+- Every action comes from a reviewed pin table checked into ci-kit (`src/action-pins.json`), each pin the template also uses equal to the template's; nothing is resolved over the network. The ci-kit actions carry the template's all-zero placeholder: pin them to a release commit SHA.
+- generate never writes a step that passes without doing its work. A component without a test command, a job that selects only paths, an always-run or release job other than `workflow-rules`, and a package manager without a reviewed install step (Yarn, Bun) each get a step named `… (not generated)` that fails with a message saying what to put there. A command, name or directory that isn't one line of plain text is never written into the workflow; its step fails instead.
+- A tool the runner image lacks gets a setup step before the tests: uv (`astral-sh/setup-uv`, no cache), Poetry (`pipx install` at a fixed version), Terraform (`hashicorp/setup-terraform`) and OpenTofu (`opentofu/setup-opentofu`). A Poetry project is installed (`poetry -C <dir> install`) and a bundle (`bundle install`, with the command's `BUNDLE_GEMFILE`, outside the system gems) before its tests. A Node.js package run in its own directory, outside the root's workspaces, is installed there (`npm ci --prefix <dir>`). The interpreters and other toolchains are the runner image's; add a setup step pinned by SHA to choose their version.
+- The output is deterministic (jobs sorted, components by directory, no timestamp), so a second run is a no-op.
+- A draft profile (`draft: { "jobs": [...] }`) is wired as the template wires it: the plan job runs on a draft, and each profile job runs there only when the plan succeeded and selected it; every other job skips a draft. Without a profile, every job, the plan job included, skips a draft, and CI result fails it.
+- Not generated yet, and refused with exit 3: a config with `manual` or `remerge`. Also refused: a planned job named `evidence` or `mode` in any case, which are the plan job's own outputs, and two jobs whose ids differ only in case anywhere in the workflow: the plan and result jobs, always-run, planned and release jobs (the runner reads job ids, outputs and `needs` ignoring case). generate reads only the repository's own config: one that is a symbolic link, sits below one, or isn't a regular file exits 4. It opens the file it checked without following a link, checks the path again and reads only when the open file is the one it checked, so a path swapped in between exits 4 too; an ancestor replaced and put back in that moment isn't detected. With no `fullBranches`, the workflow has no `push` trigger, and release jobs are refused (exit 3): their guard would always skip them, while on the pull request that adopts ci-kit CI result requires every job to succeed, so it could never pass. Name the branches they run for, or adopt without `release.jobs`. With them named, open the adopting pull request into one of those branches: into any other, the release jobs skip and CI result, which requires every job there, fails. A release job's condition compares `github.base_ref` with `==`, which GitHub evaluates ignoring case, and Actions has no case-sensitive comparison; CI result matches `fullBranches` exactly. So a pull request into a branch that differs from a full branch only in case (`Main`) runs the release job though CI result doesn't require it: CI result passes it if it succeeds and fails if it fails. It never skips a release job that CI result requires.
+
+
+## Repository discovery
+
+`ci-kit discover` reports what a repository is made of, from its files alone: its ecosystems, components, workspaces, lockfiles, the test and build commands its manifests declare, its workflows and its `.github/ci-kit.json`. The text output is a summary (ecosystems, components, workspaces, workflows, the config, the suggestion and what's unknown); lockfiles and the declared test and build commands are only in the `--json` output. It's read-only and static. It runs no package manager or repository code, makes no network request and writes nothing, and it doesn't change what the plan or CI result do.
+
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
+```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#<sha> discover [--root .] [--json]
+```
+
+| Ecosystem | Files | Workspaces from |
+| --- | --- | --- |
+| `node` (npm, pnpm, Yarn, Bun) | `package.json`, `pnpm-workspace.yaml`, the lockfiles by name | `workspaces` (a list or `{ "packages": [...] }`), `pnpm-workspace.yaml` `packages` |
+| `go` | `go.mod`, `go.work`, `go.sum` | `go.work` `use` |
+| `rust` | `Cargo.toml`, `Cargo.lock` | `[workspace] members` and `exclude` |
+| `python` | `pyproject.toml` (`[project]`, `[tool.poetry]`), `setup.py`/`setup.cfg`, the lockfiles by name | `[tool.uv.workspace] members` and `exclude` |
+| `jvm` (Java, Kotlin) | `settings.gradle(.kts)`, `build.gradle(.kts)`, `pom.xml` | Gradle `include` with string literals, Maven `<modules>` |
+| `dotnet` (C#, F#, Visual Basic) | `*.sln`, `*.slnx`, project files (any `*.<x>proj`) by name, `packages.lock.json` | the projects a solution lists |
+| `ruby` (Bundler, RubyGems) | `*.gemspec` (its `name`), `Gemfile`, `gems.rb`, `Gemfile.lock`, `gems.locked` by name | none: each gemspec is a gem, a bundle without one an application |
+| `docker` | `Dockerfile`, `Dockerfile.<x>`, `<x>.Dockerfile`, the Compose files by name | none: each Dockerfile's directory is a component |
+| `terraform` (and OpenTofu) | `.tf`, `.tofu` (and `.json`), `.terraform.lock.hcl` | none: each module directory is a component |
+
+`--json` prints a `ci-kit.discovery/v1` document. Its lists are sorted, except the ones that repeat a declaration: a workspace's `patterns` and the config's `workspaces` keep the order they're written in, since that order can matter (a later negation undoes an earlier pattern). The same tree gives the same output. Lockfiles, `setup.py`, `setup.cfg`, .NET project files, `Gemfile` and `gems.rb` are noted by name and never parsed; a gemspec is tokenized for its `name` only, never run. Each finding says how it's known: `declared` (a manifest says so) or `inferred` (a file's presence suggests it, such as a lockfile); a workspace's `toolConfidence` is `unknown` when neither `packageManager` nor a lockfile names the tool. What discovery can't be sure of goes in `unknown` with the file and the reason, and is never guessed: an invalid or oversized manifest, a workspace pattern it can't read the way the tool does, two lockfiles for different managers, a Gradle `include` that isn't a string literal, a Gradle project a `projectDir` override may move (its default directory isn't reported as a member), a TOML string escape TOML 1.0 doesn't have, a `go.work` `use` line it can't read, Maven modules inside a profile, a solution line it can't read or a project a solution lists that isn't there, two project files or two gemspecs in one directory, a gem name that isn't a string literal or sits in a gemspec that calls `eval` or the like, both a `Gemfile` and a `gems.rb`.
+
+`suggestion.workspaces` is a value for the config's `workspaces` key, from the root's JavaScript workspaces: their `<dir>` and `<dir>/*` patterns as they are, or the member directories they match today when a pattern is one ci-kit doesn't read (`**`, a negation). It's `null` when discovery can't tell: workspace roots below the repository root, two declarations that disagree or either of which has a pattern it can't read, an unreadable manifest, `package.json` files below the root with no workspaces declared, or a scan that left something out (a limit, a directory it couldn't list, a symbolic link it didn't follow) where a declaration could be. With a valid config, `config.workspacesMatchSuggestion` says whether the two agree.
+
+Discovery is a report. What the plan selects by comes from the config: `workspaces` for package workspaces, and `components` for the ecosystem adapters ([docs/ECOSYSTEMS.md](ECOSYSTEMS.md)).
+
+The scan is bounded: directories more than 12 levels down aren't entered, it stops after 50,000 entries, a file over 512 KiB isn't parsed and it reads at most 16 MiB in all. A directory is read an entry at a time, only as far as the entries left allow; one with more isn't listed at all and the scan stops there, so the result doesn't depend on the order the file system returns entries in. A root it can't list is an error (exit 2), not an empty report. It never follows a symbolic link, so it can't read outside the root: just before it lists a directory it checks again that no part of the path has become a link, and it opens a file first (never following a link, never blocking on a FIFO) and then checks that the opened file is a regular file, that no directory above it has become a link and that the path still names the file it opened. A process writing to the tree at the same moment still has the short window between the directory check and the read (Node can't walk directories by descriptor), so run it on a checkout nobody else is changing. Neither output prints a `##[` marker from a manifest: text shows it as `#?[`, JSON writes `\u0023#[`, which parses to the same value. It skips `node_modules`, `.git`, `vendor`, `target`, virtual environments and build caches (`scan.skip` lists them). A limit that cuts the scan short is reported in `unknown`.
+
+
+## Settings check
+
+CI result can only be as strong as the repository settings around it: if nothing requires a pull request, or "CI result" isn't a required check, or a pull request can edit the workflow that judges it without anyone's review, a passing verdict doesn't stop a merge. `ci-kit settings` reads those settings and reports them. It only reads (GET requests, nothing is changed), and a setting the token can't read is reported as unknown, never as compliant.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> settings --repository owner/name [--branch main] [--check "CI result"]
+```
+
+| Setting | Level | Holds when |
+| --- | --- | --- |
+| `pull-request` | required | A ruleset or branch protection requires a pull request |
+| `required-check` | required | The result job's check (its `name:` in the workflow, or `--check`) is a required status check. A `name:` with an expression needs `--check`. |
+| `code-owner-review` | required | Pull requests need a code owner's approval (any rule that applies to the branch) |
+| `codeowners` | required | CODEOWNERS gives an owner GitHub can assign (it exists and can write, per GitHub's CODEOWNERS errors) to the workflow, the config, every root agent instruction file (whether or not it exists yet: a pull request can add one; one the checkout names in another case, as it is named), itself, and each CODEOWNERS location GitHub reads before it (a pull request that adds one there would replace it). A 404 counts as no file only once the branch's contents are readable |
+| `checkout` | required | The checkout's workflow and config are the branch's: the report reads the workflow, the config and the check name from the checkout (`--root`), so run it on a checkout of `--branch` |
+| `no-force-push`, `no-deletion` | required | Force pushes and deleting the branch are blocked |
+| `up-to-date`, `signed-commits` | recommended | The branch must be up to date before merging; commits must be signed |
+| `bypass`, `maintainers` | note | Who can bypass the rulesets, and whether one person maintains the repository alone |
+
+Rulesets and classic branch protection both count. A setting fails only when both were read and neither holds it; when either couldn't be read, it's unknown. The command exits 0 only when every required setting was read and holds, 1 otherwise, and 2 on bad input (an expression in the result job's `name:` without `--check`, too). Error messages are escaped as workflow commands expect, so text from the config stays on one line. Classic branch protection can only be read with admin access (`administration: read` for a fine-grained token, which a workflow's `GITHUB_TOKEN` can't get), and the collaborator list needs push access. With less, those answers are unknown and the report says so; settings held by rulesets, which any token that can read the repository sees, still pass. Organization-required workflows aren't read.
+
+The report doesn't change what CI result checks, and a compliant report isn't a guarantee: it says the settings that docs/TRUST_MODEL.md relies on are in place today. A solo maintainer who requires code-owner review blocks their own pull requests; docs/TRUST_MODEL.md, "Solo maintainers", has the options.
+
+
+## Release commands
+
+`release` is for maintainers and for anyone checking a release. It separates two states, and none of its commands can tag, move a ref, publish a package or upload an asset (a test runs all three with logging wrappers around git, npm and gh and a recording `fetch`, and checks that only reads happened and no ref changed):
+
+- `release check`: **local readiness**, before the owner tags (see [CONTRIBUTING.md](../CONTRIBUTING.md#releasing)). Local git and npm only, no network.
+- `release verify` and `release verify-upgrade`: **remote availability**, after the release workflow published. Read-only: GET requests to the GitHub API (through `src/github.mjs`) and `gh attestation verify`.
+
+Each prints a table of `pass`, `FAIL`, `not verified` and `note` rows and exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be verified, and 2 on a usage error. A check that can't run (no network, no `gh`, a rate limit, a field GitHub doesn't return) is `not verified`, never `pass`. In Actions each `FAIL` is an `::error` and each `not verified` a `::warning`.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+node bin/ci-kit.mjs release check [--tag vX.Y.Z] [--branch main] [--only <check,...>] [--signers <file>]
+                                  [--sbom <file>] [--tarball <file>] [--no-runtime-deps]
+npm run release:check               # the same, with --no-runtime-deps: ci-kit has no runtime dependencies
+```
+
+| Check | Passes when |
+| --- | --- |
+| `version` | the tag (default `v` plus the package.json version) is `vX.Y.Z` or `vX.Y.Z-<prerelease>`, without `+` build metadata, and names the package.json version |
+| `changelog` | CHANGELOG.md has a `## X.Y.Z ` heading |
+| `changelog-date` | that heading reads `## X.Y.Z (YYYY-MM-DD)` with a real date |
+| `unreleased` | nothing is left under `## Unreleased` |
+| `doc-refs` | every `<owner>/<name>/<action>@<ref>` in the tracked Markdown and `templates/` has a `# vX.Y.Z` comment naming the version, and pins `<sha>` or the commit that tag points to locally. Placeholders pass: `<sha>` with no comment (a path in prose, not a pin), the Marketplace template's `CI_KIT_SHA`, and the all-zero SHA, with `# vX.Y.Z` under `templates/` and with the version elsewhere (guide samples that `ci-kit lint` runs). A real SHA always needs the version and the tag's commit |
+| `clean-tree` | `git status` shows no changed or untracked file |
+| `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main`, `refs/heads/…` and `refs/remotes/…` work too, a tag never does), judged with local git only |
+| `tag-absent` | the tag doesn't exist locally yet |
+| `signing-key` | git's `user.signingkey` (OpenPGP key ID or fingerprint, or SSH key) is one of the expected signers in `.github/release-signers` (or `--signers`) |
+| `pack-reproducible` | two `npm pack` runs give the same SHA-256 (the code `scripts/pack-check.mjs` uses) |
+| `pack-files` | every file in the packed tarball is covered by package.json `files` (`*`, `**`, `?` and `[...]` as npm reads them), or is one npm always ships (package.json, README, LICENSE, COPYING, `main`, `bin`); no `!` entry is shipped, and every entry ships something. A tarball that can't be read as tar reads it (a truncated member, a global pax header, a file outside `package/`) fails |
+| `sbom` | the CycloneDX SBOM (`npm sbom`, without the dev dependencies; or `--sbom`) names the package.json and the tarball's package, and lists exactly the lockfile's runtime packages, covering every declared and bundled dependency; with `--no-runtime-deps`, none at all |
+
+git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--branch main] [--signers <file>]
+```
+
+| Check | Passes when |
+| --- | --- |
+| `tag-signed` | the tag is annotated, GitHub verifies its signature, and the signer (the hashed issuer fingerprint) is in `.github/release-signers` or `--signers`; without a signers list it is `not verified` |
+| `tag-commit` | the tagged commit is on `--branch` (GitHub's compare says identical or ahead) |
+| `release-immutable` | the release names the tag, isn't a draft, and is immutable |
+| `release-workflow` | a successful push run of `.github/workflows/release.yml` for the tag and its commit exists |
+| `assets` | `SHA256SUMS` lists exactly one tarball, every listed asset downloads and hashes to its line (and to GitHub's own digest), and nothing else is attached but the tarball's two Sigstore bundles (`<tarball>.sigstore.json` and `<tarball>.sbom.sigstore.json`), which also match GitHub's digest. A confirmed mismatch fails even when another download got no answer |
+| `sbom` | the published SBOM matches the downloaded tarball and the tag's package-lock.json; `not verified` for a release without one (before 1.4.0) |
+| `attestation` | `gh attestation verify` accepts the tarball's SLSA provenance, signed by `release.yml` at `refs/tags/<tag>` and the tagged commit, on a GitHub-hosted runner. It verifies the attached bundle when the release has one, else GitHub's copy (the row says which); `not verified` without `gh` or GitHub |
+| `sbom-attestation` | the same for the CycloneDX SBOM attestation, whose verified predicate must also be the attached SBOM |
+
+The repository defaults to `GITHUB_REPOSITORY`, then package.json `repository`; `GITHUB_TOKEN` is optional for a public repository. `gh` must be installed and signed in (or have `GH_TOKEN`) for the attestation checks.
+
+<!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
+```bash
+node bin/ci-kit.mjs release verify-upgrade --from <old sha> --to <new sha> [--repository owner/name] [--signers <file>]
+```
+
+Upgrade provenance, for a pin bump such as a Dependabot pull request: the new SHA must be the commit of a release tag (`to-release`), descend from the old one with a newer version (`ancestry`; a downgrade or a side branch fails), and pass every `release verify` check for that tag. The expected signers come from `--signers`, else from `.github/release-signers` at the old pin, so the release you already trust names who may sign the next one; an old pin without that file leaves `tag-signed` not verified.
+
+`ci-kit upgrade` ([Onboarding commands](#onboarding-commands)) runs these checks and moves the pins only when they all pass.
+
+
+## Actions commands
+
+`settings` is described in [Settings check](#settings-check), `discover` in [Repository discovery](#repository-discovery), and `generate` in [Workflow generation](#workflow-generation). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](../README.md#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+
+`plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.
