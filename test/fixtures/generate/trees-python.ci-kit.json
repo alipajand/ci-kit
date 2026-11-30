@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
+  "version": 1,
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": ["python"],
+  "jobs": {
+    "test-packages-a": { "workspaces": ["pkg-a"] },
+    "test-packages-b": { "workspaces": ["pkg-b"] },
+    "test-root": { "workspaces": ["py-root"] }
+  },
+  "alwaysRun": ["workflow-rules"]
+}

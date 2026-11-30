@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
+  "version": 1,
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": ["node"],
+  "jobs": {
+    "test-pkgs-one": { "workspaces": ["bun-one"] },
+    "test-root": { "workspaces": ["bun-root"] }
+  },
+  "alwaysRun": ["workflow-rules"]
+}

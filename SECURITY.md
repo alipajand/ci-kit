@@ -36,3 +36,5 @@ Examples: a way to make CI result pass when a required job didn't run, a token o
 What ci-kit does and doesn't promise, and how it defends against these, is in the [assurance case](docs/ASSURANCE_CASE.md).
 
 Out of scope: findings in a repository that uses ci-kit but configures it against [RULES.md](RULES.md), and the third-party actions this repository pins (report those upstream).
+
+Known limitation: the CLI commands that write files (`init`, `migrate`, `upgrade`, `generate --write`) and the repository readers refuse a symbolic link they find, but check a path before they use it. They assume a trusted checkout and don't protect against another process changing it while a command runs ([README](README.md#onboarding-commands)). A report that shows a supported way to reach that race across a privilege or ownership boundary is in scope; hardening is tracked in [#82](https://github.com/alipajand/ci-kit/issues/82).

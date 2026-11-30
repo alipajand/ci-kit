@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
+  "version": 1,
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "components": [{ "adapter": "rust", "include": ["crates/old"] }],
+  "jobs": {
+    "test-crates-cli": { "workspaces": ["shop-cli"] },
+    "test-crates-core": { "workspaces": ["shop-core"] },
+    "test-crates-old": { "workspaces": ["shop-old"] }
+  },
+  "alwaysRun": ["workflow-rules"]
+}
