@@ -174,6 +174,56 @@ describe("staging every file before publishing any (#82)", () => {
     );
     assert.deepEqual(readdirSync(root), ["b"], "a.txt isn't written, and no temporary file is left");
   });
+
+  for (const { bound } of MODES) {
+    it(`reports a partial write and recovers on the next run (${bound ? "bound" : "by path"})`, () => {
+      const root = temp();
+      mkdirSync(join(root, "b"));
+      writeFileSync(join(root, "b", "c.txt"), "old\n");
+      const plans = () => [planWrite(root, "a.txt", "mine\n"), planWrite(root, "b/c.txt", "mine\n", { replace: true })];
+      // The OS refuses the second rename after the first file is published: a sharing violation
+      // on Windows, say. The hook throws where that rename would run.
+      const at = (point, detail) => {
+        if (point === "publish" && detail === "b/c.txt") {
+          throw Object.assign(new Error("refused"), { code: "EPERM" });
+        }
+      };
+      assert.throws(
+        () => applyWrites(root, plans(), { at, bound }),
+        (error) => {
+          assert.equal(error.code, "EPERM");
+          assert.deepEqual(
+            error.files.map(({ path, action, written }) => ({ path, action, written })),
+            [{ path: "a.txt", action: "create", written: true }],
+            "the file published before the failure is reported"
+          );
+          return true;
+        }
+      );
+      assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
+      assert.equal(readFileSync(join(root, "b", "c.txt"), "utf8"), "old\n", "the failing target is untouched");
+      assert.deepEqual(readdirSync(root).sort(), ["a.txt", "b"], "no temporary file is left in the root");
+      assert.deepEqual(readdirSync(join(root, "b")), ["c.txt"], "no temporary file is left in b");
+
+      // Running again writes the rest and leaves what was written alone.
+      const again = plans();
+      assert.deepEqual(
+        again.map((plan) => plan.action),
+        ["unchanged", "overwrite"]
+      );
+      const result = applyWrites(root, again, { bound });
+      assert.deepEqual(
+        result.map(({ path, written }) => ({ path, written })),
+        [
+          { path: "a.txt", written: false },
+          { path: "b/c.txt", written: true },
+        ]
+      );
+      assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
+      assert.equal(readFileSync(join(root, "b", "c.txt"), "utf8"), "mine\n");
+      assert.deepEqual(readdirSync(join(root, "b")), ["c.txt"]);
+    });
+  }
 });
 
 describe("directories replaced while the writer runs (#82)", () => {
@@ -353,25 +403,31 @@ describe("directories replaced while the writer runs (#82)", () => {
     assert.deepEqual(readdirSync(outside), []);
   });
 
-  it("refuses a junction Node.js doesn't report as a link (Windows, a volume path)", { skip: !WINDOWS }, (t) => {
-    // libuv's lstat reports a junction as a link only when it targets a drive path; one that
-    // targets \\?\Volume{…}\ is followed like a directory, so only its real path gives it away.
-    const outside = temp();
-    let volume;
-    try {
-      volume = execFileSync("mountvol", [outside.slice(0, 3), "/L"], { encoding: "utf8" }).trim();
-    } catch {
-      return t.skip("mountvol can't name the volume");
+  it(
+    "refuses a junction Node.js doesn't report as a link (Windows, a volume path)",
+    {
+      skip: WINDOWS ? false : "Windows only: elsewhere there are no junctions, and lstat reports every link it follows",
+    },
+    (t) => {
+      // libuv's lstat reports a junction as a link only when it targets a drive path; one that
+      // targets \\?\Volume{…}\ is followed like a directory, so only its real path gives it away.
+      const outside = temp();
+      let volume;
+      try {
+        volume = execFileSync("mountvol", [outside.slice(0, 3), "/L"], { encoding: "utf8" }).trim();
+      } catch {
+        return t.skip("mountvol can't name the volume");
+      }
+      const root = temp();
+      symlinkSync(`${volume}${outside.slice(3)}`, join(root, "a"), "junction");
+      t.diagnostic(`lstat reports a link: ${lstatSync(join(root, "a")).isSymbolicLink()}`);
+      assert.throws(() => applyWrites(root, [{ path: "a/b.txt", action: "create", content: "x\n" }]), {
+        code: "EUNSAFE",
+        message: /^a (is a symbolic link|leads somewhere else)/,
+      });
+      assert.deepEqual(readdirSync(outside), []);
     }
-    const root = temp();
-    symlinkSync(`${volume}${outside.slice(3)}`, join(root, "a"), "junction");
-    t.diagnostic(`lstat reports a link: ${lstatSync(join(root, "a")).isSymbolicLink()}`);
-    assert.throws(() => applyWrites(root, [{ path: "a/b.txt", action: "create", content: "x\n" }]), {
-      code: "EUNSAFE",
-      message: /^a (is a symbolic link|leads somewhere else)/,
-    });
-    assert.deepEqual(readdirSync(outside), []);
-  });
+  );
 
   it("resolves a root given through a link once, and creates a root that isn't there", () => {
     const real = temp();

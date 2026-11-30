@@ -16,7 +16,8 @@ What users can't expect:
 
 - ci-kit doesn't make an unsafe workflow safe. It lints for the rules in [RULES.md](../RULES.md), but a repository can configure jobs, permissions and triggers against them.
 - ci-kit doesn't protect against a compromised runner, GitHub itself, or a token with more permissions than the workflow grants.
-- The CLI's file writes and the repository readers assume a trusted checkout. The writer refuses a directory replaced while it runs when its checks see it, and on Linux binds every name to the directory it checked; on macOS and Windows a directory replaced inside one rename can still move a written file outside the root, which it reports. The readers refuse a symbolic link they find, but check a path before they read it, so a directory replaced in between can redirect a read ([README](../README.md#onboarding-commands), [#82](https://github.com/alipajand/ci-kit/issues/82)).
+- The CLI's file writes assume a trusted checkout, and no platform confines them to the repository unconditionally. The writer refuses a directory replaced while it runs when its checks see it, and on Linux binds every name to the directory it checked, but that directory can still be moved outside the repository and receive the write; on macOS and Windows a directory replaced inside one rename can still move a written file outside the root. Both are reported after the publish, not prevented ([README](../README.md#onboarding-commands), [#82](https://github.com/alipajand/ci-kit/issues/82)).
+- The repository readers assume a trusted checkout too, separately from the writer. They refuse a symbolic link they find, but most check a path before they read it by name, so a directory replaced in between can redirect a read, and on Windows they follow a junction to a volume path ([README, reader-side risks](../README.md#reader-side-risks)).
 - Only the latest release gets security fixes.
 
 ## Threat model

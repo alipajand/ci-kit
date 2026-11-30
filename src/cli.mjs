@@ -338,8 +338,9 @@ export function bindsDirectories() {
  * aliases as links and follows every other reparse point (a junction to a `\\?\Volume{…}` path,
  * a volume mount point), so lookup and open agree on the target and only its real path shows it
  * leads elsewhere (libuv, src/win/fs.c). Where `bindsDirectories()` (Linux), every later name is
- * resolved from the directory the parent's descriptor holds; elsewhere it is resolved by path,
- * and `verify` is what catches a directory replaced since.
+ * resolved from the directory the parent's descriptor holds, wherever that directory is now,
+ * outside the repository included; elsewhere it is resolved by path. On every platform `verify`
+ * is what finds a directory replaced or moved since: no platform confines a write to the root.
  *
  * `verify()` looks the whole chain up by path again, from the file system's root down, and throws
  * `EUNSAFE` when a directory there isn't the one recorded: moved, replaced, or turned into a link.
@@ -528,10 +529,12 @@ function readWhole(fd, limit) {
  *
  * - A directory below the root that is a symbolic link, a junction or another link Node.js
  *   reports, or is replaced between its lookup and its open, is refused. On Linux (with `/proc`),
- *   every name is then resolved from the directory held open, so a directory replaced later
- *   can't redirect the write: the file goes into the directory that was checked, wherever it is
- *   now, and a move out of the root found by the next check is reported. Elsewhere names are
- *   resolved by path, and a replacement a check finds stops the write. The rename (or link)
+ *   every name is then resolved from the directory held open, so a directory swapped in at the
+ *   same path later doesn't redirect the write by name: the file goes into the directory that
+ *   was checked. That is `openat`, not containment (`RESOLVE_BENEATH`): a directory held open
+ *   can still be moved outside the repository, and the file then goes there; the check after
+ *   the publish reports it (`EUNSAFE`, `published: true`), but doesn't prevent it. Elsewhere
+ *   names are resolved by path, and a replacement a check finds stops the write. The rename (or link)
  *   names the temporary file and the target in the same directory, so a directory replaced
  *   after the last check makes it fail, the temporary file not being there, rather than write
  *   elsewhere. What's left: a replacement timed between the two lookups inside that one call
