@@ -525,20 +525,23 @@ function readWhole(fd, limit) {
  *    (the umask, a default ACL, or on Windows the directory's inherited ACL), the same as the file
  *    it becomes: ci-kit sets no mode of its own, which could grant more than that policy would.
  *    The descriptor that created it stays open until its publish, one per file staged.
- * 3. Publish, one file at a time. Read back through that descriptor, the temporary file must
- *    still hold the content written; looked up by name, it must still be the file created (same
- *    device and inode, one link); and the target must still hold its plan's text. Then an `overwrite` renames it over
- *    the file, and a `create` links it into place, which fails rather than replace a file that
- *    appeared since.
+ * 3. Publish, one file at a time. Checks before the publish: read back through that descriptor,
+ *    the temporary file must still hold the content written; looked up by name, it must still be
+ *    the file created (same device and inode, one link); and the target must still hold its
+ *    plan's text. Then an `overwrite` renames it over the file, and a `create` links it into
+ *    place, which fails rather than replace a file that appeared since. The rename or link names
+ *    the file again by path, so these checks don't bind it: what it publishes is whatever that
+ *    path names then (see below).
  *
  * Every directory is held open from the first lookup (`openTree`), and the root, the directories
  * above it and those below it are looked up by path again after each directory it creates,
  * before each publish and after it. Cleanup is best effort, and checks identity only: a temporary
- * file is removed only while its name still holds the file this call created (bound on Linux, by
- * path elsewhere, so one in a directory moved away is left there). Returns the plans with `written` set, without their content. On a
- * failure the error's `files` holds the plans published before it, the failing one too when its
- * file was already in place (a check after the publish, or the temporary file's removal, failed;
- * the error then has `published: true`), so a caller can say what was written.
+ * file is removed only after a check that its name still holds the file this call created (bound
+ * on Linux, by path elsewhere, so one in a directory moved away is left there). Returns the plans
+ * with `written` set, without their content. On a failure the error's `files` holds the plans
+ * published before it, the failing one too when its file was already in place (a check after the
+ * publish, or the temporary file's removal, failed; the error then has `published: true`), so a
+ * caller can say what was written.
  *
  * What it guarantees, and what's left (#82, README "Onboarding commands"):
  *
