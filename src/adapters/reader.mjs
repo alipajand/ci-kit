@@ -12,6 +12,11 @@
  *   symbolic link is neither a file nor a directory here.
  * - `listLinks(dir)`: the names of the symbolic links directly in `dir`, sorted, the same way, so
  *   an adapter can report a manifest it won't follow instead of not seeing it.
+ *
+ * Every reader answers alike: a path that is, or passes through, a symbolic link (at any depth,
+ * dangling or not) throws, and so does a path that isn't "" or plain segments (no empty segment,
+ * `.`, `..`, backslash, NUL, leading `/` or drive letter), so no reader can be steered outside the
+ * repository. Only a path with no link on it, whose file or directory isn't there, is absent.
  */
 
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -23,6 +28,40 @@ export const MAX_MANIFEST_BYTES = 1024 * 1024;
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** Throws unless `path` is "" (the root) or plain repository-relative segments. */
+function requirePlain(path) {
+  if (
+    typeof path !== "string" ||
+    (path !== "" &&
+      (/^[A-Za-z]:/.test(path) ||
+        /[\\\0]/.test(path) ||
+        path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")))
+  ) {
+    throw new Error(`refusing a path that isn't plain repository-relative segments`);
+  }
+  return path;
+}
+
+/**
+ * Walks `path` from the root. Throws when `path`, or a directory on the way to it, is one of the
+ * links `linksIn` lists in its parent. With `dirsIn` (the directories a directory holds), returns
+ * false as soon as a part that should be a directory isn't one (missing, or a regular file), so
+ * nothing below it is listed: the path is absent. `isDir` makes the last part such a part too.
+ */
+function walkPath(path, linksIn, dirsIn = null, isDir = false) {
+  const segments = path === "" ? [] : path.split("/");
+  for (let at = 0; at < segments.length; at++) {
+    const parent = segments.slice(0, at).join("/");
+    if (linksIn(parent).includes(segments[at])) {
+      throw new Error(`${path} is or passes through a symbolic link`);
+    }
+    if (dirsIn && (at < segments.length - 1 || isDir) && !dirsIn(parent).includes(segments[at])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * A reader over the checkout at `root`. It refuses any path that is, or passes through, a
  * symbolic link, so a manifest can't be read from outside the checkout (git, reading a commit,
@@ -31,6 +70,7 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 export function checkoutReader(root) {
   const top = realpathSync(root);
   const resolve = (path) => {
+    requirePlain(path);
     const full = path ? join(top, path) : top;
     let real;
     try {
@@ -39,12 +79,18 @@ export function checkoutReader(root) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") {
         // realpath fails the same way on a link whose target is missing: only a path none of
         // whose parts is a link is absent, so a dangling link is never read as "no such file".
+        // A part that is a file, not a directory, ends the walk as a missing part does.
         let at = top;
         for (const part of path.split("/")) {
           at = join(at, part);
-          const stat = lstatSync(at, { throwIfNoEntry: false });
-          if (stat === undefined) {
-            return null;
+          let stat;
+          try {
+            stat = lstatSync(at);
+          } catch (walkError) {
+            if (walkError.code === "ENOENT" || walkError.code === "ENOTDIR") {
+              return null;
+            }
+            throw new Error(`can't read ${path} (${walkError.code ?? "error"})`);
           }
           if (stat.isSymbolicLink()) {
             throw new Error(`${path} is or passes through a symbolic link`);
@@ -96,7 +142,6 @@ export function checkoutReader(root) {
  */
 export function commitReader(root, sha) {
   listTreeDirs(root, sha, "");
-  const dirOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
   // A commit doesn't change: each directory's links are listed once, for read and listLinks.
   const linkCache = new Map();
   const links = (dir) => {
@@ -105,17 +150,23 @@ export function commitReader(root, sha) {
     }
     return linkCache.get(dir);
   };
+  const dirCache = new Map();
+  const dirs = (dir) => {
+    if (!dirCache.has(dir)) {
+      dirCache.set(dir, listTreeDirs(root, sha, dir).sort(compare));
+    }
+    return dirCache.get(dir);
+  };
+  // git would hand back a link's target as its text, and finds no tree below a linked directory
+  // (so a path deep below one would read as absent): refuse a link anywhere on the path, as the
+  // checkout reader does. The walk lists only directories it has found, so a path through a
+  // regular file is absent, as in the checkout, and git is never asked to list a blob.
+  const found = (path, isDir) => walkPath(requirePlain(path), links, dirs, isDir);
   return {
-    read(path) {
-      // git would hand back a link's target as its text: refuse it, as the checkout reader does.
-      if (links(dirOf(path)).includes(path.slice(path.lastIndexOf("/") + 1))) {
-        throw new Error(`${path} is a symbolic link`);
-      }
-      return readBlobAtCommit(root, sha, path);
-    },
-    listDirs: (dir) => listTreeDirs(root, sha, dir).sort(compare),
-    listFiles: (dir) => listTreeFiles(root, sha, dir).sort(compare),
-    listLinks: (dir) => [...links(dir)],
+    read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path) : null),
+    listDirs: (dir) => (found(dir, true) ? [...dirs(dir)] : []),
+    listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
+    listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
   };
 }
 
@@ -129,7 +180,21 @@ export const SYMLINK = Symbol("a symbolic link");
  */
 export function memoryReader(files) {
   const entries = Object.entries(files);
+  // A `SYMLINK` path stands for a link, to a file or a directory: nothing below it is read.
+  const linksIn = (dir) => {
+    const prefix = dir ? `${dir}/` : "";
+    return entries
+      .filter(
+        ([path, value]) => value === SYMLINK && path.startsWith(prefix) && !path.slice(prefix.length).includes("/")
+      )
+      .map(([path]) => path.slice(prefix.length));
+  };
+  const checked = (path) => {
+    walkPath(requirePlain(path), linksIn);
+    return path;
+  };
   const list = (dir, keep) => {
+    checked(dir);
     const prefix = dir ? `${dir}/` : "";
     const names = new Set();
     for (const [path] of entries) {
@@ -144,15 +209,13 @@ export function memoryReader(files) {
   };
   return {
     read(path) {
+      checked(path);
       if (!Object.hasOwn(files, path)) {
         return null;
       }
       const value = files[path];
       if (value instanceof Error) {
         throw value;
-      }
-      if (value === SYMLINK) {
-        throw new Error(`${path} is a symbolic link`);
       }
       return value;
     },

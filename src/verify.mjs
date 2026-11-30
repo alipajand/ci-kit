@@ -36,6 +36,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig, repositoryPath } from "./config.mjs";
+import { plainText } from "./encode.mjs";
 import { matchesAny } from "./glob.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planJobs } from "./plan.mjs";
@@ -58,9 +59,12 @@ export const COMPARE_FILES_CAP = 300;
 /** The most workspace manifests the verifier reads; past it, the plan runs every job. */
 const MANIFESTS_CAP = 300;
 
-/** A value from an API answer, safe for a log line: no control characters, no backticks, short. */
+/**
+ * A value from an API answer, safe for a log line (src/encode.mjs `plainText`: no control or
+ * Unicode line or bidirectional character, no command marker), with no backticks, and short.
+ */
 export function printable(value, max = 200) {
-  const text = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/g, "?");
+  const text = plainText(value).replace(/`/g, "?");
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 

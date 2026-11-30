@@ -21,6 +21,7 @@ import { GIT, isPlainBranch } from "./github.mjs";
 import { npmSbom, packTwiceInTemp, readTarball } from "./pack.mjs";
 import { checkSbom } from "./sbom.mjs";
 import { parseSigners, signingKeyIsExpected } from "./signature.mjs";
+import { plainText } from "./encode.mjs";
 
 /** Every local-readiness check, in the order the table lists them. */
 export const CHECKS = [
@@ -350,7 +351,8 @@ export function renderReport({ heading, results, skipped = 0 }) {
   const { failed, unknown } = verdictOf(results);
   // Backslashes first, so a detail's own `\` can't turn the `\|` that follows into an escaped
   // backslash and a bare pipe that splits the cell.
-  const cell = (text) => text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+  // Plain first: a line break or a control in a detail (it can quote the API) can't end the row.
+  const cell = (text) => plainText(text).replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
   const lines = [
     heading,
     "",

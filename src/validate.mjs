@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, normalizeConfig, repositoryPath } from "./config.mjs";
-import { escapeData, escapeProperty } from "./github.mjs";
+import { workflowCommand } from "./encode.mjs";
 import { loadSchema, validate as checkSchema } from "./json-schema.mjs";
 
 export const VALIDATE_USAGE = usageText("ci-kit validate [--root <dir>] [--config <path>] [--json]");
@@ -179,7 +179,7 @@ export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.
     }
   }
   if (error || path === undefined) {
-    err(`ci-kit validate: ${error ?? "--config must be a plain path inside the repository"}`);
+    err(`ci-kit validate: ${printable(error ?? "--config must be a plain path inside the repository")}`);
     err(VALIDATE_USAGE);
     return EXIT.usage;
   }
@@ -208,9 +208,7 @@ export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.
     }
     const line = (kind, problem) => {
       const at = problem.pointer === "" ? "" : `${problem.pointer}: `;
-      out(
-        `::${kind} file=${escapeProperty(path)},title=ci-kit validate::${escapeData(printable(`${at}${problem.message}`))}`
-      );
+      out(workflowCommand(kind, printable(`${at}${problem.message}`), { file: path, title: "ci-kit validate" }));
     };
     for (const problem of verdict.errors) line("error", problem);
     for (const problem of verdict.warnings) line("warning", problem);
@@ -221,7 +219,7 @@ export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.
         verdict.warnings.length === 0
           ? ""
           : `; ${verdict.warnings.length} schema warning(s), which "version": 1 would make errors`;
-      out(`validate: ${path} is valid (${which}${warned}).`);
+      out(printable(`validate: ${path} is valid (${which}${warned}).`));
     }
   }
 }

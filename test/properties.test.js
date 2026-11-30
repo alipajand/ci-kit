@@ -693,3 +693,139 @@ describe("properties", () => {
     });
   });
 });
+
+// Output encoders (src/encode.mjs) against how each boundary reads them (test/runner.mjs). The
+// characters are weighted towards the ones that matter: line breaks, `:`, `#`, `[`, `%`, ESC and
+// the Unicode controls, mixed with any code point.
+describe("properties: output encoders", () => {
+  const special = fc.constantFrom(
+    ..."\n\r\t:#[]%;,=<>`*_|\\ ".split(""),
+    "\u0000",
+    "\u001b",
+    "\u0007",
+    "\u007f",
+    "\u0085",
+    "\u009b",
+    "\u00a0",
+    "\u061c",
+    "\u200e",
+    "\u2028",
+    "\u2029",
+    "\u202e",
+    "\u2066",
+    "\ufeff",
+    "::",
+    "##[",
+    "<<",
+    "%0A",
+    "add-mask",
+    "set-output name=x::"
+  );
+  const text = fc
+    .array(
+      fc.oneof(
+        { weight: 3, arbitrary: special },
+        { weight: 2, arbitrary: fc.string({ unit: "grapheme", maxLength: 3 }) }
+      ),
+      {
+        maxLength: 24,
+      }
+    )
+    .map((parts) => parts.join(""));
+  const ACTIVE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+  it("plainText: one line, no active character, never a workflow command", async () => {
+    const { plainText } = await import("../src/encode.mjs");
+    const { parseRunnerCommand, runnerLines } = await import("./runner.mjs");
+    fc.assert(
+      fc.property(text, (value) => {
+        const line = plainText(value);
+        assert.equal(runnerLines(line).length, 1);
+        assert.doesNotMatch(line, ACTIVE);
+        assert.equal(parseRunnerCommand(line), null);
+        assert.equal(line.length, value.length, "one character for one: columns stay where they were");
+      }),
+      RUNS
+    );
+  });
+
+  it("workflowCommand: one line, read back as exactly the command written", async () => {
+    const { workflowCommand } = await import("../src/encode.mjs");
+    const { runnerCommands, runnerLines } = await import("./runner.mjs");
+    const clean = (value) =>
+      value.replace(
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+        "?"
+      );
+    // The runner trims the property list, so white space ending the last value is lost; ci-kit's
+    // properties (paths, line numbers, titles) are read for display only.
+    const property = text.filter((value) => !/\s$/.test(clean(value)));
+    fc.assert(
+      fc.property(text, property, property, (message, file, title) => {
+        const command = workflowCommand("error", message, { file, title });
+        assert.equal(runnerLines(command).length, 1);
+        const [read, ...rest] = runnerCommands(command);
+        assert.deepEqual(rest, []);
+        assert.equal(read.name, "error");
+        assert.equal(read.data, clean(message));
+        const expected = Object.fromEntries(
+          Object.entries({ file, title })
+            .filter(([, v]) => v !== "")
+            .map(([k, v]) => [k, clean(v)])
+        );
+        assert.deepEqual(read.properties, expected);
+      }),
+      RUNS
+    );
+  });
+
+  it("outputFileText: the runner reads back every name and value, and no other", async () => {
+    const { outputFileText } = await import("../src/encode.mjs");
+    const { parseOutputFile } = await import("./runner.mjs");
+    const name = fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_-]{0,8}$/);
+    fc.assert(
+      fc.property(fc.dictionary(name, text, { maxKeys: 5 }), (outputs) => {
+        const entries = Object.entries(outputs);
+        assert.deepEqual(parseOutputFile(outputFileText(outputs, { windows: false })), entries);
+        // A Windows runner also ends a line at CR LF; the text written for it reads back exactly too.
+        assert.deepEqual(parseOutputFile(outputFileText(outputs, { windows: true }), { windows: true }), entries);
+      }),
+      RUNS
+    );
+  });
+
+  it("markdownText: one line, no active character, every Markdown or HTML character escaped", async () => {
+    const { markdownText } = await import("../src/encode.mjs");
+    fc.assert(
+      fc.property(text, (value) => {
+        const out = markdownText(value);
+        assert.doesNotMatch(out, ACTIVE);
+        assert.doesNotMatch(out, /[<>]/);
+        // Removing each escape leaves no special character: every one had its backslash.
+        assert.doesNotMatch(out.replace(/\\[\\`*_{}[\]()#+\-.!|~]|&(?:amp|lt|gt);/g, ""), /[\\`*_{}[\]()#+\-.!|~<>]/);
+      }),
+      RUNS
+    );
+  });
+
+  it("jsonText: the same value to a parser, and nothing active in the text", async () => {
+    const { jsonText } = await import("../src/encode.mjs");
+    const { runnerCommands } = await import("./runner.mjs");
+    fc.assert(
+      fc.property(
+        fc.dictionary(text, fc.oneof(text, fc.array(text, { maxLength: 3 })), { noNullPrototype: true }),
+        (value) => {
+          const out = jsonText(value);
+          assert.deepEqual(JSON.parse(out), value);
+          assert.doesNotMatch(
+            out,
+            /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+          );
+          assert.ok(!out.includes("##["));
+          assert.deepEqual(runnerCommands(out), []);
+        }
+      ),
+      RUNS
+    );
+  });
+});
