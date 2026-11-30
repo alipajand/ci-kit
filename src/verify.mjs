@@ -60,6 +60,94 @@ export const COMPARE_FILES_CAP = 300;
 const MANIFESTS_CAP = 300;
 
 /**
+ * Every key of the base's config, by how the verifier treats it when it recomputes the plan
+ * (docs/TRUST_MODEL.md, "What the verifier reconstructs"). The verifier has to reconstruct, from
+ * data the pull request can't influence, every input that can change which jobs are required;
+ * one it doesn't reconstruct makes it require every job. A key missing from this list, such as one
+ * a later release adds, is treated the same way, so a new key can't shorten the recomputed plan
+ * before someone decides how the verifier reads it (test/verify.test.mjs holds this list to the
+ * config schema and to `normalizeConfig`'s keys).
+ *
+ * - `reconstructed`: read from the base's config and applied by the plan's own `planJobs`, with
+ *   the graph it needs read through the API at the base and the head.
+ * - `event`: selects jobs only on an event other than `pull_request`, the only event the
+ *   verifier judges.
+ * - `judge`: changes how results are judged, not which jobs are required.
+ * - `inert`: changes neither.
+ * - `full`: not reconstructed yet. While `active` holds for its value, every job is required.
+ */
+export const POLICY_INPUTS = Object.freeze({
+  $schema: { handling: "inert" },
+  version: { handling: "inert" },
+  workflow: { handling: "reconstructed" },
+  planJob: { handling: "reconstructed" },
+  resultJob: { handling: "reconstructed" },
+  jobs: { handling: "reconstructed" },
+  workspaces: { handling: "reconstructed" },
+  workspaceInputs: { handling: "reconstructed" },
+  fullBranches: { handling: "reconstructed" },
+  fullLabels: { handling: "reconstructed" },
+  markdownOnly: { handling: "reconstructed" },
+  noImpact: { handling: "reconstructed" },
+  alwaysRun: { handling: "reconstructed" },
+  alwaysRunPaths: { handling: "reconstructed" },
+  release: { handling: "reconstructed" },
+  // Declared edges: `planJobs` applies them to the graph it is given, the verifier's own (#19).
+  workspaceDependencies: { handling: "reconstructed" },
+  mergeQueue: { handling: "event" },
+  manual: { handling: "event" },
+  exactPlan: { handling: "judge" },
+  remerge: { handling: "inert" },
+  lint: { handling: "inert" },
+  // GHSA-65r6-pc6f-g83v: the plan merges the adapters' component graphs into its own, and the
+  // verifier doesn't read them yet. (The step 6 check names this one itself.)
+  components: { handling: "full", active: (value) => Array.isArray(value) && value.length > 0 },
+  // The edges it derives come from the components' graphs, which the verifier doesn't read. (The
+  // step 6 check names this one itself too.)
+  crossEcosystemEdges: { handling: "full", active: (value) => value === true },
+});
+
+/** The handlings that leave a key's value out of what the recomputed plan can't account for. */
+const SETTLED = new Set(["reconstructed", "event", "judge", "inert"]);
+
+/**
+ * Why the verifier can't reconstruct `config`'s plan, or "" when it can. The first key, in
+ * order, that fails closed decides:
+ *
+ * - a key `inputs` doesn't list;
+ * - a key whose entry has a handling this function doesn't know;
+ * - a `full` key whose value is active. An `active` that is missing, throws, or answers anything
+ *   but `false` counts as active.
+ *
+ * `inputs` is `POLICY_INPUTS`; the tests pass others to check the fail-closed paths.
+ */
+export function unreconstructedInput(config, inputs = POLICY_INPUTS) {
+  for (const key of Object.keys(config).sort()) {
+    const input = Object.hasOwn(inputs, key) ? inputs[key] : undefined;
+    const name = JSON.stringify(printable(key, 40));
+    if (input === null || typeof input !== "object") {
+      return `the verifier doesn't know the config key ${name}: every job is required`;
+    }
+    if (SETTLED.has(input.handling)) {
+      continue;
+    }
+    if (input.handling !== "full") {
+      return `the verifier doesn't know how to read the config key ${name}: every job is required`;
+    }
+    let active = true;
+    try {
+      active = typeof input.active !== "function" || input.active(config[key]) !== false;
+    } catch {
+      active = true;
+    }
+    if (active) {
+      return `the verifier doesn't reconstruct ${name} yet: every job is required`;
+    }
+  }
+  return "";
+}
+
+/**
  * A value from an API answer, safe for a log line (src/encode.mjs `plainText`: no control or
  * Unicode line or bidirectional character, no command marker), with no backticks, and short.
  */
@@ -844,7 +932,7 @@ export async function verifyRun({
     ? `a policy change, approved at ${sha.slice(0, 9)}: every job is required`
     : label
       ? `label ${printable(label, 50)} requests full verification`
-      : (graph.untrusted ?? (components || crossEcosystem));
+      : (graph.untrusted ?? (components || crossEcosystem || unreconstructedInput(config)));
   const plan = planJobs(config, {
     event: "pull_request",
     baseRef,

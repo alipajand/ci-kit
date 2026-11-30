@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { GITHUB_ACTIONS_APP_ID, runUrl, runVerify } from "../src/commands.mjs";
 import { api, encodeQueryValue, listPages, verifierApi } from "../src/github.mjs";
+import { readFileSync } from "node:fs";
+import { parseConfig } from "../src/config.mjs";
+import { planJobs } from "../src/plan.mjs";
+import { verifyResults } from "../src/result.mjs";
+import { readWorkspaces } from "../src/workspaces.mjs";
+import { FIXTURE } from "./helpers.mjs";
 import {
+  POLICY_INPUTS,
   fullLabelRequested,
   jobNames,
   mapRunJobs,
@@ -10,6 +17,7 @@ import {
   policyChanges,
   policyPatterns,
   printable,
+  unreconstructedInput,
 } from "../src/verify.mjs";
 import { readWorkflow } from "../src/workflow.mjs";
 import {
@@ -574,6 +582,360 @@ describe("verifier with ecosystem adapter components (GHSA-65r6-pc6f-g83v)", () 
     const { code, text } = await withComponents([]);
     assert.equal(code, 0, text);
     assert.match(text, /Plan \(recomputed\): impact \(affects api\)/);
+  });
+});
+
+describe("verifier policy inputs (#26)", () => {
+  // The verifier has to reconstruct every input that can change which jobs are required, and
+  // require every job for one it doesn't. These tests hold the inventory to the config's keys, so
+  // a key added to the schema or the normalizer fails here until it is classified.
+  const schema = JSON.parse(readFileSync(new URL("../schema/ci-kit.config.v1.json", import.meta.url), "utf8"));
+  const template = parseConfig(TEMPLATE_CONFIG);
+  const HANDLINGS = new Set(["reconstructed", "event", "judge", "inert", "full"]);
+
+  it("classifies every key of the config schema and of a normalized config, and nothing else", () => {
+    assert.deepEqual(Object.keys(POLICY_INPUTS).sort(), Object.keys(schema.properties).sort());
+    for (const key of Object.keys(template)) {
+      assert.ok(Object.hasOwn(POLICY_INPUTS, key), `${key} isn't classified`);
+    }
+    for (const [key, input] of Object.entries(POLICY_INPUTS)) {
+      assert.ok(HANDLINGS.has(input.handling), `${key}: ${input.handling}`);
+      assert.equal(typeof input.active === "function", input.handling === "full", key);
+    }
+    assert.ok(Object.isFrozen(POLICY_INPUTS));
+  });
+
+  it("reconstructs the template's config", () => {
+    assert.equal(unreconstructedInput(template), "");
+    assert.equal(unreconstructedInput({ ...template, components: [] }), "");
+  });
+
+  it("requires every job for components, an input it doesn't reconstruct yet", () => {
+    const config = parseConfig(JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), components: ["go"] }));
+    assert.equal(
+      unreconstructedInput(config),
+      'the verifier doesn\'t reconstruct "components" yet: every job is required'
+    );
+  });
+
+  it("requires every job for a key it doesn't know, whatever its value, and encodes the key", () => {
+    for (const value of [false, null, 0, "", [], {}]) {
+      assert.match(
+        unreconstructedInput({ ...template, laterKey: value }),
+        /^the verifier doesn't know the config key "laterKey": every job is required$/
+      );
+    }
+    const hostile = unreconstructedInput({ ...template, "a\n::error::b": true });
+    assert.ok(!/[\n\r]/.test(hostile), hostile);
+    assert.match(hostile, /a\?::error::b/);
+  });
+
+  it("never shortens the plan: an unreconstructed input plans every job, required", () => {
+    const config = { ...template, laterKey: true };
+    const reason = unreconstructedInput(config);
+    const plan = planJobs(template, {
+      event: "pull_request",
+      baseRef: "feature",
+      changedFiles: ["apps/api/src/index.js"],
+      untrusted: reason,
+    });
+    assert.equal(plan.mode, "full");
+    assert.equal(plan.reason, reason);
+    assert.ok(Object.values(plan.jobs).every(Boolean), JSON.stringify(plan.jobs));
+  });
+
+  it("fails closed on a classification it doesn't know, a key a later schema adds, and a broken active test", () => {
+    const base = { ...POLICY_INPUTS };
+    const cases = [
+      [{ ...base, exactPlan: { handling: "approximate" } }, /doesn't know how to read the config key "exactPlan"/],
+      [{ ...base, exactPlan: { handling: undefined } }, /doesn't know how to read the config key "exactPlan"/],
+      [{ ...base, exactPlan: null }, /doesn't know the config key "exactPlan"/],
+      [{ ...base, exactPlan: "inert" }, /doesn't know the config key "exactPlan"/],
+      [
+        Object.fromEntries(Object.entries(base).filter(([key]) => key !== "exactPlan")),
+        /doesn't know the config key "exactPlan"/,
+      ],
+      [{ ...base, exactPlan: { handling: "full" } }, /doesn't reconstruct "exactPlan" yet/],
+      [
+        {
+          ...base,
+          exactPlan: {
+            handling: "full",
+            active: () => {
+              throw new Error("x");
+            },
+          },
+        },
+        /doesn't reconstruct "exactPlan" yet/,
+      ],
+      [{ ...base, exactPlan: { handling: "full", active: () => undefined } }, /doesn't reconstruct "exactPlan" yet/],
+    ];
+    for (const [inputs, why] of cases) {
+      assert.match(unreconstructedInput(template, inputs), why);
+    }
+    assert.equal(unreconstructedInput(template, { ...base, exactPlan: { handling: "full", active: () => false } }), "");
+    // The inherited keys of a plain object aren't classifications.
+    assert.match(unreconstructedInput({ ...template, toString: 1 }), /doesn't know the config key "toString"/);
+    assert.match(unreconstructedInput({ ...template, constructor: 1 }), /doesn't know the config key "constructor"/);
+  });
+
+  it("tells an active value from an inactive one, in each form the config accepts", () => {
+    const withComponents = (components) =>
+      unreconstructedInput(parseConfig(JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), components })));
+    assert.equal(withComponents([]), "");
+    for (const components of [
+      ["node"],
+      ["go", "rust"],
+      [{ adapter: "go" }],
+      [{ adapter: "python", include: ["svc/*"] }],
+    ]) {
+      assert.match(withComponents(components), /doesn't reconstruct "components" yet/, JSON.stringify(components));
+    }
+  });
+
+  // Behavior, not only presence: for each key, the verifier's recomputed plan (runVerify against
+  // the fake API) must equal the planner's own plan for the same config, changed files, base,
+  // labels and workspace graph: the same mode and reason, and the same required-job set, read
+  // from the judge's line for each job of a run in which every job succeeded. A key classified `event`, `judge` or `inert` must also leave the
+  // pull request's plan exactly as it is without the key.
+  const CHANGES = [
+    ["apps/api/src/server.ts"],
+    ["packages/ui/src/index.ts"],
+    ["db/schema.sql"],
+    ["docs/guide.md"],
+    ["README.md"],
+    ["help/topic.md"],
+    ["scripts/ci/check.sh"],
+    ["unmapped/file.txt"],
+    ["apps/web/src/a.ts", "README.md"],
+  ];
+  const raw = JSON.parse(TEMPLATE_CONFIG);
+  const omit = (key) => Object.fromEntries(Object.entries(raw).filter(([name]) => name !== key));
+  // Each key, top level and nested, with values that the planner reads differently.
+  const VARIANTS = {
+    $schema: [omit("$schema")],
+    version: [omit("version")],
+    workflow: [raw],
+    planJob: [
+      { ...raw, planJob: "changes" },
+      { ...raw, planJob: "plan" },
+    ],
+    resultJob: [
+      { ...raw, resultJob: "result" },
+      { ...raw, resultJob: "gate" },
+    ],
+    jobs: [{ ...raw, jobs: { ...raw.jobs, migrations: { paths: ["db/**", "unmapped/**"] } } }],
+    workspaces: [{ ...raw, workspaces: ["apps/*"] }],
+    workspaceInputs: [
+      { ...raw, workspaceInputs: {} },
+      { ...raw, workspaceInputs: { web: ["db/**"] } },
+    ],
+    fullBranches: [
+      { ...raw, fullBranches: ["develop"] },
+      { ...raw, fullBranches: [] },
+    ],
+    fullLabels: [
+      { ...raw, fullLabels: ["ci:full"] },
+      { ...raw, fullLabels: ["other"] },
+    ],
+    markdownOnly: [
+      { ...raw, markdownOnly: false },
+      { ...raw, markdownOnly: { exclude: ["help/**"] } },
+    ],
+    noImpact: [
+      { ...raw, noImpact: [] },
+      { ...raw, noImpact: ["docs/**", "unmapped/**"] },
+    ],
+    alwaysRun: [{ ...raw, alwaysRun: ["build"] }],
+    alwaysRunPaths: [{ ...raw, alwaysRunPaths: [] }],
+    release: [{ ...raw, release: { jobs: [] } }],
+    workspaceDependencies: [
+      { ...raw, workspaceDependencies: {} },
+      { ...raw, workspaceDependencies: { api: ["@acme/ui"] } },
+      { ...raw, workspaceDependencies: { worker: [{ on: "api", kind: "runtime" }], "@acme/ui": ["web"] } },
+      // A name outside the base's graph: its dependent is uncertain, so every change affects it.
+      { ...raw, workspaceDependencies: { web: ["not-in-the-graph"] } },
+    ],
+    mergeQueue: [
+      { ...raw, mergeQueue: { plan: "impact" } },
+      { ...raw, mergeQueue: { plan: "full" } },
+    ],
+    manual: [{ ...raw, manual: { event: "workflow_dispatch", jobs: ["e2e"], pinnedSha: true } }],
+    exactPlan: [{ ...raw, exactPlan: true }],
+    remerge: [{ ...raw, remerge: { workflow: "ci.yml" } }],
+    lint: [{ ...raw, lint: { ignore: { timeout: [".github/workflows/ci.yml"] } } }],
+    components: [
+      { ...raw, components: ["node"] },
+      { ...raw, components: [] },
+    ],
+    crossEcosystemEdges: [
+      { ...raw, crossEcosystemEdges: true },
+      { ...raw, crossEcosystemEdges: false },
+    ],
+  };
+
+  it("has a behavior case for every key it classifies", () => {
+    assert.deepEqual(Object.keys(VARIANTS).sort(), Object.keys(POLICY_INPUTS).sort());
+  });
+
+  const ALL_SUCCESS = () => IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" }));
+  // The judge's line for a job, such as `ok  api: success (required)` or `ok  web: success (not
+  // needed …)`; not the result job's own line, which the verifier adds.
+  const JOB_LINE = /^(ok {2}|FAIL|skip) [^\s:]+: [a-z_]+ \((?!the workflow's own verdict)/;
+  const judgedJobs = (lines) => lines.map((line) => line.trim()).filter((line) => JOB_LINE.test(line));
+  const recomputed = async (config, files, labels = []) => {
+    const { text, lines } = await verify({
+      jobs: ALL_SUCCESS(),
+      files: files.map((name) => changed(name)),
+      pull: { ...PULL, labels: labels.map((name) => ({ name })) },
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+    const line = /Plan \(recomputed\): (.*)\.$/m.exec(text);
+    assert.ok(line, text);
+    return { text: line[1], jobs: judgedJobs(lines) };
+  };
+  // What the judge requires under the planner's plan, every job of the run having succeeded: the
+  // job ids are those the verifier judged, so a job it leaves out is judged "missing" here.
+  const judgedUnderPlan = (config, plan, judged, labels) => {
+    const parsed = parseConfig(JSON.stringify(config));
+    const needs = {};
+    for (const line of judged) {
+      needs[/^\S+\s+([^\s:]+):/.exec(line)[1]] = { result: "success" };
+    }
+    const outputs = { mode: plan.mode, reason: plan.reason };
+    for (const [job, runs] of Object.entries(plan.jobs)) {
+      outputs[job] = String(runs);
+    }
+    needs[parsed.planJob] = { result: "success", outputs };
+    const context = { event: "pull_request", baseRef: PULL.base.ref, draft: PULL.draft, labels };
+    return judgedJobs(verifyResults(parsed, needs, context).lines);
+  };
+  const planned = (config, files, labels = []) => {
+    const parsed = parseConfig(JSON.stringify(config));
+    const untrusted = unreconstructedInput(parsed);
+    const plan = planJobs(parsed, {
+      event: "pull_request",
+      baseRef: PULL.base.ref,
+      changedFiles: files,
+      workspaces: readWorkspaces(FIXTURE, parsed.workspaces),
+      labels,
+      untrusted:
+        (parsed.components.length > 0
+          ? "components is set and the verifier doesn't read the component graphs: every job is required"
+          : "") ||
+        (parsed.crossEcosystemEdges === true
+          ? "crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required"
+          : "") ||
+        untrusted,
+    });
+    return { plan, text: `${plan.mode} (${plan.reason})` };
+  };
+
+  for (const [key, variants] of Object.entries(VARIANTS)) {
+    it(`recomputes the plan the planner makes, with ${key} set as the config allows`, async () => {
+      const handling = POLICY_INPUTS[key].handling;
+      for (const config of variants) {
+        for (const files of CHANGES) {
+          for (const labels of [[], ["ci:full"]]) {
+            const expected = planned(config, files, labels);
+            const got = await recomputed(config, files, labels);
+            const where = `${key} ${JSON.stringify(files)} ${JSON.stringify(labels)}`;
+            assert.equal(got.text, expected.text, where);
+            assert.ok(got.jobs.length > 0, where);
+            assert.deepEqual(got.jobs, judgedUnderPlan(config, expected.plan, got.jobs, labels), where);
+            if (handling === "event" || handling === "judge" || handling === "inert") {
+              const without = planned(key in raw ? raw : omit(key), files, labels);
+              assert.deepEqual(expected.plan, without.plan, `${key} changed a pull request's plan`);
+            }
+            if (handling === "full" && POLICY_INPUTS[key].active(parseConfig(JSON.stringify(config))[key])) {
+              assert.equal(expected.plan.mode, "full");
+              assert.ok(Object.values(expected.plan.jobs).every(Boolean));
+            }
+          }
+        }
+      }
+    });
+  }
+
+  // The plan isn't all the verifier reads from the config: `alwaysRun`, `release` and the job
+  // ids decide which results the judge requires. So, over change sets, labels and each job of the
+  // run skipped in turn: a reconstructed key set to another value must change the verifier's plan
+  // or its verdict somewhere (it is read), and an `event` or `inert` key must change neither.
+  const RUNS = [
+    IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" })),
+    ...IMPACT_JOBS()
+      .filter((entry) => entry.name !== "CI result")
+      .map((skipped) =>
+        IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: entry.name === skipped.name ? "skipped" : "success" }))
+      ),
+  ];
+  const verdict = async (config, files, labels, jobs) => {
+    const { code, lines } = await verify({
+      jobs,
+      files: files.map((name) => changed(name)),
+      pull: { ...PULL, labels: labels.map((name) => ({ name })) },
+      routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", JSON.stringify(config)) },
+    });
+    return [
+      code,
+      ...lines.filter((line) => /^\s*(ok|FAIL|Plan \(recomputed\))/.test(line)).map((line) => line.trim()),
+    ].join("\n");
+  };
+  const SCENARIOS = [];
+  // The template config's verdict for each scenario, computed once.
+  const RAW_VERDICTS = [];
+  for (const files of [
+    ["apps/api/src/server.ts"],
+    ["packages/ui/src/index.ts"],
+    ["README.md"],
+    ["unmapped/file.txt"],
+    ["db/schema.sql"],
+    ["scripts/ci/check.sh"],
+  ]) {
+    for (const labels of [[], ["ci:full"]]) {
+      for (const jobs of RUNS) {
+        SCENARIOS.push([files, labels, jobs]);
+      }
+    }
+  }
+
+  for (const [key, variants] of Object.entries(VARIANTS)) {
+    const { handling } = POLICY_INPUTS[key];
+    if (handling !== "reconstructed" && handling !== "event" && handling !== "inert") {
+      continue;
+    }
+    const same = (config) =>
+      JSON.stringify(parseConfig(JSON.stringify(config))) === JSON.stringify(parseConfig(TEMPLATE_CONFIG));
+    const differing = variants.filter((config) => !same(config));
+    if (handling === "reconstructed" && differing.length === 0) {
+      continue;
+    }
+    it(`${handling === "reconstructed" ? "reads" : "ignores"} ${key} in the plan and the verdict`, async () => {
+      let changes = 0;
+      for (const config of handling === "reconstructed" ? differing : variants) {
+        for (const [index, [files, labels, jobs]] of SCENARIOS.entries()) {
+          RAW_VERDICTS[index] ??= await verdict(raw, files, labels, jobs);
+          const before = RAW_VERDICTS[index];
+          const after = await verdict(config, files, labels, jobs);
+          if (handling === "reconstructed") {
+            changes += before === after ? 0 : 1;
+          } else {
+            assert.equal(after, before, `${key} ${JSON.stringify(files)} ${JSON.stringify(labels)}`);
+          }
+        }
+      }
+      if (handling === "reconstructed") {
+        assert.ok(changes > 0, `no value of ${key} changed anything the verifier decides`);
+      }
+    });
+  }
+
+  it("keeps the 1.4.1 regression: components require every job, with 1.4.1's own reason", async () => {
+    const config = { ...raw, components: ["go"] };
+    assert.equal(
+      (await recomputed(config, ["apps/api/src/server.ts"])).text,
+      "full (components is set and the verifier doesn't read the component graphs: every job is required)"
+    );
   });
 });
 
