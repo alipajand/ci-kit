@@ -4,7 +4,7 @@
 // `UPDATE_GOLDEN=1 node --test test/diagnose.test.mjs` rewrites the golden files.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -126,6 +126,12 @@ const CASES = {
     config: null,
     needs: { changes: { result: "success", outputs: { mode: "draft" } }, build: { result: "failure" } },
     context: DRAFT,
+  },
+  "no trusted config: require-inventory without a trusted inventory": {
+    config: null,
+    needs: { changes: plan("impact", []), build: success },
+    context: READY,
+    inventory: { trusted: null, untrusted: "ci.yml isn't on the base", requireTrusted: true },
   },
   "no trusted config: a conflict and a missing inventory job": {
     config: null,
@@ -330,6 +336,8 @@ const SECRETS = {
   masked: "my-own-masked-value",
   maskedLine2: "second-line-of-mask",
   pemBody: "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+  envToken: "plain-env-token-value",
+  dbPassword: "hunter3hunter3",
 };
 
 const SECRET_LOG = [
@@ -344,6 +352,8 @@ const SECRET_LOG = [
   `2026-11-30T10:00:01.0000000Z Authorization: Bearer ${SECRETS.bearer}`,
   `2026-11-30T10:00:01.0000000Z cloning https://ci:${SECRETS.urlPassword}@example.com/repo.git`,
   `2026-11-30T10:00:01.0000000Z password=${SECRETS.assigned}`,
+  `2026-11-30T10:00:01.0000000Z   GITHUB_TOKEN=${SECRETS.envToken}`,
+  `2026-11-30T10:00:01.0000000Z   DB_PASSWORD: "${SECRETS.dbPassword}"`,
   `2026-11-30T10:00:01.0000000Z echo ${SECRETS.masked} and ${SECRETS.maskedLine2}`,
   "-----BEGIN PRIVATE KEY-----",
   SECRETS.pemBody,
@@ -513,6 +523,7 @@ describe("ci-kit diagnose", () => {
     const answers = {
       "/repos/o/r/actions/runs/42": {
         event: "pull_request",
+        status: "completed",
         head_sha: "a".repeat(40),
         pull_requests: [{ number: 7 }],
       },
@@ -630,5 +641,135 @@ describe("ci-kit diagnose", () => {
       [...jobsFromApi([{ name: "odd", status: "completed", conclusion: "x!" }], null).byJob],
       [["odd", { conclusions: ["unknown"], step: null }]]
     );
+  });
+});
+
+describe("diagnose: what the jobs API can't tell, and the review's edge cases", () => {
+  it("leaves a job the jobs API doesn't name, or hasn't finished, to a note", () => {
+    const api = new Map([
+      ["changes", { conclusions: ["success"], step: null }],
+      ["worker", { conclusions: ["in_progress"], step: null }],
+    ]);
+    const apiNeeds = needsFromApi(api, "result");
+    const result = diagnoseRun(CONFIG, apiNeeds, READY, { api, outputsKnown: false });
+    assert.deepEqual(result.diagnoses, []);
+    assert.ok(result.notes.some((note) => /^worker haven't finished/.test(note)));
+    assert.ok(result.notes.some((note) => /^build, .* aren't among the run's jobs/.test(note)));
+    // The plan job itself unnamed: the plan is unknown, not unusable.
+    const noPlan = diagnoseRun(CONFIG, { build: { result: "failure" } }, READY, { outputsKnown: false });
+    assert.equal(noPlan.plan.usable, null);
+    assert.deepEqual(
+      noPlan.diagnoses.map((item) => [item.class, item.job]),
+      [["failure", "build"]]
+    );
+    assert.ok(noPlan.notes.some((note) => /plan job changes isn't among the run's jobs/.test(note)));
+    // With saved needs, a missing job is still a wiring diagnosis.
+    const saved = diagnoseRun(CONFIG, needs(plan("impact", ["worker"]), { worker: undefined }), READY);
+    assert.deepEqual(
+      saved.diagnoses.map((item) => [item.class, item.cause, item.job]),
+      [["wiring", "not-in-needs", "worker"]]
+    );
+  });
+
+  it("calls a deselected job that was cancelled under exactPlan a cancellation, not a job that ran", () => {
+    const value = needs(plan("impact", ["worker"]), { worker: success, "test-api": { result: "cancelled" } });
+    assert.equal(verifyResults(EXACT, value, READY).ok, false);
+    assert.deepEqual(
+      diagnoseRun(EXACT, value, READY).diagnoses.map((item) => [item.class, item.job, item.detail]),
+      [
+        [
+          "cancellation",
+          "test-api",
+          "test-api was cancelled (deselected by the plan, under exactPlan, so it had to skip)",
+        ],
+      ]
+    );
+  });
+
+  it("reports a missing plan job once, as wiring", () => {
+    const result = diagnoseRun(CONFIG, needs(undefined, ran([...PLANNED])), READY);
+    assert.deepEqual(
+      result.diagnoses.map((item) => [item.class, item.job]),
+      [["wiring", "changes"]]
+    );
+    assert.deepEqual(result.plan, { usable: false, mode: null, problems: ["changes isn't in needs"] });
+  });
+
+  it("refuses a file over 16 MiB before reading it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", []))));
+    writeFileSync(join(dir, "huge.log"), "");
+    truncateSync(join(dir, "huge.log"), 16 * 1024 * 1024 + 1);
+    const result = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--needs", "pass.json", "--log", "huge.log", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(result.code, EXIT.environment);
+    assert.equal(result.json.error, "huge.log is larger than 16 MiB");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("judges a merge group's impact plan as CI result did, with the base's config", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    const root = join(dir, "repo");
+    cpSync(FIXTURE, root, { recursive: true });
+    const configFile = join(root, ".github/ci-kit.json");
+    writeFileSync(
+      configFile,
+      JSON.stringify({ ...JSON.parse(readFileSync(configFile, "utf8")), mergeQueue: { plan: "impact" } })
+    );
+    writeFileSync(join(dir, "queue.json"), JSON.stringify(needs(plan("impact", ["worker"]), ran(["worker"]))));
+    const withBranch = await capture(runDiagnose, {
+      argv: ["--root", root, "--needs", "queue.json", "--event", "merge_group", "--branch", "develop", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.equal(withBranch.code, EXIT.ok, withBranch.out);
+    assertContract("diagnose", withBranch.json);
+    assert.equal(withBranch.json.verdict.ok, true);
+    assert.equal(withBranch.json.plan.usable, true);
+    assert.ok(withBranch.json.notes.some((note) => /as if CI result read the config from its base/.test(note)));
+    // Without a branch, the plan can't be scoped: a note says what to pass.
+    const noBranch = await capture(runDiagnose, {
+      argv: ["--root", root, "--needs", "queue.json", "--event", "merge_group", "--json"],
+      root: dir,
+      env: {},
+    });
+    assert.ok(noBranch.json.notes.some((note) => /pass --branch with the merge queue's target branch/.test(note)));
+    // From the jobs API: the target branch from the merge queue's branch name, and a run still going.
+    const sha = "b".repeat(40);
+    const get = async (path) =>
+      ({
+        "/repos/o/r/actions/runs/9": {
+          event: "merge_group",
+          status: "in_progress",
+          head_sha: sha,
+          head_branch: `gh-readonly-queue/develop/pr-12-${"c".repeat(40)}`,
+          pull_requests: [],
+        },
+        "/repos/o/r/actions/runs/9/jobs": {
+          total_count: 1,
+          jobs: [{ name: "changes", status: "completed", conclusion: "success" }],
+        },
+      })[path.split("?")[0]];
+    const api = await capture(runDiagnose, {
+      argv: ["--root", root, "--run-id", "9", "--repository", "o/r", "--needs", "queue.json", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    assert.equal(api.json.context.branch, "develop");
+    assert.equal(api.json.verdict.ok, true);
+    assert.ok(api.json.notes.includes("run 9 hasn't completed: diagnose it again when it has"));
+    const apiOnly = await capture(runDiagnose, {
+      argv: ["--root", root, "--run-id", "9", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    assert.equal(apiOnly.code, EXIT.findings, "a run that hasn't completed isn't ok");
+    assert.deepEqual(apiOnly.json.diagnoses, []);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

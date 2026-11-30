@@ -454,7 +454,9 @@ export async function runResult({
       source.config,
       needs,
       { ...context, sha, configOrigin: source.origin },
-      source.config ? { planProblems: checked.problems } : { inventory }
+      source.config
+        ? { planProblems: checked.problems }
+        : { inventory: { ...inventory, requireTrusted: bootstrap === "require-inventory" } }
     );
     diagnostics = diagnosesMarkdown(found, markdownText);
   } catch {

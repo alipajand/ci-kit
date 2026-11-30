@@ -10,7 +10,7 @@
       "const": "ci-kit.diagnose/v1"
     },
     "ok": {
-      "description": "True when CI result passes (with --needs), or nothing was diagnosed (--run-id alone).",
+      "description": "True when CI result passes (with --needs), or the run has completed and nothing was diagnosed (--run-id alone).",
       "type": "boolean"
     },
     "error": {
@@ -154,6 +154,7 @@
             "ran-deselected",
             "pinned-sha",
             "inventory",
+            "no-inventory",
             "failure",
             "cancellation",
             "timeout",

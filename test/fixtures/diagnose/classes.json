@@ -138,19 +138,8 @@
         "cause": "not-in-needs",
         "job": "changes",
         "result": "missing",
-        "detail": "the plan job changes isn't in the result job's needs, so there is no plan",
+        "detail": "the plan job changes isn't in the result job's needs, so there is no plan and every planned job had to run",
         "todo": "Add the job to the result job's `needs:` (ci-kit lint reports it), or remove it from the config."
-      },
-      {
-        "class": "unusable-plan",
-        "cause": "plan-job",
-        "job": "changes",
-        "result": "missing",
-        "detail": "the plan job changes isn't in needs, so every planned job had to run",
-        "problems": [
-          "changes ended missing"
-        ],
-        "todo": "Open the plan job's log and make it succeed. Until it does, every planned job has to run and succeed."
       }
     ],
     "notes": [],
@@ -158,7 +147,7 @@
       "usable": false,
       "mode": null,
       "problems": [
-        "changes ended missing"
+        "changes isn't in needs"
       ]
     }
   },
@@ -279,7 +268,7 @@
         "job": "worker",
         "result": "cancelled",
         "detail": "worker was cancelled",
-        "todo": "Re-run the job. If a newer run cancelled it (a concurrency group with cancel-in-progress), that run's result is the one that counts; a cancelled job never passes."
+        "todo": "Re-run the job. If a newer run cancelled it (a concurrency group with cancel-in-progress), that run's result is the one that counts; if it hit its `timeout-minutes`, make it faster or raise the limit. A cancelled job never passes."
       }
     ],
     "notes": [],
@@ -430,6 +419,27 @@
         "result": null,
         "detail": "the pull request is a draft",
         "todo": "Mark the pull request ready for review: a draft never passes CI result."
+      }
+    ],
+    "notes": [
+      "there is no trusted config, so the plan isn't classified"
+    ],
+    "plan": {
+      "usable": null,
+      "mode": null,
+      "problems": []
+    }
+  },
+  "no trusted config: require-inventory without a trusted inventory": {
+    "verdict": "fail",
+    "diagnoses": [
+      {
+        "class": "wiring",
+        "cause": "no-inventory",
+        "job": null,
+        "result": null,
+        "detail": "there is no trusted job inventory (ci.yml isn't on the base), and bootstrap: require-inventory fails the run without one",
+        "todo": "Land the workflow and the ci-kit config on the base branch first, or give the result action `bootstrap: allow` while they aren't there."
       }
     ],
     "notes": [
