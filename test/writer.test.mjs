@@ -46,15 +46,25 @@ const MODES = [{ bound: false }, ...(bindsDirectories() ? [{ bound: true }] : []
  * original at `<path>.old`. False when the OS refuses to move a directory ci-kit holds open.
  */
 function swap(path, target) {
+  if (!moved(path, `${path}.old`)) return false;
+  symlinkSync(target, path, "junction");
+  return true;
+}
+
+/** Renames `from` to `to`. False when Windows refuses to move a directory ci-kit holds open. */
+function moved(from, to) {
   try {
-    renameSync(path, `${path}.old`);
+    renameSync(from, to);
   } catch (error) {
     if (WINDOWS && ["EPERM", "EBUSY", "EACCES"].includes(error.code)) return false;
     throw error;
   }
-  symlinkSync(target, path, "junction");
   return true;
 }
+
+/** Records in the test output which branch ran, so a CI log shows what each platform did. */
+const report = (t, swapped) =>
+  t.diagnostic(swapped ? "the directory was replaced" : "the OS refused to move a directory held open");
 
 /** The entries of `dir`, sorted, without temporary files. */
 const listing = (dir) =>
@@ -230,7 +240,7 @@ describe("directories replaced while the writer runs (#82)", () => {
   for (const { bound } of MODES) {
     const mode = bound ? "bound" : "by path";
 
-    it(`refuses a directory below the root replaced after staging, and writes nothing outside (${mode})`, () => {
+    it(`refuses a directory below the root replaced after staging, and writes nothing outside (${mode})`, (t) => {
       const root = temp();
       const outside = temp();
       writeFileSync(join(outside, "keep.txt"), "outside\n");
@@ -247,6 +257,7 @@ describe("directories replaced while the writer runs (#82)", () => {
         failure = error;
       }
       assert.deepEqual(readdirSync(outside), ["keep.txt"], "nothing written outside the root");
+      report(t, swapped);
       if (!swapped) {
         assert.equal(failure, undefined);
         assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
@@ -275,7 +286,7 @@ describe("directories replaced while the writer runs (#82)", () => {
       assert.deepEqual(readdirSync(outside), []);
     });
 
-    it(`refuses a root moved and replaced after staging (${mode})`, () => {
+    it(`refuses a root moved and replaced after staging (${mode})`, (t) => {
       const parent = temp();
       const root = join(parent, "repo");
       const outside = temp();
@@ -292,13 +303,14 @@ describe("directories replaced while the writer runs (#82)", () => {
         failure = error;
       }
       assert.deepEqual(readdirSync(outside), []);
+      report(t, swapped);
       if (!swapped) return assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
       assert.equal(failure?.code, "EUNSAFE");
       assert.match(failure.message, /^the root was moved or replaced/);
       assert.deepEqual(listing(`${root}.old`), []);
     });
 
-    it(`refuses a directory above the root replaced after staging (${mode})`, () => {
+    it(`refuses a directory above the root replaced after staging (${mode})`, (t) => {
       const grand = temp();
       const root = join(grand, "p", "repo");
       mkdirSync(root, { recursive: true });
@@ -321,6 +333,7 @@ describe("directories replaced while the writer runs (#82)", () => {
       } catch (error) {
         failure = error;
       }
+      report(t, swapped);
       if (!swapped) return assert.equal(readFileSync(join(root, "a.txt"), "utf8"), "mine\n");
       assert.equal(failure?.code, "EUNSAFE");
       assert.match(failure.message, /^the root or a directory above it was moved or replaced/);
@@ -353,7 +366,51 @@ describe("directories replaced while the writer runs (#82)", () => {
       assert.deepEqual(listing(root), ["a.txt"]);
     });
 
-    it(`a directory replaced after the last check: ${bound ? "the file stays in the directory checked" : "the rename fails"} (${mode})`, () => {
+    it(`a directory moved outside the repository after the last check: ${bound ? "the write follows it, and is reported" : "the rename fails"} (${mode})`, (t) => {
+      // The residual no platform closes. Bound (Linux), the rename resolves names in the
+      // directory held open, which is now outside the repository: the file is written there, and
+      // the check after the publish reports it (EUNSAFE, published). By path (macOS, Windows,
+      // and Linux unbound), the rename looks the temporary file up at the old path, doesn't find
+      // it, and fails with nothing written.
+      const root = temp();
+      const elsewhere = join(temp(), "a");
+      mkdirSync(join(root, "a"));
+      writeFileSync(join(root, "a/b.txt"), "old\n");
+      const plans = [planWrite(root, "a/b.txt", "mine\n", { replace: true })];
+      let swapped = false;
+      const at = (point) => {
+        if (point === "publish") swapped = moved(join(root, "a"), elsewhere);
+      };
+      let failure;
+      try {
+        applyWrites(root, plans, { at, bound });
+      } catch (error) {
+        failure = error;
+      }
+      report(t, swapped);
+      if (!swapped) return assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
+      assert.ok(!existsSync(join(root, "a")));
+      if (bound) {
+        assert.equal(failure?.code, "EUNSAFE");
+        assert.match(failure.message, /^a was moved or replaced while ci-kit was writing/);
+        assert.equal(failure.published, true);
+        assert.deepEqual(
+          failure.files.map((file) => [file.path, file.written]),
+          [["a/b.txt", true]]
+        );
+        assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "mine\n", "written outside the repository");
+      } else {
+        assert.equal(failure?.code, "ENOENT");
+        assert.deepEqual(failure.files, []);
+        assert.equal(readFileSync(join(elsewhere, "b.txt"), "utf8"), "old\n");
+      }
+      // Bound, the temporary file was renamed into place. By path, ci-kit looks for it where the
+      // directory was, so it stays in the directory that moved; its name says what it is.
+      const left = readdirSync(elsewhere).filter((name) => TEMPORARY.test(name));
+      assert.equal(left.length, bound ? 0 : 1, left.join(", "));
+    });
+
+    it(`a directory replaced after the last check: ${bound ? "the file stays in the directory checked" : "the rename fails"} (${mode})`, (t) => {
       // The residual window: after the last check, right before the rename. Bound (Linux), the
       // rename resolves names in the directory held open, so the file lands there, wherever it
       // is now, and the check after the publish reports the move. By path, the rename looks the
@@ -374,6 +431,7 @@ describe("directories replaced while the writer runs (#82)", () => {
         failure = error;
       }
       assert.deepEqual(readdirSync(outside), [], "nothing written outside the root");
+      report(t, swapped);
       if (!swapped) return assert.equal(readFileSync(join(root, "a/b.txt"), "utf8"), "mine\n");
       if (bound) {
         assert.equal(failure?.code, "EUNSAFE");
