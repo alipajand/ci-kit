@@ -24,7 +24,7 @@
  * the plain-text encoder (src/encode.mjs) before it is shown.
  */
 
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
@@ -112,12 +112,14 @@ const UNFINISHED = new Set(["queued", "in_progress", "waiting", "pending", "requ
  *   declared?: { where: string, jobs: string[] } | null } }} [options]
  *   `planProblems`: problems found outside the outputs (plan evidence), as the judge takes them.
  *   `api`: per job id, the jobs API's conclusions and first failed steps, one per matrix leg.
+ *   `planKnown`: false when the plan can't be judged as CI result judged it (a merge group with
+ *   no known target branch): its outputs are then left unclassified, as without them.
  *   `outputsKnown`: false when `needs` came from the jobs API, which has no outputs: the plan
  *   can't be classified then, and a note says so.
  * @returns {{ diagnoses: object[], notes: string[], plan: { usable: boolean | null, mode: string | null, problems: string[] } }}
  */
 export function diagnoseRun(config, needs, context, options = {}) {
-  const { planProblems: extra = [], api = null, outputsKnown = true, inventory = {} } = options;
+  const { planProblems: extra = [], api = null, outputsKnown = true, inventory = {}, planKnown = true } = options;
   const diagnoses = [];
   const notes = [];
   const plan = { usable: null, mode: null, problems: [] };
@@ -231,6 +233,8 @@ export function diagnoseRun(config, needs, context, options = {}) {
       problems: plan.problems,
       ...(planStep ? { step: planStep } : {}),
     });
+  } else if (!planKnown) {
+    // The caller says why in its own note.
   } else if (!outputsKnown) {
     notes.push(
       `the jobs API has no job outputs, so the plan of ${planJob} isn't classified: pass --needs with the run's toJSON(needs) for that`
@@ -253,7 +257,7 @@ export function diagnoseRun(config, needs, context, options = {}) {
   }
   // Without the outputs nothing is known about what the plan required: only results that never
   // pass are classified.
-  const unknownPlan = planUnknown || (!outputsKnown && planResult === "success");
+  const unknownPlan = planUnknown || ((!outputsKnown || !planKnown) && planResult === "success");
 
   // `plannedJob`: a job the plan selects, whose guard must run it when there is no usable plan.
   // `fromPlan`: whether the requirement depends on the plan's outputs (a manual run's doesn't).
@@ -569,9 +573,19 @@ function readUserFile(cwd, path) {
     const fd = openSync(resolve(cwd, path), "r");
     try {
       if (fstatSync(fd).size > MAX_FILE) return { error: `${path} is larger than 16 MiB` };
-      const bytes = readFileSync(fd);
-      if (bytes.length > MAX_FILE) return { error: `${path} is larger than 16 MiB` };
-      return { text: bytes.toString("utf8") };
+      // At most one byte past the limit is read, whatever the size said: a file that grows, or a
+      // device or pipe that reports none, is refused without reading it all.
+      const chunks = [];
+      let total = 0;
+      const chunk = Buffer.alloc(64 * 1024);
+      for (;;) {
+        const read = readSync(fd, chunk, 0, Math.min(chunk.length, MAX_FILE + 1 - total), null);
+        if (read === 0) break;
+        chunks.push(Buffer.from(chunk.subarray(0, read)));
+        total += read;
+        if (total > MAX_FILE) return { error: `${path} is larger than 16 MiB` };
+      }
+      return { text: Buffer.concat(chunks, total).toString("utf8") };
     } finally {
       closeSync(fd);
     }
@@ -751,13 +765,18 @@ export async function runDiagnose({
   }
   const outputsKnown = needs !== null;
   if (needs === null) needs = needsFromApi(api, config.resultJob);
+  let planKnown = true;
   if (context.event === "merge_group" && config.mergeQueue?.plan === "impact") {
     // CI result scopes a merge group only with the base's config and the event's own commits,
     // neither known here: assume both, so an impact plan reads as the judge read it.
     const queued = headBranch.match(/^gh-readonly-queue\/(.+)\/pr-[0-9]+-[0-9a-f]{40}$/);
     if (options.branch === undefined && queued && isPlainBranch(queued[1])) context.baseRef = queued[1];
     if (context.baseRef === "") {
-      notes.push("pass --branch with the merge queue's target branch, so its impact plan can be checked");
+      // Judged without its target branch, a valid impact plan would read as unusable.
+      planKnown = false;
+      notes.push(
+        "the merge queue's target branch isn't known, so the plan and the verdict aren't worked out: pass --branch with it"
+      );
     } else {
       const head = context.runSha ?? "unknown";
       context.runSha = head;
@@ -769,11 +788,11 @@ export async function runDiagnose({
     }
   }
 
-  const result = diagnoseRun(config, needs, context, { api, outputsKnown });
+  const result = diagnoseRun(config, needs, context, { api, outputsKnown, planKnown });
   // The verdict comes from the judge itself, only when the saved needs carry the plan's outputs. A
   // manual run with pinnedSha isn't judged here: its sha input isn't known locally.
   const pinned = config.manual?.pinnedSha && context.event === config.manual.event;
-  const verdict = outputsKnown && !pinned ? verifyResults(config, needs, context) : null;
+  const verdict = outputsKnown && planKnown && !pinned ? verifyResults(config, needs, context) : null;
   const allNotes = [
     ...notes,
     ...result.notes,

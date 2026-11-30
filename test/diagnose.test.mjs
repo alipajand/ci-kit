@@ -697,6 +697,31 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
     assert.deepEqual(result.plan, { usable: false, mode: null, problems: ["changes isn't in needs"] });
   });
 
+  it("reads at most one byte past 16 MiB, by bytes, whatever the file reports", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", []))));
+    const limit = 16 * 1024 * 1024;
+    const log = (file) =>
+      capture(runDiagnose, {
+        argv: ["--root", FIXTURE, "--needs", "pass.json", "--log", file, "--json"],
+        root: dir,
+        env: {},
+      });
+    // Exactly 16 MiB passes; one byte more doesn't.
+    writeFileSync(join(dir, "exact.log"), Buffer.alloc(limit, "a\n"));
+    assert.equal((await log("exact.log")).code, EXIT.ok);
+    // Two-byte characters: fewer characters than the limit, more bytes.
+    writeFileSync(join(dir, "wide.log"), "é".repeat(limit / 2 + 1));
+    assert.equal((await log("wide.log")).json.error, "wide.log is larger than 16 MiB");
+    writeFileSync(join(dir, "wide-exact.log"), "é\n".repeat(limit / 3) + "x".repeat(limit % 3));
+    assert.equal((await log("wide-exact.log")).code, EXIT.ok);
+    // A device that reports no size and never ends is refused after the limit.
+    if (process.platform !== "win32") {
+      assert.equal((await log("/dev/zero")).json.error, "/dev/zero is larger than 16 MiB");
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it("refuses a file over 16 MiB before reading it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
     writeFileSync(join(dir, "pass.json"), JSON.stringify(needs(plan("impact", []))));
@@ -738,7 +763,12 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
       root: dir,
       env: {},
     });
-    assert.ok(noBranch.json.notes.some((note) => /pass --branch with the merge queue's target branch/.test(note)));
+    assert.ok(noBranch.json.notes.some((note) => /target branch isn't known.*pass --branch/.test(note)));
+    // Unjudged, not failed: a valid impact plan isn't reported as unusable.
+    assert.equal(noBranch.code, EXIT.ok);
+    assert.equal(noBranch.json.verdict, null);
+    assert.equal(noBranch.json.plan.usable, null);
+    assert.deepEqual(noBranch.json.diagnoses, []);
     // From the jobs API: the target branch from the merge queue's branch name, and a run still going.
     const sha = "b".repeat(40);
     const get = async (path) =>

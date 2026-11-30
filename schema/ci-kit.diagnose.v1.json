@@ -63,7 +63,7 @@
       }
     },
     "verdict": {
-      "description": "CI result's own verdict on the saved needs, with its lines; null without --needs, or for a manual run with pinnedSha, whose sha input isn't known locally.",
+      "description": "CI result's own verdict on the saved needs, with its lines; null without --needs, for a manual run with pinnedSha, whose sha input isn't known locally, or for a merge group planned with mergeQueue impact whose target branch isn't known.",
       "type": ["object", "null"],
       "required": ["ok", "lines"],
       "properties": {
