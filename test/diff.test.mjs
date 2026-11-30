@@ -206,6 +206,16 @@ describe("diff: config changes and job changes", () => {
     ]);
     assert.deepEqual(configChanges(null, { a: 1 }), [{ pointer: "", change: "added", head: { a: 1 } }]);
     assert.deepEqual(configChanges({ a: [1] }, { a: [1] }), []);
+    // A null inside a config is a value: unchanged, or changed to and from something else.
+    assert.deepEqual(configChanges({ $schema: null, a: 1 }, { $schema: null, a: 1 }), []);
+    assert.deepEqual(configChanges({ $schema: null }, { $schema: "x" }), [
+      { pointer: "/$schema", change: "changed", base: null, head: "x" },
+    ]);
+    assert.deepEqual(configChanges({ a: { b: 1 } }, { a: null }), [
+      { pointer: "/a", change: "changed", base: { b: 1 }, head: null },
+    ]);
+    // Only a missing base config, the bootstrap, is one change at the root.
+    assert.deepEqual(configChanges(undefined, { a: null }), [{ pointer: "", change: "added", head: { a: null } }]);
   });
 
   it("names each job either plan has, the head's first", () => {

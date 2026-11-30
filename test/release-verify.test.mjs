@@ -503,7 +503,10 @@ describe("release verify-upgrade: upgrade provenance", () => {
 });
 
 describe("ci-kit release verify and verify-upgrade", () => {
-  const run = async (argv, { root = mkdtempSync(join(tmpdir(), "ci-kit-verify-cli-")), env = {}, input } = {}) => {
+  const run = async (
+    argv,
+    { root = mkdtempSync(join(tmpdir(), "ci-kit-verify-cli-")), env = {}, input, writeSummary = () => {} } = {}
+  ) => {
     const out = [];
     const { deps } = world(input);
     try {
@@ -512,7 +515,7 @@ describe("ci-kit release verify and verify-upgrade", () => {
         root,
         env,
         out: (line) => out.push(line),
-        writeSummary: () => {},
+        writeSummary,
         remote: deps,
       });
       return { code, text: out.join("\n") };
@@ -581,6 +584,23 @@ describe("ci-kit release verify and verify-upgrade", () => {
     });
     assert.deepEqual([failed.code, failed.document.ok], [1, false]);
     assert.ok(failed.document.failed > 0);
+
+    // The job summary is written first: one that can't be written fails before any document.
+    const printed = [];
+    await assert.rejects(
+      runRelease({
+        argv: ["verify", "--signers", "signers", "--json"],
+        root: withSigners(),
+        env: {},
+        out: (line) => printed.push(line),
+        writeSummary: () => {
+          throw new Error("EACCES: the job summary can't be written");
+        },
+        remote: world().deps,
+      }),
+      /EACCES/
+    );
+    assert.deepEqual(printed, [], "no document before a summary that failed");
   });
 
   it("exits 2 without a repository or a release tag", async () => {

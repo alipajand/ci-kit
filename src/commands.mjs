@@ -757,6 +757,9 @@ export async function runRelease({
 
   const verdict = verdictOf(report.results);
   if (options.json) {
+    // The job summary first: a summary that can't be written then fails the command before any
+    // document is printed, never after a document that says ok.
+    writeSummary(report.lines.join("\n"));
     // One document on stdout, nothing else: the workflow commands and the table stay out of it.
     out(
       jsonText({
@@ -768,7 +771,6 @@ export async function runRelease({
         unknown: verdict.unknown,
       })
     );
-    writeSummary(report.lines.join("\n"));
     return verdict.code;
   }
   if (env.GITHUB_ACTIONS === "true") {

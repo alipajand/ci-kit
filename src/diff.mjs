@@ -47,8 +47,13 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * there is none): [{ pointer, change, base?, head? }], in the head's key order and then the
  * removed keys. Objects are compared key by key; any other value, a list included, as a whole.
  */
-export function configChanges(base, head, pointer = "") {
-  if (base === null || base === undefined) return [{ pointer, change: "added", head }];
+export function configChanges(base, head) {
+  // Only the whole config can be missing; a null inside one is a value like any other.
+  if (base === null || base === undefined) return [{ pointer: "", change: "added", head }];
+  return valueChanges(base, head, "");
+}
+
+function valueChanges(base, head, pointer) {
   if (!isObject(base) || !isObject(head)) {
     return same(base, head) ? [] : [{ pointer, change: "changed", base, head }];
   }
@@ -56,7 +61,7 @@ export function configChanges(base, head, pointer = "") {
   for (const [key, value] of Object.entries(head)) {
     const at = `${pointer}/${segment(key)}`;
     if (!Object.hasOwn(base, key)) changes.push({ pointer: at, change: "added", head: value });
-    else changes.push(...configChanges(base[key], value, at));
+    else changes.push(...valueChanges(base[key], value, at));
   }
   for (const [key, value] of Object.entries(base)) {
     if (!Object.hasOwn(head, key))
