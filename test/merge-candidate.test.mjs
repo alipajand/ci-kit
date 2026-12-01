@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
 import { runContext } from "../src/github.mjs";
+import { fieldKeys, readWorkflow, scalarOf } from "../src/workflow.mjs";
 import { planJobs, planProblems } from "../src/plan.mjs";
 import { verifyResults } from "../src/result.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -72,7 +73,19 @@ describe("fresh verification of the merge candidate", () => {
       for (const type of ["opened", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled"]) {
         assert.ok(types?.includes(type), type);
       }
-      assert.doesNotMatch(ci, /^ +actions: read/m, "no remerge lookup, so no actions: read");
+      // No remerge lookup, so the plan job never reads the Actions API. The result job does, only to
+      // check where the plan's evidence came from (plan-authenticity: api, #26).
+      const granted = [...ci.matchAll(/^ +actions: read(.*)$/gm)];
+      assert.equal(granted.length, 1, "actions: read once");
+      assert.match(granted[0][1], /plan-authenticity/);
+      // In the result job's own permissions, not a later job's.
+      const wf = readWorkflow(ci);
+      const result = wf.jobs.find((job) => job.id === "result");
+      const permissions = result.keys.get("permissions");
+      assert.ok(permissions, "the result job sets permissions");
+      assert.equal(scalarOf(fieldKeys(wf.lines, permissions).get("actions")), "read");
+      const line = wf.lines.indexOf(granted[0][0]);
+      assert.ok(line > permissions.line && line < permissions.end, "the grant is in the result job's permissions");
     });
   });
 

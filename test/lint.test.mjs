@@ -960,11 +960,176 @@ describe("plan wiring", () => {
         plan
     );
     assert.deepEqual(ignored, []);
+    // Since 1.7.0 (#26) nothing may run after the plan either: a job output could name that step.
     const after = broken(
       "          config-source: base\n\n  # Always-run",
       "          config-source: base\n\n      - name: After\n        run: echo done\n\n  # Always-run"
     );
-    assert.deepEqual(after, []);
+    assert.deepEqual(after, [
+      "plan-isolation: Step `After` runs in `changes` after the plan. Nothing may: a job output could name it " +
+        "instead of the plan, and it runs with the plan job's token. Move it to another job.",
+    ]);
+  });
+
+  it("lets the plan job do nothing but check out and plan (#26)", () => {
+    const end = "          config-source: base\n\n  # Always-run";
+    const rules = (from, to) => broken(from, to).filter((line) => line.startsWith("plan-isolation: "));
+    // Another action after the plan, and a second plan step.
+    assert.match(
+      rules(
+        end,
+        end.replace("\n\n  #", "\n      - uses: actions/upload-artifact@" + "0".repeat(40) + "\n\n  #")
+      ).join(),
+      /Step `actions\/upload-artifact@0{40}` runs in `changes` after the plan/
+    );
+    const second =
+      "          config-source: base\n      - id: again\n        uses: alipajand/ci-kit/plan@" +
+      "0".repeat(40) +
+      "\n\n  #";
+    assert.match(rules(end, second.replace("  #", "  # Always-run")).join(), /A second plan step runs in `changes`/);
+    // Write permissions, `write-all`, and permissions ci-kit can't read.
+    const perms = "      contents: read\n      pull-requests: read # the merge-conflict check\n    outputs:";
+    assert.match(
+      rules(perms, perms.replace("contents: read", "contents: write")).join(),
+      /gets a token that can write \(contents: write\)/
+    );
+    const block = "    permissions:\n" + perms;
+    assert.match(
+      rules(block, "    permissions: write-all\n    outputs:").join(),
+      /gets a token that can write \(write-all\)/
+    );
+    assert.deepEqual(rules(block, "    permissions: read-all\n    outputs:"), []);
+    assert.deepEqual(rules(block, "    permissions: {}\n    outputs:"), []);
+    assert.match(
+      rules(block, "    permissions: ${{ 'read-all' }}\n    outputs:").join(),
+      /can't read the plan job's `permissions:` with certainty/
+    );
+    assert.match(
+      rules(perms, perms.replace("contents: read", "contents: ${{ 'read' }}")).join(),
+      /can't read the plan job's `permissions:` with certainty/
+    );
+    // A key the reader skips (`contents : write`, a flow mapping) isn't read-only either.
+    for (const scope of ["contents : write", "? contents\n      : write", "{ contents: write }"]) {
+      const text = scope.startsWith("{") ? `    permissions: ${scope}\n    outputs:` : null;
+      assert.match(
+        (text ? rules(block, text) : rules(perms, perms.replace("contents: read", scope))).join(),
+        /can't read the plan job's `permissions:` with certainty/,
+        scope
+      );
+    }
+    // `env:` on the job, on the plan step, or a loader variable for every job; a container; a matrix.
+    assert.match(
+      rules(
+        block,
+        block.replace("    outputs:", "    env:\n      NODE_OPTIONS: --require ./x.js\n    outputs:")
+      ).join(),
+      /Plan job `changes` sets `env:`/
+    );
+    const step = "        id: plan\n";
+    assert.match(
+      rules(step, step + "        env:\n          NODE_OPTIONS: --require ./x.js\n").join(),
+      /Step `Plan the jobs` in `changes` sets `env:`/
+    );
+    assert.match(
+      rules(
+        "permissions:\n  contents: read\n\n",
+        "permissions:\n  contents: read\n\nenv:\n  NODE_OPTIONS: --require ./x.js\n  FORCE_COLOR: 1\n\n"
+      ).join(),
+      /The workflow sets `NODE_OPTIONS` for every job/
+    );
+    // The search path for the programs the plan runs (a `git` from the checkout), and git's own variables.
+    for (const name of [
+      "PATH",
+      "Path",
+      "node_options",
+      "GIT_CONFIG_COUNT",
+      "GIT_CONFIG_KEY_0",
+      "GIT_EXEC_PATH",
+      "BASH_ENV",
+    ]) {
+      assert.match(
+        rules(
+          "permissions:\n  contents: read\n\n",
+          `permissions:\n  contents: read\n\nenv:\n  ${name}: ./tools\n  FORCE_COLOR: 1\n\n`
+        ).join(),
+        new RegExp(`The workflow sets \`${name}\` for every job, .* what git shows it`),
+        name
+      );
+    }
+    assert.deepEqual(
+      rules("permissions:\n  contents: read\n\n", "permissions:\n  contents: read\n\nenv:\n  FORCE_COLOR: 1\n\n"),
+      []
+    );
+    // A workflow `env:` the reader can't take key by key could hide one.
+    for (const env of ["env: { NODE_OPTIONS: --require ./x.js }", "env:\n  NODE_OPTIONS : --require ./x.js"]) {
+      assert.match(
+        rules("permissions:\n  contents: read\n\n", `permissions:\n  contents: read\n\n${env}\n\n`).join(),
+        /can't read the workflow's `env:` with certainty/,
+        env
+      );
+    }
+    assert.deepEqual(rules("permissions:\n  contents: read\n\n", "permissions:\n  contents: read\n\nenv: {}\n\n"), []);
+    assert.match(
+      rules(block, block.replace("    outputs:", "    container: node:24\n    outputs:")).join(),
+      /sets `container:`/
+    );
+    assert.match(
+      rules(
+        block,
+        block.replace("    outputs:", "    strategy:\n      matrix:\n        n: [1, 2]\n    outputs:")
+      ).join(),
+      /sets `strategy:`: a matrix runs several plans/
+    );
+    assert.match(
+      rules(
+        block,
+        block.replace("    outputs:", "    services:\n      db:\n        image: postgres:17\n    outputs:")
+      ).join(),
+      /sets `services:`: service containers run other code beside the plan/
+    );
+    // A self-hosted runner, in any spelling of runs-on; an ignore comment for an ephemeral one.
+    const runner =
+      "    # Runs on a draft too: its plan selects the draft profile's jobs, or none without one.\n    runs-on: ubuntu-24.04";
+    for (const value of ["self-hosted", "[self-hosted, linux]", "\n      - self-hosted\n      - linux"]) {
+      assert.match(rules(runner, runner.replace("ubuntu-24.04", value)).join(), /runs on a self-hosted runner/, value);
+    }
+    assert.deepEqual(
+      rules(runner, runner.replace("ubuntu-24.04", "self-hosted # ci-kit-ignore: plan-isolation ephemeral runners")),
+      []
+    );
+    // A runner ci-kit can't tell is GitHub-hosted: a group, a custom label, two labels, an expression.
+    for (const value of [
+      "\n      group: internal-builders",
+      "[linux, x64]",
+      "build-box",
+      "[ubuntu-24.04, gpu]",
+      "${{ inputs.runner }}",
+    ]) {
+      assert.match(
+        rules(runner, runner.replace("ubuntu-24.04", value)).join(),
+        /can't tell that plan job `changes`'s `runs-on:` is a GitHub-hosted runner/,
+        value
+      );
+    }
+    for (const value of ["ubuntu-latest", "ubuntu-22.04-arm", "windows-11-arm", "macos-15-xlarge", "[ubuntu-24.04]"]) {
+      assert.deepEqual(rules(runner, runner.replace("ubuntu-24.04", value)), [], value);
+    }
+    assert.deepEqual(
+      rules(
+        runner,
+        runner.replace("ubuntu-24.04", "build-box # ci-kit-ignore: plan-isolation reviewed ephemeral pool")
+      ),
+      []
+    );
+    // No permissions at all: neither the job nor the workflow.
+    const neither = TEMPLATE.replace("permissions:\n  contents: read\n\n", "").replace(block, "    outputs:");
+    assert.match(
+      lintWorkflow("t.yml", neither, TEMPLATE_CONFIG)
+        .filter((f) => f.rule === "plan-isolation")
+        .map((f) => f.message)
+        .join(),
+      /sets no `permissions:` and the workflow none either/
+    );
   });
 
   it("requires every configured job to exist", () => {

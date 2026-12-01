@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -72,6 +73,31 @@ describe("Marketplace listing template (docs/DISTRIBUTION.md, option B)", () => 
     assert.match(script, /plan \| result \| merge-conflict \| lint\) ;;/);
     assert.match(script, /\*\)\n\s+echo "::error::command must be plan, result, merge-conflict or lint\."\n\s+exit 1/);
     assert.doesNotMatch(script, /echo[^\n]*\$COMMAND/);
+  });
+
+  it("fails the step on plan-authenticity api, which needs ci-kit's result action itself (#26)", () => {
+    const step = TEMPLATE_TEXT.slice(
+      TEMPLATE_TEXT.indexOf("- name: Check the command"),
+      TEMPLATE_TEXT.indexOf("- name: ci-kit plan")
+    );
+    assert.match(step, /\n {8}AUTHENTICITY: \$\{\{ inputs\.plan-authenticity \}\}\n/);
+    const script = step
+      .slice(step.indexOf("run: |\n") + 7)
+      .split("\n")
+      .map((line) => line.slice(8))
+      .join("\n");
+    const run = (env) =>
+      spawnSync("bash", ["-c", script], { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
+    const api = run({ COMMAND: "result", AUTHENTICITY: "api" });
+    assert.equal(api.status, 1);
+    assert.match(api.stdout, /::error::plan-authenticity api needs alipajand\/ci-kit\/result itself/);
+    for (const env of [
+      { COMMAND: "result", AUTHENTICITY: "off" },
+      { COMMAND: "plan", AUTHENTICITY: "off" },
+    ]) {
+      assert.equal(run(env).status, 0, JSON.stringify(env));
+    }
+    assert.equal(run({ COMMAND: "nope", AUTHENTICITY: "off" }).status, 1);
   });
 
   it("keeps expressions out of descriptions, and the template can't be used as an action here", () => {

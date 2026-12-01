@@ -418,6 +418,29 @@ export function fieldKeys(lines, entry) {
 }
 
 /**
+ * Whether ci-kit reads every key of mapping `entry` (a top-level or job key such as `env:` or
+ * `permissions:`): absent, empty, `{}`, or a block mapping whose keys are all plain
+ * (unreadableKeyLines). A flow mapping, an alias, an expression or a key like `contents : write`
+ * isn't, so a reader that looks for one key there can't say it's absent.
+ */
+export function readableMapping(lines, entry) {
+  if (!entry) {
+    return true;
+  }
+  if (entry.inline !== "") {
+    return entry.inline === "{}" && !entry.block.split("\n").some((line) => !isBlank(line));
+  }
+  const indent = childIndent(lines, entry.line + 1, entry.end);
+  if (indent < 0) {
+    return true;
+  }
+  return (
+    indent > lines[entry.line].match(/^\s*(?:-\s+)?/)[0].length &&
+    unreadableKeyLines(lines, entry.line + 1, entry.end, indent).length === 0
+  );
+}
+
+/**
  * A field's one-line value as YAML decodes it (inlineScalar), trimmed as the runner trims an
  * input. Empty for a block scalar, a missing field, a value that runs past its line, or one ci-kit
  * can't decode, so a rule that needs a value reports it.

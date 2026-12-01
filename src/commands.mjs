@@ -7,6 +7,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
@@ -323,11 +324,63 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
 }
 
 /**
+ * The run's jobs (`filter=latest`, every page) through the API, for the authenticity check.
+ * `runId` is `GITHUB_RUN_ID` as the runner gives it, a string; the API client takes a number.
+ */
+export async function readRunJobs({ repository, runId, token, get }) {
+  if (!ID.test(runId ?? "")) {
+    throw new Error("the run doesn't name its id (GITHUB_RUN_ID)");
+  }
+  return verifierApi({ repository, token, ...(get ? { get } : {}) }).jobs(Number(runId));
+}
+
+/**
+ * What the authenticity check reads (src/authenticity.mjs): the workflow the run executed, at
+ * `GITHUB_WORKFLOW_SHA` (the checkout's git, else the API), and the run's jobs. A read that fails
+ * is reported as such, never thrown: the check then finds the evidence unverifiable.
+ */
+async function authenticityInputs({ root, env, repository, token, readAt, readJobs }) {
+  const path = workflowPathOf(env.GITHUB_WORKFLOW_REF, repository);
+  const sha = env.GITHUB_WORKFLOW_SHA ?? "";
+  let workflow;
+  if (!path || !/^[0-9a-f]{40,64}$/.test(sha)) {
+    workflow = { path, text: null, error: "the run doesn't name its workflow file and commit" };
+  } else {
+    try {
+      const found = await readAt({ root, sha, path, repository, token });
+      workflow = { path, text: found?.text ?? null };
+    } catch (error) {
+      workflow = { path, text: null, error: printable(error?.message ?? String(error), 120) };
+    }
+  }
+  let jobs;
+  try {
+    jobs = await readJobs({ repository, runId: env.GITHUB_RUN_ID ?? "", token });
+  } catch (error) {
+    jobs = { error: printable(error?.message ?? String(error), 120) };
+  }
+  return { workflow, jobs };
+}
+
+/**
  * Problems with the plan's evidence under `plan-evidence: verify` or `recompute`: none means the
- * plan job's outputs are consistent with this run and config (and, with `recompute`, cover the
+ * plan job's outputs are consistent with this run and config (with `authenticity: "api"`, that
+ * they came from the plan step of this run's plan job; with `recompute`, that they cover the
  * judge's own plan). Returns `{ problems, lines }`; any problem makes the plan unusable.
  */
-export async function planEvidenceProblems({ mode, root, source, needs, context, payload, token, env }) {
+export async function planEvidenceProblems({
+  mode,
+  authenticity = "off",
+  root,
+  source,
+  needs,
+  context,
+  payload,
+  token,
+  env,
+  readAt = readFileAtCommit,
+  readJobs = readRunJobs,
+}) {
   const config = source.config;
   const planJob = needs?.[config.planJob];
   if (planJob?.result !== "success" || !planJob.outputs || typeof planJob.outputs !== "object") {
@@ -340,7 +393,24 @@ export async function planEvidenceProblems({ mode, root, source, needs, context,
   const { evidence, digest } = parsed;
   const problems = evidenceProblems(evidence, { config, outputs: planJob.outputs, source, context, payload, env });
   const lines = [`Evidence: ${digest} (${mode}).`];
-  if (mode !== "recompute" || problems.length > 0) {
+  if (problems.length > 0) {
+    return { problems, lines };
+  }
+  if (authenticity === "api") {
+    // Evidence that names no producer can't be checked: unusable, never judged as if `off`, and
+    // nothing is read for it.
+    const unnamed = producerProblem(evidence);
+    if (unnamed) {
+      return { problems: [unnamed], lines };
+    }
+    const seen = await authenticityInputs({ root, env, repository: context.repository, token, readAt, readJobs });
+    const authentic = authenticityProblems(evidence, { config, ...seen, env });
+    lines.push(...authentic.lines);
+    if (authentic.problems.length > 0) {
+      return { problems: authentic.problems, lines };
+    }
+  }
+  if (mode !== "recompute") {
     return { problems, lines };
   }
   const quiet = () => {};
@@ -388,12 +458,22 @@ export async function runResult({
   sha,
   payload,
   planEvidence = "off",
+  planAuthenticity = "off",
   bootstrap = "allow",
   json = false,
   env = process.env,
+  readAt = readFileAtCommit,
+  readJobs = readRunJobs,
 }) {
   if (!PLAN_EVIDENCE.includes(planEvidence)) {
     throw new Error(`ci-kit: plan-evidence must be ${PLAN_EVIDENCE.join(", ")}`);
+  }
+  if (!PLAN_AUTHENTICITY.includes(planAuthenticity)) {
+    throw new Error(`ci-kit: plan-authenticity must be ${PLAN_AUTHENTICITY.join(" or ")}`);
+  }
+  if (planAuthenticity !== "off" && planEvidence === "off") {
+    // Authenticity is a check of the evidence: without one, nothing would be checked.
+    throw new Error("ci-kit: plan-authenticity needs plan-evidence verify or recompute");
   }
   if (!BOOTSTRAP.includes(bootstrap)) {
     throw new Error(`ci-kit: bootstrap must be ${BOOTSTRAP.join(" or ")}`);
@@ -428,7 +508,19 @@ export async function runResult({
   }
   let checked = { problems: [], lines: [] };
   if (source.config && planEvidence !== "off") {
-    checked = await planEvidenceProblems({ mode: planEvidence, root, source, needs, context, payload, token, env });
+    checked = await planEvidenceProblems({
+      mode: planEvidence,
+      authenticity: planAuthenticity,
+      root,
+      source,
+      needs,
+      context,
+      payload,
+      token,
+      env,
+      readAt,
+      readJobs,
+    });
   }
   let verdict;
   let inventory = {};

@@ -104,6 +104,8 @@ const envFor = ({ base, head }, extra = {}) => ({
   GITHUB_WORKFLOW_REF: `acme/repo/.github/workflows/ci.yml@refs/heads/gh-readonly-queue/develop/pr-7-${base}`,
   GITHUB_WORKFLOW_SHA: head,
   GITHUB_SHA: head,
+  GITHUB_JOB: "changes",
+  GITHUB_RUN_ATTEMPT: "1",
   ...extra,
 });
 

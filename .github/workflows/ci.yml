@@ -243,6 +243,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # plan-authenticity: the run's jobs, to tie the evidence to the plan step
     steps:
       # The full history: the judge replans from its own checkout (plan-evidence: recompute).
       - name: Checkout repository
@@ -257,3 +258,4 @@ jobs:
           config-source: base
           needs: ${{ toJSON(needs) }}
           plan-evidence: recompute # the plan's evidence must match this run, and cover the judge's own plan
+          plan-authenticity: api # and come from the plan step of this run's plan job, which only checks out and plans
