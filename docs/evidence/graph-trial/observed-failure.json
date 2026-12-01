@@ -1,0 +1,17 @@
+{
+  "id": "vite",
+  "repository": "vitejs/vite",
+  "base": "14c73999a67cf498c028ef169f3f5345ddb4ec6c",
+  "head": "b0fee6802283b2d06e700103f41d68635ec2a29a",
+  "failure": "fetch failed (UND_ERR_SOCKET)",
+  "plan": {
+    "mode": "full",
+    "reason": "the component graphs couldn't be read completely (fetch failed (UND_ERR_SOCKET))",
+    "selected": 61
+  },
+  "plannerSelected": 61,
+  "parity": "conservative (full)",
+  "statuses": {
+    "0": 1
+  }
+}

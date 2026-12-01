@@ -5,6 +5,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { outputFileText, plainText } from "./encode.mjs";
 
 /** An action input (`with:`), as the runner passes it: `INPUT_<NAME>`. */
@@ -119,8 +120,14 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * One request to the REST API with the run's token. Only `/repos/<owner>/<name>/…` paths made of
  * plain characters are allowed, so nothing read from the event file can redirect or extend the
  * request.
+ *
+ * `signal` cancels it (an `AbortSignal`: the request, the body read included, rejects with its
+ * reason). `observe`, when given, is called once per request with what it cost (`observation`),
+ * whether or not an answer arrived. A failure before a whole answer arrived that isn't a
+ * cancellation (DNS, TLS, a reset connection, a body cut off) is marked `network: true`: the
+ * failures an idempotent read may retry (`isTransient`).
  */
-async function request(method, path, token, body) {
+async function request(method, path, token, body, { observe, signal } = {}) {
   // A `.` or `..` segment is refused, in the path or as a query value. `..` inside a segment is
   // plain text: a file name (`ci..json`), a check name, or a compare of two commits (`a...b`).
   if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
@@ -131,29 +138,68 @@ async function request(method, path, token, body) {
     throw new Error("GITHUB_API_URL must be https");
   }
   const url = new URL(`${base.pathname.replace(/\/$/, "")}${path}`, base.origin);
-  const response = await fetch(url, {
-    method,
-    headers: {
-      accept: "application/vnd.github+json",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      "x-github-api-version": "2022-11-28",
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) {
+  const started = performance.now();
+  const network = (error) => {
+    if (error !== null && typeof error === "object" && error.name !== "AbortError" && !signal?.aborted) {
+      error.network = true;
+    }
+    return error;
+  };
+  const httpError = (response, githubMessage) => {
     const error = new Error(`HTTP ${response.status} for ${path.split("?")[0]}`);
     error.status = response.status;
     // GitHub's own message, kept only to tell answers like "Branch not protected" apart; it is
     // compared, never printed.
-    error.githubMessage = await response
-      .json()
-      .then((answer) => (typeof answer?.message === "string" ? answer.message.slice(0, 200) : ""))
-      .catch(() => "");
-    throw error;
+    error.githubMessage = githubMessage;
+    return error;
+  };
+  let response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        accept: "application/vnd.github+json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        "x-github-api-version": "2022-11-28",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    // No answer at all: a metered request is still counted.
+    observe?.(observation(null, path, 0, performance.now() - started));
+    throw network(error);
   }
-  return response.json();
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    // The status and headers arrived, the body didn't: still a request, of unknown size. An
+    // error answer stays an error of its status.
+    observe?.(observation(response, path, null, performance.now() - started));
+    throw response.ok ? network(error) : httpError(response, "");
+  }
+  observe?.(observation(response, path, Buffer.byteLength(text), performance.now() - started));
+  if (!response.ok) {
+    let message = "";
+    try {
+      const answer = JSON.parse(text);
+      message = typeof answer?.message === "string" ? answer.message.slice(0, 200) : "";
+    } catch {
+      // Not JSON: no message to compare.
+    }
+    throw httpError(response, message);
+  }
+  return JSON.parse(text);
 }
+
+/**
+ * Whether a failed read may be tried once more: a network failure (`request`'s `network`), or a
+ * gateway's 502, 503 or 504. Never a rate limit (403, 429), an authorization failure (401, 403),
+ * another HTTP error, a cancellation, an answer that isn't JSON, or a check the caller made.
+ */
+export const isTransient = (error) => error?.network === true || [502, 503, 504].includes(error?.status);
 
 // Where GitHub's API redirects a release asset download. The redirect is followed only to these
 // hosts, and without the token.
@@ -301,7 +347,55 @@ export function ghAttestationVerify({
 }
 
 /** A GET against the REST API with the run's token (see `request`). */
-export const api = (path, token = process.env.GITHUB_TOKEN) => request("GET", path, token);
+export const api = (path, token = process.env.GITHUB_TOKEN, options = {}) =>
+  request("GET", path, token, undefined, options);
+
+/**
+ * What one metered request cost: its status (0 for no answer), body bytes (null when the body
+ * couldn't be read), milliseconds and the rate limit after it.
+ */
+function observation(response, path, bytes, ms) {
+  const header = (name) => {
+    const value = Number(response?.headers.get(name));
+    return response?.headers.has(name) && Number.isSafeInteger(value) ? value : null;
+  };
+  return {
+    // The path without its query: what kind of object was read, never a value from the query.
+    path: path.split("?")[0],
+    status: response?.status ?? 0,
+    bytes,
+    ms: Math.round(ms),
+    limit: header("x-ratelimit-limit"),
+    remaining: header("x-ratelimit-remaining"),
+    used: header("x-ratelimit-used"),
+    // When the window resets (epoch seconds): "used" restarts then, so a count spans windows by it.
+    reset: header("x-ratelimit-reset"),
+    resource: /^[a-z_]{1,40}$/.test(response?.headers.get("x-ratelimit-resource") ?? "")
+      ? response.headers.get("x-ratelimit-resource")
+      : null,
+    retryAfter: header("retry-after"),
+  };
+}
+
+/**
+ * A GET like `api` that records what each request cost, for measuring the protected verifier's
+ * reads (#26: the component graphs' API cost). `records` holds one `observation` per request, a
+ * failed one included; nothing in it is a token or a response body.
+ */
+export function meteredApi() {
+  const records = [];
+  return {
+    records,
+    get: (path, token = process.env.GITHUB_TOKEN, { observe, signal } = {}) =>
+      request("GET", path, token, undefined, {
+        signal,
+        observe: (record) => {
+          records.push(record);
+          observe?.(record);
+        },
+      }),
+  };
+}
 
 /** A POST against the REST API with the run's token (see `request`). */
 export const apiPost = (path, body, token = process.env.GITHUB_TOKEN) => request("POST", path, token, body);
@@ -854,17 +948,166 @@ function checkBody({ conclusion, title, summary, text, detailsUrl }) {
 }
 
 /**
+ * The protected verifier's API budget for one verification (#26; docs/VERIFIER.md, "API cost").
+ * Provisional, as the acceptance decision set them.
+ */
+export const VERIFIER_LIMITS = Object.freeze({
+  /** Requests one verification makes, every attempt counted: a retry is a request. */
+  requests: 500,
+  /**
+   * Of those, the requests only the mandatory checks may use: the run's jobs and its attempt,
+   * and the verifier's own check run. What only narrows the plan (the workspace and component
+   * graphs) stops short of them, and then every job is required.
+   */
+  reserve: 32,
+  /** The primary rate limit's remaining quota below which the component graphs aren't read. */
+  quotaFloor: 1000,
+  /** The same, as a share of the limit: the larger of the two applies. */
+  quotaShare: 0.2,
+  /** Tries of an idempotent read that failed transiently (`isTransient`): one retry. */
+  attempts: 2,
+  /** The pause before a retry: this many milliseconds, times a random 0.5 to 1.5, at most `maxDelayMs`. */
+  delayMs: 250,
+  maxDelayMs: 1000,
+});
+
+/**
+ * Why the primary rate limit `rate` (`requestBudget`'s) leaves too little to start reading the
+ * component graphs, or "": the core API's remaining quota must be at least `quotaFloor` and at
+ * least `quotaShare` of the limit. An unknown quota, or another resource's, is a reason.
+ */
+export function quotaShortfall(rate, { quotaFloor, quotaShare } = VERIFIER_LIMITS) {
+  if (!Number.isSafeInteger(rate?.limit) || !Number.isSafeInteger(rate?.remaining) || rate.limit <= 0) {
+    return "the primary rate limit's remaining quota isn't known";
+  }
+  if (rate.resource !== "core") {
+    return "the rate limit the API reported isn't the core API's";
+  }
+  const floor = Math.max(quotaFloor, Math.ceil(rate.limit * quotaShare));
+  if (rate.remaining < floor) {
+    return `${rate.remaining} of the primary rate limit's ${rate.limit} requests are left, fewer than ${floor}`;
+  }
+  return "";
+}
+
+/**
+ * A count of one verification's API requests, at most `requests`, each attempt counted before it
+ * is sent. Within `optional(fn)` a request is refused once only `reserve` are left, so the
+ * mandatory checks keep them. `rate` is the primary rate limit as the latest answer reported it
+ * (`{ limit, remaining, resource, reset }`), or null before any answer reported one.
+ */
+export function requestBudget({ requests = VERIFIER_LIMITS.requests, reserve = VERIFIER_LIMITS.reserve } = {}) {
+  if (!Number.isSafeInteger(requests) || requests < 0 || !Number.isSafeInteger(reserve) || reserve < 0) {
+    throw new Error("a request budget needs whole numbers of requests");
+  }
+  let spent = 0;
+  let optional = 0;
+  let rate = null;
+  return {
+    requests,
+    reserve,
+    get spent() {
+      return spent;
+    },
+    /** Requests left for what only narrows the plan: none within the reserve. */
+    get optionalLeft() {
+      return Math.max(0, requests - reserve - spent);
+    },
+    get rate() {
+      return rate;
+    },
+    /** Counts one request, or throws when the budget (or, within `optional`, the reserve) is reached. */
+    take() {
+      if (spent >= requests) {
+        throw Object.assign(new Error(`the verification would make more than ${requests} API requests`), {
+          budget: true,
+        });
+      }
+      if (optional > 0 && spent >= requests - reserve) {
+        throw Object.assign(
+          new Error(`the verification keeps its last ${reserve} of ${requests} API requests for the mandatory checks`),
+          { budget: true }
+        );
+      }
+      spent += 1;
+    },
+    /** Runs `fn` with its requests limited to what the reserve leaves. */
+    async optional(fn) {
+      optional += 1;
+      try {
+        return await fn();
+      } finally {
+        optional -= 1;
+      }
+    },
+    /** Takes the rate limit an answer reported (`observation`). */
+    observe(record) {
+      if (Number.isSafeInteger(record?.limit) && Number.isSafeInteger(record?.remaining)) {
+        rate = {
+          limit: record.limit,
+          remaining: record.remaining,
+          resource: record.resource ?? null,
+          reset: record.reset ?? null,
+        };
+      }
+    },
+  };
+}
+
+/**
  * The API calls the protected verifier (verify.mjs) makes, bound to one repository and token.
  * Every identifier is checked before it reaches a path: run and pull request numbers are positive
  * integers, commits full SHAs, repository paths and branches plain, and a branch name is
  * percent-encoded into a query. `get`, `post` and `patch` are the API calls, for tests. The only
  * writes are the verifier's own check run (POST it in progress, then PATCH it complete).
+ *
+ * Every request, a retry included, is counted against `budget` (`requestBudget`) before it is
+ * sent. A read that fails transiently (`isTransient`) is tried once more after a pause of
+ * `retry.delayMs` (`VERIFIER_LIMITS`) times a random 0.5 to 1.5 (`random`), never a write. The
+ * git database reads (`tree`, `treeAt`, `blob`) take `{ signal, onRetry }`: `signal` cancels the
+ * request and its retry, and `onRetry` is called before a retry is sent, so a caller with a
+ * budget of its own counts it too.
  */
-export function verifierApi({ repository, token, get = api, post = apiPost, patch = apiPatch }) {
+export function verifierApi({
+  repository,
+  token,
+  get = api,
+  post = apiPost,
+  patch = apiPatch,
+  budget = requestBudget(),
+  retry = {},
+  random = Math.random,
+}) {
   if (!REPOSITORY.test(repository ?? "")) {
     throw new Error("the repository must look like owner/name");
   }
   const repo = `/repos/${repository}`;
+  const attempts = retry.attempts ?? VERIFIER_LIMITS.attempts;
+  const delayMs = retry.delayMs ?? VERIFIER_LIMITS.delayMs;
+  const maxDelayMs = retry.maxDelayMs ?? VERIFIER_LIMITS.maxDelayMs;
+  // One GET, counted before each attempt. A transient failure is tried again, `attempts` in all,
+  // after a short pause with jitter; the retry is a request like any other, counted by `budget`
+  // and first by `onRetry` (the component graphs' own budget, which may refuse it), and `signal`
+  // cancels it, the pause included. Anything else fails at once.
+  const read = async (path, { signal, onRetry } = {}) => {
+    for (let attempt = 1; ; attempt += 1) {
+      budget.take();
+      try {
+        return await get(path, token, { signal, observe: budget.observe });
+      } catch (error) {
+        if (attempt >= attempts || !isTransient(error) || signal?.aborted) {
+          throw error;
+        }
+      }
+      onRetry?.();
+      const pause = Math.min(maxDelayMs, Math.round(delayMs * (0.5 + random())));
+      if (pause > 0) {
+        await sleep(pause, undefined, signal ? { signal } : {});
+      }
+    }
+  };
+  // For `listPages` and `readFileViaApi`, which pass the token this API already holds.
+  const reader = (path) => read(path);
   const number = (value, what) => {
     if (!POSITIVE(value)) {
       throw new Error(`refusing a ${what} that isn't a positive integer`);
@@ -884,13 +1127,15 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
     return name;
   };
   return {
+    /** The budget this API's requests are counted against (`requestBudget`). */
+    budget,
     /** GET /actions/runs/{id}: the workflow run. */
-    run: (id) => get(`${repo}/actions/runs/${number(id, "run id")}`, token),
+    run: (id) => read(`${repo}/actions/runs/${number(id, "run id")}`),
     /** Every job of the run's latest attempt. */
     jobs: (id) =>
       listPages(`${repo}/actions/runs/${number(id, "run id")}/jobs?filter=latest`, {
         token,
-        get,
+        get: reader,
         key: "jobs",
         maxPages: 10,
       }),
@@ -898,7 +1143,7 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
     attemptJobs: (id, attempt) =>
       listPages(`${repo}/actions/runs/${number(id, "run id")}/attempts/${number(attempt, "run attempt")}/jobs`, {
         token,
-        get,
+        get: reader,
         key: "jobs",
         maxPages: 10,
       }),
@@ -906,7 +1151,7 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
     runsForHead: (sha) =>
       listPages(`${repo}/actions/runs?event=pull_request&status=completed&head_sha=${commit(sha)}`, {
         token,
-        get,
+        get: reader,
         key: "workflow_runs",
         maxPages: 3,
       }),
@@ -917,32 +1162,32 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
       }
       return listPages(`${repo}/pulls?state=open&head=${encodeQueryValue(`${owner}:${branch}`)}`, {
         token,
-        get,
+        get: reader,
         maxPages: 3,
       });
     },
     /** GET /pulls/{number}: the pull request, with `mergeable` and `changed_files`. */
-    pull: (n) => get(`${repo}/pulls/${number(n, "pull request number")}`, token),
+    pull: (n) => read(`${repo}/pulls/${number(n, "pull request number")}`),
     /** GET /git/trees/{sha}?recursive=1: every path of the commit's tree, with `truncated`. */
-    tree: (sha) => get(`${repo}/git/trees/${commit(sha)}?recursive=1`, token),
+    tree: (sha, options) => read(`${repo}/git/trees/${commit(sha)}?recursive=1`, options),
     /**
      * GET /git/trees/{sha}: the entries directly in one tree (a commit's root tree when `sha` is a
      * commit), for a recursive listing GitHub truncated. Each tree is addressed by its own SHA.
      */
-    treeAt: (sha) => get(`${repo}/git/trees/${commit(sha)}`, token),
+    treeAt: (sha, options) => read(`${repo}/git/trees/${commit(sha)}`, options),
     /** GET /git/blobs/{sha}: one blob, base64-encoded, addressed by its SHA. */
-    blob: (sha) => get(`${repo}/git/blobs/${commit(sha)}`, token),
+    blob: (sha, options) => read(`${repo}/git/blobs/${commit(sha)}`, options),
     /** GET /branches/{branch}: the branch, and the commit at its tip. */
     branch: (name) => {
       if (!BRANCH_NAME.test(name ?? "") || name.split("/").some((part) => /^\.\.?$/.test(part))) {
         throw new Error("refusing an unexpected branch name");
       }
-      return get(`${repo}/branches/${name}`, token);
+      return read(`${repo}/branches/${name}`);
     },
     /** GET /compare/{base}...{head}: how `head` relates to `base` (`ahead`, `identical`, …). */
-    compare: (base, head) => get(`${repo}/compare/${commit(base)}...${commit(head)}?per_page=1`, token),
+    compare: (base, head) => read(`${repo}/compare/${commit(base)}...${commit(head)}?per_page=1`),
     /** The text of `path` at `sha`, or null when there is no such file. */
-    file: (sha, path) => readFileViaApi({ sha, path, repository, token, get }),
+    file: (sha, path) => readFileViaApi({ sha, path, repository, token, get: reader }),
     /** The entries of directory `path` ("" for the root) at `sha`, or null when it doesn't exist. */
     directory: async (sha, path) => {
       if (path !== "" && !isPlainPath(path)) {
@@ -950,7 +1195,7 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
       }
       const encoded = path === "" ? "" : `/${path.split("/").map(encodeURIComponent).join("/")}`;
       try {
-        const body = await get(`${repo}/contents${encoded}?ref=${commit(sha)}`, token);
+        const body = await read(`${repo}/contents${encoded}?ref=${commit(sha)}`);
         if (!Array.isArray(body)) {
           throw new Error(`the contents API didn't list ${path || "the root"} as a directory`);
         }
@@ -968,7 +1213,7 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
         `${repo}/commits/${commit(sha)}/check-runs?check_name=${encodeQueryValue(checkName(name))}&filter=all`,
         {
           token,
-          get,
+          get: reader,
           key: "check_runs",
           maxPages: 3,
         }
@@ -978,8 +1223,9 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
      * `updateCheck` only once the verdict and the check's own identity are known, so a write that
      * fails leaves it unfinished, never passing.
      */
-    createCheck: (sha, { name, title, summary, detailsUrl }) =>
-      post(
+    createCheck: (sha, { name, title, summary, detailsUrl }) => {
+      budget.take();
+      return post(
         `${repo}/check-runs`,
         {
           name: checkName(name),
@@ -989,8 +1235,14 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
           ...(detailsUrl ? { details_url: detailsUrl } : {}),
         },
         token
-      ),
+      );
+    },
     /** PATCH /check-runs/{id}: completes the verifier's own check run with its verdict. */
-    updateCheck: (id, fields) => patch(`${repo}/check-runs/${number(id, "check run id")}`, checkBody(fields), token),
+    updateCheck: (id, fields) => {
+      const path = `${repo}/check-runs/${number(id, "check run id")}`;
+      const body = checkBody(fields);
+      budget.take();
+      return patch(path, body, token);
+    },
   };
 }

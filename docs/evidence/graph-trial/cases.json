@@ -1,0 +1,134 @@
+[
+  {
+    "id": "cobra",
+    "categories": ["small single-language"],
+    "repository": "spf13/cobra",
+    "base": "ad460ea8f249db69c943a365fb84f3a59042d54e",
+    "head": "adbc8813901bba65827259daa8e22ff94ec1f30e",
+    "components": ["go"]
+  },
+  {
+    "id": "requests",
+    "categories": ["small single-language"],
+    "repository": "psf/requests",
+    "base": "611c6162cbc4ac2020a2f91c7cfa4f3abf9bbb60",
+    "head": "3c7baaa05ab4aa49cc819ce3a819d260de19c157",
+    "components": ["python"]
+  },
+  {
+    "id": "vite",
+    "categories": ["JavaScript/TypeScript monorepo"],
+    "repository": "vitejs/vite",
+    "base": "14c73999a67cf498c028ef169f3f5345ddb4ec6c",
+    "head": "b0fee6802283b2d06e700103f41d68635ec2a29a",
+    "components": ["node"]
+  },
+  {
+    "id": "vite-rename",
+    "categories": ["JavaScript/TypeScript monorepo", "component rename"],
+    "repository": "vitejs/vite",
+    "base": "085a0ab704bf1a698d459d625a5c955d27b73134",
+    "head": "3dcf7bd9418e02282cbfa0254ace59fe702c11bd",
+    "components": ["node"],
+    "notes": "playground/import-assertion renamed to playground/import-attribute, with its dependency package"
+  },
+  {
+    "id": "babel-add",
+    "categories": ["JavaScript/TypeScript monorepo", "component addition"],
+    "repository": "babel/babel",
+    "base": "3d2976372bebbb8f7a910de1de95bf52fc9275d5",
+    "head": "df953746867bfa99abc202111666845305911e5d",
+    "components": ["node"],
+    "notes": "adds packages/babel-plugin-proposal-filtered-namespaces"
+  },
+  {
+    "id": "babel-remove",
+    "categories": ["JavaScript/TypeScript monorepo", "component removal"],
+    "repository": "babel/babel",
+    "base": "06cd2d23522259ad098b456beef81d7b0ce9fcb1",
+    "head": "3035a9242af17fc9153bcee56c6ccad10afd0dbf",
+    "components": ["node"],
+    "notes": "removes three syntax plugin packages"
+  },
+  {
+    "id": "babel-rename",
+    "categories": ["JavaScript/TypeScript monorepo", "component rename"],
+    "repository": "babel/babel",
+    "base": "0c51d8f213c98991a127552bb02e76c96e9a1f1b",
+    "head": "f3fca5945dcfa433d00b8679fd06edb3be719d85",
+    "components": ["node"],
+    "notes": "renames babel-plugin-proposal-explicit-resource-management to babel-plugin-transform-explicit-resource-management"
+  },
+  {
+    "id": "turborepo-rename",
+    "categories": ["mixed-language component graph", "component rename"],
+    "repository": "vercel/turborepo",
+    "base": "1dead3cc9d421e61327a13cb44a590e8e218793f",
+    "head": "f81062f6a99d860ab1e0705ed2bf6581cced5d20",
+    "components": ["rust", "node"],
+    "crossEcosystemEdges": true,
+    "notes": "renames the crate turborepo-lib to turborepo-cli"
+  },
+  {
+    "id": "turborepo-add",
+    "categories": ["mixed-language component graph", "component addition"],
+    "repository": "vercel/turborepo",
+    "base": "84f0773c3fa6e0f8b301f99ab2c45fe8e76c3be9",
+    "head": "62d4d971967186b0841ed45248e5be9823d77c58",
+    "components": ["rust", "node"],
+    "crossEcosystemEdges": true,
+    "notes": "adds packages/turbo-trace"
+  },
+  {
+    "id": "turborepo-rename-app",
+    "categories": ["mixed-language component graph", "component rename"],
+    "repository": "vercel/turborepo",
+    "base": "3d69e42f5b1f4dc3b5daefb1882964cd11fde92e",
+    "head": "0a01c2ded74ebf9f62eb736f4f1e9e16de73fdb0",
+    "components": ["rust", "node"],
+    "crossEcosystemEdges": true,
+    "notes": "renames apps/agents to apps/factory"
+  },
+  {
+    "id": "arrow",
+    "categories": ["mixed-language component graph", "submodules"],
+    "repository": "apache/arrow",
+    "base": "a130249e5e95e938c07ce7a1a0260f084792e536",
+    "head": "d5c9f8313f76529a785fed22d8daa7c35ac59f98",
+    "components": ["go", "rust", "jvm", "dotnet", "ruby", "python", "node", "docker"],
+    "crossEcosystemEdges": true
+  },
+  {
+    "id": "kubernetes",
+    "categories": ["large repository"],
+    "repository": "kubernetes/kubernetes",
+    "base": "c92a66da9306ce9fed1724bfe84b55968ae1eba1",
+    "head": "4738781fff52b9985c3bbf68e3a745a6e974a414",
+    "components": ["go"]
+  },
+  {
+    "id": "rust",
+    "categories": ["large repository", "truncated recursive tree", "submodules"],
+    "repository": "rust-lang/rust",
+    "base": "75a3786afbc93bbddf2c0259033b63957b45ace1",
+    "head": "16311efcb3bef9ac628e6ad905ac532536391e26",
+    "components": ["rust"]
+  },
+  {
+    "id": "linux",
+    "categories": ["large repository", "truncated recursive tree"],
+    "repository": "torvalds/linux",
+    "base": "95c201c4d3b78d2a1f273f40b13106a566de6272",
+    "head": "19cc08c1a6a650f8e54c0461ff198be6448f425d",
+    "components": ["rust", "python", "docker"]
+  },
+  {
+    "id": "definitelytyped",
+    "categories": ["large repository", "budget"],
+    "repository": "DefinitelyTyped/DefinitelyTyped",
+    "base": "9b06ed7f0e7353db5b851944e56ce2c3dfeb3ce8",
+    "head": "8541299bc76575e56269f9192828b4608fc12646",
+    "components": ["node"]
+  },
+  {"id": "ci-kit", "categories": ["missing manifest", "malformed manifest", "oversized manifest", "symbolic link", "component addition"], "repository": "alipajand/ci-kit", "base": "2123674abb3078ba74c5a3ec0e187dd6134c42da", "head": "7ba666a36bbe9b13ea9ce16c7205926025511c7f", "components": [{"adapter": "node", "include": ["test/fixtures/graph-trial/node/*", "test/fixtures/graph-trial/node/missing", "test/fixtures/graph-trial/node/aliased"]}, {"adapter": "go", "include": ["test/fixtures/graph-trial/go/*", "test/fixtures/graph-trial/go/c"]}], "notes": "the fixture test/fixtures/graph-trial, added by the head: a package.json that isn't JSON, a directory with no package.json, a 1.05 MB package.json, a symbolic link to a package, a go.mod that doesn't parse, a directory with no go.mod"}
+]

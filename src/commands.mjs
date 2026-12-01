@@ -59,6 +59,7 @@ import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
+import { verifierImplementation } from "./implementation.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
@@ -1049,6 +1050,9 @@ export async function runVerify({
   // by default (#26, src/verify-graph.mjs).
   componentGraph,
   graphLimits,
+  // The verifier's own ci-kit, by commit (src/implementation.mjs): the runner's record of this
+  // action's `uses:`. The reconstruction is read only when the run's planner is pinned to it.
+  implementation = verifierImplementation(env),
   out = log,
 }) {
   const repository = runContext(env, payload).repository;
@@ -1124,6 +1128,7 @@ export async function runVerify({
       conflictIntervalMs,
       componentGraph,
       graphLimits,
+      implementation,
       progress,
     });
   } catch (error) {
