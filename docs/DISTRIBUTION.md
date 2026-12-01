@@ -12,7 +12,7 @@ How ci-kit reaches its users. ci-kit is meant to ship through two more channels:
 | npm: `@alipajand/ci-kit`          | Not published yet    | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
 | GitHub Marketplace                | Not listed yet       | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
 
-The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](../README.md#install-and-verify) section has the commands that check each channel.
+The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](INSTALL.md#install-and-verify) section has the commands that check each channel.
 
 ## Sources
 
@@ -102,7 +102,7 @@ Done once, before the first version is published to npm (v1.5.0):
 **Path B: it needs the package to exist first.**
 
 4. Leave `NPM_PUBLISH` unset and push the signed `v1.5.0` tag. The GitHub release is created as before, and the npm job is skipped.
-5. Download and verify the tarball with the README's release-tarball commands, then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
+5. Download and verify the tarball with the release-tarball commands in [INSTALL.md](INSTALL.md#install-and-verify), then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
 
    <!-- doctest: skip owner: the manual first publication, path B -->
    ```bash
@@ -119,7 +119,7 @@ Done once, before the first version is published to npm (v1.5.0):
 After the first publication, on either path:
 
 7. In the package's Settings → Publishing access, choose "Require two-factor authentication and disallow tokens", then "Update Package Settings". The docs say this setting "only affects traditional token authentication", so trusted publishing keeps working.
-8. Check the result with the README's npm verification commands.
+8. Check the result with the npm verification commands in [INSTALL.md](INSTALL.md#install-and-verify).
 
 ## GitHub Marketplace
 

@@ -105,7 +105,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 ```
 
-Replace the all-zero SHA with the commit of the release you adopt, for `plan`, `lint` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../../README.md#install-and-verify) shows how to resolve and check the SHA.
+Replace the all-zero SHA with the commit of the release you adopt, for `plan`, `lint` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../INSTALL.md#install-and-verify) shows how to resolve and check the SHA.
 
 Three details carry the design:
 
@@ -116,7 +116,7 @@ Three details carry the design:
 
 ## 3. Lint it
 
-Install the CLI first: the README's [Install and verify](../../README.md#install-and-verify) checks the package and adds it as an exact dev dependency. Then run the linter from the repository root, as `npx --no ci-kit lint`, or as below with `node_modules/.bin` on your `PATH`. In CI, the `lint` step does the same. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
+Run the linter from the repository root. The npm package isn't published yet, so run the CLI from GitHub at the release commit you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`, or from the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). Once the package is on npm, you can add it as an exact dev dependency and run `npx --no ci-kit lint`. This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>` for that form. To run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#<sha>'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
 
 <!-- doctest: run -->
 ```bash
@@ -248,7 +248,7 @@ FAIL test: skipped (required)
 
 ## 6. Make CI result the only required check
 
-In a ruleset or branch protection, require **CI result** and nothing else. A required job that is skipped counts as passing on GitHub, so job-level required checks would let a skip through; CI result doesn't. Then list `.github/` in CODEOWNERS and require code-owner review, since the workflow file itself comes from the pull request. `ci-kit settings` reports whether those settings hold (README, [Settings check](../../README.md#settings-check)).
+In a ruleset or branch protection, require **CI result** and nothing else. A required job that is skipped counts as passing on GitHub, so job-level required checks would let a skip through; CI result doesn't. Then list `.github/` in CODEOWNERS and require code-owner review, since the workflow file itself comes from the pull request. `ci-kit settings` reports whether those settings hold (README, [Settings check](../CLI.md#settings-check)).
 
 ## When the wiring breaks
 
