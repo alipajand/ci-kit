@@ -198,18 +198,25 @@ export function secretReferences(text) {
   });
   // ... and as each job's `secrets:` decodes, so a value on the next line or one ci-kit can't
   // read isn't taken for none. A mapping of named secrets is no scalar: the references in its
-  // values are read above, each against the policy's allowances.
-  for (const job of readWorkflow(text).jobs) {
+  // values are read above, each against the policy's allowances. Any line of the entry the reader
+  // doesn't model (an alias, an anchor, a tag, a merge key, an escape YAML doesn't define) could
+  // stand for a value ci-kit can't see, so the entry can't be read, mapping or not.
+  const wf = readWorkflow(text);
+  for (const job of wf.jobs) {
     const entry = job.keys.get("secrets");
     if (!entry) continue;
+    if ([...wf.unmodelled.keys()].some((line) => line >= entry.line && line < entry.end)) {
+      add(entry.line + 1, "?");
+      continue;
+    }
     const inline = entry.inline.trim();
     const first = (entry.block ?? "").split("\n").find((row) => row.trim() !== "" && !/^\s*#/.test(row)) ?? "";
     const mapping =
       /^\{[^]*\}$/.test(inline) ||
       (inline === "" && /^\s*(?:"[^"\\]*"|'[^']*'|[A-Za-z0-9_-]+)[ \t]*:(?:[ \t]|$)/.test(first));
-    if (mapping && !/^[*&!]/.test(inline)) continue;
+    if (mapping) continue;
     const value = scalarValue(lines, entry);
-    if (value === null || /^[*&!]/.test(inline)) {
+    if (value === null) {
       add(entry.line + 1, "?");
     } else if (value.trim().toLowerCase() === "inherit") {
       add(entry.line + 1, "inherit");

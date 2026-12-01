@@ -567,6 +567,17 @@ describe("policy check: the checks", () => {
     assert.deepEqual(secretReferences(named), [{ line: 7, name: "DEPLOY_TOKEN" }]);
     assert.deepEqual(secretReferences(caller(["token: ${{ github.token }}"])), []);
     assert.deepEqual(secretReferences("jobs:\n  a:\n    secrets: { token: x }\n"), []);
+    // A value the reader doesn't model inside the mapping could be anything: unknown.
+    for (const value of ["token: *token", "token: !!str x", "<<: *base", "token: &t x"]) {
+      assert.deepEqual(
+        secretReferences(caller(["first: ${{ github.token }}", value])),
+        [{ line: 6, name: "?" }],
+        value
+      );
+    }
+    assert.deepEqual(secretReferences("jobs:\n  a:\n    secrets: { token: *t }\n"), [{ line: 3, name: "?" }]);
+    // A scalar ci-kit can't decode (`: ` in a plain scalar reads as a mapping) is unknown too.
+    assert.deepEqual(secretReferences("jobs:\n  a:\n    secrets: in: herit\n"), [{ line: 3, name: "?" }]);
     const run = (policy) =>
       check("compliant", {
         argv: ["--json"],
@@ -607,6 +618,25 @@ describe("policy check: the checks", () => {
       detailOf(json, "fork-secrets"),
       /can't read the secrets: a fork can start \.github\/workflows\/call\.yml:6 with/
     );
+    // An alias inside a mapping of named secrets: the mapping reads, its value doesn't.
+    const aliased = [
+      "name: deploy",
+      "env:",
+      "  BASE: &token ${{ github.token }}",
+      "on: workflow_run",
+      "jobs:",
+      "  deploy:",
+      "    uses: ./.github/workflows/deploy.yml",
+      "    secrets:",
+      "      token: *token",
+      "",
+    ];
+    const mapped = await check("compliant", {
+      argv: ["--json"],
+      files: { ".github/workflows/deploy-caller.yml": aliased.join("\n") },
+    });
+    assert.equal(statusOf(mapped.json)["fork-secrets"], "unknown");
+    assert.match(detailOf(mapped.json, "fork-secrets"), /deploy-caller\.yml:8/);
   });
 
   it("is unknown for a secret in a workflow whose triggers it can't read", async () => {
