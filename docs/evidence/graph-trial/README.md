@@ -15,7 +15,7 @@ Both graphs are then planned with `planJobs` for the files `git diff` lists betw
 
 ## Results
 
-**15 of 15 cases are equal**: for each one, the graph read through the API has the planner's digest (components, edges and unknowns, sha256 over the canonical JSON), and the two plans select the same jobs. No case mismatched. Every one of the 1435 requests in the run recorded here answered 200.
+**16 of 16 cases are equal**: for each one, the graph read through the API has the planner's digest (components, edges and unknowns, sha256 over the canonical JSON), and the two plans select the same jobs. No case mismatched. Every one of the 1443 requests in the run recorded here answered 200.
 
 | Case | Repository | Covers | Base → head | Changed files | Components | Unknown | Graph digest | Jobs selected | Parity |
 | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |
@@ -34,6 +34,7 @@ Both graphs are then planned with `planJobs` for the files `git diff` lists betw
 | rust | rust-lang/rust | large repository; truncated recursive tree; submodules | `75a3786afbc9` → `16311efcb3be` | 577 | 126 | 4 | `c1295dc539f4` | full: 61 of 61 | equal |
 | linux | torvalds/linux | large repository; truncated recursive tree | `95c201c4d3b7` → `19cc08c1a6a6` | 3 | 0 | 0 | `d9a98721a6cf` | impact: 1 of 1 | equal |
 | definitelytyped | DefinitelyTyped/DefinitelyTyped | large repository; budget | `9b06ed7f0e73` → `8541299bc765` | 6 | 1 | 1 | `813fc79f41a9` | full: 2 of 2 | equal |
+| ci-kit | alipajand/ci-kit | missing manifest; malformed manifest; oversized manifest; symbolic link; component addition | `2123674abb30` → `7ba666a36bbe` | 28 | 4 | 7 | `b8c1c652e7fe` | full: 5 of 5 | equal |
 
 Graph digests are shortened here; [results.json](results.json) has them whole, with each case's config, config digest and the jobs each side selected.
 
@@ -47,6 +48,7 @@ The cases plan by impact where nothing unknown is reached (cobra, requests, babe
 - arrow: not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line)
 - rust: not TOML ci-kit can read
 - definitelytyped: "types/**": a ** pattern matches more than 1000 directories
+- ci-kit: the require block isn't closed; no go.mod where a use or replace points; no package.json where a workspace or the config's include names; unreadable: test/fixtures/graph-trial/node/aliased/package.json is or passes through a symbolic link; not valid JSON
 
 What each category exercised:
 
@@ -56,7 +58,7 @@ What each category exercised:
 - **Large repositories with truncated recursive trees** (rust, linux): GitHub truncated both commits' recursive listings, so the reconstruction read the root tree by its SHA and then one tree at a time (159 trees for rust). kubernetes and DefinitelyTyped are large but weren't truncated; DefinitelyTyped's `types/**` workspace pattern meets the planner's 1,000-directory limit on both sides.
 - **Component additions, removals and renames**: babel adds a plugin package, removes three, and renames one; vite renames a playground package; turborepo renames a crate and an app, and adds a package.
 - **Submodules**: rust and arrow have them. Nothing below a gitlink is read on either side.
-- **Missing, malformed and oversized manifests, and symbolic links**: real ones are in the table above (invalid JSON, TOML and YAML ci-kit can't read). The rest is in this repository's own fixture, [test/fixtures/graph-trial](../../../test/fixtures/graph-trial/README.md), read at a pushed commit (the `ci-kit` case): a `package.json` that isn't JSON, a directory with no manifest, a 1.05 MB manifest over the checkout reader's 1 MiB, a symbolic link to a package, a `go.mod` that doesn't parse, and a directory with no `go.mod`.
+- **Missing, malformed and oversized manifests, and symbolic links**: real ones are in the table above (invalid JSON, TOML and YAML ci-kit can't read). The rest is in this repository's own fixture, [test/fixtures/graph-trial](../../../test/fixtures/graph-trial/README.md), read through the API at the pushed commit that adds it (the `ci-kit` case, equal like the rest): a `package.json` that isn't JSON, a directory with no manifest, a 1.05 MB manifest over the checkout reader's 1 MiB, a symbolic link to a package, a `go.mod` that doesn't parse, and a directory with no `go.mod`.
 
 One failure was seen live. In an earlier run of the same cases, the first request for vite failed with a socket error (`UND_ERR_SOCKET`), and the reconstruction required every job (61 of 61), as it must: [observed-failure.json](observed-failure.json). The case is equal when rerun. Another run that session failed the same way.
 
@@ -79,6 +81,7 @@ One failure was seen live. In an earlier run of the same cases, the first reques
 | rust | 290 (159 + 131) | 244 | 46% | 31.9 MiB | 15.8 MiB | 259 / 332 / 1698 ms | 80.2 s | 300 |
 | linux | 4 (4 + 0) | 0 | 0% | 33.6 MiB | 16.8 MiB | 234 / 2475 / 2475 ms | 5.4 s | 4 |
 | definitelytyped | 5 (2 + 3) | 3 | 38% | 35.6 MiB | 17.8 MiB | 281 / 2191 / 2191 ms | 5.3 s | 5 |
+| ci-kit | 8 (2 + 6) | 1 | 11% | 423 KiB | 213 KiB | 235 / 417 / 417 ms | 2.3 s | 9 |
 
 "Requests" counts what reached GitHub; an answer from the cache isn't one. "Rate limit used" is GitHub's own count (`x-ratelimit-used`, per reset window), so other traffic on the same token in that window is in it too.
 

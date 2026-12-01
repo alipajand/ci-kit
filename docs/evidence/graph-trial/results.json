@@ -11,7 +11,9 @@
   "cases": [
     {
       "id": "cobra",
-      "categories": ["small single-language"],
+      "categories": [
+        "small single-language"
+      ],
       "repository": "spf13/cobra",
       "base": "ad460ea8f249db69c943a365fb84f3a59042d54e",
       "head": "adbc8813901bba65827259daa8e22ff94ec1f30e",
@@ -19,13 +21,19 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["go"],
+        "components": [
+          "go"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["github.com/spf13/cobra"]
+            "workspaces": [
+              "github.com/spf13/cobra"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -39,7 +47,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "verifier": {
@@ -49,7 +59,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "parity": "equal",
@@ -90,7 +102,9 @@
     },
     {
       "id": "requests",
-      "categories": ["small single-language"],
+      "categories": [
+        "small single-language"
+      ],
       "repository": "psf/requests",
       "base": "611c6162cbc4ac2020a2f91c7cfa4f3abf9bbb60",
       "head": "3c7baaa05ab4aa49cc819ce3a819d260de19c157",
@@ -98,13 +112,19 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["python"],
+        "components": [
+          "python"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["requests"]
+            "workspaces": [
+              "requests"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -118,7 +138,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "verifier": {
@@ -128,7 +150,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "parity": "equal",
@@ -169,7 +193,9 @@
     },
     {
       "id": "vite",
-      "categories": ["JavaScript/TypeScript monorepo"],
+      "categories": [
+        "JavaScript/TypeScript monorepo"
+      ],
       "repository": "vitejs/vite",
       "base": "14c73999a67cf498c028ef169f3f5345ddb4ec6c",
       "head": "b0fee6802283b2d06e700103f41d68635ec2a29a",
@@ -177,7 +203,9 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["node"],
+        "components": [
+          "node"
+        ],
         "jobs": {
           "c001": {
             "workspaces": [
@@ -185,184 +213,304 @@
             ]
           },
           "c002": {
-            "workspaces": ["@vitejs/monorepo-docs"]
+            "workspaces": [
+              "@vitejs/monorepo-docs"
+            ]
           },
           "c003": {
-            "workspaces": ["@vitejs/plugin-legacy"]
+            "workspaces": [
+              "@vitejs/plugin-legacy"
+            ]
           },
           "c004": {
-            "workspaces": ["@vitejs/require"]
+            "workspaces": [
+              "@vitejs/require"
+            ]
           },
           "c005": {
-            "workspaces": ["@vitejs/self-referencing"]
+            "workspaces": [
+              "@vitejs/self-referencing"
+            ]
           },
           "c006": {
-            "workspaces": ["@vitejs/test-added-in-entries"]
+            "workspaces": [
+              "@vitejs/test-added-in-entries"
+            ]
           },
           "c007": {
-            "workspaces": ["@vitejs/test-alias"]
+            "workspaces": [
+              "@vitejs/test-alias"
+            ]
           },
           "c008": {
-            "workspaces": ["@vitejs/test-alias-original"]
+            "workspaces": [
+              "@vitejs/test-alias-original"
+            ]
           },
           "c009": {
-            "workspaces": ["@vitejs/test-aliased-module"]
+            "workspaces": [
+              "@vitejs/test-aliased-module"
+            ]
           },
           "c010": {
-            "workspaces": ["@vitejs/test-assets"]
+            "workspaces": [
+              "@vitejs/test-assets"
+            ]
           },
           "c011": {
-            "workspaces": ["@vitejs/test-assets-sanitize"]
+            "workspaces": [
+              "@vitejs/test-assets-sanitize"
+            ]
           },
           "c012": {
-            "workspaces": ["@vitejs/test-backend-integration"]
+            "workspaces": [
+              "@vitejs/test-backend-integration"
+            ]
           },
           "c013": {
-            "workspaces": ["@vitejs/test-base"]
+            "workspaces": [
+              "@vitejs/test-base"
+            ]
           },
           "c014": {
-            "workspaces": ["@vitejs/test-base-conflict"]
+            "workspaces": [
+              "@vitejs/test-base-conflict"
+            ]
           },
           "c015": {
-            "workspaces": ["@vitejs/test-blue-app"]
+            "workspaces": [
+              "@vitejs/test-blue-app"
+            ]
           },
           "c016": {
-            "workspaces": ["@vitejs/test-browser-exports"]
+            "workspaces": [
+              "@vitejs/test-browser-exports"
+            ]
           },
           "c017": {
-            "workspaces": ["@vitejs/test-build-old"]
+            "workspaces": [
+              "@vitejs/test-build-old"
+            ]
           },
           "c018": {
-            "workspaces": ["@vitejs/test-chunk-importmap"]
+            "workspaces": [
+              "@vitejs/test-chunk-importmap"
+            ]
           },
           "c019": {
-            "workspaces": ["@vitejs/test-cjs-node-builtin"]
+            "workspaces": [
+              "@vitejs/test-cjs-node-builtin"
+            ]
           },
           "c020": {
-            "workspaces": ["@vitejs/test-cli"]
+            "workspaces": [
+              "@vitejs/test-cli"
+            ]
           },
           "c021": {
-            "workspaces": ["@vitejs/test-cli-module"]
+            "workspaces": [
+              "@vitejs/test-cli-module"
+            ]
           },
           "c022": {
-            "workspaces": ["@vitejs/test-client-reload"]
+            "workspaces": [
+              "@vitejs/test-client-reload"
+            ]
           },
           "c023": {
-            "workspaces": ["@vitejs/test-commonjs-dep"]
+            "workspaces": [
+              "@vitejs/test-commonjs-dep"
+            ]
           },
           "c024": {
-            "workspaces": ["@vitejs/test-csp"]
+            "workspaces": [
+              "@vitejs/test-csp"
+            ]
           },
           "c025": {
-            "workspaces": ["@vitejs/test-css"]
+            "workspaces": [
+              "@vitejs/test-css"
+            ]
           },
           "c026": {
-            "workspaces": ["@vitejs/test-css-codesplit"]
+            "workspaces": [
+              "@vitejs/test-css-codesplit"
+            ]
           },
           "c027": {
-            "workspaces": ["@vitejs/test-css-codesplit-cjs"]
+            "workspaces": [
+              "@vitejs/test-css-codesplit-cjs"
+            ]
           },
           "c028": {
-            "workspaces": ["@vitejs/test-css-dep"]
+            "workspaces": [
+              "@vitejs/test-css-dep"
+            ]
           },
           "c029": {
-            "workspaces": ["@vitejs/test-css-dep-exports"]
+            "workspaces": [
+              "@vitejs/test-css-dep-exports"
+            ]
           },
           "c030": {
-            "workspaces": ["@vitejs/test-css-dynamic-import"]
+            "workspaces": [
+              "@vitejs/test-css-dynamic-import"
+            ]
           },
           "c031": {
-            "workspaces": ["@vitejs/test-css-js-dep"]
+            "workspaces": [
+              "@vitejs/test-css-js-dep"
+            ]
           },
           "c032": {
-            "workspaces": ["@vitejs/test-css-lib"]
+            "workspaces": [
+              "@vitejs/test-css-lib"
+            ]
           },
           "c033": {
-            "workspaces": ["@vitejs/test-css-lightningcss"]
+            "workspaces": [
+              "@vitejs/test-css-lightningcss"
+            ]
           },
           "c034": {
-            "workspaces": ["@vitejs/test-css-lightningcss-proxy"]
+            "workspaces": [
+              "@vitejs/test-css-lightningcss-proxy"
+            ]
           },
           "c035": {
-            "workspaces": ["@vitejs/test-css-lightningcss-root"]
+            "workspaces": [
+              "@vitejs/test-css-lightningcss-root"
+            ]
           },
           "c036": {
-            "workspaces": ["@vitejs/test-css-no-codesplit"]
+            "workspaces": [
+              "@vitejs/test-css-no-codesplit"
+            ]
           },
           "c037": {
-            "workspaces": ["@vitejs/test-css-proxy-dep"]
+            "workspaces": [
+              "@vitejs/test-css-proxy-dep"
+            ]
           },
           "c038": {
-            "workspaces": ["@vitejs/test-css-proxy-dep-nested"]
+            "workspaces": [
+              "@vitejs/test-css-proxy-dep-nested"
+            ]
           },
           "c039": {
-            "workspaces": ["@vitejs/test-css-sourcemap"]
+            "workspaces": [
+              "@vitejs/test-css-sourcemap"
+            ]
           },
           "c040": {
-            "workspaces": ["@vitejs/test-data-uri"]
+            "workspaces": [
+              "@vitejs/test-data-uri"
+            ]
           },
           "c041": {
-            "workspaces": ["@vitejs/test-deep-import"]
+            "workspaces": [
+              "@vitejs/test-deep-import"
+            ]
           },
           "c042": {
-            "workspaces": ["@vitejs/test-define"]
+            "workspaces": [
+              "@vitejs/test-define"
+            ]
           },
           "c043": {
-            "workspaces": ["@vitejs/test-define-properties-exports"]
+            "workspaces": [
+              "@vitejs/test-define-properties-exports"
+            ]
           },
           "c044": {
-            "workspaces": ["@vitejs/test-define-property-exports"]
+            "workspaces": [
+              "@vitejs/test-define-property-exports"
+            ]
           },
           "c045": {
-            "workspaces": ["@vitejs/test-dep-a"]
+            "workspaces": [
+              "@vitejs/test-dep-a"
+            ]
           },
           "c046": {
-            "workspaces": ["@vitejs/test-dep-alias-using-absolute-path"]
+            "workspaces": [
+              "@vitejs/test-dep-alias-using-absolute-path"
+            ]
           },
           "c047": {
-            "workspaces": ["@vitejs/test-dep-browser-false"]
+            "workspaces": [
+              "@vitejs/test-dep-browser-false"
+            ]
           },
           "c048": {
-            "workspaces": ["@vitejs/test-dep-cjs-browser-field"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-browser-field"
+            ]
           },
           "c049": {
-            "workspaces": ["@vitejs/test-dep-cjs-browser-field-bare"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-browser-field-bare"
+            ]
           },
           "c050": {
-            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-cjs"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-compiled-from-cjs"
+            ]
           },
           "c051": {
-            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-esm"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-compiled-from-esm"
+            ]
           },
           "c052": {
-            "workspaces": ["@vitejs/test-dep-cjs-css-main-field"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-css-main-field"
+            ]
           },
           "c053": {
-            "workspaces": ["@vitejs/test-dep-cjs-external-package-omit-js-suffix"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-external-package-omit-js-suffix"
+            ]
           },
           "c054": {
-            "workspaces": ["@vitejs/test-dep-cjs-for-injected-import"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-for-injected-import"
+            ]
           },
           "c055": {
-            "workspaces": ["@vitejs/test-dep-cjs-require-css-main-field"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-require-css-main-field"
+            ]
           },
           "c056": {
-            "workspaces": ["@vitejs/test-dep-cjs-with-assets"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-with-assets"
+            ]
           },
           "c057": {
-            "workspaces": ["@vitejs/test-dep-cjs-with-es-module-flag"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-with-es-module-flag"
+            ]
           },
           "c058": {
-            "workspaces": ["@vitejs/test-dep-cjs-with-external-deps"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-with-external-deps"
+            ]
           },
           "c059": {
-            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-babel"]
+            "workspaces": [
+              "@vitejs/test-dep-class-field-sourcemap-babel"
+            ]
           },
           "c060": {
-            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-oxc"]
+            "workspaces": [
+              "@vitejs/test-dep-class-field-sourcemap-oxc"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -372,7 +520,10 @@
         "graphDigest": "sha256:d5ee83fa4688a4430d5f7eea4b7de76f6becfc3d8f64573a6674e3b3475db529",
         "components": 248,
         "unknown": 2,
-        "unknownReasons": ["the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads", "not valid JSON"],
+        "unknownReasons": [
+          "the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads",
+          "not valid JSON"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: pnpm-workspace.yaml (the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads), playground/resolve/utf8-bom-package/package.json (not valid JSON)",
@@ -551,7 +702,10 @@
     },
     {
       "id": "vite-rename",
-      "categories": ["JavaScript/TypeScript monorepo", "component rename"],
+      "categories": [
+        "JavaScript/TypeScript monorepo",
+        "component rename"
+      ],
       "repository": "vitejs/vite",
       "base": "085a0ab704bf1a698d459d625a5c955d27b73134",
       "head": "3dcf7bd9418e02282cbfa0254ace59fe702c11bd",
@@ -559,7 +713,9 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["node"],
+        "components": [
+          "node"
+        ],
         "jobs": {
           "c001": {
             "workspaces": [
@@ -567,184 +723,304 @@
             ]
           },
           "c002": {
-            "workspaces": ["@vitejs/monorepo-docs"]
+            "workspaces": [
+              "@vitejs/monorepo-docs"
+            ]
           },
           "c003": {
-            "workspaces": ["@vitejs/plugin-legacy"]
+            "workspaces": [
+              "@vitejs/plugin-legacy"
+            ]
           },
           "c004": {
-            "workspaces": ["@vitejs/require"]
+            "workspaces": [
+              "@vitejs/require"
+            ]
           },
           "c005": {
-            "workspaces": ["@vitejs/self-referencing"]
+            "workspaces": [
+              "@vitejs/self-referencing"
+            ]
           },
           "c006": {
-            "workspaces": ["@vitejs/test-added-in-entries"]
+            "workspaces": [
+              "@vitejs/test-added-in-entries"
+            ]
           },
           "c007": {
-            "workspaces": ["@vitejs/test-alias"]
+            "workspaces": [
+              "@vitejs/test-alias"
+            ]
           },
           "c008": {
-            "workspaces": ["@vitejs/test-alias-original"]
+            "workspaces": [
+              "@vitejs/test-alias-original"
+            ]
           },
           "c009": {
-            "workspaces": ["@vitejs/test-aliased-module"]
+            "workspaces": [
+              "@vitejs/test-aliased-module"
+            ]
           },
           "c010": {
-            "workspaces": ["@vitejs/test-assets"]
+            "workspaces": [
+              "@vitejs/test-assets"
+            ]
           },
           "c011": {
-            "workspaces": ["@vitejs/test-assets-sanitize"]
+            "workspaces": [
+              "@vitejs/test-assets-sanitize"
+            ]
           },
           "c012": {
-            "workspaces": ["@vitejs/test-backend-integration"]
+            "workspaces": [
+              "@vitejs/test-backend-integration"
+            ]
           },
           "c013": {
-            "workspaces": ["@vitejs/test-base-conflict"]
+            "workspaces": [
+              "@vitejs/test-base-conflict"
+            ]
           },
           "c014": {
-            "workspaces": ["@vitejs/test-blue-app"]
+            "workspaces": [
+              "@vitejs/test-blue-app"
+            ]
           },
           "c015": {
-            "workspaces": ["@vitejs/test-browser-exports"]
+            "workspaces": [
+              "@vitejs/test-browser-exports"
+            ]
           },
           "c016": {
-            "workspaces": ["@vitejs/test-build-old"]
+            "workspaces": [
+              "@vitejs/test-build-old"
+            ]
           },
           "c017": {
-            "workspaces": ["@vitejs/test-chunk-importmap"]
+            "workspaces": [
+              "@vitejs/test-chunk-importmap"
+            ]
           },
           "c018": {
-            "workspaces": ["@vitejs/test-cli"]
+            "workspaces": [
+              "@vitejs/test-cli"
+            ]
           },
           "c019": {
-            "workspaces": ["@vitejs/test-cli-module"]
+            "workspaces": [
+              "@vitejs/test-cli-module"
+            ]
           },
           "c020": {
-            "workspaces": ["@vitejs/test-client-reload"]
+            "workspaces": [
+              "@vitejs/test-client-reload"
+            ]
           },
           "c021": {
-            "workspaces": ["@vitejs/test-commonjs-dep"]
+            "workspaces": [
+              "@vitejs/test-commonjs-dep"
+            ]
           },
           "c022": {
-            "workspaces": ["@vitejs/test-csp"]
+            "workspaces": [
+              "@vitejs/test-csp"
+            ]
           },
           "c023": {
-            "workspaces": ["@vitejs/test-css"]
+            "workspaces": [
+              "@vitejs/test-css"
+            ]
           },
           "c024": {
-            "workspaces": ["@vitejs/test-css-codesplit"]
+            "workspaces": [
+              "@vitejs/test-css-codesplit"
+            ]
           },
           "c025": {
-            "workspaces": ["@vitejs/test-css-codesplit-cjs"]
+            "workspaces": [
+              "@vitejs/test-css-codesplit-cjs"
+            ]
           },
           "c026": {
-            "workspaces": ["@vitejs/test-css-dep"]
+            "workspaces": [
+              "@vitejs/test-css-dep"
+            ]
           },
           "c027": {
-            "workspaces": ["@vitejs/test-css-dep-exports"]
+            "workspaces": [
+              "@vitejs/test-css-dep-exports"
+            ]
           },
           "c028": {
-            "workspaces": ["@vitejs/test-css-dynamic-import"]
+            "workspaces": [
+              "@vitejs/test-css-dynamic-import"
+            ]
           },
           "c029": {
-            "workspaces": ["@vitejs/test-css-js-dep"]
+            "workspaces": [
+              "@vitejs/test-css-js-dep"
+            ]
           },
           "c030": {
-            "workspaces": ["@vitejs/test-css-lib"]
+            "workspaces": [
+              "@vitejs/test-css-lib"
+            ]
           },
           "c031": {
-            "workspaces": ["@vitejs/test-css-lightningcss"]
+            "workspaces": [
+              "@vitejs/test-css-lightningcss"
+            ]
           },
           "c032": {
-            "workspaces": ["@vitejs/test-css-lightningcss-proxy"]
+            "workspaces": [
+              "@vitejs/test-css-lightningcss-proxy"
+            ]
           },
           "c033": {
-            "workspaces": ["@vitejs/test-css-lightningcss-root"]
+            "workspaces": [
+              "@vitejs/test-css-lightningcss-root"
+            ]
           },
           "c034": {
-            "workspaces": ["@vitejs/test-css-no-codesplit"]
+            "workspaces": [
+              "@vitejs/test-css-no-codesplit"
+            ]
           },
           "c035": {
-            "workspaces": ["@vitejs/test-css-proxy-dep"]
+            "workspaces": [
+              "@vitejs/test-css-proxy-dep"
+            ]
           },
           "c036": {
-            "workspaces": ["@vitejs/test-css-proxy-dep-nested"]
+            "workspaces": [
+              "@vitejs/test-css-proxy-dep-nested"
+            ]
           },
           "c037": {
-            "workspaces": ["@vitejs/test-css-sourcemap"]
+            "workspaces": [
+              "@vitejs/test-css-sourcemap"
+            ]
           },
           "c038": {
-            "workspaces": ["@vitejs/test-data-uri"]
+            "workspaces": [
+              "@vitejs/test-data-uri"
+            ]
           },
           "c039": {
-            "workspaces": ["@vitejs/test-deep-import"]
+            "workspaces": [
+              "@vitejs/test-deep-import"
+            ]
           },
           "c040": {
-            "workspaces": ["@vitejs/test-define"]
+            "workspaces": [
+              "@vitejs/test-define"
+            ]
           },
           "c041": {
-            "workspaces": ["@vitejs/test-define-properties-exports"]
+            "workspaces": [
+              "@vitejs/test-define-properties-exports"
+            ]
           },
           "c042": {
-            "workspaces": ["@vitejs/test-define-property-exports"]
+            "workspaces": [
+              "@vitejs/test-define-property-exports"
+            ]
           },
           "c043": {
-            "workspaces": ["@vitejs/test-dep-a"]
+            "workspaces": [
+              "@vitejs/test-dep-a"
+            ]
           },
           "c044": {
-            "workspaces": ["@vitejs/test-dep-alias-using-absolute-path"]
+            "workspaces": [
+              "@vitejs/test-dep-alias-using-absolute-path"
+            ]
           },
           "c045": {
-            "workspaces": ["@vitejs/test-dep-cjs-browser-field"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-browser-field"
+            ]
           },
           "c046": {
-            "workspaces": ["@vitejs/test-dep-cjs-browser-field-bare"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-browser-field-bare"
+            ]
           },
           "c047": {
-            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-cjs"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-compiled-from-cjs"
+            ]
           },
           "c048": {
-            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-esm"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-compiled-from-esm"
+            ]
           },
           "c049": {
-            "workspaces": ["@vitejs/test-dep-cjs-css-main-field"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-css-main-field"
+            ]
           },
           "c050": {
-            "workspaces": ["@vitejs/test-dep-cjs-external-package-omit-js-suffix"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-external-package-omit-js-suffix"
+            ]
           },
           "c051": {
-            "workspaces": ["@vitejs/test-dep-cjs-require-css-main-field"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-require-css-main-field"
+            ]
           },
           "c052": {
-            "workspaces": ["@vitejs/test-dep-cjs-with-assets"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-with-assets"
+            ]
           },
           "c053": {
-            "workspaces": ["@vitejs/test-dep-cjs-with-es-module-flag"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-with-es-module-flag"
+            ]
           },
           "c054": {
-            "workspaces": ["@vitejs/test-dep-cjs-with-external-deps"]
+            "workspaces": [
+              "@vitejs/test-dep-cjs-with-external-deps"
+            ]
           },
           "c055": {
-            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-babel"]
+            "workspaces": [
+              "@vitejs/test-dep-class-field-sourcemap-babel"
+            ]
           },
           "c056": {
-            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-oxc"]
+            "workspaces": [
+              "@vitejs/test-dep-class-field-sourcemap-oxc"
+            ]
           },
           "c057": {
-            "workspaces": ["@vitejs/test-dep-css-require"]
+            "workspaces": [
+              "@vitejs/test-dep-css-require"
+            ]
           },
           "c058": {
-            "workspaces": ["@vitejs/test-dep-esbuild-plugin-transform"]
+            "workspaces": [
+              "@vitejs/test-dep-esbuild-plugin-transform"
+            ]
           },
           "c059": {
-            "workspaces": ["@vitejs/test-dep-esm-dummy-node-builtin"]
+            "workspaces": [
+              "@vitejs/test-dep-esm-dummy-node-builtin"
+            ]
           },
           "c060": {
-            "workspaces": ["@vitejs/test-dep-esm-external"]
+            "workspaces": [
+              "@vitejs/test-dep-esm-external"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -754,7 +1030,10 @@
         "graphDigest": "sha256:b461cb3addea4f89f037a0de2665d46d4f6b13f92b538d7c523338d81c7258a1",
         "components": 230,
         "unknown": 2,
-        "unknownReasons": ["the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads", "not valid JSON"],
+        "unknownReasons": [
+          "the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads",
+          "not valid JSON"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: pnpm-workspace.yaml (the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads), playground/resolve/utf8-bom-package/package.json (not valid JSON)",
@@ -933,7 +1212,10 @@
     },
     {
       "id": "babel-add",
-      "categories": ["JavaScript/TypeScript monorepo", "component addition"],
+      "categories": [
+        "JavaScript/TypeScript monorepo",
+        "component addition"
+      ],
       "repository": "babel/babel",
       "base": "3d2976372bebbb8f7a910de1de95bf52fc9275d5",
       "head": "df953746867bfa99abc202111666845305911e5d",
@@ -941,190 +1223,314 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["node"],
+        "components": [
+          "node"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["@babel-internal/runtime-integration-rollup"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-rollup"
+            ]
           },
           "c002": {
-            "workspaces": ["@babel-internal/runtime-integration-src"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-src"
+            ]
           },
           "c003": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-3"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-3"
+            ]
           },
           "c004": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-4"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-4"
+            ]
           },
           "c005": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-5"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-5"
+            ]
           },
           "c006": {
-            "workspaces": ["@babel/benchmark"]
+            "workspaces": [
+              "@babel/benchmark"
+            ]
           },
           "c007": {
-            "workspaces": ["@babel/build-external-helpers"]
+            "workspaces": [
+              "@babel/build-external-helpers"
+            ]
           },
           "c008": {
-            "workspaces": ["@babel/cli"]
+            "workspaces": [
+              "@babel/cli"
+            ]
           },
           "c009": {
-            "workspaces": ["@babel/code-frame"]
+            "workspaces": [
+              "@babel/code-frame"
+            ]
           },
           "c010": {
-            "workspaces": ["@babel/compat-data"]
+            "workspaces": [
+              "@babel/compat-data"
+            ]
           },
           "c011": {
-            "workspaces": ["@babel/core"]
+            "workspaces": [
+              "@babel/core"
+            ]
           },
           "c012": {
-            "workspaces": ["@babel/eslint-parser"]
+            "workspaces": [
+              "@babel/eslint-parser"
+            ]
           },
           "c013": {
-            "workspaces": ["@babel/eslint-plugin"]
+            "workspaces": [
+              "@babel/eslint-plugin"
+            ]
           },
           "c014": {
-            "workspaces": ["@babel/eslint-plugin-development"]
+            "workspaces": [
+              "@babel/eslint-plugin-development"
+            ]
           },
           "c015": {
-            "workspaces": ["@babel/eslint-plugin-development-internal"]
+            "workspaces": [
+              "@babel/eslint-plugin-development-internal"
+            ]
           },
           "c016": {
-            "workspaces": ["@babel/eslint-shared-fixtures"]
+            "workspaces": [
+              "@babel/eslint-shared-fixtures"
+            ]
           },
           "c017": {
-            "workspaces": ["@babel/eslint-tests"]
+            "workspaces": [
+              "@babel/eslint-tests"
+            ]
           },
           "c018": {
-            "workspaces": ["@babel/generator"]
+            "workspaces": [
+              "@babel/generator"
+            ]
           },
           "c019": {
-            "workspaces": ["@babel/helper-annotate-as-pure"]
+            "workspaces": [
+              "@babel/helper-annotate-as-pure"
+            ]
           },
           "c020": {
-            "workspaces": ["@babel/helper-builder-react-jsx"]
+            "workspaces": [
+              "@babel/helper-builder-react-jsx"
+            ]
           },
           "c021": {
-            "workspaces": ["@babel/helper-check-duplicate-nodes"]
+            "workspaces": [
+              "@babel/helper-check-duplicate-nodes"
+            ]
           },
           "c022": {
-            "workspaces": ["@babel/helper-compilation-targets"]
+            "workspaces": [
+              "@babel/helper-compilation-targets"
+            ]
           },
           "c023": {
-            "workspaces": ["@babel/helper-create-class-features-plugin"]
+            "workspaces": [
+              "@babel/helper-create-class-features-plugin"
+            ]
           },
           "c024": {
-            "workspaces": ["@babel/helper-create-regexp-features-plugin"]
+            "workspaces": [
+              "@babel/helper-create-regexp-features-plugin"
+            ]
           },
           "c025": {
-            "workspaces": ["@babel/helper-fixtures"]
+            "workspaces": [
+              "@babel/helper-fixtures"
+            ]
           },
           "c026": {
-            "workspaces": ["@babel/helper-globals"]
+            "workspaces": [
+              "@babel/helper-globals"
+            ]
           },
           "c027": {
-            "workspaces": ["@babel/helper-import-to-platform-api"]
+            "workspaces": [
+              "@babel/helper-import-to-platform-api"
+            ]
           },
           "c028": {
-            "workspaces": ["@babel/helper-member-expression-to-functions"]
+            "workspaces": [
+              "@babel/helper-member-expression-to-functions"
+            ]
           },
           "c029": {
-            "workspaces": ["@babel/helper-module-imports"]
+            "workspaces": [
+              "@babel/helper-module-imports"
+            ]
           },
           "c030": {
-            "workspaces": ["@babel/helper-module-transforms"]
+            "workspaces": [
+              "@babel/helper-module-transforms"
+            ]
           },
           "c031": {
-            "workspaces": ["@babel/helper-optimise-call-expression"]
+            "workspaces": [
+              "@babel/helper-optimise-call-expression"
+            ]
           },
           "c032": {
-            "workspaces": ["@babel/helper-plugin-test-runner"]
+            "workspaces": [
+              "@babel/helper-plugin-test-runner"
+            ]
           },
           "c033": {
-            "workspaces": ["@babel/helper-plugin-utils"]
+            "workspaces": [
+              "@babel/helper-plugin-utils"
+            ]
           },
           "c034": {
-            "workspaces": ["@babel/helper-remap-async-to-generator"]
+            "workspaces": [
+              "@babel/helper-remap-async-to-generator"
+            ]
           },
           "c035": {
-            "workspaces": ["@babel/helper-replace-supers"]
+            "workspaces": [
+              "@babel/helper-replace-supers"
+            ]
           },
           "c036": {
-            "workspaces": ["@babel/helper-skip-transparent-expression-wrappers"]
+            "workspaces": [
+              "@babel/helper-skip-transparent-expression-wrappers"
+            ]
           },
           "c037": {
-            "workspaces": ["@babel/helper-string-parser"]
+            "workspaces": [
+              "@babel/helper-string-parser"
+            ]
           },
           "c038": {
-            "workspaces": ["@babel/helper-transform-fixture-test-runner"]
+            "workspaces": [
+              "@babel/helper-transform-fixture-test-runner"
+            ]
           },
           "c039": {
-            "workspaces": ["@babel/helper-validator-identifier"]
+            "workspaces": [
+              "@babel/helper-validator-identifier"
+            ]
           },
           "c040": {
-            "workspaces": ["@babel/helper-validator-option"]
+            "workspaces": [
+              "@babel/helper-validator-option"
+            ]
           },
           "c041": {
-            "workspaces": ["@babel/helper-wrap-function"]
+            "workspaces": [
+              "@babel/helper-wrap-function"
+            ]
           },
           "c042": {
-            "workspaces": ["@babel/helpers"]
+            "workspaces": [
+              "@babel/helpers"
+            ]
           },
           "c043": {
-            "workspaces": ["@babel/node"]
+            "workspaces": [
+              "@babel/node"
+            ]
           },
           "c044": {
-            "workspaces": ["@babel/parser"]
+            "workspaces": [
+              "@babel/parser"
+            ]
           },
           "c045": {
-            "workspaces": ["@babel/plugin-bugfix-firefox-class-in-computed-class-key"]
+            "workspaces": [
+              "@babel/plugin-bugfix-firefox-class-in-computed-class-key"
+            ]
           },
           "c046": {
-            "workspaces": ["@babel/plugin-bugfix-safari-class-field-initializer-scope"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-class-field-initializer-scope"
+            ]
           },
           "c047": {
-            "workspaces": ["@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"
+            ]
           },
           "c048": {
-            "workspaces": ["@babel/plugin-bugfix-safari-rest-destructuring-rhs-array"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-rest-destructuring-rhs-array"
+            ]
           },
           "c049": {
-            "workspaces": ["@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"]
+            "workspaces": [
+              "@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"
+            ]
           },
           "c050": {
-            "workspaces": ["@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"]
+            "workspaces": [
+              "@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"
+            ]
           },
           "c051": {
-            "workspaces": ["@babel/plugin-codemod-object-assign-to-object-spread"]
+            "workspaces": [
+              "@babel/plugin-codemod-object-assign-to-object-spread"
+            ]
           },
           "c052": {
-            "workspaces": ["@babel/plugin-codemod-optional-catch-binding"]
+            "workspaces": [
+              "@babel/plugin-codemod-optional-catch-binding"
+            ]
           },
           "c053": {
-            "workspaces": ["@babel/plugin-external-helpers"]
+            "workspaces": [
+              "@babel/plugin-external-helpers"
+            ]
           },
           "c054": {
-            "workspaces": ["@babel/plugin-proposal-async-do-expressions"]
+            "workspaces": [
+              "@babel/plugin-proposal-async-do-expressions"
+            ]
           },
           "c055": {
-            "workspaces": ["@babel/plugin-proposal-bytes-modules"]
+            "workspaces": [
+              "@babel/plugin-proposal-bytes-modules"
+            ]
           },
           "c056": {
-            "workspaces": ["@babel/plugin-proposal-decorators"]
+            "workspaces": [
+              "@babel/plugin-proposal-decorators"
+            ]
           },
           "c057": {
-            "workspaces": ["@babel/plugin-proposal-destructuring-private"]
+            "workspaces": [
+              "@babel/plugin-proposal-destructuring-private"
+            ]
           },
           "c058": {
-            "workspaces": ["@babel/plugin-proposal-discard-binding"]
+            "workspaces": [
+              "@babel/plugin-proposal-discard-binding"
+            ]
           },
           "c059": {
-            "workspaces": ["@babel/plugin-proposal-do-expressions"]
+            "workspaces": [
+              "@babel/plugin-proposal-do-expressions"
+            ]
           },
           "c060": {
-            "workspaces": ["@babel/plugin-proposal-export-default-from"]
+            "workspaces": [
+              "@babel/plugin-proposal-export-default-from"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -1297,7 +1703,10 @@
     },
     {
       "id": "babel-remove",
-      "categories": ["JavaScript/TypeScript monorepo", "component removal"],
+      "categories": [
+        "JavaScript/TypeScript monorepo",
+        "component removal"
+      ],
       "repository": "babel/babel",
       "base": "06cd2d23522259ad098b456beef81d7b0ce9fcb1",
       "head": "3035a9242af17fc9153bcee56c6ccad10afd0dbf",
@@ -1305,190 +1714,314 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["node"],
+        "components": [
+          "node"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["@babel-internal/runtime-integration-rollup"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-rollup"
+            ]
           },
           "c002": {
-            "workspaces": ["@babel-internal/runtime-integration-src"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-src"
+            ]
           },
           "c003": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-3"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-3"
+            ]
           },
           "c004": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-4"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-4"
+            ]
           },
           "c005": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-5"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-5"
+            ]
           },
           "c006": {
-            "workspaces": ["@babel/benchmark"]
+            "workspaces": [
+              "@babel/benchmark"
+            ]
           },
           "c007": {
-            "workspaces": ["@babel/build-external-helpers"]
+            "workspaces": [
+              "@babel/build-external-helpers"
+            ]
           },
           "c008": {
-            "workspaces": ["@babel/cli"]
+            "workspaces": [
+              "@babel/cli"
+            ]
           },
           "c009": {
-            "workspaces": ["@babel/code-frame"]
+            "workspaces": [
+              "@babel/code-frame"
+            ]
           },
           "c010": {
-            "workspaces": ["@babel/compat-data"]
+            "workspaces": [
+              "@babel/compat-data"
+            ]
           },
           "c011": {
-            "workspaces": ["@babel/core"]
+            "workspaces": [
+              "@babel/core"
+            ]
           },
           "c012": {
-            "workspaces": ["@babel/eslint-parser"]
+            "workspaces": [
+              "@babel/eslint-parser"
+            ]
           },
           "c013": {
-            "workspaces": ["@babel/eslint-plugin"]
+            "workspaces": [
+              "@babel/eslint-plugin"
+            ]
           },
           "c014": {
-            "workspaces": ["@babel/eslint-plugin-development"]
+            "workspaces": [
+              "@babel/eslint-plugin-development"
+            ]
           },
           "c015": {
-            "workspaces": ["@babel/eslint-plugin-development-internal"]
+            "workspaces": [
+              "@babel/eslint-plugin-development-internal"
+            ]
           },
           "c016": {
-            "workspaces": ["@babel/eslint-shared-fixtures"]
+            "workspaces": [
+              "@babel/eslint-shared-fixtures"
+            ]
           },
           "c017": {
-            "workspaces": ["@babel/eslint-tests"]
+            "workspaces": [
+              "@babel/eslint-tests"
+            ]
           },
           "c018": {
-            "workspaces": ["@babel/generator"]
+            "workspaces": [
+              "@babel/generator"
+            ]
           },
           "c019": {
-            "workspaces": ["@babel/helper-annotate-as-pure"]
+            "workspaces": [
+              "@babel/helper-annotate-as-pure"
+            ]
           },
           "c020": {
-            "workspaces": ["@babel/helper-builder-react-jsx"]
+            "workspaces": [
+              "@babel/helper-builder-react-jsx"
+            ]
           },
           "c021": {
-            "workspaces": ["@babel/helper-check-duplicate-nodes"]
+            "workspaces": [
+              "@babel/helper-check-duplicate-nodes"
+            ]
           },
           "c022": {
-            "workspaces": ["@babel/helper-compilation-targets"]
+            "workspaces": [
+              "@babel/helper-compilation-targets"
+            ]
           },
           "c023": {
-            "workspaces": ["@babel/helper-create-class-features-plugin"]
+            "workspaces": [
+              "@babel/helper-create-class-features-plugin"
+            ]
           },
           "c024": {
-            "workspaces": ["@babel/helper-create-regexp-features-plugin"]
+            "workspaces": [
+              "@babel/helper-create-regexp-features-plugin"
+            ]
           },
           "c025": {
-            "workspaces": ["@babel/helper-fixtures"]
+            "workspaces": [
+              "@babel/helper-fixtures"
+            ]
           },
           "c026": {
-            "workspaces": ["@babel/helper-globals"]
+            "workspaces": [
+              "@babel/helper-globals"
+            ]
           },
           "c027": {
-            "workspaces": ["@babel/helper-import-to-platform-api"]
+            "workspaces": [
+              "@babel/helper-import-to-platform-api"
+            ]
           },
           "c028": {
-            "workspaces": ["@babel/helper-member-expression-to-functions"]
+            "workspaces": [
+              "@babel/helper-member-expression-to-functions"
+            ]
           },
           "c029": {
-            "workspaces": ["@babel/helper-module-imports"]
+            "workspaces": [
+              "@babel/helper-module-imports"
+            ]
           },
           "c030": {
-            "workspaces": ["@babel/helper-module-transforms"]
+            "workspaces": [
+              "@babel/helper-module-transforms"
+            ]
           },
           "c031": {
-            "workspaces": ["@babel/helper-optimise-call-expression"]
+            "workspaces": [
+              "@babel/helper-optimise-call-expression"
+            ]
           },
           "c032": {
-            "workspaces": ["@babel/helper-plugin-test-runner"]
+            "workspaces": [
+              "@babel/helper-plugin-test-runner"
+            ]
           },
           "c033": {
-            "workspaces": ["@babel/helper-plugin-utils"]
+            "workspaces": [
+              "@babel/helper-plugin-utils"
+            ]
           },
           "c034": {
-            "workspaces": ["@babel/helper-remap-async-to-generator"]
+            "workspaces": [
+              "@babel/helper-remap-async-to-generator"
+            ]
           },
           "c035": {
-            "workspaces": ["@babel/helper-replace-supers"]
+            "workspaces": [
+              "@babel/helper-replace-supers"
+            ]
           },
           "c036": {
-            "workspaces": ["@babel/helper-simple-access"]
+            "workspaces": [
+              "@babel/helper-simple-access"
+            ]
           },
           "c037": {
-            "workspaces": ["@babel/helper-skip-transparent-expression-wrappers"]
+            "workspaces": [
+              "@babel/helper-skip-transparent-expression-wrappers"
+            ]
           },
           "c038": {
-            "workspaces": ["@babel/helper-string-parser"]
+            "workspaces": [
+              "@babel/helper-string-parser"
+            ]
           },
           "c039": {
-            "workspaces": ["@babel/helper-transform-fixture-test-runner"]
+            "workspaces": [
+              "@babel/helper-transform-fixture-test-runner"
+            ]
           },
           "c040": {
-            "workspaces": ["@babel/helper-validator-identifier"]
+            "workspaces": [
+              "@babel/helper-validator-identifier"
+            ]
           },
           "c041": {
-            "workspaces": ["@babel/helper-validator-option"]
+            "workspaces": [
+              "@babel/helper-validator-option"
+            ]
           },
           "c042": {
-            "workspaces": ["@babel/helper-wrap-function"]
+            "workspaces": [
+              "@babel/helper-wrap-function"
+            ]
           },
           "c043": {
-            "workspaces": ["@babel/helpers"]
+            "workspaces": [
+              "@babel/helpers"
+            ]
           },
           "c044": {
-            "workspaces": ["@babel/node"]
+            "workspaces": [
+              "@babel/node"
+            ]
           },
           "c045": {
-            "workspaces": ["@babel/parser"]
+            "workspaces": [
+              "@babel/parser"
+            ]
           },
           "c046": {
-            "workspaces": ["@babel/plugin-bugfix-firefox-class-in-computed-class-key"]
+            "workspaces": [
+              "@babel/plugin-bugfix-firefox-class-in-computed-class-key"
+            ]
           },
           "c047": {
-            "workspaces": ["@babel/plugin-bugfix-safari-class-field-initializer-scope"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-class-field-initializer-scope"
+            ]
           },
           "c048": {
-            "workspaces": ["@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"
+            ]
           },
           "c049": {
-            "workspaces": ["@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"]
+            "workspaces": [
+              "@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"
+            ]
           },
           "c050": {
-            "workspaces": ["@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"]
+            "workspaces": [
+              "@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"
+            ]
           },
           "c051": {
-            "workspaces": ["@babel/plugin-codemod-object-assign-to-object-spread"]
+            "workspaces": [
+              "@babel/plugin-codemod-object-assign-to-object-spread"
+            ]
           },
           "c052": {
-            "workspaces": ["@babel/plugin-codemod-optional-catch-binding"]
+            "workspaces": [
+              "@babel/plugin-codemod-optional-catch-binding"
+            ]
           },
           "c053": {
-            "workspaces": ["@babel/plugin-external-helpers"]
+            "workspaces": [
+              "@babel/plugin-external-helpers"
+            ]
           },
           "c054": {
-            "workspaces": ["@babel/plugin-proposal-async-do-expressions"]
+            "workspaces": [
+              "@babel/plugin-proposal-async-do-expressions"
+            ]
           },
           "c055": {
-            "workspaces": ["@babel/plugin-proposal-decorators"]
+            "workspaces": [
+              "@babel/plugin-proposal-decorators"
+            ]
           },
           "c056": {
-            "workspaces": ["@babel/plugin-proposal-destructuring-private"]
+            "workspaces": [
+              "@babel/plugin-proposal-destructuring-private"
+            ]
           },
           "c057": {
-            "workspaces": ["@babel/plugin-proposal-discard-binding"]
+            "workspaces": [
+              "@babel/plugin-proposal-discard-binding"
+            ]
           },
           "c058": {
-            "workspaces": ["@babel/plugin-proposal-do-expressions"]
+            "workspaces": [
+              "@babel/plugin-proposal-do-expressions"
+            ]
           },
           "c059": {
-            "workspaces": ["@babel/plugin-proposal-export-default-from"]
+            "workspaces": [
+              "@babel/plugin-proposal-export-default-from"
+            ]
           },
           "c060": {
-            "workspaces": ["@babel/plugin-proposal-function-bind"]
+            "workspaces": [
+              "@babel/plugin-proposal-function-bind"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -1653,7 +2186,10 @@
     },
     {
       "id": "babel-rename",
-      "categories": ["JavaScript/TypeScript monorepo", "component rename"],
+      "categories": [
+        "JavaScript/TypeScript monorepo",
+        "component rename"
+      ],
       "repository": "babel/babel",
       "base": "0c51d8f213c98991a127552bb02e76c96e9a1f1b",
       "head": "f3fca5945dcfa433d00b8679fd06edb3be719d85",
@@ -1661,190 +2197,314 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["node"],
+        "components": [
+          "node"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["@babel-internal/runtime-integration-rollup"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-rollup"
+            ]
           },
           "c002": {
-            "workspaces": ["@babel-internal/runtime-integration-src"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-src"
+            ]
           },
           "c003": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-3"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-3"
+            ]
           },
           "c004": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-4"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-4"
+            ]
           },
           "c005": {
-            "workspaces": ["@babel-internal/runtime-integration-webpack-5"]
+            "workspaces": [
+              "@babel-internal/runtime-integration-webpack-5"
+            ]
           },
           "c006": {
-            "workspaces": ["@babel/benchmark"]
+            "workspaces": [
+              "@babel/benchmark"
+            ]
           },
           "c007": {
-            "workspaces": ["@babel/cli"]
+            "workspaces": [
+              "@babel/cli"
+            ]
           },
           "c008": {
-            "workspaces": ["@babel/code-frame"]
+            "workspaces": [
+              "@babel/code-frame"
+            ]
           },
           "c009": {
-            "workspaces": ["@babel/compat-data"]
+            "workspaces": [
+              "@babel/compat-data"
+            ]
           },
           "c010": {
-            "workspaces": ["@babel/core"]
+            "workspaces": [
+              "@babel/core"
+            ]
           },
           "c011": {
-            "workspaces": ["@babel/eslint-parser"]
+            "workspaces": [
+              "@babel/eslint-parser"
+            ]
           },
           "c012": {
-            "workspaces": ["@babel/eslint-plugin"]
+            "workspaces": [
+              "@babel/eslint-plugin"
+            ]
           },
           "c013": {
-            "workspaces": ["@babel/eslint-plugin-development"]
+            "workspaces": [
+              "@babel/eslint-plugin-development"
+            ]
           },
           "c014": {
-            "workspaces": ["@babel/eslint-plugin-development-internal"]
+            "workspaces": [
+              "@babel/eslint-plugin-development-internal"
+            ]
           },
           "c015": {
-            "workspaces": ["@babel/eslint-shared-fixtures"]
+            "workspaces": [
+              "@babel/eslint-shared-fixtures"
+            ]
           },
           "c016": {
-            "workspaces": ["@babel/eslint-tests"]
+            "workspaces": [
+              "@babel/eslint-tests"
+            ]
           },
           "c017": {
-            "workspaces": ["@babel/generator"]
+            "workspaces": [
+              "@babel/generator"
+            ]
           },
           "c018": {
-            "workspaces": ["@babel/helper-annotate-as-pure"]
+            "workspaces": [
+              "@babel/helper-annotate-as-pure"
+            ]
           },
           "c019": {
-            "workspaces": ["@babel/helper-builder-react-jsx"]
+            "workspaces": [
+              "@babel/helper-builder-react-jsx"
+            ]
           },
           "c020": {
-            "workspaces": ["@babel/helper-check-duplicate-nodes"]
+            "workspaces": [
+              "@babel/helper-check-duplicate-nodes"
+            ]
           },
           "c021": {
-            "workspaces": ["@babel/helper-compilation-targets"]
+            "workspaces": [
+              "@babel/helper-compilation-targets"
+            ]
           },
           "c022": {
-            "workspaces": ["@babel/helper-create-class-features-plugin"]
+            "workspaces": [
+              "@babel/helper-create-class-features-plugin"
+            ]
           },
           "c023": {
-            "workspaces": ["@babel/helper-create-regexp-features-plugin"]
+            "workspaces": [
+              "@babel/helper-create-regexp-features-plugin"
+            ]
           },
           "c024": {
-            "workspaces": ["@babel/helper-fixtures"]
+            "workspaces": [
+              "@babel/helper-fixtures"
+            ]
           },
           "c025": {
-            "workspaces": ["@babel/helper-import-to-platform-api"]
+            "workspaces": [
+              "@babel/helper-import-to-platform-api"
+            ]
           },
           "c026": {
-            "workspaces": ["@babel/helper-member-expression-to-functions"]
+            "workspaces": [
+              "@babel/helper-member-expression-to-functions"
+            ]
           },
           "c027": {
-            "workspaces": ["@babel/helper-module-imports"]
+            "workspaces": [
+              "@babel/helper-module-imports"
+            ]
           },
           "c028": {
-            "workspaces": ["@babel/helper-module-transforms"]
+            "workspaces": [
+              "@babel/helper-module-transforms"
+            ]
           },
           "c029": {
-            "workspaces": ["@babel/helper-optimise-call-expression"]
+            "workspaces": [
+              "@babel/helper-optimise-call-expression"
+            ]
           },
           "c030": {
-            "workspaces": ["@babel/helper-plugin-test-runner"]
+            "workspaces": [
+              "@babel/helper-plugin-test-runner"
+            ]
           },
           "c031": {
-            "workspaces": ["@babel/helper-plugin-utils"]
+            "workspaces": [
+              "@babel/helper-plugin-utils"
+            ]
           },
           "c032": {
-            "workspaces": ["@babel/helper-remap-async-to-generator"]
+            "workspaces": [
+              "@babel/helper-remap-async-to-generator"
+            ]
           },
           "c033": {
-            "workspaces": ["@babel/helper-replace-supers"]
+            "workspaces": [
+              "@babel/helper-replace-supers"
+            ]
           },
           "c034": {
-            "workspaces": ["@babel/helper-simple-access"]
+            "workspaces": [
+              "@babel/helper-simple-access"
+            ]
           },
           "c035": {
-            "workspaces": ["@babel/helper-skip-transparent-expression-wrappers"]
+            "workspaces": [
+              "@babel/helper-skip-transparent-expression-wrappers"
+            ]
           },
           "c036": {
-            "workspaces": ["@babel/helper-string-parser"]
+            "workspaces": [
+              "@babel/helper-string-parser"
+            ]
           },
           "c037": {
-            "workspaces": ["@babel/helper-transform-fixture-test-runner"]
+            "workspaces": [
+              "@babel/helper-transform-fixture-test-runner"
+            ]
           },
           "c038": {
-            "workspaces": ["@babel/helper-validator-identifier"]
+            "workspaces": [
+              "@babel/helper-validator-identifier"
+            ]
           },
           "c039": {
-            "workspaces": ["@babel/helper-validator-option"]
+            "workspaces": [
+              "@babel/helper-validator-option"
+            ]
           },
           "c040": {
-            "workspaces": ["@babel/helper-wrap-function"]
+            "workspaces": [
+              "@babel/helper-wrap-function"
+            ]
           },
           "c041": {
-            "workspaces": ["@babel/helpers"]
+            "workspaces": [
+              "@babel/helpers"
+            ]
           },
           "c042": {
-            "workspaces": ["@babel/node"]
+            "workspaces": [
+              "@babel/node"
+            ]
           },
           "c043": {
-            "workspaces": ["@babel/parser"]
+            "workspaces": [
+              "@babel/parser"
+            ]
           },
           "c044": {
-            "workspaces": ["@babel/plugin-bugfix-firefox-class-in-computed-class-key"]
+            "workspaces": [
+              "@babel/plugin-bugfix-firefox-class-in-computed-class-key"
+            ]
           },
           "c045": {
-            "workspaces": ["@babel/plugin-bugfix-safari-class-field-initializer-scope"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-class-field-initializer-scope"
+            ]
           },
           "c046": {
-            "workspaces": ["@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"]
+            "workspaces": [
+              "@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"
+            ]
           },
           "c047": {
-            "workspaces": ["@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"]
+            "workspaces": [
+              "@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"
+            ]
           },
           "c048": {
-            "workspaces": ["@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"]
+            "workspaces": [
+              "@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"
+            ]
           },
           "c049": {
-            "workspaces": ["@babel/plugin-codemod-object-assign-to-object-spread"]
+            "workspaces": [
+              "@babel/plugin-codemod-object-assign-to-object-spread"
+            ]
           },
           "c050": {
-            "workspaces": ["@babel/plugin-codemod-optional-catch-binding"]
+            "workspaces": [
+              "@babel/plugin-codemod-optional-catch-binding"
+            ]
           },
           "c051": {
-            "workspaces": ["@babel/plugin-external-helpers"]
+            "workspaces": [
+              "@babel/plugin-external-helpers"
+            ]
           },
           "c052": {
-            "workspaces": ["@babel/plugin-proposal-async-do-expressions"]
+            "workspaces": [
+              "@babel/plugin-proposal-async-do-expressions"
+            ]
           },
           "c053": {
-            "workspaces": ["@babel/plugin-proposal-decorators"]
+            "workspaces": [
+              "@babel/plugin-proposal-decorators"
+            ]
           },
           "c054": {
-            "workspaces": ["@babel/plugin-proposal-destructuring-private"]
+            "workspaces": [
+              "@babel/plugin-proposal-destructuring-private"
+            ]
           },
           "c055": {
-            "workspaces": ["@babel/plugin-proposal-do-expressions"]
+            "workspaces": [
+              "@babel/plugin-proposal-do-expressions"
+            ]
           },
           "c056": {
-            "workspaces": ["@babel/plugin-proposal-explicit-resource-management"]
+            "workspaces": [
+              "@babel/plugin-proposal-explicit-resource-management"
+            ]
           },
           "c057": {
-            "workspaces": ["@babel/plugin-proposal-export-default-from"]
+            "workspaces": [
+              "@babel/plugin-proposal-export-default-from"
+            ]
           },
           "c058": {
-            "workspaces": ["@babel/plugin-proposal-function-bind"]
+            "workspaces": [
+              "@babel/plugin-proposal-function-bind"
+            ]
           },
           "c059": {
-            "workspaces": ["@babel/plugin-proposal-function-sent"]
+            "workspaces": [
+              "@babel/plugin-proposal-function-sent"
+            ]
           },
           "c060": {
-            "workspaces": ["@babel/plugin-proposal-import-attributes-to-assertions"]
+            "workspaces": [
+              "@babel/plugin-proposal-import-attributes-to-assertions"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -2011,7 +2671,10 @@
     },
     {
       "id": "turborepo-rename",
-      "categories": ["mixed-language component graph", "component rename"],
+      "categories": [
+        "mixed-language component graph",
+        "component rename"
+      ],
       "repository": "vercel/turborepo",
       "base": "1dead3cc9d421e61327a13cb44a590e8e218793f",
       "head": "f81062f6a99d860ab1e0705ed2bf6581cced5d20",
@@ -2019,74 +2682,121 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["rust", "node"],
+        "components": [
+          "rust",
+          "node"
+        ],
         "crossEcosystemEdges": true,
         "jobs": {
           "c001": {
-            "workspaces": ["@repo/docs-link-checker"]
+            "workspaces": [
+              "@repo/docs-link-checker"
+            ]
           },
           "c002": {
-            "workspaces": ["@turbo/codemod"]
+            "workspaces": [
+              "@turbo/codemod"
+            ]
           },
           "c003": {
-            "workspaces": ["@turbo/gen"]
+            "workspaces": [
+              "@turbo/gen"
+            ]
           },
           "c004": {
-            "workspaces": ["@turbo/releaser"]
+            "workspaces": [
+              "@turbo/releaser"
+            ]
           },
           "c005": {
-            "workspaces": ["@turbo/repository"]
+            "workspaces": [
+              "@turbo/repository"
+            ]
           },
           "c006": {
-            "workspaces": ["@turbo/telemetry"]
+            "workspaces": [
+              "@turbo/telemetry"
+            ]
           },
           "c007": {
-            "workspaces": ["@turbo/test-utils"]
+            "workspaces": [
+              "@turbo/test-utils"
+            ]
           },
           "c008": {
-            "workspaces": ["@turbo/tsconfig"]
+            "workspaces": [
+              "@turbo/tsconfig"
+            ]
           },
           "c009": {
-            "workspaces": ["@turbo/types"]
+            "workspaces": [
+              "@turbo/types"
+            ]
           },
           "c010": {
-            "workspaces": ["@turbo/utils"]
+            "workspaces": [
+              "@turbo/utils"
+            ]
           },
           "c011": {
-            "workspaces": ["@turbo/workspaces"]
+            "workspaces": [
+              "@turbo/workspaces"
+            ]
           },
           "c012": {
-            "workspaces": ["create-turbo"]
+            "workspaces": [
+              "create-turbo"
+            ]
           },
           "c013": {
-            "workspaces": ["docs"]
+            "workspaces": [
+              "docs"
+            ]
           },
           "c014": {
-            "workspaces": ["eslint-config-turbo"]
+            "workspaces": [
+              "eslint-config-turbo"
+            ]
           },
           "c015": {
-            "workspaces": ["eslint-plugin-turbo"]
+            "workspaces": [
+              "eslint-plugin-turbo"
+            ]
           },
           "c016": {
-            "workspaces": ["examples-agent"]
+            "workspaces": [
+              "examples-agent"
+            ]
           },
           "c017": {
-            "workspaces": ["lockfile-tests"]
+            "workspaces": [
+              "lockfile-tests"
+            ]
           },
           "c018": {
-            "workspaces": ["turbo-ignore"]
+            "workspaces": [
+              "turbo-ignore"
+            ]
           },
           "c019": {
-            "workspaces": ["turbo-monorepo"]
+            "workspaces": [
+              "turbo-monorepo"
+            ]
           },
           "c020": {
-            "workspaces": ["turbo-vsc"]
+            "workspaces": [
+              "turbo-vsc"
+            ]
           },
           "c021": {
-            "workspaces": ["turborepo-examples"]
+            "workspaces": [
+              "turborepo-examples"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -2096,7 +2806,9 @@
         "graphDigest": "sha256:a6bfd7ba976d484e20f2672bb2c1d8ed4fa19846d261d4fd1877678c3c20536d",
         "components": 21,
         "unknown": 1,
-        "unknownReasons": ["not TOML ci-kit can read"],
+        "unknownReasons": [
+          "not TOML ci-kit can read"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
@@ -2197,7 +2909,10 @@
     },
     {
       "id": "turborepo-add",
-      "categories": ["mixed-language component graph", "component addition"],
+      "categories": [
+        "mixed-language component graph",
+        "component addition"
+      ],
       "repository": "vercel/turborepo",
       "base": "84f0773c3fa6e0f8b301f99ab2c45fe8e76c3be9",
       "head": "62d4d971967186b0841ed45248e5be9823d77c58",
@@ -2205,77 +2920,126 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["rust", "node"],
+        "components": [
+          "rust",
+          "node"
+        ],
         "crossEcosystemEdges": true,
         "jobs": {
           "c001": {
-            "workspaces": ["@repo/docs-link-checker"]
+            "workspaces": [
+              "@repo/docs-link-checker"
+            ]
           },
           "c002": {
-            "workspaces": ["@turbo/codemod"]
+            "workspaces": [
+              "@turbo/codemod"
+            ]
           },
           "c003": {
-            "workspaces": ["@turbo/gen"]
+            "workspaces": [
+              "@turbo/gen"
+            ]
           },
           "c004": {
-            "workspaces": ["@turbo/releaser"]
+            "workspaces": [
+              "@turbo/releaser"
+            ]
           },
           "c005": {
-            "workspaces": ["@turbo/repository"]
+            "workspaces": [
+              "@turbo/repository"
+            ]
           },
           "c006": {
-            "workspaces": ["@turbo/telemetry"]
+            "workspaces": [
+              "@turbo/telemetry"
+            ]
           },
           "c007": {
-            "workspaces": ["@turbo/test-utils"]
+            "workspaces": [
+              "@turbo/test-utils"
+            ]
           },
           "c008": {
-            "workspaces": ["@turbo/trace"]
+            "workspaces": [
+              "@turbo/trace"
+            ]
           },
           "c009": {
-            "workspaces": ["@turbo/tsconfig"]
+            "workspaces": [
+              "@turbo/tsconfig"
+            ]
           },
           "c010": {
-            "workspaces": ["@turbo/types"]
+            "workspaces": [
+              "@turbo/types"
+            ]
           },
           "c011": {
-            "workspaces": ["@turbo/utils"]
+            "workspaces": [
+              "@turbo/utils"
+            ]
           },
           "c012": {
-            "workspaces": ["@turbo/workspaces"]
+            "workspaces": [
+              "@turbo/workspaces"
+            ]
           },
           "c013": {
-            "workspaces": ["create-turbo"]
+            "workspaces": [
+              "create-turbo"
+            ]
           },
           "c014": {
-            "workspaces": ["docs"]
+            "workspaces": [
+              "docs"
+            ]
           },
           "c015": {
-            "workspaces": ["eslint-config-turbo"]
+            "workspaces": [
+              "eslint-config-turbo"
+            ]
           },
           "c016": {
-            "workspaces": ["eslint-plugin-turbo"]
+            "workspaces": [
+              "eslint-plugin-turbo"
+            ]
           },
           "c017": {
-            "workspaces": ["examples-agent"]
+            "workspaces": [
+              "examples-agent"
+            ]
           },
           "c018": {
-            "workspaces": ["lockfile-tests"]
+            "workspaces": [
+              "lockfile-tests"
+            ]
           },
           "c019": {
-            "workspaces": ["turbo-ignore"]
+            "workspaces": [
+              "turbo-ignore"
+            ]
           },
           "c020": {
-            "workspaces": ["turbo-monorepo"]
+            "workspaces": [
+              "turbo-monorepo"
+            ]
           },
           "c021": {
-            "workspaces": ["turbo-vsc"]
+            "workspaces": [
+              "turbo-vsc"
+            ]
           },
           "c022": {
-            "workspaces": ["turborepo-examples"]
+            "workspaces": [
+              "turborepo-examples"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -2285,7 +3049,9 @@
         "graphDigest": "sha256:e63d11483c1dafab86a583ed58b11ef9cddf981b85ead39af236cc97645743fc",
         "components": 22,
         "unknown": 1,
-        "unknownReasons": ["not TOML ci-kit can read"],
+        "unknownReasons": [
+          "not TOML ci-kit can read"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
@@ -2388,7 +3154,10 @@
     },
     {
       "id": "turborepo-rename-app",
-      "categories": ["mixed-language component graph", "component rename"],
+      "categories": [
+        "mixed-language component graph",
+        "component rename"
+      ],
       "repository": "vercel/turborepo",
       "base": "3d69e42f5b1f4dc3b5daefb1882964cd11fde92e",
       "head": "0a01c2ded74ebf9f62eb736f4f1e9e16de73fdb0",
@@ -2396,74 +3165,121 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["rust", "node"],
+        "components": [
+          "rust",
+          "node"
+        ],
         "crossEcosystemEdges": true,
         "jobs": {
           "c001": {
-            "workspaces": ["@repo/docs-link-checker"]
+            "workspaces": [
+              "@repo/docs-link-checker"
+            ]
           },
           "c002": {
-            "workspaces": ["@turbo/codemod"]
+            "workspaces": [
+              "@turbo/codemod"
+            ]
           },
           "c003": {
-            "workspaces": ["@turbo/gen"]
+            "workspaces": [
+              "@turbo/gen"
+            ]
           },
           "c004": {
-            "workspaces": ["@turbo/releaser"]
+            "workspaces": [
+              "@turbo/releaser"
+            ]
           },
           "c005": {
-            "workspaces": ["@turbo/repository"]
+            "workspaces": [
+              "@turbo/repository"
+            ]
           },
           "c006": {
-            "workspaces": ["@turbo/telemetry"]
+            "workspaces": [
+              "@turbo/telemetry"
+            ]
           },
           "c007": {
-            "workspaces": ["@turbo/test-utils"]
+            "workspaces": [
+              "@turbo/test-utils"
+            ]
           },
           "c008": {
-            "workspaces": ["@turbo/tsconfig"]
+            "workspaces": [
+              "@turbo/tsconfig"
+            ]
           },
           "c009": {
-            "workspaces": ["@turbo/types"]
+            "workspaces": [
+              "@turbo/types"
+            ]
           },
           "c010": {
-            "workspaces": ["@turbo/utils"]
+            "workspaces": [
+              "@turbo/utils"
+            ]
           },
           "c011": {
-            "workspaces": ["@turbo/workspaces"]
+            "workspaces": [
+              "@turbo/workspaces"
+            ]
           },
           "c012": {
-            "workspaces": ["create-turbo"]
+            "workspaces": [
+              "create-turbo"
+            ]
           },
           "c013": {
-            "workspaces": ["docs"]
+            "workspaces": [
+              "docs"
+            ]
           },
           "c014": {
-            "workspaces": ["eslint-config-turbo"]
+            "workspaces": [
+              "eslint-config-turbo"
+            ]
           },
           "c015": {
-            "workspaces": ["eslint-plugin-turbo"]
+            "workspaces": [
+              "eslint-plugin-turbo"
+            ]
           },
           "c016": {
-            "workspaces": ["examples-agent"]
+            "workspaces": [
+              "examples-agent"
+            ]
           },
           "c017": {
-            "workspaces": ["lockfile-tests"]
+            "workspaces": [
+              "lockfile-tests"
+            ]
           },
           "c018": {
-            "workspaces": ["turbo-ignore"]
+            "workspaces": [
+              "turbo-ignore"
+            ]
           },
           "c019": {
-            "workspaces": ["turbo-monorepo"]
+            "workspaces": [
+              "turbo-monorepo"
+            ]
           },
           "c020": {
-            "workspaces": ["turbo-vsc"]
+            "workspaces": [
+              "turbo-vsc"
+            ]
           },
           "c021": {
-            "workspaces": ["turborepo-examples"]
+            "workspaces": [
+              "turborepo-examples"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -2473,7 +3289,9 @@
         "graphDigest": "sha256:2b064d7356185a77bf079b598347a3fda3fcce993e5839684bad10e494a9aefc",
         "components": 22,
         "unknown": 1,
-        "unknownReasons": ["not TOML ci-kit can read"],
+        "unknownReasons": [
+          "not TOML ci-kit can read"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
@@ -2574,7 +3392,10 @@
     },
     {
       "id": "arrow",
-      "categories": ["mixed-language component graph", "submodules"],
+      "categories": [
+        "mixed-language component graph",
+        "submodules"
+      ],
       "repository": "apache/arrow",
       "base": "a130249e5e95e938c07ce7a1a0260f084792e536",
       "head": "d5c9f8313f76529a785fed22d8daa7c35ac59f98",
@@ -2582,11 +3403,22 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["go", "rust", "jvm", "dotnet", "ruby", "python", "node", "docker"],
+        "components": [
+          "go",
+          "rust",
+          "jvm",
+          "dotnet",
+          "ruby",
+          "python",
+          "node",
+          "docker"
+        ],
         "crossEcosystemEdges": true,
         "jobs": {
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -2596,11 +3428,15 @@
         "graphDigest": "sha256:ce3506c9cbb7f7d232dc74e90a500236d93f403c16cdc6eb0cbf79532b533bd7",
         "components": 0,
         "unknown": 1,
-        "unknownReasons": ["not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line)"],
+        "unknownReasons": [
+          "not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line)"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: compose.yaml (not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line))",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "verifier": {
@@ -2610,7 +3446,9 @@
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: compose.yaml (not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line))",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "parity": "equal",
@@ -2651,7 +3489,9 @@
     },
     {
       "id": "kubernetes",
-      "categories": ["large repository"],
+      "categories": [
+        "large repository"
+      ],
       "repository": "kubernetes/kubernetes",
       "base": "c92a66da9306ce9fed1724bfe84b55968ae1eba1",
       "head": "4738781fff52b9985c3bbf68e3a745a6e974a414",
@@ -2659,118 +3499,194 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["go"],
+        "components": [
+          "go"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["k8s.io/api"]
+            "workspaces": [
+              "k8s.io/api"
+            ]
           },
           "c002": {
-            "workspaces": ["k8s.io/apiextensions-api"]
+            "workspaces": [
+              "k8s.io/apiextensions-api"
+            ]
           },
           "c003": {
-            "workspaces": ["k8s.io/apiextensions-apiserver"]
+            "workspaces": [
+              "k8s.io/apiextensions-apiserver"
+            ]
           },
           "c004": {
-            "workspaces": ["k8s.io/apimachinery"]
+            "workspaces": [
+              "k8s.io/apimachinery"
+            ]
           },
           "c005": {
-            "workspaces": ["k8s.io/apiserver"]
+            "workspaces": [
+              "k8s.io/apiserver"
+            ]
           },
           "c006": {
-            "workspaces": ["k8s.io/cli-runtime"]
+            "workspaces": [
+              "k8s.io/cli-runtime"
+            ]
           },
           "c007": {
-            "workspaces": ["k8s.io/client-go"]
+            "workspaces": [
+              "k8s.io/client-go"
+            ]
           },
           "c008": {
-            "workspaces": ["k8s.io/cloud-provider"]
+            "workspaces": [
+              "k8s.io/cloud-provider"
+            ]
           },
           "c009": {
-            "workspaces": ["k8s.io/cluster-bootstrap"]
+            "workspaces": [
+              "k8s.io/cluster-bootstrap"
+            ]
           },
           "c010": {
-            "workspaces": ["k8s.io/code-generator"]
+            "workspaces": [
+              "k8s.io/code-generator"
+            ]
           },
           "c011": {
-            "workspaces": ["k8s.io/component-base"]
+            "workspaces": [
+              "k8s.io/component-base"
+            ]
           },
           "c012": {
-            "workspaces": ["k8s.io/component-helpers"]
+            "workspaces": [
+              "k8s.io/component-helpers"
+            ]
           },
           "c013": {
-            "workspaces": ["k8s.io/controller-manager"]
+            "workspaces": [
+              "k8s.io/controller-manager"
+            ]
           },
           "c014": {
-            "workspaces": ["k8s.io/cri-api"]
+            "workspaces": [
+              "k8s.io/cri-api"
+            ]
           },
           "c015": {
-            "workspaces": ["k8s.io/cri-client"]
+            "workspaces": [
+              "k8s.io/cri-client"
+            ]
           },
           "c016": {
-            "workspaces": ["k8s.io/cri-streaming"]
+            "workspaces": [
+              "k8s.io/cri-streaming"
+            ]
           },
           "c017": {
-            "workspaces": ["k8s.io/csi-translation-lib"]
+            "workspaces": [
+              "k8s.io/csi-translation-lib"
+            ]
           },
           "c018": {
-            "workspaces": ["k8s.io/dynamic-resource-allocation"]
+            "workspaces": [
+              "k8s.io/dynamic-resource-allocation"
+            ]
           },
           "c019": {
-            "workspaces": ["k8s.io/endpointslice"]
+            "workspaces": [
+              "k8s.io/endpointslice"
+            ]
           },
           "c020": {
-            "workspaces": ["k8s.io/externaljwt"]
+            "workspaces": [
+              "k8s.io/externaljwt"
+            ]
           },
           "c021": {
-            "workspaces": ["k8s.io/kms"]
+            "workspaces": [
+              "k8s.io/kms"
+            ]
           },
           "c022": {
-            "workspaces": ["k8s.io/ktesting"]
+            "workspaces": [
+              "k8s.io/ktesting"
+            ]
           },
           "c023": {
-            "workspaces": ["k8s.io/kube-aggregator"]
+            "workspaces": [
+              "k8s.io/kube-aggregator"
+            ]
           },
           "c024": {
-            "workspaces": ["k8s.io/kube-controller-manager"]
+            "workspaces": [
+              "k8s.io/kube-controller-manager"
+            ]
           },
           "c025": {
-            "workspaces": ["k8s.io/kube-proxy"]
+            "workspaces": [
+              "k8s.io/kube-proxy"
+            ]
           },
           "c026": {
-            "workspaces": ["k8s.io/kube-scheduler"]
+            "workspaces": [
+              "k8s.io/kube-scheduler"
+            ]
           },
           "c027": {
-            "workspaces": ["k8s.io/kubectl"]
+            "workspaces": [
+              "k8s.io/kubectl"
+            ]
           },
           "c028": {
-            "workspaces": ["k8s.io/kubelet"]
+            "workspaces": [
+              "k8s.io/kubelet"
+            ]
           },
           "c029": {
-            "workspaces": ["k8s.io/kubernetes"]
+            "workspaces": [
+              "k8s.io/kubernetes"
+            ]
           },
           "c030": {
-            "workspaces": ["k8s.io/metrics"]
+            "workspaces": [
+              "k8s.io/metrics"
+            ]
           },
           "c031": {
-            "workspaces": ["k8s.io/mount-utils"]
+            "workspaces": [
+              "k8s.io/mount-utils"
+            ]
           },
           "c032": {
-            "workspaces": ["k8s.io/pod-security-admission"]
+            "workspaces": [
+              "k8s.io/pod-security-admission"
+            ]
           },
           "c033": {
-            "workspaces": ["k8s.io/sample-apiserver"]
+            "workspaces": [
+              "k8s.io/sample-apiserver"
+            ]
           },
           "c034": {
-            "workspaces": ["k8s.io/sample-cli-plugin"]
+            "workspaces": [
+              "k8s.io/sample-cli-plugin"
+            ]
           },
           "c035": {
-            "workspaces": ["k8s.io/sample-controller"]
+            "workspaces": [
+              "k8s.io/sample-controller"
+            ]
           },
           "c036": {
-            "workspaces": ["k8s.io/streaming"]
+            "workspaces": [
+              "k8s.io/streaming"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -2784,7 +3700,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "verifier": {
@@ -2794,7 +3712,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "parity": "equal",
@@ -2835,7 +3755,11 @@
     },
     {
       "id": "rust",
-      "categories": ["large repository", "truncated recursive tree", "submodules"],
+      "categories": [
+        "large repository",
+        "truncated recursive tree",
+        "submodules"
+      ],
       "repository": "rust-lang/rust",
       "base": "75a3786afbc93bbddf2c0259033b63957b45ace1",
       "head": "16311efcb3bef9ac628e6ad905ac532536391e26",
@@ -2843,190 +3767,314 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["rust"],
+        "components": [
+          "rust"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["build-manifest"]
+            "workspaces": [
+              "build-manifest"
+            ]
           },
           "c002": {
-            "workspaces": ["build_helper"]
+            "workspaces": [
+              "build_helper"
+            ]
           },
           "c003": {
-            "workspaces": ["bump-stage0"]
+            "workspaces": [
+              "bump-stage0"
+            ]
           },
           "c004": {
-            "workspaces": ["cargo-miri"]
+            "workspaces": [
+              "cargo-miri"
+            ]
           },
           "c005": {
-            "workspaces": ["cargotest2"]
+            "workspaces": [
+              "cargotest2"
+            ]
           },
           "c006": {
-            "workspaces": ["clippy"]
+            "workspaces": [
+              "clippy"
+            ]
           },
           "c007": {
-            "workspaces": ["clippy-dev"]
+            "workspaces": [
+              "clippy-dev"
+            ]
           },
           "c008": {
-            "workspaces": ["clippy_config"]
+            "workspaces": [
+              "clippy_config"
+            ]
           },
           "c009": {
-            "workspaces": ["clippy_lints"]
+            "workspaces": [
+              "clippy_lints"
+            ]
           },
           "c010": {
-            "workspaces": ["clippy_lints_internal"]
+            "workspaces": [
+              "clippy_lints_internal"
+            ]
           },
           "c011": {
-            "workspaces": ["clippy_utils"]
+            "workspaces": [
+              "clippy_utils"
+            ]
           },
           "c012": {
-            "workspaces": ["collect-license-metadata"]
+            "workspaces": [
+              "collect-license-metadata"
+            ]
           },
           "c013": {
-            "workspaces": ["compiletest"]
+            "workspaces": [
+              "compiletest"
+            ]
           },
           "c014": {
-            "workspaces": ["compiletest-lint-driver"]
+            "workspaces": [
+              "compiletest-lint-driver"
+            ]
           },
           "c015": {
-            "workspaces": ["coverage-dump"]
+            "workspaces": [
+              "coverage-dump"
+            ]
           },
           "c016": {
-            "workspaces": ["declare_clippy_lint"]
+            "workspaces": [
+              "declare_clippy_lint"
+            ]
           },
           "c017": {
-            "workspaces": ["features-status-dump"]
+            "workspaces": [
+              "features-status-dump"
+            ]
           },
           "c018": {
-            "workspaces": ["generate-copyright"]
+            "workspaces": [
+              "generate-copyright"
+            ]
           },
           "c019": {
-            "workspaces": ["generate-windows-sys"]
+            "workspaces": [
+              "generate-windows-sys"
+            ]
           },
           "c020": {
-            "workspaces": ["html-checker"]
+            "workspaces": [
+              "html-checker"
+            ]
           },
           "c021": {
-            "workspaces": ["installer"]
+            "workspaces": [
+              "installer"
+            ]
           },
           "c022": {
-            "workspaces": ["jsondocck"]
+            "workspaces": [
+              "jsondocck"
+            ]
           },
           "c023": {
-            "workspaces": ["jsondoclint"]
+            "workspaces": [
+              "jsondoclint"
+            ]
           },
           "c024": {
-            "workspaces": ["linkchecker"]
+            "workspaces": [
+              "linkchecker"
+            ]
           },
           "c025": {
-            "workspaces": ["lint-docs"]
+            "workspaces": [
+              "lint-docs"
+            ]
           },
           "c026": {
-            "workspaces": ["lld-wrapper"]
+            "workspaces": [
+              "lld-wrapper"
+            ]
           },
           "c027": {
-            "workspaces": ["llvm-bitcode-linker"]
+            "workspaces": [
+              "llvm-bitcode-linker"
+            ]
           },
           "c028": {
-            "workspaces": ["miropt-test-tools"]
+            "workspaces": [
+              "miropt-test-tools"
+            ]
           },
           "c029": {
-            "workspaces": ["opt-dist"]
+            "workspaces": [
+              "opt-dist"
+            ]
           },
           "c030": {
-            "workspaces": ["remote-test-client"]
+            "workspaces": [
+              "remote-test-client"
+            ]
           },
           "c031": {
-            "workspaces": ["remote-test-server"]
+            "workspaces": [
+              "remote-test-server"
+            ]
           },
           "c032": {
-            "workspaces": ["replace-version-placeholder"]
+            "workspaces": [
+              "replace-version-placeholder"
+            ]
           },
           "c033": {
-            "workspaces": ["run_make_support"]
+            "workspaces": [
+              "run_make_support"
+            ]
           },
           "c034": {
-            "workspaces": ["rustc-main"]
+            "workspaces": [
+              "rustc-main"
+            ]
           },
           "c035": {
-            "workspaces": ["rustc-std-workspace-alloc"]
+            "workspaces": [
+              "rustc-std-workspace-alloc"
+            ]
           },
           "c036": {
-            "workspaces": ["rustc-std-workspace-core"]
+            "workspaces": [
+              "rustc-std-workspace-core"
+            ]
           },
           "c037": {
-            "workspaces": ["rustc-std-workspace-std"]
+            "workspaces": [
+              "rustc-std-workspace-std"
+            ]
           },
           "c038": {
-            "workspaces": ["rustc_abi"]
+            "workspaces": [
+              "rustc_abi"
+            ]
           },
           "c039": {
-            "workspaces": ["rustc_arena"]
+            "workspaces": [
+              "rustc_arena"
+            ]
           },
           "c040": {
-            "workspaces": ["rustc_ast"]
+            "workspaces": [
+              "rustc_ast"
+            ]
           },
           "c041": {
-            "workspaces": ["rustc_ast_ir"]
+            "workspaces": [
+              "rustc_ast_ir"
+            ]
           },
           "c042": {
-            "workspaces": ["rustc_ast_lowering"]
+            "workspaces": [
+              "rustc_ast_lowering"
+            ]
           },
           "c043": {
-            "workspaces": ["rustc_ast_passes"]
+            "workspaces": [
+              "rustc_ast_passes"
+            ]
           },
           "c044": {
-            "workspaces": ["rustc_ast_pretty"]
+            "workspaces": [
+              "rustc_ast_pretty"
+            ]
           },
           "c045": {
-            "workspaces": ["rustc_attr_ir"]
+            "workspaces": [
+              "rustc_attr_ir"
+            ]
           },
           "c046": {
-            "workspaces": ["rustc_attr_parsing"]
+            "workspaces": [
+              "rustc_attr_parsing"
+            ]
           },
           "c047": {
-            "workspaces": ["rustc_borrowck"]
+            "workspaces": [
+              "rustc_borrowck"
+            ]
           },
           "c048": {
-            "workspaces": ["rustc_builtin_macros"]
+            "workspaces": [
+              "rustc_builtin_macros"
+            ]
           },
           "c049": {
-            "workspaces": ["rustc_codegen_llvm"]
+            "workspaces": [
+              "rustc_codegen_llvm"
+            ]
           },
           "c050": {
-            "workspaces": ["rustc_codegen_ssa"]
+            "workspaces": [
+              "rustc_codegen_ssa"
+            ]
           },
           "c051": {
-            "workspaces": ["rustc_const_eval"]
+            "workspaces": [
+              "rustc_const_eval"
+            ]
           },
           "c052": {
-            "workspaces": ["rustc_crate_store"]
+            "workspaces": [
+              "rustc_crate_store"
+            ]
           },
           "c053": {
-            "workspaces": ["rustc_driver"]
+            "workspaces": [
+              "rustc_driver"
+            ]
           },
           "c054": {
-            "workspaces": ["rustc_driver_impl"]
+            "workspaces": [
+              "rustc_driver_impl"
+            ]
           },
           "c055": {
-            "workspaces": ["rustc_error_codes"]
+            "workspaces": [
+              "rustc_error_codes"
+            ]
           },
           "c056": {
-            "workspaces": ["rustc_error_messages"]
+            "workspaces": [
+              "rustc_error_messages"
+            ]
           },
           "c057": {
-            "workspaces": ["rustc_errors"]
+            "workspaces": [
+              "rustc_errors"
+            ]
           },
           "c058": {
-            "workspaces": ["rustc_expand"]
+            "workspaces": [
+              "rustc_expand"
+            ]
           },
           "c059": {
-            "workspaces": ["rustc_expand_queries"]
+            "workspaces": [
+              "rustc_expand_queries"
+            ]
           },
           "c060": {
-            "workspaces": ["rustc_feature"]
+            "workspaces": [
+              "rustc_feature"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -3036,7 +4084,9 @@
         "graphDigest": "sha256:c1295dc539f418d6dd13895cb738b607721724b36837615fef02e27c006855f7",
         "components": 126,
         "unknown": 4,
-        "unknownReasons": ["not TOML ci-kit can read"],
+        "unknownReasons": [
+          "not TOML ci-kit can read"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: compiler/rustc_resolve/Cargo.toml (not TOML ci-kit can read), src/tools/miri/Cargo.toml (not TOML ci-kit can read), compiler/rustc_data_structures/Cargo.toml (not TOML ci-kit can read), compiler/rustc_type_ir/Cargo.toml (not TOML ci-kit can read)",
@@ -3215,7 +4265,10 @@
     },
     {
       "id": "linux",
-      "categories": ["large repository", "truncated recursive tree"],
+      "categories": [
+        "large repository",
+        "truncated recursive tree"
+      ],
       "repository": "torvalds/linux",
       "base": "95c201c4d3b78d2a1f273f40b13106a566de6272",
       "head": "19cc08c1a6a650f8e54c0461ff198be6448f425d",
@@ -3223,10 +4276,16 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["rust", "python", "docker"],
+        "components": [
+          "rust",
+          "python",
+          "docker"
+        ],
         "jobs": {
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -3240,7 +4299,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "verifier": {
@@ -3250,7 +4311,9 @@
         "plan": {
           "mode": "impact",
           "reason": "no workspace affected",
-          "selected": ["rest"]
+          "selected": [
+            "rest"
+          ]
         }
       },
       "parity": "equal",
@@ -3290,7 +4353,10 @@
     },
     {
       "id": "definitelytyped",
-      "categories": ["large repository", "budget"],
+      "categories": [
+        "large repository",
+        "budget"
+      ],
       "repository": "DefinitelyTyped/DefinitelyTyped",
       "base": "9b06ed7f0e7353db5b851944e56ce2c3dfeb3ce8",
       "head": "8541299bc76575e56269f9192828b4608fc12646",
@@ -3298,13 +4364,19 @@
       "config": {
         "workflow": ".github/workflows/ci.yml",
         "fullBranches": [],
-        "components": ["node"],
+        "components": [
+          "node"
+        ],
         "jobs": {
           "c001": {
-            "workspaces": ["definitely-typed"]
+            "workspaces": [
+              "definitely-typed"
+            ]
           },
           "rest": {
-            "paths": ["**"]
+            "paths": [
+              "**"
+            ]
           }
         }
       },
@@ -3314,11 +4386,16 @@
         "graphDigest": "sha256:813fc79f41a91aa14faafa4547c0f2621fb36206ec0fd45a3c1e3598a24fe8ff",
         "components": 1,
         "unknown": 1,
-        "unknownReasons": ["\"types/**\": a ** pattern matches more than 1000 directories"],
+        "unknownReasons": [
+          "\"types/**\": a ** pattern matches more than 1000 directories"
+        ],
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: pnpm-workspace.yaml (\"types/**\": a ** pattern matches more than 1000 directories)",
-          "selected": ["c001", "rest"]
+          "selected": [
+            "c001",
+            "rest"
+          ]
         }
       },
       "verifier": {
@@ -3328,7 +4405,10 @@
         "plan": {
           "mode": "full",
           "reason": "components ci-kit can't read: pnpm-workspace.yaml (\"types/**\": a ** pattern matches more than 1000 directories)",
-          "selected": ["c001", "rest"]
+          "selected": [
+            "c001",
+            "rest"
+          ]
         }
       },
       "parity": "equal",
@@ -3363,6 +4443,144 @@
           "limit": 5000,
           "consumed": 5,
           "remainingAfter": 3638,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "ci-kit",
+      "categories": [
+        "missing manifest",
+        "malformed manifest",
+        "oversized manifest",
+        "symbolic link",
+        "component addition"
+      ],
+      "repository": "alipajand/ci-kit",
+      "base": "2123674abb3078ba74c5a3ec0e187dd6134c42da",
+      "head": "7ba666a36bbe9b13ea9ce16c7205926025511c7f",
+      "notes": "the fixture test/fixtures/graph-trial, added by the head: a package.json that isn't JSON, a directory with no package.json, a 1.05 MB package.json, a symbolic link to a package, a go.mod that doesn't parse, a directory with no go.mod",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": [
+          {
+            "adapter": "node",
+            "include": [
+              "test/fixtures/graph-trial/node/*",
+              "test/fixtures/graph-trial/node/missing",
+              "test/fixtures/graph-trial/node/aliased"
+            ]
+          },
+          {
+            "adapter": "go",
+            "include": [
+              "test/fixtures/graph-trial/go/*",
+              "test/fixtures/graph-trial/go/c"
+            ]
+          }
+        ],
+        "jobs": {
+          "c001": {
+            "workspaces": [
+              "@alipajand/ci-kit"
+            ]
+          },
+          "c002": {
+            "workspaces": [
+              "@trial/dep"
+            ]
+          },
+          "c003": {
+            "workspaces": [
+              "@trial/ok"
+            ]
+          },
+          "c004": {
+            "workspaces": [
+              "example.com/trial/a"
+            ]
+          },
+          "rest": {
+            "paths": [
+              "**"
+            ]
+          }
+        }
+      },
+      "configDigest": "sha256:3c998f18d6d9eac084f09d8b19b65ac3312d71f1c3f900cceeb1a9a4374ea971",
+      "changedFiles": 28,
+      "planner": {
+        "graphDigest": "sha256:b8c1c652e7feb8066fc543993d1e922396b0d18551c1fe030cc15596c635c581",
+        "components": 4,
+        "unknown": 7,
+        "unknownReasons": [
+          "the require block isn't closed",
+          "no go.mod where a use or replace points",
+          "no package.json where a workspace or the config's include names",
+          "unreadable: test/fixtures/graph-trial/node/aliased/package.json is or passes through a symbolic link",
+          "not valid JSON"
+        ],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: test/fixtures/graph-trial/go/b/go.mod (the require block isn't closed), test/fixtures/graph-trial/go/c/go.mod (no go.mod where a use or replace points), test/fixtures/graph-trial/node/broken/package.json (not valid JSON), test/fixtures/graph-trial/node/huge/package.json (unreadable: test/fixtures/graph-trial/node/huge/package.json is larger than 1048576 bytes), test/fixtures/graph-trial/node/missing/package.json (no package.json where a workspace or the config's include names), …",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:b8c1c652e7feb8066fc543993d1e922396b0d18551c1fe030cc15596c635c581",
+        "components": 4,
+        "unknown": 7,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: test/fixtures/graph-trial/go/b/go.mod (the require block isn't closed), test/fixtures/graph-trial/go/c/go.mod (no go.mod where a use or replace points), test/fixtures/graph-trial/node/broken/package.json (not valid JSON), test/fixtures/graph-trial/node/huge/package.json (unreadable: test/fixtures/graph-trial/node/huge/package.json is larger than 1048576 bytes), test/fixtures/graph-trial/node/missing/package.json (no package.json where a workspace or the config's include names), …",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 8,
+        "byKind": {
+          "trees": 2,
+          "blobs": 6
+        },
+        "statuses": {
+          "200": 8
+        },
+        "bytes": 433478,
+        "largestResponse": 217943,
+        "latencyMs": {
+          "p50": 235,
+          "p95": 417,
+          "max": 417,
+          "sum": 2300
+        },
+        "wallMs": 2307,
+        "cache": {
+          "hits": 1,
+          "withoutCache": 9,
+          "saved": 1,
+          "hitRate": 0.111
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 9,
+          "remainingAfter": 3290,
           "retryAfter": null
         }
       }

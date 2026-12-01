@@ -129,5 +129,6 @@
     "base": "9b06ed7f0e7353db5b851944e56ce2c3dfeb3ce8",
     "head": "8541299bc76575e56269f9192828b4608fc12646",
     "components": ["node"]
-  }
+  },
+  {"id": "ci-kit", "categories": ["missing manifest", "malformed manifest", "oversized manifest", "symbolic link", "component addition"], "repository": "alipajand/ci-kit", "base": "2123674abb3078ba74c5a3ec0e187dd6134c42da", "head": "7ba666a36bbe9b13ea9ce16c7205926025511c7f", "components": [{"adapter": "node", "include": ["test/fixtures/graph-trial/node/*", "test/fixtures/graph-trial/node/missing", "test/fixtures/graph-trial/node/aliased"]}, {"adapter": "go", "include": ["test/fixtures/graph-trial/go/*", "test/fixtures/graph-trial/go/c"]}], "notes": "the fixture test/fixtures/graph-trial, added by the head: a package.json that isn't JSON, a directory with no package.json, a 1.05 MB package.json, a symbolic link to a package, a go.mod that doesn't parse, a directory with no go.mod"}
 ]
