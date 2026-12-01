@@ -94,13 +94,13 @@ export function setOutputs(outputs) {
 // The workflow-command and Markdown encoders moved to src/encode.mjs; these names stay importable here.
 export { codeBlock, errorText, escapeData, escapeProperty } from "./encode.mjs";
 
-/** The bytes the step's job summary already holds: 0 when there is none or it can't be read. */
+/** The bytes the step's job summary holds: 0 when there is none, null when it can't be read. */
 export function summarySize() {
   if (!process.env.GITHUB_STEP_SUMMARY) return 0;
   try {
     return statSync(process.env.GITHUB_STEP_SUMMARY).size;
   } catch {
-    return 0;
+    return null;
   }
 }
 

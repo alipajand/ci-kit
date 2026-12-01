@@ -481,10 +481,13 @@ export async function runResult({
     "",
     ...codeBlock(result.lines.map(plainText)),
   ];
-  // GitHub drops a step's whole summary past 1 MiB: the diagnostics get only what the step's
-  // earlier writes and the verdict leave, so they can't push the verdict out.
-  const room = SUMMARY_BYTES - summarySize() - Buffer.byteLength(`${verdictBlock.join("\n")}\n`, "utf8");
-  summary([...verdictBlock, ...diagnosesWithin(diagnostics, room)].join("\n"));
+  // GitHub drops a step's whole summary past 1 MiB. The verdict is written first, as it was
+  // before diagnostics existed; the diagnostics then get only the room the file has left, measured
+  // after that write, and none when it can't be measured, so they can't push the verdict out.
+  summary(verdictBlock.join("\n"));
+  const size = summarySize();
+  const fitting = size === null ? [] : diagnosesWithin(diagnostics, SUMMARY_BYTES - size);
+  if (fitting.length > 0) summary(fitting.join("\n"));
   return report(result.ok, result.lines);
 }
 

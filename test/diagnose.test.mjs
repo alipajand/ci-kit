@@ -27,6 +27,7 @@ import {
   runDiagnose,
 } from "../src/diagnose.mjs";
 import { markdownText } from "../src/encode.mjs";
+import { summarySize } from "../src/github.mjs";
 import { verifyAllSucceeded, verifyResults } from "../src/result.mjs";
 import { loadSchema } from "./json-schema.mjs";
 import { assertContract, assertGolden, capture, cli } from "./cli-helpers.mjs";
@@ -1172,6 +1173,24 @@ describe("diagnose: third round of review comments on #86", () => {
     assert.ok(Buffer.byteLength(full) <= limit, `${Buffer.byteLength(full)} bytes`);
     assert.match(full, /### ci-kit result: fail/);
     assert.doesNotMatch(full, /#### Diagnostics/);
+    // The verdict is written exactly as when the diagnostics fit: they only follow it.
+    assert.ok(alone.startsWith(full.slice(limit - verdictBytes - 10)));
+  });
+
+  it("measures the step's summary, and says so when it can't", (t) => {
+    const previous = process.env.GITHUB_STEP_SUMMARY;
+    t.after(() => {
+      if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+      else process.env.GITHUB_STEP_SUMMARY = previous;
+    });
+    delete process.env.GITHUB_STEP_SUMMARY;
+    assert.equal(summarySize(), 0);
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    process.env.GITHUB_STEP_SUMMARY = join(dir, "summary.md");
+    assert.equal(summarySize(), null);
+    writeFileSync(process.env.GITHUB_STEP_SUMMARY, "é");
+    assert.equal(summarySize(), 2);
   });
 
   it("reads no jobs it can't use, and fails a run whose result job failed on what the API can't show", async () => {
