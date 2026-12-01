@@ -394,10 +394,10 @@ describe("policy check: the policy file", () => {
     assert.match(named.json.error, /couldn't read the policy file .*HTTP 403/);
   });
 
-  it("accepts the README's sample policy file", () => {
-    const readme = readFileSync(join(import.meta.dirname, "../README.md"), "utf8");
+  it("accepts the CLI reference's sample policy file", () => {
+    const readme = readFileSync(join(import.meta.dirname, "../docs/CLI.md"), "utf8");
     const sample = /<!-- doctest: skip fragment: a policy file[^\n]*\n```json\n([^]*?)```/.exec(readme);
-    assert.ok(sample, "the README has the sample");
+    assert.ok(sample, "docs/CLI.md has the sample");
     const policy = parsePolicyFile(sample[1]);
     assert.deepEqual(policy.forkSecrets, { ".github/workflows/ci-kit-verify.yml": ["CI_KIT_VERIFY_PRIVATE_KEY"] });
   });
