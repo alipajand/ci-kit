@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
+import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { commandData, jsonText, markdownText, plainText, workflowCommand } from "./encode.mjs";
 import {
@@ -33,6 +34,7 @@ import {
   runContext,
   setOutputs,
   summary,
+  summarySize,
   verifierApi,
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
@@ -67,6 +69,8 @@ export const BOOTSTRAP = ["allow", "require-inventory"];
 
 const WORKFLOW_PATH = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
 const JOB_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+/** GitHub's limit on one step's job summary: past it, none of the summary is shown. */
+const SUMMARY_BYTES = 1024 * 1024;
 
 /**
  * The running workflow's path, from `GITHUB_WORKFLOW_REF` (`<owner>/<repo>/<path>@<ref>`, which
@@ -375,6 +379,7 @@ export async function planEvidenceProblems({ mode, root, source, needs, context,
 }
 
 export async function runResult({
+  diagnose = diagnoseRun,
   root,
   configPath,
   configSource = "workspace",
@@ -426,6 +431,7 @@ export async function runResult({
     checked = await planEvidenceProblems({ mode: planEvidence, root, source, needs, context, payload, token, env });
   }
   let verdict;
+  let inventory = {};
   if (source.config) {
     verdict = verifyResults(
       source.config,
@@ -434,7 +440,7 @@ export async function runResult({
       { planProblems: checked.problems }
     );
   } else {
-    const inventory = await bootstrapInventory({
+    inventory = await bootstrapInventory({
       root,
       configPath,
       source,
@@ -450,9 +456,43 @@ export async function runResult({
   const result = source.config
     ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
     : verdict;
-  summary(
-    [`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", ...codeBlock(result.lines.map(plainText))].join("\n")
-  );
+  // Diagnostics come after the verdict and never change it: an error in them is a note.
+  let diagnostics;
+  try {
+    const found = diagnose(
+      source.config,
+      needs,
+      { ...context, sha, configOrigin: source.origin },
+      source.config
+        ? { planProblems: checked.problems }
+        : { inventory: { ...inventory, requireTrusted: bootstrap === "require-inventory" } }
+    );
+    diagnostics = diagnosesMarkdown(found, markdownText);
+  } catch {
+    diagnostics = [
+      "",
+      "#### Diagnostics",
+      "",
+      "- Note: the diagnostics couldn't be worked out; the verdict above stands.",
+    ];
+  }
+  const verdictBlock = [
+    `### ci-kit result: ${result.ok ? "pass" : "fail"}`,
+    "",
+    ...codeBlock(result.lines.map(plainText)),
+  ];
+  // GitHub drops a step's whole summary past 1 MiB. The verdict is written first, as it was
+  // before diagnostics existed; the diagnostics then get only the room the file has left, measured
+  // after that write, and none when it can't be measured, so they can't push the verdict out.
+  summary(verdictBlock.join("\n"));
+  try {
+    const size = summarySize();
+    const fitting = size === null ? [] : diagnosesWithin(diagnostics, SUMMARY_BYTES - size);
+    if (fitting.length > 0) summary(fitting.join("\n"));
+  } catch {
+    // The verdict is written and stands: diagnostics that can't be appended are left out, and the
+    // verdict is reported as it was before diagnostics existed.
+  }
   return report(result.ok, result.lines);
 }
 

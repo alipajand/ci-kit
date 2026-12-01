@@ -227,6 +227,7 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
+Since 1.7.0 (unreleased) the summary also has a **Diagnostics** section when something needs attention: each item names a class, the job, what happened and one "What to do" line. The classes are `unusable-plan` (each problem that discarded the plan is listed), `wiring` (a job missing from the result job's `needs`, a planned job whose guard skipped it when the plan job didn't succeed, a job that ran although `exactPlan` deselected it, a release job a manual run ran outside `manual.jobs`, the manual run's `sha` input), `failure`, `cancellation`, `timeout`, `required-skipped` (a usable plan required the job and something skipped it, or the plan job succeeded but CI result rejected its plan), `conflict` and `draft`. The diagnostics are worked out after the verdict, from the same `needs`, plan and config, and never change it: an error in them leaves the verdict, the log and the exit code as they were and adds a note. In the action a timeout reads as a `failure`, because `needs` reports it so; `ci-kit diagnose --run-id` tells them apart through the jobs API. No log is read.
 
 ## Protected verifier
 
@@ -257,6 +258,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 | `generate` | 1.6.0 | The planned workflow from the config and the manifests ([Workflow generation](docs/CLI.md#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 | `diff` | 1.6.0 | How the head's config plans a change differently from the base's ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
+| `diagnose` | Unreleased (1.7.0) | Why a run is in the state CI result found, and what to do ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 | `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](docs/CLI.md#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 

@@ -27,6 +27,9 @@
  *                  [--config <path>] [--json]
  *   ci-kit diff --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *               [--config <path>] [--json]               (the plan with the base's config and the head's)
+ *   ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>]
+ *                   [--branch <name>] [--draft|--ready] [[--label <name>]... | --no-labels] [--log <file>] [--root <dir>]
+ *                   [--config <path>] [--json]     (GITHUB_TOKEN with --run-id; read-only)
  *   ci-kit migrate [--root <dir>] [--config <path>] [--to <version>] [--dry-run] [--json]
  *   ci-kit upgrade --to vX.Y.Z [--repository <owner/name>] [--branch <name>] [--signers <file>]
  *                  [--root <dir>] [--dry-run] [--json]   (GITHUB_TOKEN optional, gh; writes only
@@ -55,6 +58,7 @@ import {
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
 import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDiff } from "../src/diff.mjs";
+import { runDiagnose } from "../src/diagnose.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { runExplain } from "../src/explain.mjs";
 import { runGenerate } from "../src/generate.mjs";
@@ -67,7 +71,7 @@ import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|diff|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -94,6 +98,7 @@ const CONVENTION_COMMANDS = {
   doctor: runDoctor,
   explain: runExplain,
   diff: runDiff,
+  diagnose: runDiagnose,
   migrate: runMigrate,
   upgrade: runUpgrade,
   policy: runPolicy,
@@ -133,6 +138,7 @@ const FAILURE_DOCUMENT = {
   doctor: (_args, message) => ({ checks: [], error: message }),
   explain: (_args, message) => ({ error: message }),
   diff: (_args, message) => ({ error: message }),
+  diagnose: (_args, message) => ({ error: message }),
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
   upgrade: (args, message) => ({

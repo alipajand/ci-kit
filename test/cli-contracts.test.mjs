@@ -37,6 +37,7 @@ const COMMANDS = {
   doctor: ["test/fixtures/cli/doctor.json", "test/cli-conventions.test.mjs"],
   explain: ["test/fixtures/cli/explain.json", "test/cli-conventions.test.mjs"],
   diff: ["test/fixtures/cli/diff.json", "test/diff.test.mjs"],
+  diagnose: ["test/fixtures/cli/diagnose.json", "test/diagnose.test.mjs"],
   migrate: ["test/fixtures/cli/migrate.json", "test/migrate-upgrade.test.mjs"],
   upgrade: ["test/fixtures/cli/upgrade.json", "test/migrate-upgrade.test.mjs"],
   policy: ["test/fixtures/cli/policy.json", "test/policy.test.mjs"],
