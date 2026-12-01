@@ -384,6 +384,7 @@ export async function runResult({
   payload,
   planEvidence = "off",
   bootstrap = "allow",
+  json = false,
   env = process.env,
 }) {
   if (!PLAN_EVIDENCE.includes(planEvidence)) {
@@ -402,12 +403,23 @@ export async function runResult({
     repository: context.repository,
     token,
   });
+  // With `json`, the verdict is the `ci-kit.result/v1` document (schema/ci-kit.result.v1.json),
+  // alone on stdout; the verdict and the exit code are the same either way.
+  const report = (ok, lines) => {
+    if (json) {
+      log(jsonText({ version: "ci-kit.result/v1", ok, lines }));
+    } else {
+      // One log line per verdict line: a line break inside one can't start a workflow command.
+      // The lines hold the plan's reason and job names from the run: plain text, one line each.
+      for (const line of lines.map(plainText)) log(line);
+    }
+    return ok ? 0 : 1;
+  };
   let needs;
   try {
     needs = JSON.parse(needsJson ?? "");
   } catch {
-    log("FAIL the job results (needs) are not valid JSON.");
-    return 1;
+    return report(false, ["FAIL the job results (needs) are not valid JSON."]);
   }
   let checked = { problems: [], lines: [] };
   if (source.config && planEvidence !== "off") {
@@ -438,14 +450,10 @@ export async function runResult({
   const result = source.config
     ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
     : verdict;
-  // One log line per verdict line: a line break inside one can't start a workflow command.
-  // The lines hold the plan's reason and job names from the run: plain text, one line each.
-  const lines = result.lines.map(plainText);
-  for (const line of lines) {
-    log(line);
-  }
-  summary([`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", ...codeBlock(lines)].join("\n"));
-  return result.ok ? 0 : 1;
+  summary(
+    [`### ci-kit result: ${result.ok ? "pass" : "fail"}`, "", ...codeBlock(result.lines.map(plainText))].join("\n")
+  );
+  return report(result.ok, result.lines);
 }
 
 export async function runMergeConflict({ token, fail, payload, env = process.env, attempts, intervalMs }) {
@@ -470,7 +478,24 @@ export async function runMergeConflict({ token, fail, payload, env = process.env
   return found.conflict && fail ? 1 : 0;
 }
 
-export function runLint({ root, configPath }) {
+/**
+ * `ci-kit lint`: one `::error` line per finding and a summary table. With `json`, the
+ * `ci-kit.lint/v1` document (schema/ci-kit.lint.v1.json) instead, alone on stdout, with the same
+ * exit code: 0 no finding, 1 findings or an error.
+ */
+export function runLint({ root, configPath, json = false, out = log }) {
+  if (json) {
+    let findings;
+    try {
+      findings = lintRepository(root, configPath);
+    } catch (error) {
+      out(jsonText({ version: "ci-kit.lint/v1", ok: false, error: String(error?.message ?? error) }));
+      return 1;
+    }
+    const listed = findings.map(({ rule, file, line, message }) => ({ rule, file, line: line || null, message }));
+    out(jsonText({ version: "ci-kit.lint/v1", ok: findings.length === 0, findings: listed }));
+    return findings.length === 0 ? 0 : 1;
+  }
   const findings = lintRepository(root, configPath);
   for (const f of findings) {
     log(workflowCommand("error", f.message, { file: f.file, line: f.line || undefined, title: `ci-kit ${f.rule}` }));
@@ -528,15 +553,23 @@ export async function runSettings({
   check,
   token,
   get,
+  json = false,
   out = log,
 }) {
+  // With `json`, a stop is the document's error, and nothing else reaches stdout.
+  const stop = (message, code = 2) => {
+    out(
+      json
+        ? jsonText({ version: "ci-kit.settings/v1", ok: false, error: message })
+        : `::error::${escapeData(errorText(message))}`
+    );
+    return code;
+  };
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "")) {
-    out("::error::ci-kit settings needs --repository owner/name (or GITHUB_REPOSITORY).");
-    return 2;
+    return stop("ci-kit settings needs --repository owner/name (or GITHUB_REPOSITORY).");
   }
   if (!isPlainBranch(branch)) {
-    out("::error::ci-kit settings: --branch isn't a plain branch name.");
-    return 2;
+    return stop("ci-kit settings: --branch isn't a plain branch name.");
   }
   let config;
   let configFile;
@@ -545,24 +578,20 @@ export async function runSettings({
     config = loadConfig(root, configPath);
     configFile = repositoryPath(configPath);
   } catch (error) {
-    out(`::error::${escapeData(errorText(error.message))}`);
-    return 2;
+    return stop(error.message);
   }
   try {
     // The report names it, CODEOWNERS is matched against it and the API path is built from it.
     workflowFile = repositoryPath(config.workflow);
   } catch {
-    out("::error::ci-kit settings: the config's workflow isn't a plain path inside the repository.");
-    return 2;
+    return stop("ci-kit settings: the config's workflow isn't a plain path inside the repository.");
   }
   const expected = check || resultCheckName(root, config);
   if (!expected) {
-    out("::error::ci-kit settings: the result job's name is an expression; pass --check with its check name.");
-    return 2;
+    return stop("ci-kit settings: the result job's name is an expression; pass --check with its check name.");
   }
   if (!CHECK_NAME.test(expected)) {
-    out("::error::ci-kit settings: the required check name has unexpected characters; pass --check.");
-    return 2;
+    return stop("ci-kit settings: the required check name has unexpected characters; pass --check.");
   }
   // Every root agent file, whether or not the checkout has it (a pull request can add one), and
   // each one the checkout has under another case, as it is named on disk: agents read `agents.md`
@@ -582,6 +611,21 @@ export async function runSettings({
   const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
+  if (json) {
+    out(
+      jsonText({
+        version: "ci-kit.settings/v1",
+        ok: report.compliant,
+        repository,
+        branch,
+        check: expected,
+        findings: report.findings.map(({ id, level, status, detail }) => ({ id, level, status, detail })),
+        failed: report.failed,
+        unknown: report.unknown,
+      })
+    );
+    return report.compliant ? 0 : 1;
+  }
   const mark = { pass: "ok  ", fail: "FAIL", unknown: "????", note: "note" };
   // One line each: a detail can hold a path or text from the repository, and a line break in it
   // would start a line the runner reads as a workflow command.
@@ -711,6 +755,24 @@ export async function runRelease({
     }
   }
 
+  const verdict = verdictOf(report.results);
+  if (options.json) {
+    // The job summary first: a summary that can't be written then fails the command before any
+    // document is printed, never after a document that says ok.
+    writeSummary(report.lines.join("\n"));
+    // One document on stdout, nothing else: the workflow commands and the table stay out of it.
+    out(
+      jsonText({
+        version: "ci-kit.release/v1",
+        ok: verdict.code === 0,
+        command,
+        results: report.results.map(({ id, status, detail }) => ({ id, status, detail })),
+        failed: verdict.failed,
+        unknown: verdict.unknown,
+      })
+    );
+    return verdict.code;
+  }
   if (env.GITHUB_ACTIONS === "true") {
     for (const result of report.results) {
       // The detail can quote the API (a tag's message, an asset name): escaped like any message.
@@ -723,7 +785,7 @@ export async function runRelease({
     out(plainText(line));
   }
   writeSummary(report.lines.join("\n"));
-  return verdictOf(report.results).code;
+  return verdict.code;
 }
 
 /**

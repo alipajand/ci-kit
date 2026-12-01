@@ -240,14 +240,17 @@ describe("cli conventions", () => {
     assert.equal(readFileSync(join(root, "b.txt"), "utf8"), "theirs\n");
   });
 
-  it("leaves a temporary file it didn't create, and reports a file in place when only cleanup failed", () => {
+  it("leaves a file at the old predictable temporary name alone, and reports a file in place when only cleanup failed", () => {
     const root = temp();
+    // Before #82 the temporary file was <target>.ci-kit-<pid>.tmp, so a file planted there failed
+    // the write. The name is random now: the write goes ahead and the planted file is untouched.
     const stray = join(root, `a.txt.ci-kit-${process.pid}.tmp`);
     writeFileSync(stray, "not ours\n");
-    assert.throws(() => applyWrites(root, [planWrite(root, "a.txt", "mine\n")]), { code: "EEXIST" });
+    applyWrites(root, [planWrite(root, "a.txt", "mine\n")]);
     assert.equal(readFileSync(stray, "utf8"), "not ours\n");
-    assert.deepEqual(readdirSync(root), [`a.txt.ci-kit-${process.pid}.tmp`]);
+    assert.deepEqual(readdirSync(root).sort(), ["a.txt", `a.txt.ci-kit-${process.pid}.tmp`]);
     rmSync(stray);
+    rmSync(join(root, "a.txt"));
 
     const plans = [planWrite(root, "a.txt", "mine\n"), planWrite(root, "b.txt", "mine\n")];
     const remove = () => {
@@ -303,7 +306,7 @@ describe("the commands that came before keep their arguments and behaviour", () 
     assert.equal(result.status, 2);
     assert.match(
       result.stderr,
-      /^usage: ci-kit lint\|plan\|result\|merge-conflict\|settings\|verify\|discover\|init\|generate\|validate\|doctor\|explain\|migrate\|upgrade\|release check\|release verify\|release verify-upgrade /
+      /^usage: ci-kit lint\|plan\|result\|merge-conflict\|settings\|verify\|discover\|init\|generate\|validate\|doctor\|explain\|diff\|migrate\|upgrade\|release check\|release verify\|release verify-upgrade /
     );
   });
 
@@ -401,7 +404,7 @@ describe("ci-kit init", () => {
   });
 
   it(
-    "reports the file it wrote before a later write failed",
+    "writes nothing when a later file can't be staged",
     { skip: process.platform === "win32" || process.getuid?.() === 0 },
     async () => {
       const root = temp();
@@ -411,17 +414,18 @@ describe("ci-kit init", () => {
         const { code, json } = await capture(runInit, { argv: ["--json"], root });
         assert.equal(code, EXIT.environment);
         assertContract("init", json);
-        assert.deepEqual(
-          json.files.map((file) => [file.path, file.written]),
-          [[".github/ci-kit.json", true]]
-        );
-        rmSync(join(root, ".github/ci-kit.json"));
+        // Every file is staged before any is published, so the workflow's failure writes neither.
+        assert.deepEqual(json.files, []);
+        assert.deepEqual(readdirSync(join(root, ".github")).sort(), ["workflows"], "no temporary file is left");
         const text = await capture(runInit, { argv: [], root });
-        assert.match(text.out, /^init: create \.github\/ci-kit\.json$/m);
+        assert.equal(text.out, "");
         assert.match(text.err, /^ci-kit init: can't read or write the files \(EACCES\)$/);
       } finally {
         chmodSync(join(root, ".github/workflows"), 0o755);
       }
+      const { code } = await capture(runInit, { argv: [], root });
+      assert.equal(code, EXIT.ok);
+      assert.deepEqual(readdirSync(join(root, ".github")).sort(), ["ci-kit.json", "workflows"]);
     }
   );
 

@@ -1,0 +1,49 @@
+{
+  "version": "ci-kit.release/v1",
+  "ok": true,
+  "command": "verify",
+  "results": [
+    {
+      "id": "tag-signed",
+      "status": "pass",
+      "detail": "v1.4.0 → cccccccccccc, GitHub-verified, signed by 63DFB662BD99D9B0D42497BFC64162BF1DC9041E"
+    },
+    {
+      "id": "tag-commit",
+      "status": "pass",
+      "detail": "cccccccccccc is on main"
+    },
+    {
+      "id": "release-immutable",
+      "status": "pass",
+      "detail": "published, immutable"
+    },
+    {
+      "id": "release-workflow",
+      "status": "pass",
+      "detail": "run 8 of .github/workflows/release.yml succeeded for v1.4.0"
+    },
+    {
+      "id": "assets",
+      "status": "pass",
+      "detail": "2 listed asset(s) downloaded and hashed: r-1.4.0.tgz, r-1.4.0.cdx.json"
+    },
+    {
+      "id": "sbom",
+      "status": "pass",
+      "detail": "names the package, 0 component(s), matches the lockfile and the tarball"
+    },
+    {
+      "id": "attestation",
+      "status": "pass",
+      "detail": "gh attestation verify, the attached r-1.4.0.tgz.sigstore.json: .github/workflows/release.yml at refs/tags/v1.4.0, commit cccccccccccc"
+    },
+    {
+      "id": "sbom-attestation",
+      "status": "pass",
+      "detail": "gh attestation verify, the attached r-1.4.0.tgz.sbom.sigstore.json: .github/workflows/release.yml at refs/tags/v1.4.0, commit cccccccccccc, the attested SBOM is the attached one"
+    }
+  ],
+  "failed": 0,
+  "unknown": 0
+}

@@ -1,6 +1,6 @@
 /**
- * The conventions the onboarding commands share (#21): `init`, `validate`, `doctor`, `explain`,
- * `migrate` and `upgrade`. The commands that came before them (`lint`, `plan`, `result`,
+ * The conventions the onboarding commands share (#21): `init`, `generate`, `validate`, `doctor`,
+ * `explain`, `diff`, `migrate` and `upgrade`. The commands that came before them (`lint`, `plan`, `result`,
  * `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their own arguments, output
  * and exit codes.
  *
@@ -14,21 +14,29 @@
  *   or I/O error (including a check that couldn't run).
  * - A command that writes takes `--dry-run`, which writes nothing and exits as the real run would.
  *   Writes are idempotent (the same input writes the same bytes, and a file that already has them
- *   is left alone), to a plain path below the root that has no symbolic link in it when it is
- *   checked, and a file that exists with other content is only replaced with an explicit flag,
- *   after its diff is shown. The checks come before the writes, which go by name: they assume a
- *   trusted checkout, one nothing else changes while the command runs (#82).
+ *   is left alone), and a file that exists with other content is only replaced with an explicit
+ *   flag, after its diff is shown. A write goes to a plain path below the root, through no
+ *   symbolic link or other link Node.js reports, and is staged in full before any file is
+ *   published. How far it stays confined while another process changes the checkout depends on
+ *   the platform (applyWrites, #82): the commands still need a trusted checkout.
  */
 
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -61,6 +69,7 @@ export const CONVENTION_COMMANDS = [
   { name: "validate", writes: false, summary: "check the config against its schema and the validator" },
   { name: "doctor", writes: false, summary: "check the environment, the wiring and the pins" },
   { name: "explain", writes: false, summary: "say why each planned job runs or is skipped for a change" },
+  { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "migrate", writes: true, summary: "rewrite the config as a newer config version" },
   { name: "upgrade", writes: true, summary: "move the ci-kit pins to a release, after verifying it" },
 ];
@@ -206,17 +215,25 @@ export function unifiedDiff(path, before, after, context = 3) {
 
 const PLAIN_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 
-/**
- * `path` under `root`, for a write: a plain relative path (no `..`, no absolute path), and no
- * part of it below `root` a symbolic link when this runs. Throws otherwise. It doesn't bind the
- * path: a directory replaced after this check is followed by the write that comes later, so it
- * keeps a write in the root only in a checkout nothing else changes meanwhile (#82).
- */
-export function writeTarget(root, path) {
+/** The segments of a plain relative path (no `..`, no absolute path); throws `EUNSAFE` otherwise. */
+function segmentsOf(path) {
   const segments = String(path).split("/");
   if (segments.some((segment) => !PLAIN_SEGMENT.test(segment) || segment === "." || segment === "..")) {
-    throw Object.assign(new Error(`${printable(path)} isn't a plain path inside the root`), { code: "EUNSAFE" });
+    throw unsafe(`${printable(path)} isn't a plain path inside the root`);
   }
+  return segments;
+}
+
+const unsafe = (message) => Object.assign(new Error(message), { code: "EUNSAFE" });
+
+/**
+ * `path` under `root`, for a read or a plan: a plain relative path (no `..`, no absolute path),
+ * and no part of it below `root` a symbolic link when this runs. Throws `EUNSAFE` otherwise. It
+ * checks names, so it binds nothing: applyWrites, which does the writing, holds each directory
+ * open instead (#82).
+ */
+export function writeTarget(root, path) {
+  const segments = segmentsOf(path);
   let at = root;
   for (const segment of segments) {
     at = join(at, segment);
@@ -228,12 +245,7 @@ export function writeTarget(root, path) {
       throw error;
     }
     if (stat.isSymbolicLink()) {
-      throw Object.assign(
-        new Error(`${printable(path)} goes through a symbolic link; nothing is written through one`),
-        {
-          code: "EUNSAFE",
-        }
-      );
+      throw unsafe(`${printable(path)} goes through a symbolic link; nothing is written through one`);
     }
   }
   return join(root, ...segments);
@@ -270,39 +282,384 @@ export function planWrite(root, path, content, { replace = false, expect } = {})
 const changedError = (path) =>
   Object.assign(new Error(`${path} changed after ci-kit read it; run the command again`), { code: "ECHANGED", path });
 
+// The open flags the writer needs. Windows has no O_DIRECTORY, O_NOFOLLOW or O_NONBLOCK: there
+// the identity checks below stand in for the first two, and a FIFO can't be swapped in.
+const { O_RDONLY, O_RDWR, O_CREAT, O_EXCL } = constants;
+const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
+const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
+
+/** Exact stats: a 64-bit inode or file id doesn't fit a double. */
+const EXACT = { bigint: true };
+
+/** Whether two stats name the same file: the same device and inode (file id on Windows). */
+const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+
+/** The `lstat` of `path`, or null when nothing has that name. */
+function lstatOrNull(path) {
+  try {
+    return lstatSync(path, EXACT);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
+/**
+ * Whether this process can bind a path to a directory it holds open: on Linux,
+ * `/proc/self/fd/<fd>/<name>` is resolved from the directory the descriptor holds, wherever that
+ * directory has moved since, as `openat(2)` would. Nowhere else (macOS's `/dev/fd` doesn't
+ * resolve names below a directory), and not on a Linux without `/proc`.
+ */
+export function bindsDirectories() {
+  if (process.platform !== "linux") return false;
+  try {
+    const fd = openSync(".", O_RDONLY | O_DIRECTORY);
+    try {
+      return sameFile(statSync(`/proc/self/fd/${fd}`, EXACT), fstatSync(fd, EXACT));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The directories a write goes through, each opened once and held open until `close`. The root
+ * is resolved once, with realpath (so a symbolic link in `--root` or above it is followed then,
+ * and only then), and the identity (device and inode) of the root and of every directory above it
+ * is recorded. Each directory below the root is looked up by name in its parent, refused when it
+ * is a symbolic link, a junction or another reparse point Node.js reports as a link, opened
+ * without following one, and refused unless the descriptor names what was looked up: a name that
+ * a link, a mount point or another directory replaced between the lookup and the open names a
+ * different file. Its real path must then be exactly the root's followed by its own segments:
+ * on Windows, `lstat` reports only symbolic links, junctions to a drive path and app execution
+ * aliases as links and follows every other reparse point (a junction to a `\\?\Volume{…}` path,
+ * a volume mount point), so lookup and open agree on the target and only its real path shows it
+ * leads elsewhere (libuv, src/win/fs.c). Where `bindsDirectories()` (Linux), `ref` names a
+ * directory through its descriptor, so a name below it is resolved in that directory wherever it
+ * is now, outside the repository included; elsewhere `ref` is its path. On every platform
+ * `verify` is what finds a directory replaced or moved since: no platform confines a write to
+ * the root.
+ *
+ * `verify()` looks the whole chain up by path again, from the file system's root down, and throws
+ * `EUNSAFE` when a directory there isn't the one recorded: moved, replaced, or turned into a link.
+ * applyWrites runs it around every change it makes. It narrows the window and reports what it
+ * finds; a check by name can't close the window between itself and the next call.
+ */
+function openTree(root, { bound = true, at = () => {} } = {}) {
+  let real;
+  try {
+    real = realpathSync.native(root);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    // The commands have always created a root that isn't there yet.
+    mkdirSync(root, { recursive: true });
+    real = realpathSync.native(root);
+  }
+  const above = [];
+  for (let path = real; ; path = dirname(path)) {
+    above.unshift({ path, id: lstatSync(path, EXACT) });
+    if (dirname(path) === path) break;
+  }
+  const dirs = new Map();
+  const moved = (rel) =>
+    unsafe(
+      `${rel === null ? "the root or a directory above it" : rel === "" ? "the root" : printable(rel)} was moved or ` +
+        "replaced while ci-kit was writing; nothing more is written"
+    );
+  const open = (path, seen, rel) => {
+    let fd;
+    try {
+      fd = openSync(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    } catch (error) {
+      if (error.code === "ELOOP" || error.code === "ENOTDIR" || error.code === "ENOENT") throw moved(rel);
+      // A directory the owner can search and write but not read (mode 0300) can't be held open,
+      // so it isn't written in: say which one, and why.
+      if (error.code === "EACCES" || error.code === "EPERM")
+        throw Object.assign(
+          unsafe(
+            `${rel === "" ? "the root" : printable(rel)} can't be opened for reading (${error.code}): ci-kit writes ` +
+              "only in a directory it holds open, so it needs read access to it as well as write access"
+          ),
+          { cause: error }
+        );
+      throw error;
+    }
+    const id = fstatSync(fd, EXACT);
+    if (!sameFile(id, seen) || !id.isDirectory()) {
+      closeSync(fd);
+      throw moved(rel);
+    }
+    return { fd, id };
+  };
+  const top = above.at(-1);
+  dirs.set("", { path: real, ...open(real, top.id, "") });
+  const binds = bound && process.platform === "linux" && bindsAt(dirs.get("").fd);
+  const ref = (entry) => (binds ? `/proc/self/fd/${entry.fd}` : entry.path);
+
+  const verify = () => {
+    for (const [index, { path, id }] of above.entries()) {
+      const now = lstatOrNull(path);
+      if (now === null || now.isSymbolicLink() || !sameFile(now, id))
+        throw moved(index === above.length - 1 ? "" : null);
+    }
+    for (const [rel, entry] of dirs) {
+      const now = lstatOrNull(entry.path);
+      if (now === null || now.isSymbolicLink() || !sameFile(now, entry.id)) throw moved(rel);
+    }
+  };
+
+  /** The open directory `rel` ("" is the root), or null when it is absent and `create` is false. */
+  const dir = (rel, create) => {
+    if (dirs.has(rel)) return dirs.get(rel);
+    const cut = rel.lastIndexOf("/");
+    const parent = dir(cut === -1 ? "" : rel.slice(0, cut), create);
+    if (parent === null) return null;
+    const name = rel.slice(cut + 1);
+    const path = join(ref(parent), name);
+    let seen = lstatOrNull(path);
+    if (seen === null) {
+      if (!create) return null;
+      try {
+        mkdirSync(path);
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      at("mkdir", rel);
+      verify();
+      seen = lstatOrNull(path);
+      if (seen === null) throw moved(rel);
+    }
+    if (seen.isSymbolicLink()) {
+      throw unsafe(`${printable(rel)} is a symbolic link; nothing is written through one`);
+    }
+    if (!seen.isDirectory()) throw Object.assign(new Error(`${printable(rel)} isn't a directory`), { code: "ENOTDIR" });
+    const entry = { path: join(parent.path, name), ...open(path, seen, rel) };
+    dirs.set(rel, entry);
+    verify();
+    let final;
+    try {
+      final = realpathSync.native(entry.path);
+    } catch {
+      throw moved(rel);
+    }
+    if (!samePath(final, join(real, ...rel.split("/")))) {
+      throw unsafe(`${printable(rel)} leads somewhere else (a reparse or mount point); nothing is written through one`);
+    }
+    return dirs.get(rel);
+  };
+
+  const close = () => {
+    for (const { fd } of dirs.values()) closeSync(fd);
+    dirs.clear();
+  };
+  return { binds, dir, ref, verify, close };
+}
+
+/** Whether two real paths are the same; Windows and macOS file systems ignore case by default. */
+const samePath = (a, b) =>
+  process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+/** Whether `/proc/self/fd/<fd>` resolves to the directory `fd` holds. */
+function bindsAt(fd) {
+  try {
+    return sameFile(statSync(`/proc/self/fd/${fd}`, EXACT), fstatSync(fd, EXACT));
+  } catch {
+    return false;
+  }
+}
+
+/** The directory part of a plain relative path ("" at the root) and its last segment. */
+function split(path) {
+  const segments = segmentsOf(path);
+  return { rel: segments.slice(0, -1).join("/"), name: segments.at(-1) };
+}
+
+/**
+ * The text of the regular file `path` in `tree`, or null when there is none. A symbolic link
+ * there is refused, and so is a name replaced between the lookup and the open. It is opened
+ * without blocking, so a FIFO swapped in can't hang the command.
+ */
+function readIn(tree, path) {
+  const { rel, name } = split(path);
+  const parent = tree.dir(rel, false);
+  if (parent === null) return null;
+  const at = join(tree.ref(parent), name);
+  const seen = lstatOrNull(at);
+  if (seen === null) return null;
+  if (seen.isSymbolicLink()) throw unsafe(`${printable(path)} is a symbolic link; nothing is written through one`);
+  if (!seen.isFile()) throw Object.assign(new Error(`${printable(path)} isn't a regular file`), { code: "EISDIR" });
+  let fd;
+  try {
+    fd = openSync(at, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (error) {
+    if (error.code === "ELOOP") throw unsafe(`${printable(path)} became a symbolic link`);
+    throw error;
+  }
+  try {
+    if (!sameFile(fstatSync(fd, EXACT), seen)) throw unsafe(`${printable(path)} was replaced while ci-kit read it`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The whole content of the open file `fd`, read from its start (at most `limit` bytes). */
+function readWhole(fd, limit) {
+  const buffer = Buffer.alloc(limit);
+  let length = 0;
+  for (let read; length < limit && (read = readSync(fd, buffer, length, limit - length, length)) > 0;) length += read;
+  return buffer.subarray(0, length);
+}
+
 /**
  * Carries out planned writes: each `create` or `overwrite` is written whole, unless `dryRun`.
- * Before writing anything it reads every target again, and throws `ECHANGED` (nothing written)
- * when one no longer holds the text its plan was made against. Each file is checked once more
- * right before it is replaced. The content goes to a temporary file first. An `overwrite` renames
- * it over the file; a `create` links it into place, which fails rather than replace a file that
- * appeared since the plan. Returns the plans with `written` set, without their content. On a
- * failure the error's `files` holds the plans carried out before it, the failing one too when its
- * file was already in place (only the temporary file's removal failed), so a caller can say what
- * was written.
+ * It works in three phases, and a failure in the first two writes nothing:
  *
- * What's left: between the last check and the rename another process can still write the file,
- * and that write is lost. A plain file system has no compare-and-swap; the window is the time
- * one rename takes.
+ * 1. Check. Every target is read again, and `ECHANGED` is thrown when one no longer holds the text
+ *    its plan was made against.
+ * 2. Stage. Each file's content goes to a temporary file in the target's directory, with a
+ *    random name of fixed length (`.ci-kit-<16 hex>.tmp`, so a long target name still fits),
+ *    created exclusively and flushed to disk. It gets the permissions any new file there gets
+ *    (the umask, a default ACL, or on Windows the directory's inherited ACL), the same as the file
+ *    it becomes: ci-kit sets no mode of its own, which could grant more than that policy would.
+ *    The descriptor that created it stays open until its publish, one per file staged.
+ * 3. Publish, one file at a time. Checks before the publish: read back through that descriptor,
+ *    the temporary file must still hold the content written; looked up by name, it must still be
+ *    the file created (same device and inode, one link); and the target must still hold its
+ *    plan's text. Then an `overwrite` renames it over the file, and a `create` links it into
+ *    place, which fails rather than replace a file that appeared since. The rename or link names
+ *    the file again by path, so these checks don't bind it: what it publishes is whatever that
+ *    path names then (see below), and a change to the file's content after the content check
+ *    isn't seen by any later check.
  *
- * `remove` deletes a temporary file, and `written(path)` runs after each file is in place (tests
- * replace them).
+ * Every directory is held open from the first lookup (`openTree`), and the root, the directories
+ * above it and those below it are looked up by path again after each directory it creates,
+ * before each publish and after it. Cleanup is best effort, and checks identity only: a temporary
+ * file is removed only after a check that its name still holds the file this call created (bound
+ * on Linux, by path elsewhere, so one in a directory moved away is left there). Returns the plans
+ * with `written` set, without their content. On a failure the error's `files` holds the plans
+ * published before it, the failing one too when its file was already in place (a check after the
+ * publish, or the temporary file's removal, failed; the error then has `published: true`), so a
+ * caller can say what was written.
+ *
+ * What it guarantees, and what's left (#82, README "Onboarding commands"):
+ *
+ * - A directory below the root that is a symbolic link, a junction or another link Node.js
+ *   reports, or is replaced between its lookup and its open, is refused, and so is one this
+ *   process can't open for reading (mode 0300): it can't be held. On Linux with a working
+ *   `/proc/self/fd` (`bindsDirectories`), the lookups, the directories created, the temporary
+ *   files and each publish's target are named through the directory held open, so a directory
+ *   swapped in at the same path doesn't redirect them (`openat`, not containment:
+ *   `RESOLVE_BENEATH` isn't available). Elsewhere (macOS, Windows, a Linux without `/proc`)
+ *   they are named by path, and a replacement a check finds stops the write.
+ * - Everywhere, the rename (or link) names the temporary file by path. When that path resolves to
+ *   no entry (its directory moved, or replaced by one without that name, after the last check),
+ *   the call fails and nothing is written. When it resolves to anything, the call goes ahead, and
+ *   that proves nothing about the directory: a directory moved after the last check with a link
+ *   left at its old path, or a move inside the call itself, can put the file outside the root
+ *   (by path, through the link; bound, with the directory held open), and a replacement holding
+ *   another file at the temporary name publishes that file. The identity check after the publish
+ *   can report such a change while it is still visible (`EUNSAFE`, `published: true`); it can't
+ *   guarantee detection (a directory put back before it passes) or undo the publish. A
+ *   directory or temporary file created through a directory moved or replaced just before can
+ *   also land outside the root; the next check stops the write when it sees the change, and
+ *   tries to remove the temporary file (best effort, as above).
+ * - The directories above the root are resolved once and checked by path, never bound. On Linux
+ *   the root itself is held open and bound like the directories below it.
+ * - Between the last check of a target and the rename, a concurrent write to it is lost. A plain
+ *   file system has no compare-and-swap; the window is the time one rename takes.
+ * - A failure while publishing (a rename the OS refuses, a check that fails) leaves the files
+ *   published before it written, and reports them; run the command again for the rest.
+ *
+ * `remove` deletes a temporary file, `written(path)` runs after each file is in place, and
+ * `at(point, detail)` runs at "mkdir" (a directory created), "staged" (every temporary file
+ * written, before the first publish; `detail` lists `{ path, temporary }`, the temporary file by
+ * path) and "publish" (after the last checks, right before the rename). `bound: false` resolves by
+ * path on Linux too. Tests replace them.
  */
-export function applyWrites(root, plans, { dryRun = false, remove = rmSync, written = () => {} } = {}) {
+export function applyWrites(
+  root,
+  plans,
+  { dryRun = false, remove = rmSync, written = () => {}, at = () => {}, bound = true } = {}
+) {
   const writes = (plan) => !dryRun && (plan.action === "create" || plan.action === "overwrite");
+  if (!plans.some(writes)) return plans.map(({ content, before, ...plan }) => ({ ...plan, written: false }));
+  const tree = openTree(root, { bound, at });
+  try {
+    return publishAll(tree, plans, writes, { remove, written, at });
+  } finally {
+    tree.close();
+  }
+}
+
+function publishAll(tree, plans, writes, { remove, written, at }) {
   for (const plan of plans) {
-    if (writes(plan) && "before" in plan && readTarget(root, plan.path) !== plan.before) {
+    if (writes(plan) && "before" in plan && readIn(tree, plan.path) !== plan.before) {
       throw Object.assign(changedError(plan.path), { files: [] });
     }
   }
-  const done = [];
-  for (const { content, before, ...plan } of plans) {
-    const write = writes(plan);
-    if (write) {
+  const staged = new Map();
+  const temporaryOf = (entry) => join(tree.ref(entry.parent), entry.temporary);
+  // Removes a temporary file, only while its name still holds the file this call created.
+  const discard = (entry) => {
+    if (entry.fd !== null) {
+      closeSync(entry.fd);
+      entry.fd = null;
+    }
+    const now = lstatOrNull(temporaryOf(entry));
+    if (now !== null && sameFile(now, entry.id)) remove(temporaryOf(entry), { force: true });
+  };
+  const discardAll = () => {
+    for (const entry of staged.values()) {
       try {
-        commit(root, plan, content, before, remove);
+        discard(entry);
+      } catch {
+        // Left behind; the name says what it is. The failure is what the caller must hear about.
+      }
+    }
+  };
+  try {
+    for (const plan of plans.filter(writes)) {
+      const { rel, name } = split(plan.path);
+      const parent = tree.dir(rel, true);
+      tree.verify();
+      const temporary = `.ci-kit-${randomBytes(8).toString("hex")}.tmp`;
+      // Read and write: the checks before the publish read it back through this descriptor, which
+      // works whatever mode the creation policy gives the file (a umask that clears owner read too).
+      const fd = openSync(join(tree.ref(parent), temporary), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o666);
+      const entry = { parent, temporary, fd, id: fstatSync(fd, EXACT), bytes: Buffer.from(plan.content, "utf8") };
+      staged.set(plan, entry);
+      writeFileSync(fd, entry.bytes);
+      fsyncSync(fd);
+      tree.verify();
+    }
+    at(
+      "staged",
+      [...staged].map(([plan, entry]) => ({ path: plan.path, temporary: join(entry.parent.path, entry.temporary) }))
+    );
+  } catch (error) {
+    discardAll();
+    throw Object.assign(error, { files: [] });
+  }
+
+  const done = [];
+  for (const original of plans) {
+    const { content, before, ...plan } = original;
+    const write = writes(original);
+    if (write) {
+      const entry = staged.get(original);
+      staged.delete(original);
+      try {
+        publish(tree, plan, before, entry, { remove, at, temporaryOf });
       } catch (error) {
         if (error.published) done.push({ ...plan, written: true });
+        // Kept for discardAll: after a create was linked, its temporary name is a second link to
+        // the published file, removed only while it still is the file this call created.
+        staged.set(original, entry);
+        discardAll();
         throw Object.assign(error, { files: done });
       }
       written(plan.path);
@@ -312,43 +669,39 @@ export function applyWrites(root, plans, { dryRun = false, remove = rmSync, writ
   return done;
 }
 
-/**
- * Writes one planned file, as applyWrites describes. The temporary file is removed only when this
- * call created it: one that was already there (EEXIST) isn't ours to delete. An error thrown after
- * the file is in place carries `published: true`.
- */
-function commit(root, plan, content, before, remove) {
-  const target = writeTarget(root, plan.path);
-  mkdirSync(dirname(target), { recursive: true });
-  writeTarget(root, plan.path);
-  const temporary = `${target}.ci-kit-${process.pid}.tmp`;
-  const handle = openSync(temporary, "wx");
+/** Publishes one staged file, as applyWrites describes. */
+function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
+  const replaced = () =>
+    unsafe(`the temporary file for ${printable(plan.path)} was changed or replaced; nothing more is written`);
+  tree.verify();
+  // The temporary file is named by path from here on, and the target through the directory held
+  // open (where bound). So the rename or link fails when that path resolves to no entry, its
+  // directory moved or replaced since the last check, where a source named through the held
+  // directory too would follow that directory out of the repository. A path that still resolves
+  // (a link left in the directory's place, or another file at that name in a replacement) isn't
+  // covered: the check after the publish can report it if it is still visible then.
+  const source = join(entry.parent.path, entry.temporary);
+  // Read back through the descriptor held since it was created: the content written, and no
+  // more. Then its name must still hold that file, with no second link to it.
+  const held = fstatSync(entry.fd, EXACT);
+  if (!held.isFile() || !sameFile(held, entry.id)) throw replaced();
+  if (!readWhole(entry.fd, entry.bytes.length + 1).equals(entry.bytes)) throw replaced();
+  closeSync(entry.fd);
+  entry.fd = null;
+  const now = lstatOrNull(source);
+  if (now === null || !now.isFile() || !sameFile(now, entry.id) || now.nlink !== 1n) throw replaced();
+  // The last check, as late as it can be: the file still holds what the plan was made against.
+  if (before !== undefined && readIn(tree, plan.path) !== before) throw changedError(plan.path);
+  at("publish", plan.path);
+  const target = join(tree.ref(entry.parent), split(plan.path).name);
+  if (plan.action === "create") linkSync(source, target);
+  else renameSync(source, target);
   try {
-    try {
-      writeFileSync(handle, content);
-    } finally {
-      closeSync(handle);
-    }
-    // The last check, as late as it can be: the file still holds what the plan was made against.
-    if (before !== undefined && readTarget(root, plan.path) !== before) throw changedError(plan.path);
+    tree.verify();
     if (plan.action === "create") {
-      linkSync(temporary, target);
-    } else {
-      renameSync(temporary, target);
-      return;
+      const left = lstatOrNull(temporaryOf(entry));
+      if (left !== null && sameFile(left, entry.id)) remove(temporaryOf(entry), { force: true });
     }
-  } catch (error) {
-    // The failure is what the caller must hear about: a temporary file that can't be removed
-    // too doesn't replace it.
-    try {
-      remove(temporary, { force: true });
-    } catch {
-      // Left behind; the name says what it is.
-    }
-    throw error;
-  }
-  try {
-    remove(temporary, { force: true });
   } catch (error) {
     throw Object.assign(error, { published: true });
   }

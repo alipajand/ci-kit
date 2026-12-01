@@ -27,7 +27,7 @@ export const EXPLAIN_USAGE = usageText(
 );
 
 // A revision for git rev-parse: no option-like start, no `{` (the `^{commit}` peel is added).
-const REVISION = /^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$/;
+export const REVISION = /^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$/;
 
 /**
  * Why each workspace in `graph` is affected by `changedFiles`: a Map of name → `{ via: "file",
@@ -97,6 +97,29 @@ export function explainPlan(config, { plan, changedFiles, causes }) {
     ];
     return { id, runs, workspaces, files, reason: parts.length > 0 ? parts.join("; ") : "nothing it selects changed" };
   });
+}
+
+/**
+ * The workspace and component graph a change from `baseSha` to `headSha` is planned with: the
+ * base's and the head's together, as the plan action reads them (`{ graph, unknown }`). Throws
+ * when git can't read a manifest at either commit.
+ */
+export function changeGraph(root, config, baseSha, headSha) {
+  const workspaces =
+    config.workspaces.length > 0
+      ? mergeWorkspaces(
+          readWorkspacesAtCommit(root, baseSha, config.workspaces),
+          readWorkspacesAtCommit(root, headSha, config.workspaces)
+        )
+      : [];
+  const components =
+    config.components.length > 0
+      ? mergeComponentGraphs(
+          readComponentsAtCommit(root, baseSha, config.components),
+          readComponentsAtCommit(root, headSha, config.components)
+        )
+      : { components: [], unknown: [] };
+  return { graph: [...workspaces, ...components.components], unknown: components.unknown };
 }
 
 const describeCause = (cause) =>
@@ -175,22 +198,7 @@ export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.o
   let graph;
   let unknown;
   try {
-    const workspaces =
-      config.workspaces.length > 0
-        ? mergeWorkspaces(
-            readWorkspacesAtCommit(root, baseSha, config.workspaces),
-            readWorkspacesAtCommit(root, headSha, config.workspaces)
-          )
-        : [];
-    const components =
-      config.components.length > 0
-        ? mergeComponentGraphs(
-            readComponentsAtCommit(root, baseSha, config.components),
-            readComponentsAtCommit(root, headSha, config.components)
-          )
-        : { components: [], unknown: [] };
-    graph = [...workspaces, ...components.components];
-    unknown = components.unknown;
+    ({ graph, unknown } = changeGraph(root, config, baseSha, headSha));
   } catch {
     return failWith(EXIT.environment, "git can't read the workspace or component manifests at the two commits");
   }

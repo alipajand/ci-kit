@@ -30,7 +30,7 @@
  *
  * It follows the convention commands' rules (src/cli.mjs): strict arguments, `--json` with the
  * contract id `ci-kit.generate/v1`, exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment
- * or I/O, and writes that refuse a symbolic link they find (in a trusted checkout: #82). Unlike
+ * or I/O, and the shared writer's guarantees (applyWrites: a trusted checkout, #82). Unlike
  * `init`, it previews by default and has no flag that replaces a file.
  */
 
@@ -979,8 +979,9 @@ export function runGenerate({
   }
 
   // A file that exists with other content blocks every write, so a workflow is never written
-  // without its config. An I/O failure part way can leave the config written (the files say
-  // which), and a second run then writes the rest.
+  // without its config. Both are staged before either is published (applyWrites), so only a
+  // failure while publishing can leave the config written (the files say which), and a second
+  // run then writes the rest.
   const kept = plans.filter((plan) => plan.action === "kept");
   const refused = write && kept.length > 0;
   // The workflow comes from the config as generate read it: one edited since then is reported,
