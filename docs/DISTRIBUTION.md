@@ -96,6 +96,8 @@ Done once, before the first version is published to npm (proposed: v1.6.0):
 
 **Path A: npm lets you add it before the package exists.**
 
+Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. If v1.6.0 is tagged before the npm decision, as planned, it can reach npm only through Path B.
+
 4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed `v1.6.0` tag.
 5. Approve the `npm` environment when the release workflow's "Publish to npm" job asks. If the two days pass first, delete the trusted publisher and add it again.
 
