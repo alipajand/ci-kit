@@ -10,9 +10,9 @@ Every `ci-kit` command, its options and its exit codes. The [README](../README.m
 | `discover` | 1.4.0 | Static repository discovery ([Repository discovery](#repository-discovery)) |
 | `verify` | 1.4.0 | The [protected verifier](../README.md#protected-verifier), as the `verify` action runs it |
 | `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification ([below](#release-commands)) |
-| `generate` | Unreleased | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation)) |
+| `generate` | 1.6.0 | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
-| `diff` | Unreleased | How the head's config plans a change differently from the base's ([Onboarding commands](#onboarding-commands)) |
+| `diff` | 1.6.0 | How the head's config plans a change differently from the base's ([Onboarding commands](#onboarding-commands)) |
 | `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
 

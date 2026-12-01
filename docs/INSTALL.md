@@ -4,14 +4,14 @@ How to pin a ci-kit release, check that it is the release the maintainers signed
 
 ## Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.5.0`, with `<sha>` the commit that the signed `v1.5.0` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](../CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.6.0`, with `<sha>` the commit that the signed `v1.6.0` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](../CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
 
 From 1.2.1, the [release workflow](../.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
 <!-- doctest: skip network: verifies a published release on GitHub -->
 ```bash
-gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.5.0
-gh release verify v1.5.0 --repo alipajand/ci-kit
+gh attestation verify alipajand-ci-kit-1.6.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.6.0
+gh release verify v1.6.0 --repo alipajand/ci-kit
 ```
 
 Releases up to 1.3.2 name the tarball `ci-kit-<version>.tgz`.
@@ -20,7 +20,7 @@ From 1.4.0 (1.3.2 and earlier have none), each release also carries a CycloneDX 
 
 <!-- doctest: skip network: verifies a release's SBOM attestation on GitHub -->
 ```bash
-gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.5.0
+gh attestation verify alipajand-ci-kit-1.6.0.tgz --repo alipajand/ci-kit --predicate-type https://cyclonedx.org/bom --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.6.0
 ```
 
 To check a release in one go (the tag's signature and signer, the immutable release, the release workflow run, every asset against `SHA256SUMS`, the SBOM and both attestations), or a pin bump before you merge it, run the CLI at a commit you already trust, such as your current pin (`<trusted sha>`), from GitHub. No install or checkout is needed.
@@ -66,12 +66,12 @@ npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
 
 The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
 
-**Actions.** Resolve the tag to its commit, check the release, and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag. If you already pin 1.4.0 or later, run `release verify --tag v1.5.0` from that pin with `--signers`, as [above](#versions), before you pin the new SHA:
+**Actions.** Resolve the tag to its commit, check the release, and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag. If you already pin 1.4.0 or later, run `release verify --tag v1.6.0` from that pin with `--signers`, as [above](#versions), before you pin the new SHA:
 
 <!-- doctest: skip network: reads the release from GitHub -->
 ```bash
-gh api repos/alipajand/ci-kit/commits/v1.5.0 --jq .sha
-gh release verify v1.5.0 --repo alipajand/ci-kit
+gh api repos/alipajand/ci-kit/commits/v1.6.0 --jq .sha
+gh release verify v1.6.0 --repo alipajand/ci-kit
 ```
 
 **First adoption.** With no earlier pin to trust, check the signer yourself before you run any ci-kit code. The maintainer's key fingerprint is `63DF B662 BD99 D9B0 D424  97BF C641 62BF 1DC9 041E`. The commands below import the key GitHub serves for the maintainer's account into a new, empty keyring (`GNUPGHOME`), so no other key you hold can satisfy the check. They verify the tag in a clone that checks nothing out, require the signature to come from that fingerprint (not from a list the tag itself supplies), and write that fingerprint as the signers file:
@@ -82,18 +82,18 @@ FPR=63DFB662BD99D9B0D42497BFC64162BF1DC9041E   # the maintainer's key, as above
 export GNUPGHOME="$(mktemp -d)" &&
   curl -fsSL https://github.com/alipajand.gpg | gpg --import &&
   git clone --quiet --no-checkout https://github.com/alipajand/ci-kit ci-kit-src &&
-  git -C ci-kit-src verify-tag --raw v1.5.0 2> ci-kit-tag.status &&
+  git -C ci-kit-src verify-tag --raw v1.6.0 2> ci-kit-tag.status &&
   grep -q '^\[GNUPG:\] GOODSIG ' ci-kit-tag.status &&
   grep -q "^\[GNUPG:\] VALIDSIG .* $FPR\$" ci-kit-tag.status &&
   echo "$FPR" > ci-kit-signers &&
-  git -C ci-kit-src rev-parse 'v1.5.0^{commit}'
+  git -C ci-kit-src rev-parse 'v1.6.0^{commit}'
 ```
 
 The chain stops at the first failed step. `git verify-tag` must succeed on its own; its GnuPG status lines are kept in `ci-kit-tag.status` rather than piped, so a failure can't be masked. The status must then hold `GOODSIG`, which GnuPG reports only for a good signature from a key that is neither revoked nor expired (otherwise it reports `REVKEYSIG`, `EXPKEYSIG` or `BADSIG`), and a `VALIDSIG` line naming `$FPR` as the primary key. A signature from any other key, or from a revoked one, stops the chain before anything runs. Only then run the full check from the commit the last command printed, which is the SHA to pin:
 
 <!-- doctest: skip network: reads a published release and its attestations from GitHub -->
 ```bash
-npx --yes --allow-git=all github:alipajand/ci-kit#<verified sha> release verify --tag v1.5.0 --repository alipajand/ci-kit --signers ci-kit-signers
+npx --yes --allow-git=all github:alipajand/ci-kit#<verified sha> release verify --tag v1.6.0 --repository alipajand/ci-kit --signers ci-kit-signers
 ```
 
 **CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
@@ -107,10 +107,10 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 
 <!-- doctest: skip network: downloads and verifies a published release -->
 ```bash
-gh release download v1.5.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '*.cdx.json' --pattern SHA256SUMS &&
+gh release download v1.6.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '*.cdx.json' --pattern SHA256SUMS &&
   sha256sum --check SHA256SUMS &&   # on macOS: shasum -a 256 --check SHA256SUMS
-  gh attestation verify alipajand-ci-kit-1.5.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.5.0 &&
-  npm exec --yes --package="$PWD/alipajand-ci-kit-1.5.0.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
+  gh attestation verify alipajand-ci-kit-1.6.0.tgz --repo alipajand/ci-kit --signer-workflow alipajand/ci-kit/.github/workflows/release.yml --source-ref refs/tags/v1.6.0 &&
+  npm exec --yes --package="$PWD/alipajand-ci-kit-1.6.0.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
 ```
 
 **npm, once published.** The package isn't on npm yet: publishing is the owner's step ([docs/DISTRIBUTION.md](DISTRIBUTION.md)), and until then the commands below fail. Once it is enabled, the release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
@@ -119,7 +119,7 @@ Check the package before running it. The commands are chained with `&&`, so a fa
 
 <!-- doctest: skip network: reads the package from npm -->
 ```bash
-VERSION=1.5.0   # the release you adopt
+VERSION=1.6.0   # the release you adopt
 npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
   npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
   npm audit signatures &&
