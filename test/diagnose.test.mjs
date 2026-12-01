@@ -1081,6 +1081,26 @@ describe("diagnose: third round of review comments on #86", () => {
     assert.equal(redact("no mask here", ["absent"]), "no mask here");
   });
 
+  it("finds masks, mask commands and token shapes all in the original text", () => {
+    // A mask that holds `::add-mask::` is hidden whole, not cut at the command.
+    const value = "private::add-mask::value";
+    const log = `::add-mask::${value.replaceAll("%", "%25")}\nsaw ${value} here\n`;
+    // A line that names the command mid-line registers its tail too: more is hidden, never less.
+    assert.ok(maskedValues(log).includes(value));
+    // The command's tail to the end of the line is hidden as well, wherever the command sits.
+    assert.equal(redact(`saw ${value} here`, [value]), "saw ***");
+    assert.equal(redact(`saw ${value}\nnext`, [value]), "saw ***\nnext");
+    assert.ok(!redact(`saw ${value} here`, maskedValues(log)).includes("private"));
+    assert.equal(redact(`::add-mask::${value}`, [value]), "::add-mask::***");
+    // A mask over the start of a token doesn't keep the token's pattern from hiding the rest.
+    const token = `ghp_${"A".repeat(36)}`;
+    assert.equal(redact(`x ${token} y`, [token.slice(0, 10)]), "x *** y");
+    // Prefixes stay: the scheme, the keyword, Bearer and its space, the @.
+    assert.equal(redact("https://user:pass@host", []), "https://***@host");
+    assert.equal(redact("Authorization: Bearer abcdefgh12345", []), "Authorization: Bearer ***");
+    assert.equal(redact("aaaaaaaa", ["aaa"]), "***");
+  });
+
   it("calls a saved cancellation that the jobs API shows timed out a timeout, at its step", () => {
     const value = needs(plan("impact", ["worker"]), { worker: { result: "cancelled" } });
     const api = new Map([["worker", { conclusions: ["timed_out", "cancelled"], steps: ["Compile", "Wait"] }]]);
@@ -1112,30 +1132,46 @@ describe("diagnose: third round of review comments on #86", () => {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const summaryPath = join(dir, "summary.md");
-    writeFileSync(summaryPath, "");
-    const previous = process.env.GITHUB_STEP_SUMMARY;
-    const write = process.stdout.write;
-    process.env.GITHUB_STEP_SUMMARY = summaryPath;
-    process.stdout.write = () => true;
-    try {
-      await runResult({
-        root: FIXTURE,
-        configPath: ".github/ci-kit.json",
-        token: "",
-        needsJson: JSON.stringify(needs({ result: "success", outputs: { mode: "\\".repeat(300000), reason: "x" } })),
-        sha: "",
-        payload: { pull_request: { number: 7, draft: false, base: { ref: "develop" } } },
-        env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: "o/r" },
-      });
-    } finally {
-      process.stdout.write = write;
-      if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
-      else process.env.GITHUB_STEP_SUMMARY = previous;
-    }
-    const text = readFileSync(summaryPath, "utf8");
-    assert.ok(Buffer.byteLength(text) <= 1024 * 1024, `${Buffer.byteLength(text)} bytes`);
+    const limit = 1024 * 1024;
+    const resultInto = async (before, value) => {
+      writeFileSync(summaryPath, before);
+      const previous = process.env.GITHUB_STEP_SUMMARY;
+      const write = process.stdout.write;
+      process.env.GITHUB_STEP_SUMMARY = summaryPath;
+      process.stdout.write = () => true;
+      try {
+        await runResult({
+          root: FIXTURE,
+          configPath: ".github/ci-kit.json",
+          token: "",
+          needsJson: JSON.stringify(value),
+          sha: "",
+          payload: { pull_request: { number: 7, draft: false, base: { ref: "develop" } } },
+          env: { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: "o/r" },
+        });
+      } finally {
+        process.stdout.write = write;
+        if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+        else process.env.GITHUB_STEP_SUMMARY = previous;
+      }
+      return readFileSync(summaryPath, "utf8");
+    };
+    const text = await resultInto(
+      "",
+      needs({ result: "success", outputs: { mode: "\\".repeat(300000), reason: "x" } })
+    );
+    assert.ok(Buffer.byteLength(text) <= limit, `${Buffer.byteLength(text)} bytes`);
     assert.match(text, /^### ci-kit result: fail/);
     assert.match(text, /don't fit in the job summary/);
+    // What the step wrote before counts too: with only the verdict's room left, no diagnostics fit.
+    const failing = needs(plan("impact", ["worker"]), { worker: failed });
+    const alone = await resultInto("", failing);
+    assert.match(alone, /\n\n#### Diagnostics/);
+    const verdictBytes = Buffer.byteLength(alone.slice(0, alone.indexOf("\n\n#### Diagnostics"))) + 1;
+    const full = await resultInto("x".repeat(limit - verdictBytes - 10), failing);
+    assert.ok(Buffer.byteLength(full) <= limit, `${Buffer.byteLength(full)} bytes`);
+    assert.match(full, /### ci-kit result: fail/);
+    assert.doesNotMatch(full, /#### Diagnostics/);
   });
 
   it("reads no jobs it can't use, and fails a run whose result job failed on what the API can't show", async () => {

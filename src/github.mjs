@@ -4,7 +4,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { outputFileText, plainText } from "./encode.mjs";
 
 /** An action input (`with:`), as the runner passes it: `INPUT_<NAME>`. */
@@ -93,6 +93,16 @@ export function setOutputs(outputs) {
 
 // The workflow-command and Markdown encoders moved to src/encode.mjs; these names stay importable here.
 export { codeBlock, errorText, escapeData, escapeProperty } from "./encode.mjs";
+
+/** The bytes the step's job summary already holds: 0 when there is none or it can't be read. */
+export function summarySize() {
+  if (!process.env.GITHUB_STEP_SUMMARY) return 0;
+  try {
+    return statSync(process.env.GITHUB_STEP_SUMMARY).size;
+  } catch {
+    return 0;
+  }
+}
 
 /** Appends Markdown to the job summary, when there is one. */
 export function summary(markdown) {

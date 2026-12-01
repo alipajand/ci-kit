@@ -490,52 +490,46 @@ export function maskedValues(text) {
 
 /**
  * `text` with every secret replaced by `***`: the `masks` (exact values, such as a log's
- * `::add-mask::` values) and every token pattern above. Whole `::add-mask::` commands are
- * replaced too. Fails towards hiding: a false positive costs a word of the excerpt, a miss a secret.
+ * `::add-mask::` values), the value of every `::add-mask::` command, and every token pattern
+ * above. Every one of them is found in the original text first, and the parts to hide are merged
+ * where they overlap or touch before any is replaced: hiding one can't break up another, or keep a
+ * pattern from matching, and leave part of a secret showing. Fails towards hiding: a false positive
+ * costs a word of the excerpt, a miss a secret.
  */
 export function redact(text, masks = []) {
-  let out = hideMasks(String(text).replace(/::add-mask::.*$/gm, "::add-mask::***"), masks);
-  for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match, ...groups) => {
-      const prefix = typeof groups[0] === "string" ? groups[0] : "";
-      if (/^(Bearer|Basic|token)$/i.test(prefix)) return `${prefix} ***`;
-      return match.endsWith("@") ? `${prefix}***@` : `${prefix}***`;
-    });
-  }
-  return out;
-}
-
-/**
- * `text` with every occurrence of every mask replaced by `***`. The occurrences are all found in
- * the original text first and merged where they overlap or touch, so hiding one value can't break
- * up another that overlaps it and leave part of it showing.
- */
-function hideMasks(text, masks) {
-  const hidden = new Uint8Array(text.length);
-  let any = false;
+  const source = String(text);
+  const hidden = new Uint8Array(source.length);
+  const hide = (from, to) => hidden.fill(1, from, to);
   for (const value of masks) {
     if (value === "") continue;
+    // Overlapping occurrences of one value: each character is marked once.
     let reach = 0;
-    for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, at + 1)) {
-      // Overlapping occurrences of one value: mark each character once.
-      for (let i = Math.max(at, reach); i < at + value.length; i++) hidden[i] = 1;
+    for (let at = source.indexOf(value); at !== -1; at = source.indexOf(value, at + 1)) {
+      hide(Math.max(at, reach), at + value.length);
       reach = at + value.length;
-      any = true;
     }
   }
-  if (!any) return text;
+  for (const match of source.matchAll(/::add-mask::([^\r\n]*)/g)) {
+    hide(match.index + "::add-mask::".length, match.index + match[0].length);
+  }
+  for (const pattern of SECRET_PATTERNS) {
+    for (const match of source.matchAll(pattern)) {
+      // A captured prefix (a scheme, `Bearer`, `password=`) and the space after it stay, and so
+      // does the `@` that ends credentials in a URL.
+      let from = match.index + (match[1] ?? "").length;
+      const to = match.index + match[0].length - (match[0].endsWith("@") ? 1 : 0);
+      while (from < to && /\s/.test(source[from])) from++;
+      hide(from, to);
+    }
+  }
   let out = "";
   let start = 0;
-  for (let i = 0; i < text.length;) {
-    if (!hidden[i]) {
-      i++;
-      continue;
-    }
-    out += `${text.slice(start, i)}***`;
-    while (i < text.length && hidden[i]) i++;
-    start = i;
+  for (let i = hidden.indexOf(1); i !== -1; i = hidden.indexOf(1, start)) {
+    out += `${source.slice(start, i)}***`;
+    start = hidden.indexOf(0, i);
+    if (start === -1) return out;
   }
-  return out + text.slice(start);
+  return out + source.slice(start);
 }
 
 const EXCERPT_LINES = 20;

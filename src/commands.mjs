@@ -34,6 +34,7 @@ import {
   runContext,
   setOutputs,
   summary,
+  summarySize,
   verifierApi,
 } from "./github.mjs";
 import { lintRepository } from "./lint.mjs";
@@ -480,9 +481,9 @@ export async function runResult({
     "",
     ...codeBlock(result.lines.map(plainText)),
   ];
-  // GitHub drops a step's whole summary past 1 MiB: the diagnostics get only what the verdict
-  // leaves, so they can't push the verdict out.
-  const room = SUMMARY_BYTES - Buffer.byteLength(`${verdictBlock.join("\n")}\n`, "utf8");
+  // GitHub drops a step's whole summary past 1 MiB: the diagnostics get only what the step's
+  // earlier writes and the verdict leave, so they can't push the verdict out.
+  const room = SUMMARY_BYTES - summarySize() - Buffer.byteLength(`${verdictBlock.join("\n")}\n`, "utf8");
   summary([...verdictBlock, ...diagnosesWithin(diagnostics, room)].join("\n"));
   return report(result.ok, result.lines);
 }
