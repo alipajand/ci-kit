@@ -185,9 +185,9 @@ The plan step also writes `evidence`: canonical JSON of what it saw and decided 
 
 A plan that fails a check is unusable: every planned job must have succeeded, and with `exactPlan` CI result fails. `ci-kit lint` fails (`plan-evidence`) when the result step checks evidence the plan job doesn't forward. The template uses `recompute`; the default stays `off` in 1.x.
 
-`plan-authenticity: api` (1.7.0, unreleased; with `verify` or `recompute`, and `actions: read` on the result job) also checks where the evidence came from. The judge reads the workflow file this run executed (`GITHUB_WORKFLOW_REF` at `GITHUB_WORKFLOW_SHA`) and the run's jobs from the API, and requires:
+`plan-authenticity: api` (1.7.0, unreleased; with `verify` or `recompute`, and `actions: read` on the result job, plus `contents: read` when its checkout doesn't hold the run's commit) also checks where the evidence came from. The judge reads the workflow file this run executed (`GITHUB_WORKFLOW_REF` at `GITHUB_WORKFLOW_SHA`) and the run's jobs from the API, and requires:
 
-- a plan job that does nothing but check out and plan ([RULES.md](RULES.md) rule 29; no `# ci-kit-ignore` counts here), whose `evidence` output is the plan step's own, and a result step that takes `needs: ${{ toJSON(needs) }}` and runs the same ci-kit as the plan step;
+- a plan job that does nothing but check out and plan ([RULES.md](RULES.md) rule 29; no `# ci-kit-ignore` counts here), whose `evidence` output is the plan step's own, and a result step that takes `needs: ${{ toJSON(needs) }}` and runs the same ci-kit as the plan step: the same `<owner>/ci-kit/<name>@<ref>`, or `$/<name>` in both, never `./<name>`, which runs whatever the job's checkout holds. The result step must be the ci-kit result action itself: the Marketplace wrapper fails on `api`, and `ci-kit result` in a `run:` step isn't found;
 - evidence whose `producer` names that job, that step and that action;
 - one record of the plan job in this run, completed and successful on the run's commit, of the attempt the evidence names, whose steps as GitHub ran them are the workflow's (`Set up job`, checkout, the plan, their `Post` steps, `Complete job`).
 

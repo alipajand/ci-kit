@@ -436,6 +436,21 @@ describe("protected verifier", () => {
       unsafe.text,
       /NOTE plan job changes does more than check out and plan: Step .run. runs in .changes. after the plan\..* The verdict doesn't use its outputs/
     );
+    // The forged step wired to the job's output, and the job it switched off skipped: the verifier's
+    // own plan still requires it.
+    const wired =
+      `${TEMPLATE.slice(0, at)}${indent}- id: forge\n${indent}  run: echo "test-api=false" >> "$GITHUB_OUTPUT"\n${TEMPLATE.slice(at)}`.replace(
+        "test-api: ${{ fromJSON(steps.plan.outputs.jobs)['test-api'] }}",
+        "test-api: ${{ steps.forge.outputs.test-api }}"
+      );
+    assert.ok(wired.includes("steps.forge.outputs.test-api"), "the output is wired to the forged step");
+    const forged = await verify({
+      routes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", wired) },
+      jobs: IMPACT_JOBS().map((entry) => (entry.name === "Test (api)" ? { ...entry, conclusion: "skipped" } : entry)),
+    });
+    assert.equal(forged.code, 1, forged.text);
+    assert.match(forged.text, /FAIL test-api: skipped \(required\)/);
+    assert.match(forged.text, /NOTE plan job changes does more than check out and plan/);
   });
 
   it("fails on an incomplete job list", async () => {

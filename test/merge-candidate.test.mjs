@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { loadConfig, normalizeConfig } from "../src/config.mjs";
 import { runContext } from "../src/github.mjs";
+import { fieldKeys, readWorkflow, scalarOf } from "../src/workflow.mjs";
 import { planJobs, planProblems } from "../src/plan.mjs";
 import { verifyResults } from "../src/result.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -77,8 +78,14 @@ describe("fresh verification of the merge candidate", () => {
       const granted = [...ci.matchAll(/^ +actions: read(.*)$/gm)];
       assert.equal(granted.length, 1, "actions: read once");
       assert.match(granted[0][1], /plan-authenticity/);
-      const resultJob = ci.slice(ci.indexOf("\n  result:\n"));
-      assert.ok(resultJob.includes(granted[0][0]), "on the result job");
+      // In the result job's own permissions, not a later job's.
+      const wf = readWorkflow(ci);
+      const result = wf.jobs.find((job) => job.id === "result");
+      const permissions = result.keys.get("permissions");
+      assert.ok(permissions, "the result job sets permissions");
+      assert.equal(scalarOf(fieldKeys(wf.lines, permissions).get("actions")), "read");
+      const line = wf.lines.indexOf(granted[0][0]);
+      assert.ok(line > permissions.line && line < permissions.end, "the grant is in the result job's permissions");
     });
   });
 

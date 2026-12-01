@@ -39,7 +39,9 @@ inputs:
     required: false
     default: "off"
   plan-authenticity:
-    description: (result) off or api.
+    description: >-
+      (result) off. api needs the ci-kit result action itself in the workflow (its check looks
+      for that step), so this wrapper fails the step on it: use alipajand/ci-kit/result for api.
     required: false
     default: "off"
   bootstrap:
@@ -83,6 +85,7 @@ runs:
       shell: bash
       env:
         COMMAND: ${{ inputs.command }}
+        AUTHENTICITY: ${{ inputs.plan-authenticity }}
       run: |
         case "$COMMAND" in
           plan | result | merge-conflict | lint) ;;
@@ -91,6 +94,11 @@ runs:
             exit 1
             ;;
         esac
+        # The authenticity check finds the result step by its ci-kit action, not this wrapper.
+        if [ "$AUTHENTICITY" = api ]; then
+          echo "::error::plan-authenticity api needs alipajand/ci-kit/result itself, not this wrapper."
+          exit 1
+        fi
 
     - name: ci-kit plan
       id: plan

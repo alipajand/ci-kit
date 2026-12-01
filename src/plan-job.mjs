@@ -22,7 +22,7 @@
  * job.
  */
 
-import { fieldKeys, scalarOf, stepFields, valueOf } from "./workflow.mjs";
+import { fieldKeys, readableMapping, scalarOf, stepFields, valueOf } from "./workflow.mjs";
 
 /**
  * Whether `ref` is ci-kit's `name` action (`plan`, `result`): `<owner>/ci-kit/<name>@<ref>`, or
@@ -150,6 +150,13 @@ export function planJobProblems(wf, jobId, { requirePlanStep = false } = {}) {
   }
 
   const env = wf.top.get("env");
+  if (!readableMapping(wf.lines, env)) {
+    add(
+      env.line,
+      `ci-kit can't read the workflow's \`env:\` with certainty, so it can't tell whether it sets \`NODE_OPTIONS\` ` +
+        `for plan job \`${jobId}\`. Write it as a plain block mapping, or set it on the jobs that need it.`
+    );
+  }
   for (const [name, entry] of env ? fieldKeys(wf.lines, env) : []) {
     if (LOADERS.test(name)) {
       add(
@@ -213,7 +220,7 @@ function writablePermissions(wf, entry) {
     }
     return value === "write-all" ? ["write-all"] : null;
   }
-  if (entry.inline !== "") {
+  if (entry.inline !== "" || !readableMapping(wf.lines, entry)) {
     return null;
   }
   const writes = [];

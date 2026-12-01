@@ -9,7 +9,7 @@
  *    job must do nothing but check out and plan (src/plan-job.mjs, the same reading as lint's
  *    `plan-isolation`, but no `# ci-kit-ignore` counts here: a pull request could add one); its
  *    `evidence` output must be the plan step's own (`${{ steps.<id>.outputs.evidence }}`); the plan
- *    step must run the same ci-kit as this result step (repository and ref, or both local); and the
+ *    step must run the same ci-kit as this result step (repository and ref, or both `$/`); and the
  *    result step must take `needs: ${{ toJSON(needs) }}`, so the plan job's outputs reach the judge
  *    as GitHub recorded them, not as a string the workflow wrote. The evidence's `producer` must
  *    then name that job, that step and that action.
@@ -98,7 +98,8 @@ export function authenticityProblems(evidence, { config, workflow, jobs, env }) 
   if (judgeSteps.length !== 1) {
     problems.push(
       `the judge can't find its own result step in the run's ${workflow.path} (job ${shown(env.GITHUB_JOB ?? "")}, ` +
-        `${judgeSteps.length} result steps)`
+        `${judgeSteps.length} result steps): plan-authenticity api needs exactly one ci-kit result action step ` +
+        "(`uses: <owner>/ci-kit/result@<ref>`) in the judge's job, not `ci-kit result` in a `run:` step"
     );
   } else {
     const [judge] = judgeSteps;
@@ -115,6 +116,16 @@ export function authenticityProblems(evidence, { config, workflow, jobs, env }) 
       problems.push(
         `the plan step runs ${planStep.uses}, which isn't the ci-kit this result step runs (${judge.uses})`
       );
+    }
+    // `./<name>` runs whatever each job's checkout holds there, which needn't be the run's commit
+    // (a checkout `ref:` or `path:`); `$/<name>` runs the workflow's own commit in both jobs.
+    for (const ref of [planStep.uses, judge.uses]) {
+      if (ref.startsWith("./")) {
+        problems.push(
+          `${ref} runs from the job's checkout, which ci-kit can't tie to the run's commit: use \`$/${ref.slice(2)}\`, ` +
+            "which runs from the workflow's own commit, or a pinned `<owner>/ci-kit/<name>@<sha>`"
+        );
+      }
     }
   }
 
@@ -201,7 +212,8 @@ const DONE = new Set(["success", "skipped"]);
 /**
  * Why the API's steps of the plan job aren't the workflow's `steps`, or "". GitHub lists `Set up
  * job`, then each step by its `name:` (`Run <action>` without one), then a `Post` step for each
- * action that has one, then `Complete job`. Every step finished, and the plan step succeeded.
+ * action that has one (`Post <name>`; `Post Run <action>` or `Post <action>` without one), then
+ * `Complete job`. Every step finished, and the plan step succeeded.
  */
 function stepsProblem(recorded, steps, planStep) {
   if (!Array.isArray(recorded) || recorded.length === 0) {
@@ -232,7 +244,9 @@ function stepsProblem(recorded, steps, planStep) {
   }
   const mains = new Set(main.map((step) => step.name));
   for (const extra of ordered.slice(1 + steps.length, -1)) {
-    if (!extra.name.startsWith("Post ") || !mains.has(extra.name.slice(5))) {
+    // An unnamed step's cleanup may be listed as `Post Run <action>` or as `Post <action>`.
+    const of = extra.name.slice(5);
+    if (!extra.name.startsWith("Post ") || !(mains.has(of) || (!of.startsWith("Run ") && mains.has(`Run ${of}`)))) {
       return `${shown(extra.name)} isn't a step of the workflow`;
     }
     if (extra.status !== "completed" || !DONE.has(extra.conclusion)) {

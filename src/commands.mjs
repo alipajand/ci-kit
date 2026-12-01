@@ -323,8 +323,16 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
   return 0;
 }
 
-/** The run's jobs (`filter=latest`, every page) through the API, for the authenticity check. */
-const readRunJobs = ({ repository, runId, token }) => verifierApi({ repository, token }).jobs(runId);
+/**
+ * The run's jobs (`filter=latest`, every page) through the API, for the authenticity check.
+ * `runId` is `GITHUB_RUN_ID` as the runner gives it, a string; the API client takes a number.
+ */
+export async function readRunJobs({ repository, runId, token, get }) {
+  if (!ID.test(runId ?? "")) {
+    throw new Error("the run doesn't name its id (GITHUB_RUN_ID)");
+  }
+  return verifierApi({ repository, token, ...(get ? { get } : {}) }).jobs(Number(runId));
+}
 
 /**
  * What the authenticity check reads (src/authenticity.mjs): the workflow the run executed, at

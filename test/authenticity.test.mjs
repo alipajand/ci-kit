@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { authenticityProblems } from "../src/authenticity.mjs";
-import { runResult } from "../src/commands.mjs";
+import { readRunJobs, runResult } from "../src/commands.mjs";
 import { buildEvidence, canonicalJson, digestOf, evidenceOutputs, parseEvidence } from "../src/evidence.mjs";
 import { pullRequestCheckout, run } from "./cli.mjs";
 
@@ -194,6 +194,12 @@ describe("plan evidence authenticity", () => {
     assert.match(check({ text: literal }).problems.join("\n"), /`needs` input isn't `\$\{\{ toJSON\(needs\) \}\}`/);
     const otherJudge = check({ env: { ...JUDGE_ENV, GITHUB_JOB: "build" } });
     assert.match(otherJudge.problems.join("\n"), /can't find its own result step .* 0 result steps/);
+    // `ci-kit result` in a run step: the message says what the check needs instead.
+    const cli = edited(`uses: alipajand/ci-kit/result@${PIN}`, "run: npx ci-kit result --plan-authenticity api");
+    assert.match(
+      check({ text: cli }).problems.join("\n"),
+      /0 result steps\): plan-authenticity api needs exactly one ci-kit result action step .* not `ci-kit result` in a `run:` step/
+    );
     const otherCiKit = edited(`ci-kit/plan@${PIN}`, `ci-kit/plan@${"1".repeat(40)}`);
     assert.match(check({ text: otherCiKit }).problems.join("\n"), /isn't the ci-kit this result step runs/);
   });
@@ -279,6 +285,20 @@ describe("plan evidence authenticity", () => {
     for (const [jobs, pattern] of cases) {
       assert.match(check({ jobs }).problems.join("\n"), pattern);
     }
+    // An unnamed checkout: `Run <action>`, and its cleanup as `Post Run <action>` or `Post <action>`.
+    const checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+    const unnamed = edited(`      - name: Checkout repository\n        uses: ${checkout}`, `      - uses: ${checkout}`);
+    for (const post of [`Post Run ${checkout}`, `Post ${checkout}`]) {
+      const ran = steps("Set up job", `Run ${checkout}`, "Plan the jobs", post, "Complete job");
+      assert.deepEqual(check({ text: unnamed, jobs: ran }).problems, [], post);
+    }
+    assert.match(
+      check({
+        text: unnamed,
+        jobs: steps("Set up job", `Run ${checkout}`, "Plan the jobs", "Post Run Run x", "Complete job"),
+      }).problems.join("\n"),
+      /"Post Run Run x" isn't a step/
+    );
     const skippedPlan = planRecord();
     skippedPlan.steps[2] = step(3, "Plan the jobs", "skipped");
     assert.match(
@@ -319,6 +339,11 @@ describe("plan evidence authenticity", () => {
     const { problems, lines } = check({ evidence, text: own });
     assert.deepEqual(problems, []);
     assert.match(lines[0], /^Authentic: written by step `plan` \(\$\/plan\) of job `changes`/);
+    // `./<name>` runs whatever each job's checkout holds, which ci-kit can't tie to the run's commit.
+    const workspace = own.replaceAll("uses: $/plan", "uses: ./plan").replaceAll("uses: $/result", "uses: ./result");
+    const fromCheckout = check({ evidence, text: workspace }).problems.join("\n");
+    assert.match(fromCheckout, /\.\/plan runs from the job's checkout, .* use `\$\/plan`/);
+    assert.match(fromCheckout, /\.\/result runs from the job's checkout/);
     // Mixing a local plan with a released result is two different ci-kits.
     const mixed = own.replace("uses: $/result", `uses: alipajand/ci-kit/result@${PIN}`);
     assert.match(check({ evidence, text: mixed }).problems.join("\n"), /isn't the ci-kit this result step runs/);
@@ -406,6 +431,8 @@ describe("plan evidence authenticity, through CI result", () => {
 
   it("passes an honest run, reading the workflow from the run's commit", async () => {
     const s = scenario();
+    // The working tree's workflow isn't the one the run executed: the judge must not read it.
+    writeFileSync(join(s.root, ".github/workflows/ci.yml"), "jobs: {}\n");
     const seen = [];
     const readJobs = async (request) => {
       seen.push(request);
@@ -511,6 +538,21 @@ describe("plan evidence authenticity, through CI result", () => {
     assert.equal(unreachable.status, 1, unreachable.stdout);
     assert.match(unreachable.stdout, /Plan: unusable .*run's jobs couldn't be read/);
     assert.match(unreachable.stdout, /^FAIL .*: skipped \(required\)$/m);
+  });
+  it("reads the run's jobs for GITHUB_RUN_ID, a string, from the API's jobs list", async () => {
+    const asked = [];
+    const get = async (path) => {
+      asked.push(path);
+      return { total_count: 1, jobs: [planRecord()] };
+    };
+    const listed = await readRunJobs({ repository: "acme/repo", runId: "1001", token: "", get });
+    assert.deepEqual(asked, ["/repos/acme/repo/actions/runs/1001/jobs?filter=latest&per_page=100&page=1"]);
+    assert.equal(listed.complete, true);
+    assert.equal(listed.items[0].name, "Change impact");
+    for (const runId of ["", "0", "12a", undefined]) {
+      await assert.rejects(readRunJobs({ repository: "acme/repo", runId, token: "", get }), /GITHUB_RUN_ID/);
+    }
+    assert.equal(asked.length, 1);
   });
 });
 

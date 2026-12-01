@@ -1008,6 +1008,15 @@ describe("plan wiring", () => {
       rules(perms, perms.replace("contents: read", "contents: ${{ 'read' }}")).join(),
       /can't read the plan job's `permissions:` with certainty/
     );
+    // A key the reader skips (`contents : write`, a flow mapping) isn't read-only either.
+    for (const scope of ["contents : write", "? contents\n      : write", "{ contents: write }"]) {
+      const text = scope.startsWith("{") ? `    permissions: ${scope}\n    outputs:` : null;
+      assert.match(
+        (text ? rules(block, text) : rules(perms, perms.replace("contents: read", scope))).join(),
+        /can't read the plan job's `permissions:` with certainty/,
+        scope
+      );
+    }
     // `env:` on the job, on the plan step, or a loader variable for every job; a container; a matrix.
     assert.match(
       rules(
@@ -1028,6 +1037,15 @@ describe("plan wiring", () => {
       ).join(),
       /The workflow sets `NODE_OPTIONS` for every job/
     );
+    // A workflow `env:` the reader can't take key by key could hide one.
+    for (const env of ["env: { NODE_OPTIONS: --require ./x.js }", "env:\n  NODE_OPTIONS : --require ./x.js"]) {
+      assert.match(
+        rules("permissions:\n  contents: read\n\n", `permissions:\n  contents: read\n\n${env}\n\n`).join(),
+        /can't read the workflow's `env:` with certainty/,
+        env
+      );
+    }
+    assert.deepEqual(rules("permissions:\n  contents: read\n\n", "permissions:\n  contents: read\n\nenv: {}\n\n"), []);
     assert.match(
       rules(block, block.replace("    outputs:", "    container: node:24\n    outputs:")).join(),
       /sets `container:`/
