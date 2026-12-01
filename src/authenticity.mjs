@@ -27,6 +27,7 @@
  * not read.
  */
 
+import { PRODUCER_KEYS, hasProducer } from "./evidence.mjs";
 import { ciKitOrigin, isCiKit, jobSteps, planJobProblems } from "./plan-job.mjs";
 import { fieldKeys, readWorkflow, scalarOf, scalarValue, unmodelledIn, unreadableJob } from "./workflow.mjs";
 
@@ -42,14 +43,31 @@ const shown = (value) => JSON.stringify(typeof value === "string" ? value.slice(
 const exactly = (expression) => new RegExp(`^\\$\\{\\{\\s*${expression}\\s*\\}\\}$`);
 
 /**
+ * Why the evidence's `producer` can't be checked, or "": absent (a planner before 1.7.0 writes
+ * none; the v1 contract keeps it optional), or not five strings. `api` never falls back to `off`
+ * for evidence without one: it is unusable.
+ */
+export function producerProblem(evidence) {
+  if (!hasProducer(evidence)) {
+    return (
+      "the evidence names no producer (a plan from ci-kit before 1.7.0): plan-authenticity api needs " +
+      "evidence from a ci-kit/plan of the same release as this result step"
+    );
+  }
+  const missing = PRODUCER_KEYS.filter((key) => typeof evidence.producer[key] !== "string");
+  return missing.length > 0 ? `the evidence's producer has no ${missing.join(", ")}` : "";
+}
+
+/**
  * Where the evidence's provenance fails, or can't be shown. An empty `problems` means the evidence
  * came from the plan step of the plan job, in this run and the attempt the API records for it.
  *
  * @param {object} evidence the parsed, consistent evidence (src/evidence.mjs)
  * @param {{ config: object, workflow: { path: string, text: string | null, error?: string },
- *   jobs: { items: object[], complete: boolean } | { error: string }, env: object }} seen
+ *   jobs: { items: object[], complete: boolean, total: number | null } | { error: string }, env: object }} seen
  *   `workflow`: the run's workflow file as the judge read it (text null when it isn't there);
- *   `jobs`: the run's jobs as the API lists them (`filter=latest`), or why they couldn't be read
+ *   `jobs`: the run's jobs as the API lists them (`filter=latest`, with the API's `total_count`
+ *   as `total`), or why they couldn't be read
  * @returns {{ problems: string[], lines: string[] }}
  */
 export function authenticityProblems(evidence, { config, workflow, jobs, env }) {
@@ -58,6 +76,10 @@ export function authenticityProblems(evidence, { config, workflow, jobs, env }) 
   const fail = (problem) => ({ problems: [...problems, problem], lines });
   const planId = config.planJob;
 
+  const unnamed = producerProblem(evidence);
+  if (unnamed) {
+    return fail(unnamed);
+  }
   if (workflow.error || workflow.text === null) {
     return fail(
       `the run's workflow ${workflow.path || "(unknown)"} couldn't be read${workflow.error ? ` (${workflow.error})` : ""}`
@@ -148,8 +170,12 @@ export function authenticityProblems(evidence, { config, workflow, jobs, env }) 
   if (jobs.error) {
     return fail(`the run's jobs couldn't be read (${jobs.error}); the result job's token needs \`actions: read\``);
   }
-  if (!jobs.complete) {
-    return fail("the API didn't list every job of the run");
+  // A listing that stopped early, or that holds fewer or more jobs than the API counts, may leave
+  // out a second record of the plan job (the verifier's rule, src/verify.mjs).
+  if (!jobs.complete || !Number.isSafeInteger(jobs.total) || jobs.items.length !== jobs.total) {
+    return fail(
+      `the API didn't list every job of the run (${jobs.items?.length ?? 0} of ${Number.isSafeInteger(jobs.total) ? jobs.total : "?"})`
+    );
   }
   const display = scalarOf(planJob.keys.get("name")) || planId;
   if (planJob.keys.has("name") && (!scalarOf(planJob.keys.get("name")) || display.includes("${{"))) {

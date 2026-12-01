@@ -7,7 +7,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { PLAN_AUTHENTICITY, authenticityProblems } from "./authenticity.mjs";
+import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
@@ -397,6 +397,12 @@ export async function planEvidenceProblems({
     return { problems, lines };
   }
   if (authenticity === "api") {
+    // Evidence that names no producer can't be checked: unusable, never judged as if `off`, and
+    // nothing is read for it.
+    const unnamed = producerProblem(evidence);
+    if (unnamed) {
+      return { problems: [unnamed], lines };
+    }
     const seen = await authenticityInputs({ root, env, repository: context.repository, token, readAt, readJobs });
     const authentic = authenticityProblems(evidence, { config, ...seen, env });
     lines.push(...authentic.lines);

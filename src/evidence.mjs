@@ -18,7 +18,8 @@
  *   run executed, whose plan job must do nothing but check out and plan (src/plan-job.mjs) and wire
  *   its `evidence` output from the plan step, and the run's jobs API, whose record of the plan
  *   job's latest attempt must be that attempt, with exactly those steps. Evidence that fails, or
- *   that it can't check, is unusable.
+ *   that it can't check, is unusable, and so is evidence that names no producer (a planner before
+ *   1.7.0). With authenticity off, `producer` is optional: checked when present, not required.
  * - **Not proof that a trusted planner ran.** Inside a workflow the pull request can edit, the
  *   result step is as editable as the plan step, so a pull request that rewrites the judge can
  *   drop every check. That needs a verifier the pull request can't edit: a required workflow from
@@ -97,6 +98,8 @@ export function runIdentity(env = process.env) {
  * action's repository and ref (`GITHUB_ACTION_REPOSITORY`, `GITHUB_ACTION_REF`; empty for a local
  * action). A claim: the judge checks it against the run's workflow and jobs API
  * (src/authenticity.mjs). Every attempt of a job that runs again writes its own attempt here.
+ * Additive and optional in the v1 evidence contract: every plan since 1.7.0 writes it, and a judge
+ * reads evidence without it unless `plan-authenticity` is `api`.
  */
 export function producerOf(env = process.env) {
   return {
@@ -188,6 +191,15 @@ export function parseEvidence(text) {
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const isString = (value) => typeof value === "string";
 
+/** The keys of the evidence's `producer`, every one a string. */
+export const PRODUCER_KEYS = ["job", "attempt", "step", "action", "actionRef"];
+
+/**
+ * Whether parsed evidence names its producer. A planner before 1.7.0 writes none, and the v1
+ * contract keeps `producer` optional; `plan-authenticity: api` requires one.
+ */
+export const hasProducer = (evidence) => isObject(evidence?.producer);
+
 function shapeProblem(e) {
   if (e.v !== EVIDENCE_VERSION) {
     return `the evidence is version ${JSON.stringify(e.v ?? null)}, not ${EVIDENCE_VERSION}`;
@@ -223,12 +235,16 @@ function shapeProblem(e) {
       return `the evidence's config.${key} isn't a string`;
     }
   }
-  if (!isObject(e.producer)) {
-    return "the evidence is missing producer";
-  }
-  for (const key of ["job", "attempt", "step", "action", "actionRef"]) {
-    if (!isString(e.producer[key])) {
-      return `the evidence's producer.${key} isn't a string`;
+  // `producer` is additive (1.7.0): evidence from an earlier planner has none. When it is there,
+  // it must be whole.
+  if (Object.hasOwn(e, "producer")) {
+    if (!isObject(e.producer)) {
+      return "the evidence's producer is malformed";
+    }
+    for (const key of PRODUCER_KEYS) {
+      if (!isString(e.producer[key])) {
+        return `the evidence's producer.${key} isn't a string`;
+      }
     }
   }
   if (!isString(e.mode) || Object.values(e.jobs).some((run) => typeof run !== "boolean")) {
@@ -310,17 +326,21 @@ export function evidenceProblems(evidence, { config, outputs, source, context, p
   differ("config.sha", evidence.config.sha, source.sha);
   differ("config.digest", evidence.config.digest, source.digest);
 
-  // The plan job wrote it (its id is the config's planJob), in this run's attempt or an earlier
-  // one: a re-run of failed jobs keeps the outputs of a plan job that passed before, but no job
-  // of this attempt can read outputs of a later one.
-  differ("producer.job", evidence.producer.job, config.planJob);
-  const attempt = env.GITHUB_RUN_ATTEMPT ?? "";
-  if (!ATTEMPT.test(attempt)) {
-    problems.push("the judge can't see its own run attempt (GITHUB_RUN_ATTEMPT)");
-  } else if (!ATTEMPT.test(evidence.producer.attempt)) {
-    problems.push(`producer.attempt is ${JSON.stringify(evidence.producer.attempt)}, not a run attempt`);
-  } else if (Number(evidence.producer.attempt) > Number(attempt)) {
-    problems.push(`the evidence is from attempt ${evidence.producer.attempt}, after this one (${attempt})`);
+  // When the evidence names its producer (1.7.0 and later), the plan job wrote it (its id is the
+  // config's planJob), in this run's attempt or an earlier one: a re-run of failed jobs keeps the
+  // outputs of a plan job that passed before, but no job of this attempt can read outputs of a
+  // later one. Evidence without one (an earlier planner's) skips only these checks; every other
+  // check above and below still applies, and `plan-authenticity: api` requires a producer.
+  if (hasProducer(evidence)) {
+    differ("producer.job", evidence.producer.job, config.planJob);
+    const attempt = env.GITHUB_RUN_ATTEMPT ?? "";
+    if (!ATTEMPT.test(attempt)) {
+      problems.push("the judge can't see its own run attempt (GITHUB_RUN_ATTEMPT)");
+    } else if (!ATTEMPT.test(evidence.producer.attempt)) {
+      problems.push(`producer.attempt is ${JSON.stringify(evidence.producer.attempt)}, not a run attempt`);
+    } else if (Number(evidence.producer.attempt) > Number(attempt)) {
+      problems.push(`the evidence is from attempt ${evidence.producer.attempt}, after this one (${attempt})`);
+    }
   }
 
   differ("the evidence's mode", evidence.mode, outputs.mode);

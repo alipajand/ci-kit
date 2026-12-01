@@ -39,7 +39,21 @@
             "contentMediaType": "application/json",
             "contentSchema": {
               "type": "object",
-              "required": ["ciKit", "run", "event", "config", "producer", "jobs"]
+              "required": ["ciKit", "run", "event", "config", "jobs"],
+              "properties": {
+                "producer": {
+                  "description": "Since 1.7.0, additive and optional: who wrote the evidence (GITHUB_JOB, GITHUB_RUN_ATTEMPT, GITHUB_ACTION, GITHUB_ACTION_REPOSITORY, GITHUB_ACTION_REF). A plan from an earlier release has none. CI result checks it when present, and requires it only with plan-authenticity api.",
+                  "type": "object",
+                  "required": ["job", "attempt", "step", "action", "actionRef"],
+                  "properties": {
+                    "job": { "type": "string" },
+                    "attempt": { "type": "string" },
+                    "step": { "type": "string" },
+                    "action": { "type": "string" },
+                    "actionRef": { "type": "string" }
+                  }
+                }
+              }
             }
           }
         },

@@ -565,6 +565,23 @@ describe("actions contract", () => {
     assert.notDeepEqual(validate({ test: "true" }, jobsSchema), []);
     assert.notDeepEqual(validate({ ...JSON.parse('{"__proto__":true}') }, jobsSchema), []);
     assert.notDeepEqual(validate(`[${planned.outputs.jobs.slice(1)}`, outputs.jobs.schema), []);
+    // `producer` is additive in v1 (1.7.0): the plan writes it, an earlier plan's evidence has none
+    // and still fits the contract, and one that is there must be whole.
+    const evidence = JSON.parse(planned.outputs.evidence);
+    assert.deepEqual(Object.keys(evidence.producer).sort(), ["action", "actionRef", "attempt", "job", "step"]);
+    const { producer, ...legacy } = evidence;
+    assert.deepEqual(validate(JSON.stringify(legacy), outputs.evidence.schema), [], "without producer");
+    for (const bad of [null, "plan", { ...producer, step: 1 }, { job: producer.job }]) {
+      assert.notDeepEqual(
+        validate(JSON.stringify({ ...legacy, producer: bad }), outputs.evidence.schema),
+        [],
+        JSON.stringify(bad)
+      );
+    }
+    for (const key of ["ciKit", "run", "event", "config", "jobs"]) {
+      const { [key]: _, ...missing } = evidence;
+      assert.notDeepEqual(validate(JSON.stringify(missing), outputs.evidence.schema), [], key);
+    }
   });
 
   it("fails the plan closed on a config version it doesn't read", () => {

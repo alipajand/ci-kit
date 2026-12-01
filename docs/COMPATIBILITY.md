@@ -54,6 +54,19 @@ The action paths and their inputs and outputs, as each action.yml declares them.
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
 | `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |
 
+## Plan evidence across releases
+
+How CI result reads the plan's `evidence` when the plan and result actions are pinned to different releases. Pinning both to the same release stays the recommendation. `producer` (1.7.0) is additive and optional in the v1 evidence contract ([`schema/ci-kit.actions.v1.json`](../schema/ci-kit.actions.v1.json)): a judge checks it when it is there and requires it only with `plan-authenticity: api`. Since 1.6.0, when evidence began, the judge also requires the evidence's ci-kit version to be its own, so with `plan-evidence` on, a pair of different releases makes the plan unusable: every planned job is then required, never fewer. `test/evidence-compat.test.mjs` holds each row, against 1.6.0's own code.
+
+| Plan | Result | `plan-evidence` | `plan-authenticity` | CI result |
+| --- | --- | --- | --- | --- |
+| any | any | `off` | `off` | doesn't read the evidence: the plan is usable when its outputs fit the event |
+| 1.7.0 | 1.7.0 | `verify` or `recompute` | `off` | usable when consistent; a `producer` must be whole, name the `planJob` and be of this attempt or an earlier one |
+| 1.7.0 | 1.7.0 | `verify` or `recompute` | `api` | usable when also authentic: the run's workflow and jobs API confirm the `producer` |
+| 1.6.0 | 1.7.0 | `verify` or `recompute` | `off` | unusable: the evidence's ci-kit version isn't the judge's. Its missing `producer` adds no problem |
+| 1.6.0 | 1.7.0 | `verify` or `recompute` | `api` | unusable: the evidence's ci-kit version isn't the judge's, and it names no `producer`, which `api` requires: it never falls back to `off`. Nothing is read from the API |
+| 1.7.0 | 1.6.0 | `verify` or `recompute` | not an input of 1.6.0 | unusable: the evidence's ci-kit version isn't the judge's. 1.6.0 ignores `producer`, and the runner only warns about an unexpected `plan-authenticity` input |
+
 ## CLI contracts
 
 The convention commands parse their arguments strictly, print one document with `--json` whose `version` is the contract id, and share the exit codes below. A contract stays at `v1` through additive changes (a new property, a new check id); a removal or a change of meaning needs `v2`. The commands before them (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `release`) keep their own arguments and exit codes: `release` exits 3 for "not verified", and `discover --json` prints `ci-kit.discovery/v1`.

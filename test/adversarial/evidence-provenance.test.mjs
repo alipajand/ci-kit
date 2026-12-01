@@ -8,6 +8,8 @@
  * step's own, the evidence's producer must be that step, and the plan job's record must be of this
  * run and of the attempt the evidence names, with only the workflow's steps. Any mismatch makes
  * the plan unusable, so every job is required (test/authenticity.test.mjs has the rest).
+ * Evidence that names no producer (as a 1.6.0 plan's doesn't; the v1 contract keeps it optional)
+ * can't be checked, so under `api` it is unusable: dropping the claim is not a way around it.
  * Limitation: the check runs in the workflow the pull request supplies, so an edit that also turns
  * it off defeats it, which is the workflow-edits limitation (docs/TRUST_MODEL.md).
  */
@@ -57,7 +59,7 @@ const problems = (found, { text = TEMPLATE, jobs = [record()], attempt = "1" } =
   authenticityProblems(found, {
     config: { planJob: "changes" },
     workflow: { path: ".github/workflows/ci.yml", text },
-    jobs: { items: jobs, complete: true },
+    jobs: { items: jobs, complete: true, total: jobs.length },
     env: { ...RUN, GITHUB_JOB: "result", GITHUB_RUN_ATTEMPT: attempt },
   }).problems;
 
@@ -78,6 +80,12 @@ describe("adversarial: evidence provenance", () => {
     assert.match(found.join("\n"), /after the plan/);
     // Even with the workflow file unchanged, evidence that names another step is refused.
     assert.match(problems(evidence({ GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTION: "forge" })).join("\n"), /"forge"/);
+  });
+
+  it("forged evidence with its producer dropped, to look like a 1.6.0 plan's, is unusable", () => {
+    const { producer: _, ...dropped } = evidence({ GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTION: "forge" });
+    assert.deepEqual(parseEvidence(canonicalJson(dropped)).problem, undefined, "valid v1 evidence");
+    assert.match(problems(dropped).join("\n"), /names no producer/);
   });
 
   it("an earlier attempt's evidence, replayed into a re-run of the plan job, makes the plan unusable", () => {

@@ -79,10 +79,15 @@ const planRecord = (overrides = {}) => ({
 });
 
 /** The run's jobs, `filter=latest`: the plan job and two others. */
-const jobsWith = (record = planRecord(), others = []) => ({
-  items: [record, { name: "Test (api)", run_id: 42, run_attempt: 1 }, { name: "CI result", run_id: 42 }, ...others],
-  complete: true,
-});
+const jobsWith = (record = planRecord(), others = []) => {
+  const items = [
+    record,
+    { name: "Test (api)", run_id: 42, run_attempt: 1 },
+    { name: "CI result", run_id: 42 },
+    ...others,
+  ];
+  return { items, complete: true, total: items.length };
+};
 
 const check = ({ evidence = evidenceFor(), text = TEMPLATE, jobs = jobsWith(), env = JUDGE_ENV } = {}) =>
   authenticityProblems(evidence, {
@@ -247,7 +252,7 @@ describe("plan evidence authenticity", () => {
       check({ jobs: jobsWith(planRecord(), [planRecord()]) }).problems.join("\n"),
       /lists 2 jobs named "Change impact"/
     );
-    assert.match(check({ jobs: { items: [], complete: true } }).problems.join("\n"), /lists 0 jobs/);
+    assert.match(check({ jobs: { items: [], complete: true, total: 0 } }).problems.join("\n"), /lists 0 jobs/);
     const named = edited("    name: Change impact\n", "    name: ${{ github.event_name }}\n");
     assert.match(check({ text: named }).problems.join("\n"), /`name:` isn't plain text/);
   });
@@ -313,9 +318,19 @@ describe("plan evidence authenticity", () => {
       /couldn't be read \(HTTP 403\); .* `actions: read`/
     );
     assert.match(
-      check({ jobs: { items: [planRecord()], complete: false } }).problems.join("\n"),
+      check({ jobs: { items: [planRecord()], complete: false, total: 1 } }).problems.join("\n"),
       /didn't list every job/
     );
+    // Incomplete pagination: a listing shorter or longer than the API's own count, or without one,
+    // may leave out a second record of the plan job.
+    const listed = jobsWith();
+    for (const total of [listed.items.length + 1, listed.items.length - 1, null, undefined, "4"]) {
+      assert.match(
+        check({ jobs: { ...listed, total } }).problems.join("\n"),
+        /didn't list every job of the run \(\d+ of [\d?]+\)/,
+        String(total)
+      );
+    }
     const unread = authenticityProblems(evidenceFor(), {
       config: CONFIG,
       workflow: { path: ".github/workflows/ci.yml", text: null, error: "git couldn't read it" },
@@ -548,7 +563,26 @@ describe("plan evidence authenticity, through CI result", () => {
     const listed = await readRunJobs({ repository: "acme/repo", runId: "1001", token: "", get });
     assert.deepEqual(asked, ["/repos/acme/repo/actions/runs/1001/jobs?filter=latest&per_page=100&page=1"]);
     assert.equal(listed.complete, true);
+    assert.equal(listed.total, 1);
     assert.equal(listed.items[0].name, "Change impact");
+    // Every page, until a short one; a run with more pages than the client reads isn't complete.
+    const filler = (n) => Array.from({ length: n }, (_, i) => ({ name: `Job ${i}` }));
+    const paged = await readRunJobs({
+      repository: "acme/repo",
+      runId: "1001",
+      token: "",
+      get: async (path) => ({ total_count: 101, jobs: path.endsWith("page=1") ? filler(100) : [planRecord()] }),
+    });
+    assert.deepEqual([paged.complete, paged.total, paged.items.length], [true, 101, 101]);
+    assert.deepEqual(check({ jobs: paged }).problems, [], "the plan job on the second page");
+    const endless = await readRunJobs({
+      repository: "acme/repo",
+      runId: "1001",
+      token: "",
+      get: async () => ({ total_count: 5000, jobs: filler(100) }),
+    });
+    assert.equal(endless.complete, false);
+    assert.match(check({ jobs: endless }).problems.join("\n"), /didn't list every job of the run \(1000 of 5000\)/);
     for (const runId of ["", "0", "12a", undefined]) {
       await assert.rejects(readRunJobs({ repository: "acme/repo", runId, token: "", get }), /GITHUB_RUN_ID/);
     }

@@ -40,11 +40,12 @@ inputs:
       needs plan-evidence verify or recompute, actions: read, and contents: read when the checkout
       doesn't hold the run's commit (it then reads the workflow file through the API). It needs
       ci-kit's result action as this step, not the Marketplace wrapper or `ci-kit result` in a run
-      step. It reads the workflow file this run executed and the run's jobs, and requires the evidence to come from the ci-kit plan step of
-      the plan job, in this run and the plan job's latest attempt, in a plan job that only checks
-      out and plans (RULES.md rule 29). Anything it can't read or match makes the plan unusable, so
-      every planned job must have succeeded. It can't stop a pull request that rewrites this step
-      (docs/TRUST_MODEL.md).
+      step. It reads the workflow file this run executed and the run's jobs, and requires the
+      evidence to name its producer (a plan from 1.7.0 does, an earlier one doesn't) and to come
+      from the ci-kit plan step of the plan job, in this run and the plan job's latest attempt, in
+      a plan job that only checks out and plans (RULES.md rule 29). Anything it can't read or match
+      makes the plan unusable, so every planned job must have succeeded. It can't stop a pull
+      request that rewrites this step (docs/TRUST_MODEL.md).
     required: false
     default: "off"
   bootstrap:
