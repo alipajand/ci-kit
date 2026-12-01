@@ -1,0 +1,266 @@
+/**
+ * The component graphs the protected verifier reconstructs (#26): the ecosystem adapters'
+ * components and edges at the base's tip and at the pull request's head, read through the API, so
+ * the verifier plans from the same graph the planner does without checking out or running any of
+ * the pull request's code.
+ *
+ * It adds no graph logic of its own. The adapters (`readComponents`, src/adapters/index.mjs) read
+ * each commit through `treeReader` (src/adapters/reader.mjs), which answers as the planner's
+ * readers do, with the same limit on a file: `commitReader`'s for the base and `checkoutReader`'s
+ * for the head; `mergeComponentGraphs` keeps both graphs as the planner does; and `planJobs` derives the edges and follows the closure (src/graph.mjs). Only how the
+ * bytes arrive differs: git objects addressed by SHA from the commit down, never a path at a
+ * branch.
+ *
+ * The adapters are synchronous and decide what to read from what they have read, so a commit is
+ * read in passes. Each pass runs the adapters over what has been fetched; a directory or file not
+ * fetched yet throws, and is noted. Then everything noted is fetched and the adapters run again.
+ * A pass that notes nothing read every file and directory its answer depends on, already fetched,
+ * so it is the answer a reader of the whole commit gives. Every pass fetches something new, so the
+ * passes end; the limits below end them sooner.
+ *
+ * Anything that isn't a clear, complete answer throws: an API error, an answer of an unexpected
+ * shape, a tree GitHub truncates below the root, a blob whose bytes don't hash to its SHA, or a
+ * limit reached. The verifier then requires every job. What a reader of a commit would itself
+ * refuse (a path through a symbolic link, a file larger than its limit, a submodule)
+ * the adapters report as unknown, as they do in the plan, and a change that reaches it plans
+ * `full`.
+ */
+
+import { createHash } from "node:crypto";
+import { mergeComponentGraphs, readComponents } from "./adapters/index.mjs";
+import { MAX_MANIFEST_BYTES, treeReader } from "./adapters/reader.mjs";
+import { GIT_READ_BYTES } from "./github.mjs";
+
+/** The most the verifier reads to reconstruct one commit's component graph. */
+export const GRAPH_LIMITS = Object.freeze({
+  /** API requests (trees and blobs). */
+  requests: 600,
+  /** Passes of the adapters over what has been fetched. */
+  passes: 64,
+  /** Bytes of blobs. */
+  bytes: 32 * 1024 * 1024,
+  /** Tree entries. */
+  entries: 100_000,
+});
+
+const OBJECT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** Each mode git records, and the object type it goes with. */
+const MODES = Object.freeze({
+  100644: "blob",
+  100755: "blob",
+  120000: "blob",
+  "040000": "tree",
+  160000: "commit",
+});
+
+/** Thrown by the reader for what hasn't been fetched yet. Never leaves this module. */
+class Pending extends Error {}
+
+/** A tree entry as the reader takes it, from one the API returned, or throws. */
+function entryOf(raw, name) {
+  const mode = typeof raw?.mode === "string" ? raw.mode : "";
+  if (!Object.hasOwn(MODES, mode) || raw.type !== MODES[mode] || !OBJECT.test(raw.sha ?? "")) {
+    throw new Error("the API returned a tree entry of an unexpected shape");
+  }
+  if (typeof name !== "string" || name === "" || name === "." || name === ".." || /[/\0]/.test(name)) {
+    throw new Error("the API returned a tree entry with an unexpected name");
+  }
+  const entry = { name, type: raw.type, mode, sha: raw.sha };
+  if (raw.type === "blob") {
+    if (!Number.isSafeInteger(raw.size) || raw.size < 0) {
+      throw new Error("the API returned a blob entry without its size");
+    }
+    entry.size = raw.size;
+  }
+  return entry;
+}
+
+/** git's id of a blob holding `bytes`: SHA-1, or SHA-256 in a repository that uses it. */
+function blobId(bytes, length) {
+  const hash = createHash(length === 64 ? "sha256" : "sha1");
+  hash.update(`blob ${bytes.length}\0`);
+  hash.update(bytes);
+  return hash.digest("hex");
+}
+
+const parentOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * The component graph `selection` (the normalized `components` config) reads at commit `sha`, as
+ * `readComponents` returns it (`{ components, unknown }`), with `stats` (`{ requests, passes,
+ * bytes, largest }`, `largest` the size of the largest file read). `api` is `verifierApi`
+ * (src/github.mjs): `tree`, `treeAt` and `blob`. `maxBytes` is the largest file the reader reads
+ * (`treeReader`). Throws when the graph can't be read completely within `limits`.
+ */
+export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIMITS, { maxBytes } = {}) {
+  if (!OBJECT.test(sha ?? "")) {
+    throw new Error("refusing a commit that isn't a full SHA");
+  }
+  const stats = { requests: 0, passes: 0, bytes: 0, largest: 0 };
+  let entries = 0;
+  const ask = (call) => {
+    if (++stats.requests > limits.requests) {
+      throw new Error(`reading it would take more than ${limits.requests} API requests`);
+    }
+    return call();
+  };
+  const dirs = new Map();
+  const blobs = new Map();
+  const add = (dir, list) => {
+    entries += list.length;
+    if (entries > limits.entries) {
+      throw new Error(`it has more than ${limits.entries} tree entries`);
+    }
+    if (new Set(list.map((entry) => entry.name)).size !== list.length) {
+      throw new Error("the API listed a name twice in one tree");
+    }
+    dirs.set(dir, list);
+  };
+  const flat = (answer, expected) => {
+    if (answer?.truncated !== false || !Array.isArray(answer?.tree) || (expected && answer.sha !== expected)) {
+      throw new Error("the API didn't return a complete tree");
+    }
+    return answer.tree.map((raw) => entryOf(raw, raw?.path));
+  };
+
+  // The commit's root tree, named by its own SHA: a truncated listing is read again by that SHA,
+  // and the answer must name the same tree, as each subtree's does.
+  const top = await ask(() => api.tree(sha));
+  if (!OBJECT.test(top?.sha ?? "")) {
+    throw new Error("the API didn't name the commit's tree");
+  }
+  if (top.truncated === false && Array.isArray(top.tree)) {
+    // The whole tree at once: each entry under its directory, every directory listed (an empty
+    // one too), and nothing under a directory the tree doesn't have.
+    const byDir = new Map([["", []]]);
+    const listed = top.tree.map((raw) => {
+      const path = typeof raw?.path === "string" ? raw.path : "";
+      // Repository-relative segments only, checked before the path is split: "/go.work" would
+      // otherwise split into the root and a valid name.
+      if (path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
+        throw new Error("the API returned a tree entry with an unexpected path");
+      }
+      return { path, entry: entryOf(raw, nameOf(path)) };
+    });
+    for (const { path, entry } of listed) {
+      if (entry.type === "tree") {
+        byDir.set(path, []);
+      }
+    }
+    for (const { path, entry } of listed) {
+      const list = byDir.get(parentOf(path));
+      if (!list) {
+        throw new Error("the API listed a path below a directory its tree doesn't have");
+      }
+      list.push(entry);
+    }
+    for (const [dir, list] of byDir) {
+      add(dir, list);
+    }
+  } else if (top.truncated === true) {
+    // GitHub truncates a large recursive listing: read the trees one at a time, as needed.
+    add("", flat(await ask(() => api.treeAt(top.sha)), top.sha));
+  } else {
+    throw new Error("the API didn't return the commit's tree");
+  }
+
+  const loadDir = async (dir) => {
+    const entry = dirs.get(parentOf(dir))?.find((item) => item.name === nameOf(dir) && item.type === "tree");
+    if (!entry) {
+      throw new Error("a directory was asked for before its parent listed it");
+    }
+    add(dir, flat(await ask(() => api.treeAt(entry.sha)), entry.sha));
+  };
+  const loadBlob = async (path, entry) => {
+    // The tree gives each blob's size: one that can't fit what is left of the budget isn't fetched.
+    if (stats.bytes + entry.size > limits.bytes) {
+      throw new Error(`it has more than ${limits.bytes} bytes of manifests`);
+    }
+    const answer = await ask(() => api.blob(entry.sha));
+    const content = typeof answer?.content === "string" ? answer.content.replace(/\n/g, "") : null;
+    if (
+      answer?.encoding !== "base64" ||
+      content === null ||
+      !/^[A-Za-z0-9+/]*={0,2}$/.test(content) ||
+      answer.sha !== entry.sha ||
+      answer.size !== entry.size
+    ) {
+      throw new Error("the API returned a blob of an unexpected shape");
+    }
+    const bytes = Buffer.from(content, "base64");
+    if (bytes.length !== entry.size || blobId(bytes, entry.sha.length) !== entry.sha) {
+      throw new Error("a blob's bytes don't match its SHA");
+    }
+    stats.bytes += bytes.length;
+    stats.largest = Math.max(stats.largest, bytes.length);
+    blobs.set(path, bytes.toString("utf8"));
+  };
+
+  while (stats.passes < limits.passes) {
+    stats.passes += 1;
+    const wantDirs = new Set();
+    const wantBlobs = new Map();
+    const reader = treeReader(
+      {
+        entries(dir) {
+          if (dirs.has(dir)) {
+            return dirs.get(dir);
+          }
+          wantDirs.add(dir);
+          throw new Pending(`${dir} isn't fetched yet`);
+        },
+        text(path, entry) {
+          if (blobs.has(path)) {
+            return blobs.get(path);
+          }
+          wantBlobs.set(path, entry);
+          throw new Pending(`${path} isn't fetched yet`);
+        },
+      },
+      { maxBytes }
+    );
+    let graph = null;
+    let failure = null;
+    try {
+      graph = readComponents(reader, selection);
+    } catch (error) {
+      failure = error;
+    }
+    if (wantDirs.size === 0 && wantBlobs.size === 0) {
+      if (failure) {
+        throw failure;
+      }
+      return { ...graph, stats };
+    }
+    for (const dir of [...wantDirs].sort()) {
+      await loadDir(dir);
+    }
+    for (const [path, entry] of wantBlobs) {
+      await loadBlob(path, entry);
+    }
+  }
+  throw new Error(`the adapters needed more than ${limits.passes} passes`);
+}
+
+/**
+ * The pull request's component graph, as the planner merges it: the base tip's and the head's
+ * (`mergeComponentGraphs`), each read with `componentsAtCommit`. Returns `{ graph, stats }`, or
+ * throws when either can't be read completely.
+ */
+export async function componentGraphs(api, { baseSha, headSha, selection, limits = GRAPH_LIMITS }) {
+  // The planner reads the base with `commitReader` and the head from the checkout, each with its
+  // own limit on a file. The base's graph serves for the same commit as the head only when it read
+  // no file larger than the head's limit.
+  const base = await componentsAtCommit(api, baseSha, selection, limits, { maxBytes: GIT_READ_BYTES });
+  const head =
+    headSha === baseSha && base.stats.largest <= MAX_MANIFEST_BYTES
+      ? base
+      : await componentsAtCommit(api, headSha, selection, limits, { maxBytes: MAX_MANIFEST_BYTES });
+  const stats = {
+    requests: base.stats.requests + (head === base ? 0 : head.stats.requests),
+    bytes: base.stats.bytes + (head === base ? 0 : head.stats.bytes),
+  };
+  return { graph: mergeComponentGraphs(base, head), stats };
+}
