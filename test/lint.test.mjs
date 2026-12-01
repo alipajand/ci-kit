@@ -864,6 +864,25 @@ describe("plan wiring", () => {
     assert.deepEqual(padded, []);
   });
 
+  it("reads config-source from every ci-kit result step in the job, not the first alone", () => {
+    const second = (input) =>
+      broken(
+        "          plan-evidence: recompute\n",
+        "          plan-evidence: recompute\n\n      - name: Judge again\n" +
+          "        uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z\n" +
+          `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`
+      ).filter((f) => f.startsWith("config-source:"));
+    assert.deepEqual(second("          config-source: base\n"), []);
+    const workspace = second("");
+    assert.equal(workspace.length, 2, workspace.join("\n"));
+    assert.match(workspace.join(), /The plan step reads the config from `base` and the result step from `workspace`/);
+    assert.match(
+      workspace.join(),
+      /This result step reads the config from `workspace`, and the job's first result step/
+    );
+    assert.match(second("          config-source: *anchor\n").join(), /can't read the result step's `config-source`/);
+  });
+
   it("reads config-source from ci-kit's plan step, not a local action whose path ends in plan", () => {
     const local = broken(
       "      - name: Plan the jobs\n",

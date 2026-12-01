@@ -752,10 +752,18 @@ export const unmodelledLines = (lines) => scanLines(lines).found;
  */
 export const textLines = (lines) => scanLines(lines).text;
 
-/** unmodelledLines and textLines, from one pass over the lines. */
+/**
+ * Every double-quoted scalar in the lines, as written: [{ line (0-based, where it opens), raw }],
+ * `raw` from its opening quote to its closing one, continuation lines included, for quotedScalar.
+ * A block scalar's quotes are its text, not YAML's, so they aren't listed.
+ */
+export const doubleQuotedScalars = (lines) => scanLines(lines).quoted;
+
+/** unmodelledLines, textLines and doubleQuotedScalars, from one pass over the lines. */
 function scanLines(lines) {
   const found = new Map();
   const text = new Set();
+  const quoted = [];
   const note = (i, why) => found.has(i) || found.set(i, why);
   let block = -2; // inside a block scalar: its lines are indented past this column
   let blockIndent = -1; // and the indentation of its first line, which YAML takes as its own
@@ -801,6 +809,9 @@ function scanLines(lines) {
         continue;
       }
       quote.text += `\n${line.slice(0, end)}`;
+      if (quote.char === '"') {
+        quoted.push({ line: quote.line, raw: quote.text });
+      }
       if (quote.char === '"' && quotedScalar(quote.text) === null) {
         note(quote.line, "a double-quoted string with an escape YAML 1.2 doesn't define");
       }
@@ -867,6 +878,9 @@ function scanLines(lines) {
           if (end < 0) {
             quote = { char, line: i, text: line.slice(at) };
             break;
+          }
+          if (char === '"') {
+            quoted.push({ line: i, raw: line.slice(at, end + 1) });
           }
           if (char === '"' && quotedScalar(line.slice(at, end + 1)) === null) {
             note(i, "a double-quoted string with an escape YAML 1.2 doesn't define");
@@ -935,5 +949,5 @@ function scanLines(lines) {
     // A plain value ends the line: lines indented past its parent continue it.
     plain = last === "plain" && flow === 0 && !quote ? parent : -2;
   }
-  return { found, text };
+  return { found, text, quoted };
 }

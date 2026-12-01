@@ -536,15 +536,23 @@ export const isPlainBranch = (name) => BRANCH.test(name ?? "") && !name.split("/
 /**
  * The settings of `branch` in `repository` that `assessSettings` (settings.mjs) checks, read
  * with `token`. Read-only GETs. Each answer is `{ value }`, or `{ unknown: why }` when the token
- * couldn't read it; nothing is guessed. `get` is the API call, for tests.
+ * couldn't read it; nothing is guessed. `get` is the API call, for tests. Files (CODEOWNERS, its
+ * errors, `files`) are read at `ref`, a full commit SHA of the branch, when one is given, so they
+ * come from the same commit as whatever else the caller read; otherwise at the branch's name.
  */
-export async function readSettings({ repository, branch, token, get = api, files = [] }) {
+export async function readSettings({ repository, branch, token, get = api, files = [], ref = "" }) {
   if (!REPOSITORY.test(repository ?? "")) {
     throw new Error("the repository must look like owner/name");
   }
   if (!isPlainBranch(branch)) {
     throw new Error("the branch name has characters ci-kit won't put in an API path");
   }
+  if (ref && !COMMIT_SHA.test(ref)) {
+    throw new Error("refusing a commit that isn't a full SHA");
+  }
+  // The ref files are read at: the commit, or the branch's name, which the contents API can't take
+  // with a / in it.
+  const at = ref || (branch.includes("/") ? "" : branch);
   const read = async (path, { absent } = {}) => {
     try {
       return { value: await get(path, token) };
@@ -583,9 +591,7 @@ export async function readSettings({ repository, branch, token, get = api, files
 
   // The contents API answers 404 for a missing file and for a repository or ref the token can't
   // see alike. A 404 means "no file" only once the branch's top directory has been read.
-  const top = branch.includes("/")
-    ? { unknown: "a branch name with a /" }
-    : await read(`${repo}/contents?ref=${branch}`);
+  const top = at ? await read(`${repo}/contents?ref=${at}`) : { unknown: "a branch name with a /" };
   const seen = Array.isArray(top.value);
   const isBase64File = (body) =>
     body?.type === "file" &&
@@ -598,7 +604,7 @@ export async function readSettings({ repository, branch, token, get = api, files
 
   let codeowners = { value: null };
   for (const path of ["/.github/CODEOWNERS", "/CODEOWNERS", "/docs/CODEOWNERS"]) {
-    const query = branch.includes("/") ? "" : `?ref=${branch}`;
+    const query = at ? `?ref=${at}` : "";
     const found = await read(`${repo}/contents${path}${query}`, { absent: () => seen });
     if (found.unknown) {
       codeowners = found;
@@ -615,7 +621,7 @@ export async function readSettings({ repository, branch, token, get = api, files
       break;
     }
   }
-  if (branch.includes("/") && !codeowners.unknown) {
+  if (!at && !codeowners.unknown) {
     codeowners = { unknown: "CODEOWNERS is read from the default branch only for a branch name with a /" };
   }
 
@@ -623,7 +629,7 @@ export async function readSettings({ repository, branch, token, get = api, files
   // and GitHub assigns no review to them.
   let codeownersErrors = { unknown: "no CODEOWNERS to check" };
   if (codeowners.value) {
-    codeownersErrors = await read(`${repo}/codeowners/errors?ref=${branch}`);
+    codeownersErrors = await read(`${repo}/codeowners/errors?ref=${at || branch}`);
     if (codeownersErrors.value && !Array.isArray(codeownersErrors.value.errors)) {
       codeownersErrors = { unknown: "an unexpected answer" };
     }
@@ -632,13 +638,13 @@ export async function readSettings({ repository, branch, token, get = api, files
   // The branch's copies of `files`, to compare with the checkout's: null for a file it doesn't have.
   let branchFiles = { value: {} };
   for (const path of files) {
-    if (branch.includes("/") || !/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(path)) {
+    if (!at || !/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/.test(path)) {
       branchFiles = {
-        unknown: `can't read ${branch.includes("/") ? "a branch name with a /" : "that path"} through the API`,
+        unknown: `can't read ${at ? "that path" : "a branch name with a /"} through the API`,
       };
       break;
     }
-    const found = await read(`${repo}/contents/${path}?ref=${branch}`, { absent: () => seen });
+    const found = await read(`${repo}/contents/${path}?ref=${at}`, { absent: () => seen });
     if (found.unknown) {
       branchFiles = found;
       break;
@@ -658,6 +664,136 @@ export async function readSettings({ repository, branch, token, get = api, files
       : { unknown: "more than one page of collaborators" };
 
   return { rules, classic, rulesets, codeowners, codeownersErrors, branchFiles, writers };
+}
+
+/** At most this many workflow files are read; a directory with more is unknown, never cut short. */
+export const MAX_WORKFLOWS = 100;
+
+/** The most entries the contents API lists for a directory: a listing this long may be cut short. */
+export const CONTENTS_LISTING_LIMIT = 1000;
+
+/**
+ * What `ci-kit policy check` (policy.mjs) reads besides readSettings, all through GET requests at
+ * one commit of `branch`: the branch (its commit, and the summary of classic branch protection
+ * that any token that can read the repository sees), every workflow file in `.github/workflows`,
+ * the paths of every file in the commit's tree, the config at `configPath`, and the policy file. The policy file is read at the branch's commit,
+ * or, with `policyRepository`, at `policyRef` (a full commit SHA) of that repository: both
+ * trusted refs, never the checkout. Each answer is `{ value }` or `{ unknown: why }`; a file that
+ * isn't there is `{ value: null }` once the commit was seen. `get` is the API call, for tests.
+ */
+export async function readPolicyInputs({
+  repository,
+  branch,
+  token,
+  get = api,
+  configPath,
+  policyPath,
+  policyRepository = "",
+  policyRef = "",
+}) {
+  if (!REPOSITORY.test(repository ?? "")) {
+    throw new Error("the repository must look like owner/name");
+  }
+  if (!isPlainBranch(branch)) {
+    throw new Error("the branch name has characters ci-kit won't put in an API path");
+  }
+  for (const path of [configPath, policyPath]) {
+    if (!isPlainPath(path)) {
+      throw new Error("refusing an unexpected repository path");
+    }
+  }
+  if (policyRepository && (!REPOSITORY.test(policyRepository) || !COMMIT_SHA.test(policyRef))) {
+    throw new Error("a policy repository needs owner/name and a full commit SHA");
+  }
+  const why = (error) => (error?.status ? `HTTP ${error.status}` : "no answer");
+  const file = async (args) => {
+    try {
+      const found = await readFileViaApi({ token, get, ...args });
+      return { value: found ? { path: args.path, text: found.text } : null };
+    } catch (error) {
+      return { unknown: error.status ? why(error) : "an unexpected answer" };
+    }
+  };
+
+  let summary;
+  try {
+    const body = await get(`/repos/${repository}/branches/${branch}`, token);
+    const sha = body?.commit?.sha;
+    summary = COMMIT_SHA.test(sha ?? "")
+      ? { value: { sha, protection: body.protection ?? null } }
+      : { unknown: "an unexpected answer" };
+  } catch (error) {
+    summary = {
+      unknown:
+        error?.status === 404 ? `HTTP 404: no branch ${branch}, or the token can't see the repository` : why(error),
+    };
+  }
+  const sha = summary.value?.sha;
+  const unread = { unknown: summary.unknown ? `the branch: ${summary.unknown}` : "" };
+
+  let workflows = unread;
+  if (sha) {
+    workflows = await (async () => {
+      let listing;
+      try {
+        listing = await get(`/repos/${repository}/contents/.github/workflows?ref=${sha}`, token);
+      } catch (error) {
+        if (error.status !== 404) return { unknown: why(error) };
+        // A 404 means "no directory" only for a commit the token can see.
+        try {
+          await get(`/repos/${repository}/commits/${sha}`, token);
+        } catch (seen) {
+          return { unknown: why(seen) };
+        }
+        return { value: [] };
+      }
+      if (!Array.isArray(listing)) return { unknown: ".github/workflows isn't a directory" };
+      if (listing.length >= CONTENTS_LISTING_LIMIT) {
+        return { unknown: `.github/workflows lists ${CONTENTS_LISTING_LIMIT} entries or more, maybe not all of them` };
+      }
+      const names = listing
+        .filter((entry) => entry?.type === "file" && /\.ya?ml$/.test(entry.name ?? ""))
+        .map((entry) => `.github/workflows/${entry.name}`);
+      if (names.length > MAX_WORKFLOWS) return { unknown: `more than ${MAX_WORKFLOWS} workflow files` };
+      if (!names.every(isPlainPath)) return { unknown: "a workflow file name ci-kit won't put in an API path" };
+      const read = [];
+      for (const path of names.sort()) {
+        const found = await file({ sha, path, repository });
+        if (found.unknown) return { unknown: `${path}: ${found.unknown}` };
+        // Listed at this commit, yet not there to read: the listing and the read disagree.
+        if (!found.value) return { unknown: `${path}: listed, but not there to read` };
+        read.push(found.value);
+      }
+      return { value: read };
+    })();
+  }
+
+  // Every file's path at the commit, for the files CODEOWNERS must cover that are already there.
+  let tree = unread;
+  if (sha) {
+    try {
+      const body = await get(`/repos/${repository}/git/trees/${sha}?recursive=1`, token);
+      tree =
+        body?.truncated !== false || !Array.isArray(body.tree)
+          ? { unknown: body?.truncated ? "the tree is too large to list in one answer" : "an unexpected answer" }
+          : {
+              value: body.tree
+                .filter((entry) => entry?.type === "blob" && typeof entry.path === "string")
+                .map((entry) => entry.path),
+            };
+    } catch (error) {
+      tree = { unknown: why(error) };
+    }
+  }
+
+  const config = sha ? await file({ sha, path: configPath, repository }) : unread;
+  let policy;
+  if (policyRepository) {
+    policy = await file({ sha: policyRef, path: policyPath, repository: policyRepository });
+  } else {
+    policy = sha ? await file({ sha, path: policyPath, repository }) : unread;
+  }
+  return { summary, workflows, tree, config, policy };
 }
 
 /** Percent-encodes every byte outside `[A-Za-z0-9_.-]`, for a query value `API_PATH` accepts. */

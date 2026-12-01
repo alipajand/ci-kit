@@ -14,6 +14,7 @@ Every `ci-kit` command, its options and its exit codes. The [README](../README.m
 | `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
 | `diff` | 1.6.0 | How the head's config plans a change differently from the base's ([Onboarding commands](#onboarding-commands)) |
 | `diagnose` | Unreleased (1.7.0) | Why a run is in the state CI result found, and what to do ([Onboarding commands](#onboarding-commands)) |
+| `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
@@ -154,6 +155,41 @@ Rulesets and classic branch protection both count. A setting fails only when bot
 The report doesn't change what CI result checks, and a compliant report isn't a guarantee: it says the settings that docs/TRUST_MODEL.md relies on are in place today. A solo maintainer who requires code-owner review blocks their own pull requests; docs/TRUST_MODEL.md, "Solo maintainers", has the options.
 
 
+## Policy check
+
+`ci-kit policy check` (Unreleased, planned for 1.7.0) builds on the [settings check](#settings-check) to report the governance CI result relies on, as one `ci-kit.policy/v1` document. It reads CODEOWNERS, every workflow and the config through GET requests at the branch's current commit, and the branch rules (rulesets and classic branch protection) by the branch's name, since GitHub keeps them per branch, not per commit. A rule changed while the command runs can therefore be read from a different moment than the files: the report's commit names the files it read, not one snapshot of the whole state. It reads nothing from the checkout, so a pull request's own copy of a workflow or of the policy can't change the report. It never changes a setting: fixing a finding stays with the maintainers.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> policy check --repository owner/name [--branch main] [--config .github/ci-kit.json] [--check "CI result"] [--policy .github/ci-kit-policy.json] [--policy-repository org/policies --policy-ref <sha>] [--json]
+```
+
+| Check | Passes when |
+| --- | --- |
+| `config` | The branch has a ci-kit config that loads |
+| `pull-request` | A ruleset or branch protection requires a pull request |
+| `required-check` | The result job's check (its `name:`, the policy's `requiredCheck`, or `--check`) is a required status check |
+| `no-planned-required` | No other job of the planned workflow, the plan job included, is required on its own ([rule 15](../RULES.md)). CI result judges those jobs, and a job the plan skips reports a skipped check, which satisfies a rule that requires it. A job's checks are matched by its `name:` (or id), with a matrix suffix (`name (…)`) for a job with a `strategy:` and, for a job that calls a reusable workflow, as `name / …`. A required check matched only through an expression in a job's `name:` is unknown |
+| `code-owner-review` | Pull requests need a code owner's approval |
+| `codeowners` | CODEOWNERS gives an owner GitHub can assign to every workflow and to a new one (`.github/workflows/<new>.yml` and `<new>.yaml`), the config, the policy file, the agent instruction files (each one already in the commit, each root file, the same names in a subdirectory, and a new file in each instruction directory, as `src/plan.mjs` lists them), the reviewer config (`agent-pr-reviewer-lite.config.json`), each path the policy adds, and CODEOWNERS itself |
+| `config-source` | Every ci-kit plan step in the plan job and every result step in the CI result job reads the config from the base (`config-source: base`) |
+| `pinned-actions` | Every action in every workflow is pinned to a full commit SHA (an image to a digest), as lint's `pinned-uses` checks, and no ci-kit action is on the all-zero placeholder. An inline `# ci-kit-ignore: pinned-uses <reason>` counts; the config's `lint.ignore` doesn't |
+| `fork-secrets` | No workflow a fork's pull request can start with the base's secrets (`pull_request_target`, `workflow_run`, `issue_comment`) reads a secret, other than one the policy allows it by name. `secrets: inherit` (quoted or not) and the whole `secrets` context are never allowed; `secrets.GITHUB_TOKEN` is the run's own token and isn't counted. An expression is read across the lines it spans, a double-quoted string as YAML decodes its escapes (`\x73ecrets` is `secrets`), and a `#` line inside a `run: \|` script counts, since GitHub substitutes it too. A job's `secrets:` mapping is read name by name against the allowances; a `secrets:` value or a double-quoted string ci-kit can't decode (an alias, a tag, an escape YAML doesn't define) is unknown |
+
+A check whose input the token can't read is `unknown`, never `pass`, and an unknown required check fails the report as a failing one does. The default read-only `GITHUB_TOKEN` (`contents: read`) is enough for a repository whose rules are rulesets: it reads the rules, the files, and the summary of classic branch protection that the branch itself returns, which says whether classic protection is on and which checks it requires. Classic protection's review settings are shown only to a token that can read the repository's administration (a fine-grained token with `administration: read`), so on a branch protected only classically `pull-request` and `code-owner-review` are unknown with the default token. A public repository can be checked with no token at all. With less access the checks that need it are unknown.
+
+The optional policy file (`.github/ci-kit-policy.json`, [`schema/ci-kit.policy-file.v1.json`](../schema/ci-kit.policy-file.v1.json)) is read from a trusted ref: the branch's commit, or with `--policy-repository` and `--policy-ref` a pinned commit (a full SHA) of another repository, such as an organization's policy repository. A policy file on the branch is only as trusted as the branch: on a branch contributors can push to without review, read the policy from a pinned commit of a repository they can't change. It can name the required check, add paths CODEOWNERS must cover, allow named secrets in a workflow a fork can start, and report `no-planned-required`, `pinned-actions` or `fork-secrets` as `recommended`, whose failures don't fail the report. The other checks are what CI result's verdict relies on, so they stay required: a policy file can't turn one off. The protected verifier's template reads its App key on `workflow_run`, so a repository that runs it allows that secret by name:
+
+<!-- doctest: skip fragment: a policy file, checked by test/policy.test.mjs against its schema -->
+```json
+{
+  "version": 1,
+  "forkSecrets": { ".github/workflows/ci-kit-verify.yml": ["CI_KIT_VERIFY_PRIVATE_KEY"] }
+}
+```
+
+Exit codes follow the [onboarding commands](#onboarding-commands): `0` every required check was read and passes, `1` one failed or couldn't be read, `2` a usage error, `3` a policy file that isn't valid (or one named that isn't there), `4` a policy file that couldn't be read. On a branch the token can't read, the optional policy file is skipped and every check that reads the branch is unknown; one named with `--policy` or `--policy-repository` that can't be read is still `4`. Not in this version: an action that runs it, organization-wide reports, and remediation.
+
 ## Release commands
 
 `release` is for maintainers and for anyone checking a release. It separates two states, and none of its commands can tag, move a ref, publish a package or upload an asset (a test runs all three with logging wrappers around git, npm and gh and a recording `fetch`, and checks that only reads happened and no ref changed):
@@ -219,6 +255,6 @@ Upgrade provenance, for a pin bump such as a Dependabot pull request: the new SH
 
 ## Actions commands
 
-`settings` is described in [Settings check](#settings-check), `discover` in [Repository discovery](#repository-discovery), and `generate` in [Workflow generation](#workflow-generation). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](../README.md#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
+`settings` is described in [Settings check](#settings-check), `policy check` in [Policy check](#policy-check), `discover` in [Repository discovery](#repository-discovery), and `generate` in [Workflow generation](#workflow-generation). `verify [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check]` is the [protected verifier](../README.md#protected-verifier): it reads the run from `--run-id` or the `workflow_run` event, and `--no-check` prints the verdict without posting it. `plan`, `result` (reads `NEEDS`, and `PINNED_SHA` or `--sha`) and `merge-conflict [--fail]` read the same environment GitHub Actions sets: `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_REPOSITORY`, `GITHUB_TOKEN`.
 
 `plan` and `result` take `--config-source workspace|base` (the `config-source` input), and `result` takes `--plan-evidence off|verify|recompute` (the `plan-evidence` input). Plan evidence binds to `GITHUB_RUN_ID`, `GITHUB_SHA`, `GITHUB_WORKFLOW_REF` and `GITHUB_WORKFLOW_SHA`, so set them when you replay a run locally.

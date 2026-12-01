@@ -1,0 +1,95 @@
+{
+  "description": "A non-compliant repository: the ruleset requires planned jobs but not CI result, and no code owner's review; CODEOWNERS owns src/ only; the plan reads the pull request's config; an action is unpinned and ci-kit's are on the placeholder; a pull_request_target workflow reads a secret.",
+  "repository": "example/noncompliant",
+  "branch": "main",
+  "commit": "2222222222222222222222222222222222222222",
+  "api": {
+    "branches/main": {
+      "name": "main",
+      "commit": {
+        "sha": "2222222222222222222222222222222222222222"
+      },
+      "protected": true,
+      "protection": {
+        "enabled": false,
+        "required_status_checks": {
+          "enforcement_level": "off",
+          "contexts": [],
+          "checks": []
+        }
+      }
+    },
+    "rules/branches/main": [
+      {
+        "type": "deletion",
+        "ruleset_id": 1
+      },
+      {
+        "type": "non_fast_forward",
+        "ruleset_id": 1
+      },
+      {
+        "type": "required_signatures",
+        "ruleset_id": 1
+      },
+      {
+        "type": "pull_request",
+        "ruleset_id": 1,
+        "parameters": {
+          "required_approving_review_count": 1,
+          "require_code_owner_review": false,
+          "dismiss_stale_reviews_on_push": true
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "ruleset_id": 1,
+        "parameters": {
+          "strict_required_status_checks_policy": true,
+          "required_status_checks": [
+            {
+              "context": "Test (api)",
+              "integration_id": 15368
+            },
+            {
+              "context": "End-to-end",
+              "integration_id": 15368
+            },
+            {
+              "context": "Analyze (actions)",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "branches/main/protection": {
+      "status": 404,
+      "message": "Branch not protected"
+    },
+    "rulesets/1": {
+      "id": 1,
+      "name": "main",
+      "target": "branch",
+      "enforcement": "active",
+      "bypass_actors": []
+    },
+    "codeowners/errors": {
+      "errors": []
+    },
+    "collaborators": [
+      {
+        "login": "a"
+      },
+      {
+        "login": "b"
+      }
+    ]
+  },
+  "files": {
+    ".github/CODEOWNERS": "/src/ @example/dev\n",
+    ".github/ci-kit.json": "{\n  \"$schema\": \"https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json\",\n  \"version\": 1,\n  \"workflow\": \".github/workflows/ci.yml\",\n  \"fullBranches\": [\"main\"],\n  \"workspaces\": [\"apps/*\", \"packages/*\"],\n  \"jobs\": {\n    \"test-api\": { \"workspaces\": [\"api\"] },\n    \"test-web\": { \"workspaces\": [\"*\"] },\n    \"migrations\": { \"paths\": [\"db/migrations/**\"] }\n  },\n  \"workspaceInputs\": { \"api\": [\"db/**\"] },\n  \"noImpact\": [\"docs/**\", \"*.md\", \".env.example\", \".gitignore\"],\n  \"alwaysRun\": [\"build\", \"agents\"],\n  \"alwaysRunPaths\": [\"scripts/ci/**\", \".github/ci-kit.json\", \"agent-pr-reviewer-lite.config.json\"],\n  \"markdownOnly\": true,\n  \"remerge\": false,\n  \"release\": { \"jobs\": [\"e2e\"] }\n}\n",
+    ".github/workflows/ci.yml": "name: CI\n\n# Starting point for a repository using ci-kit (README.md, \"Adopting ci-kit\"). Make \"CI result\"\n# the only required check of each protected branch: it fails unless every job ran as the plan\n# required, so a job skipped by mistake can't pass as \"not needed\".\n#\n# - A draft runs only the plan and CI result, which fails it. With a draft profile\n#   (`\"draft\": { \"jobs\": [\"test-api\"] }` in the config) it also runs those jobs, for early\n#   feedback, and CI result still fails it. Marking it ready runs CI; moving a pull request back\n#   to draft cancels the in-flight run.\n# - A pull request into a branch outside fullBranches runs the jobs its changes need, or nothing\n#   but CI result when it changes only Markdown.\n# - A pull request into main runs everything, including the release jobs (e2e). A push to main\n#   runs every planned job, since the merged commit is not the one the pull request tested.\n# - A merge queue's run (merge_group) runs every planned job, or with `mergeQueue: { \"plan\":\n#   \"impact\" }` in the base's config the jobs its changes need, unless it merges into main. The\n#   trigger does nothing until a ruleset turns the merge queue on.\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]\n  merge_group:\n    types: [checks_requested]\n  push:\n    branches: [main]\n\npermissions:\n  contents: read\n\n# A newer push cancels a pull request's older run; a push to main and each merge queue entry are\n# grouped by their commit, so a later merge or queue entry never cancels an earlier one's run.\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n\njobs:\n  changes:\n    name: Change impact\n    # Runs on a draft too: its plan selects the draft profile's jobs, or none without one.\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n      pull-requests: read # the merge-conflict check\n    outputs:\n      mode: ${{ steps.plan.outputs.mode }}\n      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check\n      test-api: ${{ fromJSON(steps.plan.outputs.jobs)['test-api'] }}\n      test-web: ${{ fromJSON(steps.plan.outputs.jobs)['test-web'] }}\n      migrations: ${{ fromJSON(steps.plan.outputs.jobs)['migrations'] }}\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@v7\n        with:\n          persist-credentials: false\n          fetch-depth: 0 # the plan diffs against the base and inspects merges\n\n      - name: Plan the jobs\n        id: plan\n        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA\n        with:\n          # Read .github/ci-kit.json from the pull request's base commit, so a pull request can't\n          # edit the policy that plans it. CI result must use the same source.\n          config-source: workspace\n\n  # Always-run: lint, typecheck, build and the repository's own guards. Skipped on a draft and on a\n  # Markdown-only plan; runs whenever the plan failed.\n  build:\n    name: Lint, typecheck, build\n    needs: changes\n    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown') }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    permissions:\n      contents: read\n      pull-requests: read\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n\n      - name: Merge conflict\n        if: github.event_name == 'pull_request'\n        uses: alipajand/ci-kit/merge-conflict@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA\n\n      - name: Workflow rules\n        uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA\n\n      - name: Set up Node.js\n        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24\n          cache: npm\n\n      - name: Install, lint, typecheck, build\n        run: |\n          npm ci\n          npm run lint\n          npm run typecheck\n          npm run build\n\n  # Agent readiness: scores the repository for AI coding agents and audits its agent instruction\n  # files (AGENTS.md, CLAUDE.md, Cursor and Copilot rules). A pull request may not lower the score.\n  # Agent instruction files never count as Markdown-only, so a change to one always runs this.\n  agents:\n    name: Agent readiness\n    needs: changes\n    if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown') }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      contents: read\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n          fetch-depth: 0 # the score baseline and the review diff need the base\n\n      - name: Agent readiness and instruction files\n        uses: alipajand/agent-readiness-action@8e3b737539789992397b50496cf9c9ff23420b9e # v1.2.0\n        with:\n          min-score: \"0\" # raise to the current score once the job has run\n          context-audit: \"true\"\n          context-fail-on: medium\n          baseline-ref: ${{ github.event.pull_request.base.sha }}\n          max-score-drop: ${{ github.event_name == 'pull_request' && '0' || '' }}\n\n      - name: Set up Node.js\n        if: github.event_name == 'pull_request'\n        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24\n\n      # Advisory: annotates the files a human should review before merge. Its config is read from\n      # the base (HEAD^1 of the merge checkout), so a pull request can't change its own review.\n      - name: Files that need human review (advisory)\n        if: github.event_name == 'pull_request'\n        env:\n          REVIEWER: github:alipajand/agent-pr-reviewer-lite#71965e4dec2bd54075e0620a8b3be0622fba4666 # v1.0.0\n        # npx, not npm install --global: a global install from git passes --global on to the build\n        # install, which then lacks the package's dev dependencies.\n        run: |\n          set +e\n          review() { npx --yes --allow-git=all --package=\"$REVIEWER\" -- agent-pr-reviewer-lite --base HEAD^1 --head HEAD --config-ref HEAD^1 \"$@\"; }\n          review --format json > \"$RUNNER_TEMP/review.json\"\n          if ! [ -s \"$RUNNER_TEMP/review.json\" ]; then\n            echo \"::warning::agent-pr-reviewer-lite didn't run; no review hints for this run.\"\n            exit 0\n          fi\n          review --format github\n          status=$?\n          review --format markdown >> \"$GITHUB_STEP_SUMMARY\"\n          if [ \"$status\" -ne 0 ]; then\n            echo \"::warning::This pull request touches files that need a human review (job summary). Advisory only.\"\n          fi\n          exit 0\n\n  # A planned job: needs the plan, runs unless the plan succeeded and said skip. On a draft it\n  # follows the plan (which selects only the draft profile), and skips when there is no plan.\n  test-api:\n    name: Test (api)\n    needs: changes\n    if: ${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.test-api != 'false') }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Set up Node.js\n        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24\n          cache: npm\n      - name: Test\n        run: |\n          npm ci\n          npm test --workspace api\n\n  test-web:\n    name: Test (web, packages)\n    needs: changes\n    if: ${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.test-web != 'false') }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Set up Node.js\n        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0\n        with:\n          node-version: 24\n          cache: npm\n      - name: Test\n        run: |\n          npm ci\n          npm test --workspaces --if-present\n\n  migrations:\n    name: Migrations\n    needs: changes\n    if: ${{ !cancelled() && (github.event.pull_request.draft != true || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.migrations != 'false') }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 15\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Check migrations\n        run: echo \"Run the migration checks here.\"\n\n  # A release job: every ready pull request into main, after the build passed; nowhere else.\n  e2e:\n    name: End-to-end\n    needs: build\n    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'main' && needs.build.result == 'success' }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: End-to-end tests\n        run: echo \"Run the browser suite here.\"\n\n  result:\n    name: CI result\n    if: always()\n    needs: [changes, build, agents, test-api, test-web, migrations, e2e]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      # On a pull request the judge reads the config from the base commit; on a merge group from\n      # the group's base commit when that config sets mergeQueue impact; on every other event,\n      # from the commit it runs on. With plan-evidence: recompute it also replans from this\n      # checkout, so it needs the full history and tree. Nothing of the checkout runs.\n      - name: Checkout repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n          fetch-depth: 0\n\n      - name: Check every job against the plan\n        uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA\n        with:\n          config-source: workspace\n          needs: ${{ toJSON(needs) }}\n          # The plan's evidence must name this run, commit and config, and select at least what\n          # the judge's own plan selects. A consistency check, not proof (docs/TRUST_MODEL.md).\n          plan-evidence: recompute\n",
+    ".github/workflows/label.yml": "name: Label\non:\n  pull_request_target:\n    types: [opened]\npermissions:\n  contents: read\njobs:\n  label:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: ./label.sh\n        env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n"
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.policy.v1.json",
+  "title": "ci-kit policy check --json, version 1",
+  "description": "A read-only report of a branch's governance: the branch rules, CODEOWNERS, the workflows and the config, read through GET requests at one commit. ok is true only when every required check was read and passes (exit 0); a check the token couldn't read is unknown, never pass, and fails the report (exit 1). Additive changes (a new property, a new check id) stay in version 1, so a reader ignores what it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "checks", "failed", "unknown"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.policy/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "repository": {
+      "description": "The repository checked. It, branch, commit and policy are absent only when the run stopped on an error it didn't expect (exit 4).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "branch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "commit": {
+      "description": "The branch's commit everything was read at, or null when the branch couldn't be read.",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "policy": {
+      "description": "Where the policy came from: the defaults (no policy file at the branch's commit), the branch's commit, or a pinned commit of another repository.",
+      "type": "object",
+      "required": ["source", "path"],
+      "properties": {
+        "source": {
+          "enum": ["default", "branch", "repository"]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$"
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "failed": {
+      "description": "Required checks that failed.",
+      "type": "integer"
+    },
+    "unknown": {
+      "description": "Required checks that couldn't be read.",
+      "type": "integer"
+    },
+    "error": {
+      "description": "Set when the check couldn't run (exit 3 for a policy file that isn't valid, 4 otherwise); checks is then empty.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["id", "level", "status", "detail"],
+      "properties": {
+        "id": {
+          "enum": [
+            "config",
+            "pull-request",
+            "required-check",
+            "no-planned-required",
+            "code-owner-review",
+            "codeowners",
+            "config-source",
+            "pinned-actions",
+            "fork-secrets"
+          ]
+        },
+        "level": {
+          "enum": ["required", "recommended"]
+        },
+        "status": {
+          "enum": ["pass", "fail", "unknown"]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

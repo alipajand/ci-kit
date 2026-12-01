@@ -1,0 +1,69 @@
+{
+  "version": "ci-kit.policy/v1",
+  "repository": "example/compliant",
+  "branch": "main",
+  "commit": "1111111111111111111111111111111111111111",
+  "ok": true,
+  "policy": {
+    "source": "branch",
+    "path": ".github/ci-kit-policy.json"
+  },
+  "checks": [
+    {
+      "id": "config",
+      "level": "required",
+      "status": "pass",
+      "detail": ".github/ci-kit.json loads"
+    },
+    {
+      "id": "pull-request",
+      "level": "required",
+      "status": "pass",
+      "detail": "main requires a pull request (rulesets)"
+    },
+    {
+      "id": "required-check",
+      "level": "required",
+      "status": "pass",
+      "detail": "\"CI result\" is a required check"
+    },
+    {
+      "id": "no-planned-required",
+      "level": "required",
+      "status": "pass",
+      "detail": "no job of .github/workflows/ci.yml but CI result is required on its own"
+    },
+    {
+      "id": "code-owner-review",
+      "level": "required",
+      "status": "pass",
+      "detail": "pull requests need a code owner's approval (rulesets)"
+    },
+    {
+      "id": "codeowners",
+      "level": "required",
+      "status": "pass",
+      "detail": ".github/CODEOWNERS gives every policy file an owner GitHub can assign"
+    },
+    {
+      "id": "config-source",
+      "level": "required",
+      "status": "pass",
+      "detail": "the plan and result steps read the config from the base"
+    },
+    {
+      "id": "pinned-actions",
+      "level": "required",
+      "status": "pass",
+      "detail": "every action in 2 workflows is pinned"
+    },
+    {
+      "id": "fork-secrets",
+      "level": "required",
+      "status": "pass",
+      "detail": "no workflow a fork can start reads a secret the policy doesn't allow"
+    }
+  ],
+  "failed": 0,
+  "unknown": 0
+}
