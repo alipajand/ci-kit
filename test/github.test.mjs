@@ -10,6 +10,7 @@ import {
   codeBlock,
   downloadAsset,
   ghAttestationVerify,
+  meteredApi,
   readFileAtCommit,
   runContext,
   setOutputs,
@@ -45,6 +46,62 @@ async function withFetch(respond, body) {
     globalThis.fetch = realFetch;
   }
 }
+
+describe("meteredApi", () => {
+  it("records each request's status, bytes, time and rate limit, never a token or a query value", async () => {
+    const answers = [
+      new Response(JSON.stringify({ sha: "a".repeat(40) }), {
+        status: 200,
+        headers: {
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4990",
+          "x-ratelimit-used": "10",
+          "x-ratelimit-reset": "1796146197",
+          "x-ratelimit-resource": "core",
+        },
+      }),
+      new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit" }), {
+        status: 403,
+        headers: { "retry-after": "60", "x-ratelimit-resource": "Core; injected" },
+      }),
+    ];
+    await withFetch(
+      () => answers.shift(),
+      async (requests) => {
+        const meter = meteredApi();
+        const first = await meter.get("/repos/o/r/git/trees/abc?recursive=1", "secret-token");
+        assert.deepEqual(first, { sha: "a".repeat(40) });
+        await assert.rejects(meter.get("/repos/o/r/git/blobs/abc", "secret-token"), /HTTP 403/);
+        assert.equal(requests.length, 2);
+        assert.equal(meter.records.length, 2);
+        const [ok, limited] = meter.records;
+        assert.deepEqual(
+          { ...ok, ms: 0 },
+          {
+            path: "/repos/o/r/git/trees/abc",
+            status: 200,
+            bytes: JSON.stringify({ sha: "a".repeat(40) }).length,
+            ms: 0,
+            limit: 5000,
+            remaining: 4990,
+            used: 10,
+            reset: 1796146197,
+            resource: "core",
+            retryAfter: null,
+          }
+        );
+        assert.equal(limited.status, 403);
+        assert.equal(limited.retryAfter, 60);
+        assert.equal(limited.resource, null, "an unexpected header value isn't kept");
+        assert.doesNotMatch(JSON.stringify(meter.records), /secret-token|recursive/);
+      }
+    );
+  });
+
+  it("refuses the paths api refuses", async () => {
+    await assert.rejects(meteredApi().get("/users/x"), /unexpected API path/);
+  });
+});
 
 describe("github", () => {
   it("drops a malformed repository or pull request number from the run context", () => {

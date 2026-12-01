@@ -16,9 +16,9 @@ import { loadConfig, parseConfig } from "../src/config.mjs";
 import { GIT_READ_BYTES, verifierApi } from "../src/github.mjs";
 import { planBeforeSelection, planJobs } from "../src/plan.mjs";
 import { POLICY_INPUTS, unreconstructedInput } from "../src/verify.mjs";
-import { GRAPH_LIMITS, componentGraphs, componentsAtCommit } from "../src/verify-graph.mjs";
+import { CACHE_LIMITS, GRAPH_LIMITS, componentGraphs, componentsAtCommit, objectCache } from "../src/verify-graph.mjs";
 import { filesOf, gitStore, link, submodule } from "./git-api.mjs";
-import { BASE, HEAD, PULL, R, RUN, changed, file, job, verify } from "./verifier-fake.mjs";
+import { BASE, HEAD, PULL, R, RUN, changed, file, httpError, job, verify } from "./verifier-fake.mjs";
 
 const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
 const MIXED = join(ECOSYSTEMS, "mixed");
@@ -606,7 +606,9 @@ describe("verifier with the component graph reconstructed (#26)", () => {
       },
     };
   };
-  const reconstruct = { componentGraph: "reconstruct" };
+  // The fixture workflow pins plan to the placeholder commit: the verifier runs that same one.
+  const SAME = { repository: "alipajand/ci-kit", commit: "0".repeat(40) };
+  const reconstruct = { componentGraph: "reconstruct", implementation: SAME };
 
   it("plans from the graphs it reads: a run that ran exactly the impact plan passes", async () => {
     const head = headOf({ "web/app/index.js": "export const x = 2;\n" });
@@ -702,6 +704,27 @@ describe("verifier with the component graph reconstructed (#26)", () => {
     }
   });
 
+  it("requires every job when a graph read meets a rate limit, primary or secondary", async () => {
+    const head = headOf({ "web/app/index.js": "export const x = 2;\n" });
+    for (const status of [403, 429]) {
+      let seen = 0;
+      const limited = scenario(head, ["web/app/index.js"], {
+        jobs: MIXED_JOBS({ "test-web": "success" }),
+        options: {
+          edit: (kind, sha, answer) => {
+            if (++seen === 2) {
+              throw Object.assign(new Error(`HTTP ${status}`), { status });
+            }
+            return answer;
+          },
+        },
+      });
+      const { code, text } = await verify(limited.scenario, reconstruct);
+      assert.equal(code, 1, text);
+      assert.match(text, new RegExp(`couldn't be read completely \\(HTTP ${status}\\): every job is required`));
+    }
+  });
+
   it("requires every job at a limit, and for a truncated tree below a truncated listing", async () => {
     const head = headOf({ "web/app/index.js": "export const x = 2;\n" });
     const jobs = MIXED_JOBS({ "test-web": "success" });
@@ -753,6 +776,338 @@ describe("verifier with the component graph reconstructed (#26)", () => {
     const again = await verify(scoped.scenario, reconstruct);
     assert.equal(again.code, 0, again.text);
     assert.ok(again.asked.some((path) => path.includes("/git/")));
+  });
+});
+
+describe("verifier with the component graph reconstructed: version skew (#26)", () => {
+  const baseFiles = filesOf(MIXED);
+  const base = store.commit(baseFiles);
+  const head = store.commit({ ...baseFiles, "web/app/index.js": "export const x = 2;\n" }, base);
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const PIN = "alipajand/ci-kit/plan@0000000000000000000000000000000000000000";
+  const pinned = (uses) => MIXED_WORKFLOW.replace(PIN, uses);
+  const IMPACT = [
+    ["Change impact", "success"],
+    ["build-image", "skipped"],
+    ["plan-infra", "skipped"],
+    ["test-go", "skipped"],
+    ["test-web", "success"],
+    ["CI result", "success"],
+  ].map(([name, result]) => job(name, result));
+  const EVERY = IMPACT.map((entry) => ({ ...entry, conclusion: "success" }));
+  const scenario = ({ workflow = pinned(`${PIN.split("@")[0]}@${A}`), headWorkflow, jobs = IMPACT } = {}) => {
+    const served = store.routes({ [BASE]: base, [HEAD]: head }, [base, head]);
+    return {
+      files: [changed("web/app/index.js")],
+      jobs,
+      routes: {
+        [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", MIXED_RAW),
+        [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", workflow),
+        ...served.routes,
+      },
+      headRoutes: headWorkflow === undefined ? {} : { [`${R}/contents/.github/workflows/ci.yml`]: headWorkflow },
+    };
+  };
+  const at = (commit, repository = "alipajand/ci-kit") => ({
+    componentGraph: "reconstruct",
+    implementation: { repository, commit },
+  });
+  const readsNoGraph = (asked) => assert.ok(!asked.some((path) => path.includes("/git/")), asked.join("\n"));
+
+  it("reads the graphs and plans impact only when the planner is pinned to the verifier's own commit", async () => {
+    const same = await verify(scenario(), at(A));
+    assert.equal(same.code, 0, same.text);
+    assert.match(same.text, /Component graph: \d+ components/);
+    assert.match(same.text, /Plan \(recomputed\): impact/);
+  });
+
+  for (const [name, workflow, implementation, why] of [
+    [
+      "a different release: the planner upgraded",
+      pinned(`alipajand/ci-kit/plan@${B} # v1.8.0`),
+      at(A),
+      /planner runs ci-kit at b{40}, the verifier at a{40}/,
+    ],
+    [
+      "a different release: the planner rolled back",
+      pinned(`alipajand/ci-kit/plan@${A} # v1.6.0`),
+      at(B),
+      /planner runs ci-kit at a{40}, the verifier at b{40}/,
+    ],
+    [
+      "two commits reporting the same version",
+      pinned(`alipajand/ci-kit/plan@${B} # v1.7.0`),
+      at(A),
+      /planner runs ci-kit at b{40}/,
+    ],
+    [
+      "a fork's commit",
+      pinned(`someone/ci-kit/plan@${A}`),
+      at(A),
+      /from .someone\/ci-kit., the verifier from .alipajand\/ci-kit./,
+    ],
+    ["a tag", pinned("alipajand/ci-kit/plan@v1.7.0"), at(A), /only a full commit SHA names one implementation/],
+    ["a branch", pinned("alipajand/ci-kit/plan@main"), at(A), /only a full commit SHA names one implementation/],
+    ["a local plan action", pinned("./plan"), at(A), /a local action/],
+    [
+      "a verifier that can't name its own commit",
+      pinned(`alipajand/ci-kit/plan@${A}`),
+      { componentGraph: "reconstruct", implementation: null },
+      /verifier's own implementation isn't pinned/,
+    ],
+    [
+      "a verifier pinned to a tag",
+      pinned(`alipajand/ci-kit/plan@${A}`),
+      at("v1.7.0"),
+      /verifier's own implementation isn't pinned/,
+    ],
+  ]) {
+    it(`requires every job, reading no graph, for ${name}`, async () => {
+      const skewed = await verify(scenario({ workflow }), implementation);
+      assert.equal(skewed.code, 1, skewed.text);
+      assert.match(skewed.text, why);
+      assert.match(skewed.text, /can't establish that the run's planner is its own ci-kit/);
+      assert.match(skewed.text, /Plan \(recomputed\): full/);
+      readsNoGraph(skewed.asked);
+      // "Every job" is a requirement, not a failure: a run that ran every job still passes.
+      const all = await verify(scenario({ workflow, jobs: EVERY }), implementation);
+      assert.equal(all.code, 0, all.text);
+    });
+  }
+
+  it("requires every job when it can't read the workflow the run executed, or it isn't the base's", async () => {
+    const missing = await verify(scenario({ headWorkflow: httpError(404, "Not Found") }), at(A));
+    assert.equal(missing.code, 1, missing.text);
+    assert.match(missing.text, /couldn't be read at the head/);
+    readsNoGraph(missing.asked);
+    const failing = await verify(scenario({ headWorkflow: httpError(502, "Bad Gateway") }), at(A));
+    assert.equal(failing.code, 1, failing.text);
+    assert.match(failing.text, /couldn't be read at the head \(HTTP 502/);
+    const other = await verify(
+      scenario({ headWorkflow: file(".github/workflows/ci.yml", pinned(`alipajand/ci-kit/plan@${A}`) + "\n") }),
+      at(A)
+    );
+    assert.equal(other.code, 1, other.text);
+    assert.match(other.text, /at the head isn't the base's/);
+    readsNoGraph(other.asked);
+  });
+
+  it("requires every job for a plan job that calls a reusable workflow, and fails its inventory", async () => {
+    const workflow = pinned(`alipajand/ci-kit/plan@${A}`).replace(
+      /  changes:\n[\s\S]*?\n(?=  build-image:)/,
+      `  changes:\n    name: Change impact\n    uses: someone/workflows/.github/workflows/plan.yml@${A}\n\n`
+    );
+    const { code, text, asked } = await verify(scenario({ workflow, jobs: EVERY }), at(A));
+    assert.equal(code, 1, text);
+    assert.match(text, /calls a reusable workflow/);
+    readsNoGraph(asked);
+  });
+
+  it("never reads the plan's own evidence or outputs to establish the planner", async () => {
+    // A run whose plan job claims the verifier's commit, by outputs and evidence, changes nothing.
+    const claims = IMPACT.map((entry) =>
+      entry.name === "Change impact"
+        ? {
+            ...entry,
+            outputs: { evidence: JSON.stringify({ producer: { action: "alipajand/ci-kit", actionRef: A } }) },
+          }
+        : entry
+    );
+    const { code, text, asked } = await verify(
+      scenario({ workflow: pinned("alipajand/ci-kit/plan@v1.7.0"), jobs: claims }),
+      at(A)
+    );
+    assert.equal(code, 1, text);
+    assert.match(text, /only a full commit SHA/);
+    readsNoGraph(asked);
+  });
+});
+
+describe("component graph reconstruction: bounded cost (#26)", () => {
+  const files = filesOf(MIXED);
+  const base = store.commit(files);
+  const head = store.commit({ ...files, "web/app/index.js": "export const y = 1;\n" }, base);
+  const selection = MIXED_CONFIG.components;
+  const REPO = "o/r";
+  /** An API that records every object it was asked for, by kind and SHA. */
+  const recorded = (options = {}) => {
+    const keys = [];
+    const api = store.api({
+      ...options,
+      edit: (kind, sha, answer) => {
+        keys.push(`${kind}:${sha}`);
+        return options.edit ? options.edit(kind, sha, answer) : answer;
+      },
+    });
+    return { api, keys };
+  };
+
+  for (const truncate of [false, true]) {
+    it(`fetches an object the base and the head share once, to the same graph${truncate ? " (tree by tree)" : ""}`, async () => {
+      const plain = recorded({ truncate });
+      const without = await componentGraphs(plain.api, { baseSha: base, headSha: head, selection });
+      const cached = recorded({ truncate });
+      const withCache = await componentGraphs(cached.api, {
+        baseSha: base,
+        headSha: head,
+        selection,
+        repository: REPO,
+      });
+      assert.deepEqual(withCache.graph, without.graph);
+      assert.equal(JSON.stringify(withCache.graph), JSON.stringify(plannerGraph(base, head, selection)));
+      assert.equal(new Set(cached.keys).size, cached.keys.length, "no object is fetched twice");
+      assert.ok(
+        withCache.stats.requests < without.stats.requests,
+        `${withCache.stats.requests} < ${without.stats.requests}`
+      );
+      assert.equal(withCache.stats.requests + withCache.stats.cached, without.stats.requests);
+      assert.equal(withCache.stats.requests, cached.keys.length);
+    });
+  }
+
+  it("keys answers by repository and object, and refuses anything else", async () => {
+    const cache = objectCache({ repository: REPO });
+    const sha = "1".repeat(40);
+    let fetched = 0;
+    const fetch = async () => (fetched++, { sha, tree: [], truncated: false });
+    await cache.read(REPO, "treeAt", sha, fetch);
+    await cache.read(REPO, "treeAt", sha, fetch);
+    assert.equal(fetched, 1);
+    await cache.read(REPO, "tree", sha, fetch);
+    assert.equal(fetched, 2, "a recursive listing and a single tree are different answers");
+    await assert.rejects(cache.read("o/other", "treeAt", sha, fetch), /another repository/);
+    await assert.rejects(cache.read(REPO, "contents", sha, fetch), /unexpected object/);
+    await assert.rejects(cache.read(REPO, "blob", "main", fetch), /unexpected object/);
+    assert.throws(() => objectCache({}), /needs the repository/);
+    assert.throws(() => objectCache({ repository: "../x" }), /needs the repository/);
+    // A kept answer is a copy: a caller that changes what it got can't change what the next one gets.
+    const first = await cache.read(REPO, "treeAt", sha, fetch);
+    first.tree.push({ path: "planted" });
+    assert.deepEqual((await cache.read(REPO, "treeAt", sha, fetch)).tree, []);
+    assert.deepEqual(cache.stats, { hits: 3, misses: 2, kept: 2, refused: 0, bytes: 0 });
+  });
+
+  it("keeps no error, timeout or rate-limit answer: the next read asks again", async () => {
+    const cache = objectCache({ repository: REPO });
+    const sha = "2".repeat(40);
+    for (const status of [403, 429, 502]) {
+      await assert.rejects(
+        cache.read(REPO, "blob", sha, async () => {
+          throw Object.assign(new Error(`HTTP ${status}`), { status });
+        }),
+        new RegExp(`HTTP ${status}`)
+      );
+    }
+    let fetched = 0;
+    await cache.read(REPO, "blob", sha, async () => (fetched++, { sha, content: "", encoding: "base64", size: 0 }));
+    assert.equal(fetched, 1);
+    assert.equal(cache.stats.kept, 1);
+  });
+
+  it("checks a kept answer at every use: a corrupt blob fails the head's read too, never passes from the cache", async () => {
+    let corrupt = 0;
+    const api = store.api({
+      edit: (kind, sha, answer) => {
+        if (kind === "blob" && answer.size > 0) {
+          corrupt += 1;
+          return { ...answer, content: Buffer.from("x".repeat(answer.size)).toString("base64") };
+        }
+        return answer;
+      },
+    });
+    await assert.rejects(
+      componentGraphs(api, { baseSha: base, headSha: head, selection, repository: REPO }),
+      /don't match its SHA/
+    );
+    assert.ok(corrupt >= 1);
+  });
+
+  it("stays within its bounds when full: it keeps nothing more and fetches every miss", async () => {
+    const full = recorded();
+    const read = await componentGraphs(full.api, {
+      baseSha: base,
+      headSha: head,
+      selection,
+      repository: REPO,
+      cacheLimits: { entries: 1, bytes: CACHE_LIMITS.bytes },
+    });
+    assert.equal(JSON.stringify(read.graph), JSON.stringify(plannerGraph(base, head, selection)));
+    assert.ok(read.stats.cached <= 1);
+    const tiny = await componentGraphs(recorded().api, {
+      baseSha: base,
+      headSha: head,
+      selection,
+      repository: REPO,
+      cacheLimits: { entries: CACHE_LIMITS.entries, bytes: 0 },
+    });
+    assert.equal(tiny.stats.cached, 0);
+    assert.deepEqual(tiny.graph, read.graph);
+  });
+
+  it("counts only requests that reach the API against the budget", async () => {
+    // The head's requests once the base filled the cache: a budget of exactly that passes with the
+    // cache and fails without it.
+    const read = async (limits, cache) => {
+      const api = recorded().api;
+      const options = cache ? { cache, repository: REPO } : {};
+      if (cache) {
+        await componentsAtCommit(api, base, selection, GRAPH_LIMITS, options);
+      }
+      return componentsAtCommit(api, head, selection, limits, options);
+    };
+    const probe = await read(GRAPH_LIMITS, objectCache({ repository: REPO }));
+    assert.ok(probe.stats.cached > 0);
+    const limits = { ...GRAPH_LIMITS, requests: probe.stats.requests };
+    const within = await read(limits, objectCache({ repository: REPO }));
+    assert.equal(within.stats.requests, probe.stats.requests);
+    await assert.rejects(read(limits, null), new RegExp(`more than ${probe.stats.requests} API requests`));
+  });
+
+  it("fails the read when it outlasts its time, a request that never answers included", async () => {
+    const never = {
+      tree: () => new Promise(() => {}),
+      treeAt: () => new Promise(() => {}),
+      blob: () => new Promise(() => {}),
+    };
+    const started = Date.now();
+    await assert.rejects(
+      componentsAtCommit(never, base, selection, { ...GRAPH_LIMITS, ms: 30 }),
+      /took more than 30 ms/
+    );
+    assert.ok(Date.now() - started < 5000);
+    const slow = store.api();
+    const late = {
+      tree: slow.tree,
+      treeAt: slow.treeAt,
+      blob: (sha) => new Promise((resolve) => setTimeout(() => resolve(slow.blob(sha)), 40)),
+    };
+    await assert.rejects(
+      componentsAtCommit(late, base, selection, { ...GRAPH_LIMITS, ms: 20 }),
+      /took more than 20 ms/
+    );
+  });
+
+  it("fails the read on a primary or secondary rate limit, and on an abuse answer with retry-after", async () => {
+    for (const [status, message] of [
+      [403, "API rate limit exceeded"],
+      [403, "You have exceeded a secondary rate limit"],
+      [429, "Too Many Requests"],
+    ]) {
+      let seen = 0;
+      const api = store.api({
+        edit: (kind, sha, answer) => {
+          if (++seen === 3) {
+            throw Object.assign(new Error(`HTTP ${status}`), { status, githubMessage: message });
+          }
+          return answer;
+        },
+      });
+      await assert.rejects(
+        componentGraphs(api, { baseSha: base, headSha: head, selection, repository: REPO }),
+        new RegExp(`HTTP ${status}`)
+      );
+    }
   });
 });
 
@@ -869,8 +1224,11 @@ describe("component graph reconstruction: acceptance (#26)", () => {
     const reads = [];
     for (const options of [{}, {}, { truncate: true }, { truncate: true }]) {
       const api = store.api(options);
+      // Time isn't determined; everything else is.
       const { graph, stats } = await componentGraphs(api, { baseSha: base, headSha: head, selection });
-      reads.push({ graph, stats, count: { ...api.count }, truncate: Boolean(options.truncate) });
+      const { ms, ...counts } = stats;
+      assert.ok(Number.isSafeInteger(ms) && ms >= 0);
+      reads.push({ graph, stats: counts, count: { ...api.count }, truncate: Boolean(options.truncate) });
     }
     assert.deepEqual(reads[0], reads[1]);
     assert.deepEqual(reads[2], reads[3]);

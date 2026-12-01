@@ -120,7 +120,7 @@ const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\
  * plain characters are allowed, so nothing read from the event file can redirect or extend the
  * request.
  */
-async function request(method, path, token, body) {
+async function request(method, path, token, body, observe) {
   // A `.` or `..` segment is refused, in the path or as a query value. `..` inside a segment is
   // plain text: a file name (`ci..json`), a check name, or a compare of two commits (`a...b`).
   if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
@@ -131,16 +131,37 @@ async function request(method, path, token, body) {
     throw new Error("GITHUB_API_URL must be https");
   }
   const url = new URL(`${base.pathname.replace(/\/$/, "")}${path}`, base.origin);
-  const response = await fetch(url, {
-    method,
-    headers: {
-      accept: "application/vnd.github+json",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-      "x-github-api-version": "2022-11-28",
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
+  const started = performance.now();
+  const send = () =>
+    fetch(url, {
+      method,
+      headers: {
+        accept: "application/vnd.github+json",
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        "x-github-api-version": "2022-11-28",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  let response;
+  try {
+    response = await send();
+  } catch (error) {
+    // No answer at all (DNS, TLS, a reset connection): a metered request is still counted.
+    observe?.({ ...observation(null, path, 0, performance.now() - started), status: 0 });
+    throw error;
+  }
+  if (observe) {
+    const text = await response.text();
+    observe(observation(response, path, Buffer.byteLength(text), performance.now() - started));
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status} for ${path.split("?")[0]}`);
+      error.status = response.status;
+      error.githubMessage = "";
+      throw error;
+    }
+    return JSON.parse(text);
+  }
   if (!response.ok) {
     const error = new Error(`HTTP ${response.status} for ${path.split("?")[0]}`);
     error.status = response.status;
@@ -302,6 +323,44 @@ export function ghAttestationVerify({
 
 /** A GET against the REST API with the run's token (see `request`). */
 export const api = (path, token = process.env.GITHUB_TOKEN) => request("GET", path, token);
+
+/** What one metered request cost: its status, body bytes, milliseconds and the rate limit after it. */
+function observation(response, path, bytes, ms) {
+  const header = (name) => {
+    const value = Number(response?.headers.get(name));
+    return response?.headers.has(name) && Number.isSafeInteger(value) ? value : null;
+  };
+  return {
+    // The path without its query: what kind of object was read, never a value from the query.
+    path: path.split("?")[0],
+    status: response?.status ?? 0,
+    bytes,
+    ms: Math.round(ms),
+    limit: header("x-ratelimit-limit"),
+    remaining: header("x-ratelimit-remaining"),
+    used: header("x-ratelimit-used"),
+    // When the window resets (epoch seconds): "used" restarts then, so a count spans windows by it.
+    reset: header("x-ratelimit-reset"),
+    resource: /^[a-z_]{1,40}$/.test(response?.headers.get("x-ratelimit-resource") ?? "")
+      ? response.headers.get("x-ratelimit-resource")
+      : null,
+    retryAfter: header("retry-after"),
+  };
+}
+
+/**
+ * A GET like `api` that records what each request cost, for measuring the protected verifier's
+ * reads (#26: the component graphs' API cost). `records` holds one `observation` per request, a
+ * failed one included; nothing in it is a token or a response body.
+ */
+export function meteredApi() {
+  const records = [];
+  return {
+    records,
+    get: (path, token = process.env.GITHUB_TOKEN) =>
+      request("GET", path, token, undefined, (record) => records.push(record)),
+  };
+}
 
 /** A POST against the REST API with the run's token (see `request`). */
 export const apiPost = (path, body, token = process.env.GITHUB_TOKEN) => request("POST", path, token, body);

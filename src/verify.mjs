@@ -43,6 +43,7 @@ import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planBeforeSelection, planJobs } from "./plan.mjs";
 import { planJobProblems } from "./plan-job.mjs";
 import { verifyResults } from "./result.mjs";
+import { implementationSkew } from "./implementation.mjs";
 import { componentGraphs } from "./verify-graph.mjs";
 import { readWorkflow, splitLines, usesLines } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces } from "./workspaces.mjs";
@@ -712,13 +713,17 @@ function runMismatches(run, { runId, eventRun, sha, number, pull, repository, wo
  * @param {{ api: ReturnType<import("./github.mjs").verifierApi>, repository: string, runId?: number,
  *   eventRun?: object | null, approval?: { number: number, headSha: string, actor: string } | null,
  *   configPath?: string, conflictAttempts?: number, conflictIntervalMs?: number,
- *   componentGraph?: "full" | "reconstruct", graphLimits?: object, progress?: { sha?: string } }} input
+ *   componentGraph?: "full" | "reconstruct", graphLimits?: object,
+ *   implementation?: { repository: string, commit: string } | null, progress?: { sha?: string } }} input
  *   `progress.sha` is set as soon as the head commit is known, so a caller can post a failure on
  *   it when a later step throws. `componentGraph` is how a config with `components` (or
  *   `crossEcosystemEdges`) is planned: "full" (the default, as in 1.4.1) requires every job;
  *   "reconstruct" reads the component graphs at the base and the head through the API
  *   (src/verify-graph.mjs, within `graphLimits`) and plans from them, and requires every job when
- *   it can't read them completely. No action input or CLI option sets it yet (#26).
+ *   it can't read them completely. No action input or CLI option sets it yet (#26). It reads them
+ *   only when `implementation`, the verifier's own ci-kit (`{ repository, commit }`,
+ *   src/implementation.mjs), is the one the run's plan step is pinned to; otherwise, or when that
+ *   can't be established, every job is required (version skew).
  * @returns {Promise<{ ok: boolean, lines: string[], sha: string, summary: string }>}
  *   `sha` is the head commit the check belongs on ("" when it couldn't be told), and `summary` one
  *   short line for the check's title.
@@ -734,6 +739,7 @@ export async function verifyRun({
   conflictIntervalMs = 3000,
   componentGraph = "full",
   graphLimits,
+  implementation = null,
   progress = {},
 }) {
   const lines = [];
@@ -993,12 +999,39 @@ export async function verifyRun({
   const planInput = { event: "pull_request", baseRef, draft, conflict, changedFiles: files, labels, untrusted };
   let componentPlan = { components: [], unknown: [] };
   if (reconstruct && adapters.length > 0 && !untrusted && !planBeforeSelection(config, planInput)) {
+    // Version skew: the graph is the planner's only when the run's planner is the verifier's own
+    // ci-kit, by commit. That is read from the workflow the run executed, at its head, which must
+    // be the base's (a policy change failed above); never from the plan's evidence or outputs.
+    let skew = "";
     try {
-      const read = await componentGraphs(api, { baseSha, headSha: sha, selection: adapters, limits: graphLimits });
+      const executed = await api.file(sha, config.workflow);
+      skew =
+        executed === null || typeof executed?.text !== "string"
+          ? `${config.workflow} couldn't be read at the head`
+          : executed.text !== inventoryText
+            ? `${config.workflow} at the head isn't the base's`
+            : implementationSkew(implementation, executed.text, config.planJob);
+    } catch (error) {
+      skew = `${config.workflow} couldn't be read at the head (${printable(error?.message ?? String(error), 80)})`;
+    }
+    if (skew) {
+      untrusted = `the verifier can't establish that the run's planner is its own ci-kit (${printable(skew, 200)}): every job is required`;
+    }
+  }
+  if (reconstruct && adapters.length > 0 && !untrusted && !planBeforeSelection(config, planInput)) {
+    try {
+      const read = await componentGraphs(api, {
+        baseSha,
+        headSha: sha,
+        selection: adapters,
+        limits: graphLimits,
+        repository,
+      });
       componentPlan = read.graph;
       lines.push(
         `Component graph: ${read.graph.components.length} components, ${read.graph.unknown.length} unknown, ` +
-          `read at ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} (${read.stats.requests} API requests).`
+          `read at ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} (${read.stats.requests} API requests, ` +
+          `${read.stats.cached} answered from the cache).`
       );
     } catch (error) {
       untrusted = `the component graphs couldn't be read completely (${printable(error?.message ?? String(error), 120)}): every job is required`;

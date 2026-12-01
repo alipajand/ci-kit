@@ -1,0 +1,13 @@
+{
+  "id": "vite",
+  "concurrency": 4,
+  "wallMs": 75564,
+  "completed": 4,
+  "failures": [],
+  "requests": 1016,
+  "statuses": {
+    "200": 1016
+  },
+  "latencyMsP95": 397,
+  "graphDigests": ["sha256:d5ee83fa4688a4430d5f7eea4b7de76f6becfc3d8f64573a6674e3b3475db529"]
+}

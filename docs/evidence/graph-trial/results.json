@@ -1,0 +1,3371 @@
+{
+  "format": "ci-kit.graph-trial/v1",
+  "limits": {
+    "requests": 600,
+    "ms": 120000,
+    "passes": 64,
+    "bytes": 33554432,
+    "entries": 100000
+  },
+  "api": "https://api.github.com (git database API: /git/trees, /git/blobs)",
+  "cases": [
+    {
+      "id": "cobra",
+      "categories": ["small single-language"],
+      "repository": "spf13/cobra",
+      "base": "ad460ea8f249db69c943a365fb84f3a59042d54e",
+      "head": "adbc8813901bba65827259daa8e22ff94ec1f30e",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["go"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["github.com/spf13/cobra"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:0fdaf7406c0a04d6c8554dc2f0f03dd393cf3bb37056b71abc871b078d5d256d",
+      "changedFiles": 3,
+      "planner": {
+        "graphDigest": "sha256:135a6b902877e6399ab76cc09e99a988744baa85a00529e6e6df4e86c36f2e29",
+        "components": 1,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:135a6b902877e6399ab76cc09e99a988744baa85a00529e6e6df4e86c36f2e29",
+        "components": 1,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 3,
+        "byKind": {
+          "trees": 2,
+          "blobs": 1
+        },
+        "statuses": {
+          "200": 3
+        },
+        "bytes": 33473,
+        "largestResponse": 16458,
+        "latencyMs": {
+          "p50": 271,
+          "p95": 401,
+          "max": 401,
+          "sum": 933
+        },
+        "wallMs": 937,
+        "cache": {
+          "hits": 1,
+          "withoutCache": 4,
+          "saved": 1,
+          "hitRate": 0.25
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 3,
+          "remainingAfter": 4995,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "requests",
+      "categories": ["small single-language"],
+      "repository": "psf/requests",
+      "base": "611c6162cbc4ac2020a2f91c7cfa4f3abf9bbb60",
+      "head": "3c7baaa05ab4aa49cc819ce3a819d260de19c157",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["python"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["requests"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:7364e01b59867b1ed0e2c861a54433fc69e8944ccd9aace936c0c3ccb71c423d",
+      "changedFiles": 2,
+      "planner": {
+        "graphDigest": "sha256:b3cb1b49ae9a517a2ba5abe5b2511cc1fea9797018622d6835212cd459f8dfc7",
+        "components": 1,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:b3cb1b49ae9a517a2ba5abe5b2511cc1fea9797018622d6835212cd459f8dfc7",
+        "components": 1,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 3,
+        "byKind": {
+          "trees": 2,
+          "blobs": 1
+        },
+        "statuses": {
+          "200": 3
+        },
+        "bytes": 73883,
+        "largestResponse": 34453,
+        "latencyMs": {
+          "p50": 298,
+          "p95": 391,
+          "max": 391,
+          "sum": 964
+        },
+        "wallMs": 969,
+        "cache": {
+          "hits": 1,
+          "withoutCache": 4,
+          "saved": 1,
+          "hitRate": 0.25
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 3,
+          "remainingAfter": 4992,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "vite",
+      "categories": ["JavaScript/TypeScript monorepo"],
+      "repository": "vitejs/vite",
+      "base": "14c73999a67cf498c028ef169f3f5345ddb4ec6c",
+      "head": "b0fee6802283b2d06e700103f41d68635ec2a29a",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["node"],
+        "jobs": {
+          "c001": {
+            "workspaces": [
+              "@vitejs/longfilename-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "c002": {
+            "workspaces": ["@vitejs/monorepo-docs"]
+          },
+          "c003": {
+            "workspaces": ["@vitejs/plugin-legacy"]
+          },
+          "c004": {
+            "workspaces": ["@vitejs/require"]
+          },
+          "c005": {
+            "workspaces": ["@vitejs/self-referencing"]
+          },
+          "c006": {
+            "workspaces": ["@vitejs/test-added-in-entries"]
+          },
+          "c007": {
+            "workspaces": ["@vitejs/test-alias"]
+          },
+          "c008": {
+            "workspaces": ["@vitejs/test-alias-original"]
+          },
+          "c009": {
+            "workspaces": ["@vitejs/test-aliased-module"]
+          },
+          "c010": {
+            "workspaces": ["@vitejs/test-assets"]
+          },
+          "c011": {
+            "workspaces": ["@vitejs/test-assets-sanitize"]
+          },
+          "c012": {
+            "workspaces": ["@vitejs/test-backend-integration"]
+          },
+          "c013": {
+            "workspaces": ["@vitejs/test-base"]
+          },
+          "c014": {
+            "workspaces": ["@vitejs/test-base-conflict"]
+          },
+          "c015": {
+            "workspaces": ["@vitejs/test-blue-app"]
+          },
+          "c016": {
+            "workspaces": ["@vitejs/test-browser-exports"]
+          },
+          "c017": {
+            "workspaces": ["@vitejs/test-build-old"]
+          },
+          "c018": {
+            "workspaces": ["@vitejs/test-chunk-importmap"]
+          },
+          "c019": {
+            "workspaces": ["@vitejs/test-cjs-node-builtin"]
+          },
+          "c020": {
+            "workspaces": ["@vitejs/test-cli"]
+          },
+          "c021": {
+            "workspaces": ["@vitejs/test-cli-module"]
+          },
+          "c022": {
+            "workspaces": ["@vitejs/test-client-reload"]
+          },
+          "c023": {
+            "workspaces": ["@vitejs/test-commonjs-dep"]
+          },
+          "c024": {
+            "workspaces": ["@vitejs/test-csp"]
+          },
+          "c025": {
+            "workspaces": ["@vitejs/test-css"]
+          },
+          "c026": {
+            "workspaces": ["@vitejs/test-css-codesplit"]
+          },
+          "c027": {
+            "workspaces": ["@vitejs/test-css-codesplit-cjs"]
+          },
+          "c028": {
+            "workspaces": ["@vitejs/test-css-dep"]
+          },
+          "c029": {
+            "workspaces": ["@vitejs/test-css-dep-exports"]
+          },
+          "c030": {
+            "workspaces": ["@vitejs/test-css-dynamic-import"]
+          },
+          "c031": {
+            "workspaces": ["@vitejs/test-css-js-dep"]
+          },
+          "c032": {
+            "workspaces": ["@vitejs/test-css-lib"]
+          },
+          "c033": {
+            "workspaces": ["@vitejs/test-css-lightningcss"]
+          },
+          "c034": {
+            "workspaces": ["@vitejs/test-css-lightningcss-proxy"]
+          },
+          "c035": {
+            "workspaces": ["@vitejs/test-css-lightningcss-root"]
+          },
+          "c036": {
+            "workspaces": ["@vitejs/test-css-no-codesplit"]
+          },
+          "c037": {
+            "workspaces": ["@vitejs/test-css-proxy-dep"]
+          },
+          "c038": {
+            "workspaces": ["@vitejs/test-css-proxy-dep-nested"]
+          },
+          "c039": {
+            "workspaces": ["@vitejs/test-css-sourcemap"]
+          },
+          "c040": {
+            "workspaces": ["@vitejs/test-data-uri"]
+          },
+          "c041": {
+            "workspaces": ["@vitejs/test-deep-import"]
+          },
+          "c042": {
+            "workspaces": ["@vitejs/test-define"]
+          },
+          "c043": {
+            "workspaces": ["@vitejs/test-define-properties-exports"]
+          },
+          "c044": {
+            "workspaces": ["@vitejs/test-define-property-exports"]
+          },
+          "c045": {
+            "workspaces": ["@vitejs/test-dep-a"]
+          },
+          "c046": {
+            "workspaces": ["@vitejs/test-dep-alias-using-absolute-path"]
+          },
+          "c047": {
+            "workspaces": ["@vitejs/test-dep-browser-false"]
+          },
+          "c048": {
+            "workspaces": ["@vitejs/test-dep-cjs-browser-field"]
+          },
+          "c049": {
+            "workspaces": ["@vitejs/test-dep-cjs-browser-field-bare"]
+          },
+          "c050": {
+            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-cjs"]
+          },
+          "c051": {
+            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-esm"]
+          },
+          "c052": {
+            "workspaces": ["@vitejs/test-dep-cjs-css-main-field"]
+          },
+          "c053": {
+            "workspaces": ["@vitejs/test-dep-cjs-external-package-omit-js-suffix"]
+          },
+          "c054": {
+            "workspaces": ["@vitejs/test-dep-cjs-for-injected-import"]
+          },
+          "c055": {
+            "workspaces": ["@vitejs/test-dep-cjs-require-css-main-field"]
+          },
+          "c056": {
+            "workspaces": ["@vitejs/test-dep-cjs-with-assets"]
+          },
+          "c057": {
+            "workspaces": ["@vitejs/test-dep-cjs-with-es-module-flag"]
+          },
+          "c058": {
+            "workspaces": ["@vitejs/test-dep-cjs-with-external-deps"]
+          },
+          "c059": {
+            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-babel"]
+          },
+          "c060": {
+            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-oxc"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:668ab966a3f0eb211a2ef0af43ce528a82bf71cc1175e331d30cc10c3725ce0c",
+      "changedFiles": 2,
+      "planner": {
+        "graphDigest": "sha256:d5ee83fa4688a4430d5f7eea4b7de76f6becfc3d8f64573a6674e3b3475db529",
+        "components": 248,
+        "unknown": 2,
+        "unknownReasons": ["the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads", "not valid JSON"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: pnpm-workspace.yaml (the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads), playground/resolve/utf8-bom-package/package.json (not valid JSON)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c038",
+            "c039",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:d5ee83fa4688a4430d5f7eea4b7de76f6becfc3d8f64573a6674e3b3475db529",
+        "components": 248,
+        "unknown": 2,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: pnpm-workspace.yaml (the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads), playground/resolve/utf8-bom-package/package.json (not valid JSON)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c038",
+            "c039",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 254,
+        "byKind": {
+          "trees": 2,
+          "blobs": 252
+        },
+        "statuses": {
+          "200": 254
+        },
+        "bytes": 2151110,
+        "largestResponse": 983193,
+        "latencyMs": {
+          "p50": 235,
+          "p95": 323,
+          "max": 837,
+          "sum": 62719
+        },
+        "wallMs": 62938,
+        "cache": {
+          "hits": 258,
+          "withoutCache": 512,
+          "saved": 258,
+          "hitRate": 0.504
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 256,
+          "remainingAfter": 3379,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "vite-rename",
+      "categories": ["JavaScript/TypeScript monorepo", "component rename"],
+      "repository": "vitejs/vite",
+      "base": "085a0ab704bf1a698d459d625a5c955d27b73134",
+      "head": "3dcf7bd9418e02282cbfa0254ace59fe702c11bd",
+      "notes": "playground/import-assertion renamed to playground/import-attribute, with its dependency package",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["node"],
+        "jobs": {
+          "c001": {
+            "workspaces": [
+              "@vitejs/longfilename-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ]
+          },
+          "c002": {
+            "workspaces": ["@vitejs/monorepo-docs"]
+          },
+          "c003": {
+            "workspaces": ["@vitejs/plugin-legacy"]
+          },
+          "c004": {
+            "workspaces": ["@vitejs/require"]
+          },
+          "c005": {
+            "workspaces": ["@vitejs/self-referencing"]
+          },
+          "c006": {
+            "workspaces": ["@vitejs/test-added-in-entries"]
+          },
+          "c007": {
+            "workspaces": ["@vitejs/test-alias"]
+          },
+          "c008": {
+            "workspaces": ["@vitejs/test-alias-original"]
+          },
+          "c009": {
+            "workspaces": ["@vitejs/test-aliased-module"]
+          },
+          "c010": {
+            "workspaces": ["@vitejs/test-assets"]
+          },
+          "c011": {
+            "workspaces": ["@vitejs/test-assets-sanitize"]
+          },
+          "c012": {
+            "workspaces": ["@vitejs/test-backend-integration"]
+          },
+          "c013": {
+            "workspaces": ["@vitejs/test-base-conflict"]
+          },
+          "c014": {
+            "workspaces": ["@vitejs/test-blue-app"]
+          },
+          "c015": {
+            "workspaces": ["@vitejs/test-browser-exports"]
+          },
+          "c016": {
+            "workspaces": ["@vitejs/test-build-old"]
+          },
+          "c017": {
+            "workspaces": ["@vitejs/test-chunk-importmap"]
+          },
+          "c018": {
+            "workspaces": ["@vitejs/test-cli"]
+          },
+          "c019": {
+            "workspaces": ["@vitejs/test-cli-module"]
+          },
+          "c020": {
+            "workspaces": ["@vitejs/test-client-reload"]
+          },
+          "c021": {
+            "workspaces": ["@vitejs/test-commonjs-dep"]
+          },
+          "c022": {
+            "workspaces": ["@vitejs/test-csp"]
+          },
+          "c023": {
+            "workspaces": ["@vitejs/test-css"]
+          },
+          "c024": {
+            "workspaces": ["@vitejs/test-css-codesplit"]
+          },
+          "c025": {
+            "workspaces": ["@vitejs/test-css-codesplit-cjs"]
+          },
+          "c026": {
+            "workspaces": ["@vitejs/test-css-dep"]
+          },
+          "c027": {
+            "workspaces": ["@vitejs/test-css-dep-exports"]
+          },
+          "c028": {
+            "workspaces": ["@vitejs/test-css-dynamic-import"]
+          },
+          "c029": {
+            "workspaces": ["@vitejs/test-css-js-dep"]
+          },
+          "c030": {
+            "workspaces": ["@vitejs/test-css-lib"]
+          },
+          "c031": {
+            "workspaces": ["@vitejs/test-css-lightningcss"]
+          },
+          "c032": {
+            "workspaces": ["@vitejs/test-css-lightningcss-proxy"]
+          },
+          "c033": {
+            "workspaces": ["@vitejs/test-css-lightningcss-root"]
+          },
+          "c034": {
+            "workspaces": ["@vitejs/test-css-no-codesplit"]
+          },
+          "c035": {
+            "workspaces": ["@vitejs/test-css-proxy-dep"]
+          },
+          "c036": {
+            "workspaces": ["@vitejs/test-css-proxy-dep-nested"]
+          },
+          "c037": {
+            "workspaces": ["@vitejs/test-css-sourcemap"]
+          },
+          "c038": {
+            "workspaces": ["@vitejs/test-data-uri"]
+          },
+          "c039": {
+            "workspaces": ["@vitejs/test-deep-import"]
+          },
+          "c040": {
+            "workspaces": ["@vitejs/test-define"]
+          },
+          "c041": {
+            "workspaces": ["@vitejs/test-define-properties-exports"]
+          },
+          "c042": {
+            "workspaces": ["@vitejs/test-define-property-exports"]
+          },
+          "c043": {
+            "workspaces": ["@vitejs/test-dep-a"]
+          },
+          "c044": {
+            "workspaces": ["@vitejs/test-dep-alias-using-absolute-path"]
+          },
+          "c045": {
+            "workspaces": ["@vitejs/test-dep-cjs-browser-field"]
+          },
+          "c046": {
+            "workspaces": ["@vitejs/test-dep-cjs-browser-field-bare"]
+          },
+          "c047": {
+            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-cjs"]
+          },
+          "c048": {
+            "workspaces": ["@vitejs/test-dep-cjs-compiled-from-esm"]
+          },
+          "c049": {
+            "workspaces": ["@vitejs/test-dep-cjs-css-main-field"]
+          },
+          "c050": {
+            "workspaces": ["@vitejs/test-dep-cjs-external-package-omit-js-suffix"]
+          },
+          "c051": {
+            "workspaces": ["@vitejs/test-dep-cjs-require-css-main-field"]
+          },
+          "c052": {
+            "workspaces": ["@vitejs/test-dep-cjs-with-assets"]
+          },
+          "c053": {
+            "workspaces": ["@vitejs/test-dep-cjs-with-es-module-flag"]
+          },
+          "c054": {
+            "workspaces": ["@vitejs/test-dep-cjs-with-external-deps"]
+          },
+          "c055": {
+            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-babel"]
+          },
+          "c056": {
+            "workspaces": ["@vitejs/test-dep-class-field-sourcemap-oxc"]
+          },
+          "c057": {
+            "workspaces": ["@vitejs/test-dep-css-require"]
+          },
+          "c058": {
+            "workspaces": ["@vitejs/test-dep-esbuild-plugin-transform"]
+          },
+          "c059": {
+            "workspaces": ["@vitejs/test-dep-esm-dummy-node-builtin"]
+          },
+          "c060": {
+            "workspaces": ["@vitejs/test-dep-esm-external"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:e8a6788af59445937ae934e41eb2d070f6a9f3c0eb473847f012e8394675d618",
+      "changedFiles": 15,
+      "planner": {
+        "graphDigest": "sha256:b461cb3addea4f89f037a0de2665d46d4f6b13f92b538d7c523338d81c7258a1",
+        "components": 230,
+        "unknown": 2,
+        "unknownReasons": ["the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads", "not valid JSON"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: pnpm-workspace.yaml (the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads), playground/resolve/utf8-bom-package/package.json (not valid JSON)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c038",
+            "c039",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:b461cb3addea4f89f037a0de2665d46d4f6b13f92b538d7c523338d81c7258a1",
+        "components": 230,
+        "unknown": 2,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: pnpm-workspace.yaml (the member pattern \"packages/**/__tests__/**\" isn't one ci-kit reads), playground/resolve/utf8-bom-package/package.json (not valid JSON)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c038",
+            "c039",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 236,
+        "byKind": {
+          "trees": 2,
+          "blobs": 234
+        },
+        "statuses": {
+          "200": 236
+        },
+        "bytes": 1909694,
+        "largestResponse": 868818,
+        "latencyMs": {
+          "p50": 266,
+          "p95": 355,
+          "max": 2878,
+          "sum": 67331
+        },
+        "wallMs": 67543,
+        "cache": {
+          "hits": 236,
+          "withoutCache": 472,
+          "saved": 236,
+          "hitRate": 0.5
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 254,
+          "remainingAfter": 4688,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "babel-add",
+      "categories": ["JavaScript/TypeScript monorepo", "component addition"],
+      "repository": "babel/babel",
+      "base": "3d2976372bebbb8f7a910de1de95bf52fc9275d5",
+      "head": "df953746867bfa99abc202111666845305911e5d",
+      "notes": "adds packages/babel-plugin-proposal-filtered-namespaces",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["node"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["@babel-internal/runtime-integration-rollup"]
+          },
+          "c002": {
+            "workspaces": ["@babel-internal/runtime-integration-src"]
+          },
+          "c003": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-3"]
+          },
+          "c004": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-4"]
+          },
+          "c005": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-5"]
+          },
+          "c006": {
+            "workspaces": ["@babel/benchmark"]
+          },
+          "c007": {
+            "workspaces": ["@babel/build-external-helpers"]
+          },
+          "c008": {
+            "workspaces": ["@babel/cli"]
+          },
+          "c009": {
+            "workspaces": ["@babel/code-frame"]
+          },
+          "c010": {
+            "workspaces": ["@babel/compat-data"]
+          },
+          "c011": {
+            "workspaces": ["@babel/core"]
+          },
+          "c012": {
+            "workspaces": ["@babel/eslint-parser"]
+          },
+          "c013": {
+            "workspaces": ["@babel/eslint-plugin"]
+          },
+          "c014": {
+            "workspaces": ["@babel/eslint-plugin-development"]
+          },
+          "c015": {
+            "workspaces": ["@babel/eslint-plugin-development-internal"]
+          },
+          "c016": {
+            "workspaces": ["@babel/eslint-shared-fixtures"]
+          },
+          "c017": {
+            "workspaces": ["@babel/eslint-tests"]
+          },
+          "c018": {
+            "workspaces": ["@babel/generator"]
+          },
+          "c019": {
+            "workspaces": ["@babel/helper-annotate-as-pure"]
+          },
+          "c020": {
+            "workspaces": ["@babel/helper-builder-react-jsx"]
+          },
+          "c021": {
+            "workspaces": ["@babel/helper-check-duplicate-nodes"]
+          },
+          "c022": {
+            "workspaces": ["@babel/helper-compilation-targets"]
+          },
+          "c023": {
+            "workspaces": ["@babel/helper-create-class-features-plugin"]
+          },
+          "c024": {
+            "workspaces": ["@babel/helper-create-regexp-features-plugin"]
+          },
+          "c025": {
+            "workspaces": ["@babel/helper-fixtures"]
+          },
+          "c026": {
+            "workspaces": ["@babel/helper-globals"]
+          },
+          "c027": {
+            "workspaces": ["@babel/helper-import-to-platform-api"]
+          },
+          "c028": {
+            "workspaces": ["@babel/helper-member-expression-to-functions"]
+          },
+          "c029": {
+            "workspaces": ["@babel/helper-module-imports"]
+          },
+          "c030": {
+            "workspaces": ["@babel/helper-module-transforms"]
+          },
+          "c031": {
+            "workspaces": ["@babel/helper-optimise-call-expression"]
+          },
+          "c032": {
+            "workspaces": ["@babel/helper-plugin-test-runner"]
+          },
+          "c033": {
+            "workspaces": ["@babel/helper-plugin-utils"]
+          },
+          "c034": {
+            "workspaces": ["@babel/helper-remap-async-to-generator"]
+          },
+          "c035": {
+            "workspaces": ["@babel/helper-replace-supers"]
+          },
+          "c036": {
+            "workspaces": ["@babel/helper-skip-transparent-expression-wrappers"]
+          },
+          "c037": {
+            "workspaces": ["@babel/helper-string-parser"]
+          },
+          "c038": {
+            "workspaces": ["@babel/helper-transform-fixture-test-runner"]
+          },
+          "c039": {
+            "workspaces": ["@babel/helper-validator-identifier"]
+          },
+          "c040": {
+            "workspaces": ["@babel/helper-validator-option"]
+          },
+          "c041": {
+            "workspaces": ["@babel/helper-wrap-function"]
+          },
+          "c042": {
+            "workspaces": ["@babel/helpers"]
+          },
+          "c043": {
+            "workspaces": ["@babel/node"]
+          },
+          "c044": {
+            "workspaces": ["@babel/parser"]
+          },
+          "c045": {
+            "workspaces": ["@babel/plugin-bugfix-firefox-class-in-computed-class-key"]
+          },
+          "c046": {
+            "workspaces": ["@babel/plugin-bugfix-safari-class-field-initializer-scope"]
+          },
+          "c047": {
+            "workspaces": ["@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"]
+          },
+          "c048": {
+            "workspaces": ["@babel/plugin-bugfix-safari-rest-destructuring-rhs-array"]
+          },
+          "c049": {
+            "workspaces": ["@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"]
+          },
+          "c050": {
+            "workspaces": ["@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"]
+          },
+          "c051": {
+            "workspaces": ["@babel/plugin-codemod-object-assign-to-object-spread"]
+          },
+          "c052": {
+            "workspaces": ["@babel/plugin-codemod-optional-catch-binding"]
+          },
+          "c053": {
+            "workspaces": ["@babel/plugin-external-helpers"]
+          },
+          "c054": {
+            "workspaces": ["@babel/plugin-proposal-async-do-expressions"]
+          },
+          "c055": {
+            "workspaces": ["@babel/plugin-proposal-bytes-modules"]
+          },
+          "c056": {
+            "workspaces": ["@babel/plugin-proposal-decorators"]
+          },
+          "c057": {
+            "workspaces": ["@babel/plugin-proposal-destructuring-private"]
+          },
+          "c058": {
+            "workspaces": ["@babel/plugin-proposal-discard-binding"]
+          },
+          "c059": {
+            "workspaces": ["@babel/plugin-proposal-do-expressions"]
+          },
+          "c060": {
+            "workspaces": ["@babel/plugin-proposal-export-default-from"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:11fa3e15002063d982e0aa5fcc4db907f73ae3de29571ad3dddc954316e42014",
+      "changedFiles": 168,
+      "planner": {
+        "graphDigest": "sha256:cc3e2ac001b32e1a7db96ca0724ff4cbf30fe9377ef03104a69f7dcde9ef1283",
+        "components": 166,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "affects @babel-internal/runtime-integration-rollup, @babel-internal/runtime-integration-src, @babel-internal/runtime-integration-webpack-3, @babel-internal/runtime-integration-webpack-4, @babel-internal/runtime-integration-webpack-5, @babel/benchmark, @babel/build-external-helpers, @babel/cli, @babel/core, @babel/eslint-parser, @babel/eslint-plugin, @babel/eslint-shared-fixtures, @babel/eslint-tests, @babel/generator, @babel/helper-annotate-as-pure, @babel/helper-builder-react-jsx, @babel/helper-check-duplicate-nodes, @babel/helper-compilation-targets, @babel/helper-create-class-features-plugin, @babel/helper-create-regexp-features-plugin, @babel/helper-fixtures, @babel/helper-import-to-platform-api, @babel/helper-member-expression-to-functions, @babel/helper-module-imports, @babel/helper-module-transforms, @babel/helper-optimise-call-expression, @babel/helper-plugin-test-runner, @babel/helper-plugin-utils, @babel/helper-remap-async-to-generator, @babel/helper-replace-supers, @babel/helper-skip-transparent-expression-wrappers, @babel/helper-transform-fixture-test-runner, @babel/helper-wrap-function, @babel/helpers, @babel/node, @babel/parser, @babel/plugin-bugfix-firefox-class-in-computed-class-key, @babel/plugin-bugfix-safari-class-field-initializer-scope, @babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression, @babel/plugin-bugfix-safari-rest-destructuring-rhs-array, @babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining, @babel/plugin-bugfix-v8-static-class-fields-redefine-readonly, @babel/plugin-codemod-object-assign-to-object-spread, @babel/plugin-codemod-optional-catch-binding, @babel/plugin-external-helpers, @babel/plugin-proposal-async-do-expressions, @babel/plugin-proposal-bytes-modules, @babel/plugin-proposal-decorators, @babel/plugin-proposal-destructuring-private, @babel/plugin-proposal-discard-binding, @babel/plugin-proposal-do-expressions, @babel/plugin-proposal-export-default-from, @babel/plugin-proposal-filtered-namespaces, @babel/plugin-proposal-function-bind, @babel/plugin-proposal-function-sent, @babel/plugin-proposal-import-defer, @babel/plugin-proposal-import-wasm-source, @babel/plugin-proposal-optional-chaining-assign, @babel/plugin-proposal-partial-application, @babel/plugin-proposal-pipeline-operator, @babel/plugin-proposal-text-modules, @babel/plugin-proposal-throw-expressions, @babel/plugin-syntax-async-do-expressions, @babel/plugin-syntax-decorators, @babel/plugin-syntax-destructuring-private, @babel/plugin-syntax-do-expressions, @babel/plugin-syntax-export-default-from, @babel/plugin-syntax-flow, @babel/plugin-syntax-function-bind, @babel/plugin-syntax-function-sent, @babel/plugin-syntax-import-defer, @babel/plugin-syntax-import-source, @babel/plugin-syntax-jsx, @babel/plugin-syntax-module-blocks, @babel/plugin-syntax-optional-chaining-assign, @babel/plugin-syntax-partial-application, @babel/plugin-syntax-pipeline-operator, @babel/plugin-syntax-throw-expressions, @babel/plugin-syntax-typescript, @babel/plugin-transform-arrow-functions, @babel/plugin-transform-async-generator-functions, @babel/plugin-transform-async-to-generator, @babel/plugin-transform-block-scoped-functions, @babel/plugin-transform-block-scoping, @babel/plugin-transform-class-properties, @babel/plugin-transform-class-static-block, @babel/plugin-transform-classes, @babel/plugin-transform-computed-properties, @babel/plugin-transform-destructuring, @babel/plugin-transform-dotall-regex, @babel/plugin-transform-duplicate-keys, @babel/plugin-transform-duplicate-named-capturing-groups-regex, @babel/plugin-transform-dynamic-import, @babel/plugin-transform-explicit-resource-management, @babel/plugin-transform-exponentiation-operator, @babel/plugin-transform-export-namespace-from, @babel/plugin-transform-flow-comments, @babel/plugin-transform-flow-strip-types, @babel/plugin-transform-for-of, @babel/plugin-transform-function-name, @babel/plugin-transform-instanceof, @babel/plugin-transform-jscript, @babel/plugin-transform-json-modules, @babel/plugin-transform-json-strings, @babel/plugin-transform-literals, @babel/plugin-transform-logical-assignment-operators, @babel/plugin-transform-member-expression-literals, @babel/plugin-transform-modules-amd, @babel/plugin-transform-modules-commonjs, @babel/plugin-transform-modules-systemjs, @babel/plugin-transform-modules-umd, @babel/plugin-transform-named-capturing-groups-regex, @babel/plugin-transform-new-target, @babel/plugin-transform-nullish-coalescing-operator, @babel/plugin-transform-numeric-separator, @babel/plugin-transform-object-rest-spread, @babel/plugin-transform-object-super, @babel/plugin-transform-optional-catch-binding, @babel/plugin-transform-optional-chaining, @babel/plugin-transform-parameters, @babel/plugin-transform-private-methods, @babel/plugin-transform-private-property-in-object, @babel/plugin-transform-property-literals, @babel/plugin-transform-proto-to-assign, @babel/plugin-transform-react-constant-elements, @babel/plugin-transform-react-display-name, @babel/plugin-transform-react-inline-elements, @babel/plugin-transform-react-jsx, @babel/plugin-transform-react-jsx-development, @babel/plugin-transform-react-pure-annotations, @babel/plugin-transform-regenerator, @babel/plugin-transform-regexp-modifiers, @babel/plugin-transform-reserved-words, @babel/plugin-transform-runtime, @babel/plugin-transform-shorthand-properties, @babel/plugin-transform-spread, @babel/plugin-transform-sticky-regex, @babel/plugin-transform-strict-mode, @babel/plugin-transform-template-literals, @babel/plugin-transform-typeof-symbol, @babel/plugin-transform-typescript, @babel/plugin-transform-unicode-escapes, @babel/plugin-transform-unicode-property-regex, @babel/plugin-transform-unicode-regex, @babel/plugin-transform-unicode-sets-regex, @babel/preset-env, @babel/preset-flow, @babel/preset-react, @babel/preset-typescript, @babel/register, @babel/runtime, @babel/runtime-corejs3, @babel/standalone, @babel/template, @babel/test-esm, @babel/traverse, @babel/types, babel",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c011",
+            "c012",
+            "c013",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c038",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:cc3e2ac001b32e1a7db96ca0724ff4cbf30fe9377ef03104a69f7dcde9ef1283",
+        "components": 166,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "affects @babel-internal/runtime-integration-rollup, @babel-internal/runtime-integration-src, @babel-internal/runtime-integration-webpack-3, @babel-internal/runtime-integration-webpack-4, @babel-internal/runtime-integration-webpack-5, @babel/benchmark, @babel/build-external-helpers, @babel/cli, @babel/core, @babel/eslint-parser, @babel/eslint-plugin, @babel/eslint-shared-fixtures, @babel/eslint-tests, @babel/generator, @babel/helper-annotate-as-pure, @babel/helper-builder-react-jsx, @babel/helper-check-duplicate-nodes, @babel/helper-compilation-targets, @babel/helper-create-class-features-plugin, @babel/helper-create-regexp-features-plugin, @babel/helper-fixtures, @babel/helper-import-to-platform-api, @babel/helper-member-expression-to-functions, @babel/helper-module-imports, @babel/helper-module-transforms, @babel/helper-optimise-call-expression, @babel/helper-plugin-test-runner, @babel/helper-plugin-utils, @babel/helper-remap-async-to-generator, @babel/helper-replace-supers, @babel/helper-skip-transparent-expression-wrappers, @babel/helper-transform-fixture-test-runner, @babel/helper-wrap-function, @babel/helpers, @babel/node, @babel/parser, @babel/plugin-bugfix-firefox-class-in-computed-class-key, @babel/plugin-bugfix-safari-class-field-initializer-scope, @babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression, @babel/plugin-bugfix-safari-rest-destructuring-rhs-array, @babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining, @babel/plugin-bugfix-v8-static-class-fields-redefine-readonly, @babel/plugin-codemod-object-assign-to-object-spread, @babel/plugin-codemod-optional-catch-binding, @babel/plugin-external-helpers, @babel/plugin-proposal-async-do-expressions, @babel/plugin-proposal-bytes-modules, @babel/plugin-proposal-decorators, @babel/plugin-proposal-destructuring-private, @babel/plugin-proposal-discard-binding, @babel/plugin-proposal-do-expressions, @babel/plugin-proposal-export-default-from, @babel/plugin-proposal-filtered-namespaces, @babel/plugin-proposal-function-bind, @babel/plugin-proposal-function-sent, @babel/plugin-proposal-import-defer, @babel/plugin-proposal-import-wasm-source, @babel/plugin-proposal-optional-chaining-assign, @babel/plugin-proposal-partial-application, @babel/plugin-proposal-pipeline-operator, @babel/plugin-proposal-text-modules, @babel/plugin-proposal-throw-expressions, @babel/plugin-syntax-async-do-expressions, @babel/plugin-syntax-decorators, @babel/plugin-syntax-destructuring-private, @babel/plugin-syntax-do-expressions, @babel/plugin-syntax-export-default-from, @babel/plugin-syntax-flow, @babel/plugin-syntax-function-bind, @babel/plugin-syntax-function-sent, @babel/plugin-syntax-import-defer, @babel/plugin-syntax-import-source, @babel/plugin-syntax-jsx, @babel/plugin-syntax-module-blocks, @babel/plugin-syntax-optional-chaining-assign, @babel/plugin-syntax-partial-application, @babel/plugin-syntax-pipeline-operator, @babel/plugin-syntax-throw-expressions, @babel/plugin-syntax-typescript, @babel/plugin-transform-arrow-functions, @babel/plugin-transform-async-generator-functions, @babel/plugin-transform-async-to-generator, @babel/plugin-transform-block-scoped-functions, @babel/plugin-transform-block-scoping, @babel/plugin-transform-class-properties, @babel/plugin-transform-class-static-block, @babel/plugin-transform-classes, @babel/plugin-transform-computed-properties, @babel/plugin-transform-destructuring, @babel/plugin-transform-dotall-regex, @babel/plugin-transform-duplicate-keys, @babel/plugin-transform-duplicate-named-capturing-groups-regex, @babel/plugin-transform-dynamic-import, @babel/plugin-transform-explicit-resource-management, @babel/plugin-transform-exponentiation-operator, @babel/plugin-transform-export-namespace-from, @babel/plugin-transform-flow-comments, @babel/plugin-transform-flow-strip-types, @babel/plugin-transform-for-of, @babel/plugin-transform-function-name, @babel/plugin-transform-instanceof, @babel/plugin-transform-jscript, @babel/plugin-transform-json-modules, @babel/plugin-transform-json-strings, @babel/plugin-transform-literals, @babel/plugin-transform-logical-assignment-operators, @babel/plugin-transform-member-expression-literals, @babel/plugin-transform-modules-amd, @babel/plugin-transform-modules-commonjs, @babel/plugin-transform-modules-systemjs, @babel/plugin-transform-modules-umd, @babel/plugin-transform-named-capturing-groups-regex, @babel/plugin-transform-new-target, @babel/plugin-transform-nullish-coalescing-operator, @babel/plugin-transform-numeric-separator, @babel/plugin-transform-object-rest-spread, @babel/plugin-transform-object-super, @babel/plugin-transform-optional-catch-binding, @babel/plugin-transform-optional-chaining, @babel/plugin-transform-parameters, @babel/plugin-transform-private-methods, @babel/plugin-transform-private-property-in-object, @babel/plugin-transform-property-literals, @babel/plugin-transform-proto-to-assign, @babel/plugin-transform-react-constant-elements, @babel/plugin-transform-react-display-name, @babel/plugin-transform-react-inline-elements, @babel/plugin-transform-react-jsx, @babel/plugin-transform-react-jsx-development, @babel/plugin-transform-react-pure-annotations, @babel/plugin-transform-regenerator, @babel/plugin-transform-regexp-modifiers, @babel/plugin-transform-reserved-words, @babel/plugin-transform-runtime, @babel/plugin-transform-shorthand-properties, @babel/plugin-transform-spread, @babel/plugin-transform-sticky-regex, @babel/plugin-transform-strict-mode, @babel/plugin-transform-template-literals, @babel/plugin-transform-typeof-symbol, @babel/plugin-transform-typescript, @babel/plugin-transform-unicode-escapes, @babel/plugin-transform-unicode-property-regex, @babel/plugin-transform-unicode-regex, @babel/plugin-transform-unicode-sets-regex, @babel/preset-env, @babel/preset-flow, @babel/preset-react, @babel/preset-typescript, @babel/register, @babel/runtime, @babel/runtime-corejs3, @babel/standalone, @babel/template, @babel/test-esm, @babel/traverse, @babel/types, babel",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c011",
+            "c012",
+            "c013",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c038",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 171,
+        "byKind": {
+          "trees": 2,
+          "blobs": 169
+        },
+        "statuses": {
+          "200": 171
+        },
+        "bytes": 25171992,
+        "largestResponse": 12391207,
+        "latencyMs": {
+          "p50": 268,
+          "p95": 352,
+          "max": 1371,
+          "sum": 48799
+        },
+        "wallMs": 49074,
+        "cache": {
+          "hits": 162,
+          "withoutCache": 333,
+          "saved": 162,
+          "hitRate": 0.486
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 177,
+          "remainingAfter": 4511,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "babel-remove",
+      "categories": ["JavaScript/TypeScript monorepo", "component removal"],
+      "repository": "babel/babel",
+      "base": "06cd2d23522259ad098b456beef81d7b0ce9fcb1",
+      "head": "3035a9242af17fc9153bcee56c6ccad10afd0dbf",
+      "notes": "removes three syntax plugin packages",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["node"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["@babel-internal/runtime-integration-rollup"]
+          },
+          "c002": {
+            "workspaces": ["@babel-internal/runtime-integration-src"]
+          },
+          "c003": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-3"]
+          },
+          "c004": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-4"]
+          },
+          "c005": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-5"]
+          },
+          "c006": {
+            "workspaces": ["@babel/benchmark"]
+          },
+          "c007": {
+            "workspaces": ["@babel/build-external-helpers"]
+          },
+          "c008": {
+            "workspaces": ["@babel/cli"]
+          },
+          "c009": {
+            "workspaces": ["@babel/code-frame"]
+          },
+          "c010": {
+            "workspaces": ["@babel/compat-data"]
+          },
+          "c011": {
+            "workspaces": ["@babel/core"]
+          },
+          "c012": {
+            "workspaces": ["@babel/eslint-parser"]
+          },
+          "c013": {
+            "workspaces": ["@babel/eslint-plugin"]
+          },
+          "c014": {
+            "workspaces": ["@babel/eslint-plugin-development"]
+          },
+          "c015": {
+            "workspaces": ["@babel/eslint-plugin-development-internal"]
+          },
+          "c016": {
+            "workspaces": ["@babel/eslint-shared-fixtures"]
+          },
+          "c017": {
+            "workspaces": ["@babel/eslint-tests"]
+          },
+          "c018": {
+            "workspaces": ["@babel/generator"]
+          },
+          "c019": {
+            "workspaces": ["@babel/helper-annotate-as-pure"]
+          },
+          "c020": {
+            "workspaces": ["@babel/helper-builder-react-jsx"]
+          },
+          "c021": {
+            "workspaces": ["@babel/helper-check-duplicate-nodes"]
+          },
+          "c022": {
+            "workspaces": ["@babel/helper-compilation-targets"]
+          },
+          "c023": {
+            "workspaces": ["@babel/helper-create-class-features-plugin"]
+          },
+          "c024": {
+            "workspaces": ["@babel/helper-create-regexp-features-plugin"]
+          },
+          "c025": {
+            "workspaces": ["@babel/helper-fixtures"]
+          },
+          "c026": {
+            "workspaces": ["@babel/helper-globals"]
+          },
+          "c027": {
+            "workspaces": ["@babel/helper-import-to-platform-api"]
+          },
+          "c028": {
+            "workspaces": ["@babel/helper-member-expression-to-functions"]
+          },
+          "c029": {
+            "workspaces": ["@babel/helper-module-imports"]
+          },
+          "c030": {
+            "workspaces": ["@babel/helper-module-transforms"]
+          },
+          "c031": {
+            "workspaces": ["@babel/helper-optimise-call-expression"]
+          },
+          "c032": {
+            "workspaces": ["@babel/helper-plugin-test-runner"]
+          },
+          "c033": {
+            "workspaces": ["@babel/helper-plugin-utils"]
+          },
+          "c034": {
+            "workspaces": ["@babel/helper-remap-async-to-generator"]
+          },
+          "c035": {
+            "workspaces": ["@babel/helper-replace-supers"]
+          },
+          "c036": {
+            "workspaces": ["@babel/helper-simple-access"]
+          },
+          "c037": {
+            "workspaces": ["@babel/helper-skip-transparent-expression-wrappers"]
+          },
+          "c038": {
+            "workspaces": ["@babel/helper-string-parser"]
+          },
+          "c039": {
+            "workspaces": ["@babel/helper-transform-fixture-test-runner"]
+          },
+          "c040": {
+            "workspaces": ["@babel/helper-validator-identifier"]
+          },
+          "c041": {
+            "workspaces": ["@babel/helper-validator-option"]
+          },
+          "c042": {
+            "workspaces": ["@babel/helper-wrap-function"]
+          },
+          "c043": {
+            "workspaces": ["@babel/helpers"]
+          },
+          "c044": {
+            "workspaces": ["@babel/node"]
+          },
+          "c045": {
+            "workspaces": ["@babel/parser"]
+          },
+          "c046": {
+            "workspaces": ["@babel/plugin-bugfix-firefox-class-in-computed-class-key"]
+          },
+          "c047": {
+            "workspaces": ["@babel/plugin-bugfix-safari-class-field-initializer-scope"]
+          },
+          "c048": {
+            "workspaces": ["@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"]
+          },
+          "c049": {
+            "workspaces": ["@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"]
+          },
+          "c050": {
+            "workspaces": ["@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"]
+          },
+          "c051": {
+            "workspaces": ["@babel/plugin-codemod-object-assign-to-object-spread"]
+          },
+          "c052": {
+            "workspaces": ["@babel/plugin-codemod-optional-catch-binding"]
+          },
+          "c053": {
+            "workspaces": ["@babel/plugin-external-helpers"]
+          },
+          "c054": {
+            "workspaces": ["@babel/plugin-proposal-async-do-expressions"]
+          },
+          "c055": {
+            "workspaces": ["@babel/plugin-proposal-decorators"]
+          },
+          "c056": {
+            "workspaces": ["@babel/plugin-proposal-destructuring-private"]
+          },
+          "c057": {
+            "workspaces": ["@babel/plugin-proposal-discard-binding"]
+          },
+          "c058": {
+            "workspaces": ["@babel/plugin-proposal-do-expressions"]
+          },
+          "c059": {
+            "workspaces": ["@babel/plugin-proposal-export-default-from"]
+          },
+          "c060": {
+            "workspaces": ["@babel/plugin-proposal-function-bind"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:10f6d5502f4d3964f31ee2a2e456ef9540dd620ca7656231a120fce3653803fb",
+      "changedFiles": 32,
+      "planner": {
+        "graphDigest": "sha256:31e17313d200abe8ead3fa3316c66d3cb2ada428754ade30889c8b2d01b2ceef",
+        "components": 168,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "affects @babel/benchmark, @babel/build-external-helpers, @babel/cli, @babel/core, @babel/eslint-parser, @babel/eslint-plugin, @babel/eslint-plugin-development-internal, @babel/eslint-shared-fixtures, @babel/eslint-tests, @babel/generator, @babel/helper-annotate-as-pure, @babel/helper-builder-react-jsx, @babel/helper-check-duplicate-nodes, @babel/helper-compilation-targets, @babel/helper-create-class-features-plugin, @babel/helper-create-regexp-features-plugin, @babel/helper-fixtures, @babel/helper-import-to-platform-api, @babel/helper-member-expression-to-functions, @babel/helper-module-imports, @babel/helper-module-transforms, @babel/helper-optimise-call-expression, @babel/helper-plugin-test-runner, @babel/helper-plugin-utils, @babel/helper-remap-async-to-generator, @babel/helper-replace-supers, @babel/helper-simple-access, @babel/helper-skip-transparent-expression-wrappers, @babel/helper-transform-fixture-test-runner, @babel/helper-wrap-function, @babel/helpers, @babel/node, @babel/parser, @babel/plugin-bugfix-firefox-class-in-computed-class-key, @babel/plugin-bugfix-safari-class-field-initializer-scope, @babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression, @babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining, @babel/plugin-bugfix-v8-static-class-fields-redefine-readonly, @babel/plugin-codemod-object-assign-to-object-spread, @babel/plugin-codemod-optional-catch-binding, @babel/plugin-external-helpers, @babel/plugin-proposal-async-do-expressions, @babel/plugin-proposal-decorators, @babel/plugin-proposal-destructuring-private, @babel/plugin-proposal-discard-binding, @babel/plugin-proposal-do-expressions, @babel/plugin-proposal-export-default-from, @babel/plugin-proposal-function-bind, @babel/plugin-proposal-function-sent, @babel/plugin-proposal-import-defer, @babel/plugin-proposal-import-wasm-source, @babel/plugin-proposal-optional-chaining-assign, @babel/plugin-proposal-partial-application, @babel/plugin-proposal-pipeline-operator, @babel/plugin-proposal-throw-expressions, @babel/plugin-syntax-async-do-expressions, @babel/plugin-syntax-decorators, @babel/plugin-syntax-destructuring-private, @babel/plugin-syntax-do-expressions, @babel/plugin-syntax-explicit-resource-management, @babel/plugin-syntax-export-default-from, @babel/plugin-syntax-flow, @babel/plugin-syntax-function-bind, @babel/plugin-syntax-function-sent, @babel/plugin-syntax-import-assertions, @babel/plugin-syntax-import-attributes, @babel/plugin-syntax-import-defer, @babel/plugin-syntax-import-source, @babel/plugin-syntax-jsx, @babel/plugin-syntax-module-blocks, @babel/plugin-syntax-optional-chaining-assign, @babel/plugin-syntax-partial-application, @babel/plugin-syntax-pipeline-operator, @babel/plugin-syntax-throw-expressions, @babel/plugin-syntax-typescript, @babel/plugin-transform-arrow-functions, @babel/plugin-transform-async-generator-functions, @babel/plugin-transform-async-to-generator, @babel/plugin-transform-block-scoped-functions, @babel/plugin-transform-block-scoping, @babel/plugin-transform-class-properties, @babel/plugin-transform-class-static-block, @babel/plugin-transform-classes, @babel/plugin-transform-computed-properties, @babel/plugin-transform-destructuring, @babel/plugin-transform-dotall-regex, @babel/plugin-transform-duplicate-keys, @babel/plugin-transform-duplicate-named-capturing-groups-regex, @babel/plugin-transform-dynamic-import, @babel/plugin-transform-explicit-resource-management, @babel/plugin-transform-exponentiation-operator, @babel/plugin-transform-export-namespace-from, @babel/plugin-transform-flow-comments, @babel/plugin-transform-flow-strip-types, @babel/plugin-transform-for-of, @babel/plugin-transform-function-name, @babel/plugin-transform-instanceof, @babel/plugin-transform-jscript, @babel/plugin-transform-json-modules, @babel/plugin-transform-json-strings, @babel/plugin-transform-literals, @babel/plugin-transform-logical-assignment-operators, @babel/plugin-transform-member-expression-literals, @babel/plugin-transform-modules-amd, @babel/plugin-transform-modules-commonjs, @babel/plugin-transform-modules-systemjs, @babel/plugin-transform-modules-umd, @babel/plugin-transform-named-capturing-groups-regex, @babel/plugin-transform-new-target, @babel/plugin-transform-nullish-coalescing-operator, @babel/plugin-transform-numeric-separator, @babel/plugin-transform-object-rest-spread, @babel/plugin-transform-object-set-prototype-of-to-assign, @babel/plugin-transform-object-super, @babel/plugin-transform-optional-catch-binding, @babel/plugin-transform-optional-chaining, @babel/plugin-transform-parameters, @babel/plugin-transform-private-methods, @babel/plugin-transform-private-property-in-object, @babel/plugin-transform-property-literals, @babel/plugin-transform-property-mutators, @babel/plugin-transform-proto-to-assign, @babel/plugin-transform-react-constant-elements, @babel/plugin-transform-react-display-name, @babel/plugin-transform-react-inline-elements, @babel/plugin-transform-react-jsx, @babel/plugin-transform-react-jsx-development, @babel/plugin-transform-react-pure-annotations, @babel/plugin-transform-regenerator, @babel/plugin-transform-regexp-modifiers, @babel/plugin-transform-reserved-words, @babel/plugin-transform-runtime, @babel/plugin-transform-shorthand-properties, @babel/plugin-transform-spread, @babel/plugin-transform-sticky-regex, @babel/plugin-transform-strict-mode, @babel/plugin-transform-template-literals, @babel/plugin-transform-typeof-symbol, @babel/plugin-transform-typescript, @babel/plugin-transform-unicode-escapes, @babel/plugin-transform-unicode-property-regex, @babel/plugin-transform-unicode-regex, @babel/plugin-transform-unicode-sets-regex, @babel/preset-env, @babel/preset-flow, @babel/preset-react, @babel/preset-typescript, @babel/register, @babel/standalone, @babel/template, @babel/traverse, @babel/types, babel",
+          "selected": [
+            "c006",
+            "c007",
+            "c008",
+            "c011",
+            "c012",
+            "c013",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c039",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:31e17313d200abe8ead3fa3316c66d3cb2ada428754ade30889c8b2d01b2ceef",
+        "components": 168,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "affects @babel/benchmark, @babel/build-external-helpers, @babel/cli, @babel/core, @babel/eslint-parser, @babel/eslint-plugin, @babel/eslint-plugin-development-internal, @babel/eslint-shared-fixtures, @babel/eslint-tests, @babel/generator, @babel/helper-annotate-as-pure, @babel/helper-builder-react-jsx, @babel/helper-check-duplicate-nodes, @babel/helper-compilation-targets, @babel/helper-create-class-features-plugin, @babel/helper-create-regexp-features-plugin, @babel/helper-fixtures, @babel/helper-import-to-platform-api, @babel/helper-member-expression-to-functions, @babel/helper-module-imports, @babel/helper-module-transforms, @babel/helper-optimise-call-expression, @babel/helper-plugin-test-runner, @babel/helper-plugin-utils, @babel/helper-remap-async-to-generator, @babel/helper-replace-supers, @babel/helper-simple-access, @babel/helper-skip-transparent-expression-wrappers, @babel/helper-transform-fixture-test-runner, @babel/helper-wrap-function, @babel/helpers, @babel/node, @babel/parser, @babel/plugin-bugfix-firefox-class-in-computed-class-key, @babel/plugin-bugfix-safari-class-field-initializer-scope, @babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression, @babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining, @babel/plugin-bugfix-v8-static-class-fields-redefine-readonly, @babel/plugin-codemod-object-assign-to-object-spread, @babel/plugin-codemod-optional-catch-binding, @babel/plugin-external-helpers, @babel/plugin-proposal-async-do-expressions, @babel/plugin-proposal-decorators, @babel/plugin-proposal-destructuring-private, @babel/plugin-proposal-discard-binding, @babel/plugin-proposal-do-expressions, @babel/plugin-proposal-export-default-from, @babel/plugin-proposal-function-bind, @babel/plugin-proposal-function-sent, @babel/plugin-proposal-import-defer, @babel/plugin-proposal-import-wasm-source, @babel/plugin-proposal-optional-chaining-assign, @babel/plugin-proposal-partial-application, @babel/plugin-proposal-pipeline-operator, @babel/plugin-proposal-throw-expressions, @babel/plugin-syntax-async-do-expressions, @babel/plugin-syntax-decorators, @babel/plugin-syntax-destructuring-private, @babel/plugin-syntax-do-expressions, @babel/plugin-syntax-explicit-resource-management, @babel/plugin-syntax-export-default-from, @babel/plugin-syntax-flow, @babel/plugin-syntax-function-bind, @babel/plugin-syntax-function-sent, @babel/plugin-syntax-import-assertions, @babel/plugin-syntax-import-attributes, @babel/plugin-syntax-import-defer, @babel/plugin-syntax-import-source, @babel/plugin-syntax-jsx, @babel/plugin-syntax-module-blocks, @babel/plugin-syntax-optional-chaining-assign, @babel/plugin-syntax-partial-application, @babel/plugin-syntax-pipeline-operator, @babel/plugin-syntax-throw-expressions, @babel/plugin-syntax-typescript, @babel/plugin-transform-arrow-functions, @babel/plugin-transform-async-generator-functions, @babel/plugin-transform-async-to-generator, @babel/plugin-transform-block-scoped-functions, @babel/plugin-transform-block-scoping, @babel/plugin-transform-class-properties, @babel/plugin-transform-class-static-block, @babel/plugin-transform-classes, @babel/plugin-transform-computed-properties, @babel/plugin-transform-destructuring, @babel/plugin-transform-dotall-regex, @babel/plugin-transform-duplicate-keys, @babel/plugin-transform-duplicate-named-capturing-groups-regex, @babel/plugin-transform-dynamic-import, @babel/plugin-transform-explicit-resource-management, @babel/plugin-transform-exponentiation-operator, @babel/plugin-transform-export-namespace-from, @babel/plugin-transform-flow-comments, @babel/plugin-transform-flow-strip-types, @babel/plugin-transform-for-of, @babel/plugin-transform-function-name, @babel/plugin-transform-instanceof, @babel/plugin-transform-jscript, @babel/plugin-transform-json-modules, @babel/plugin-transform-json-strings, @babel/plugin-transform-literals, @babel/plugin-transform-logical-assignment-operators, @babel/plugin-transform-member-expression-literals, @babel/plugin-transform-modules-amd, @babel/plugin-transform-modules-commonjs, @babel/plugin-transform-modules-systemjs, @babel/plugin-transform-modules-umd, @babel/plugin-transform-named-capturing-groups-regex, @babel/plugin-transform-new-target, @babel/plugin-transform-nullish-coalescing-operator, @babel/plugin-transform-numeric-separator, @babel/plugin-transform-object-rest-spread, @babel/plugin-transform-object-set-prototype-of-to-assign, @babel/plugin-transform-object-super, @babel/plugin-transform-optional-catch-binding, @babel/plugin-transform-optional-chaining, @babel/plugin-transform-parameters, @babel/plugin-transform-private-methods, @babel/plugin-transform-private-property-in-object, @babel/plugin-transform-property-literals, @babel/plugin-transform-property-mutators, @babel/plugin-transform-proto-to-assign, @babel/plugin-transform-react-constant-elements, @babel/plugin-transform-react-display-name, @babel/plugin-transform-react-inline-elements, @babel/plugin-transform-react-jsx, @babel/plugin-transform-react-jsx-development, @babel/plugin-transform-react-pure-annotations, @babel/plugin-transform-regenerator, @babel/plugin-transform-regexp-modifiers, @babel/plugin-transform-reserved-words, @babel/plugin-transform-runtime, @babel/plugin-transform-shorthand-properties, @babel/plugin-transform-spread, @babel/plugin-transform-sticky-regex, @babel/plugin-transform-strict-mode, @babel/plugin-transform-template-literals, @babel/plugin-transform-typeof-symbol, @babel/plugin-transform-typescript, @babel/plugin-transform-unicode-escapes, @babel/plugin-transform-unicode-property-regex, @babel/plugin-transform-unicode-regex, @babel/plugin-transform-unicode-sets-regex, @babel/preset-env, @babel/preset-flow, @babel/preset-react, @babel/preset-typescript, @babel/register, @babel/standalone, @babel/template, @babel/traverse, @babel/types, babel",
+          "selected": [
+            "c006",
+            "c007",
+            "c008",
+            "c011",
+            "c012",
+            "c013",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c039",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 172,
+        "byKind": {
+          "trees": 2,
+          "blobs": 170
+        },
+        "statuses": {
+          "200": 172
+        },
+        "bytes": 23892408,
+        "largestResponse": 11742560,
+        "latencyMs": {
+          "p50": 256,
+          "p95": 372,
+          "max": 1576,
+          "sum": 48155
+        },
+        "wallMs": 48450,
+        "cache": {
+          "hits": 163,
+          "withoutCache": 335,
+          "saved": 163,
+          "hitRate": 0.487
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 202,
+          "remainingAfter": 4290,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "babel-rename",
+      "categories": ["JavaScript/TypeScript monorepo", "component rename"],
+      "repository": "babel/babel",
+      "base": "0c51d8f213c98991a127552bb02e76c96e9a1f1b",
+      "head": "f3fca5945dcfa433d00b8679fd06edb3be719d85",
+      "notes": "renames babel-plugin-proposal-explicit-resource-management to babel-plugin-transform-explicit-resource-management",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["node"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["@babel-internal/runtime-integration-rollup"]
+          },
+          "c002": {
+            "workspaces": ["@babel-internal/runtime-integration-src"]
+          },
+          "c003": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-3"]
+          },
+          "c004": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-4"]
+          },
+          "c005": {
+            "workspaces": ["@babel-internal/runtime-integration-webpack-5"]
+          },
+          "c006": {
+            "workspaces": ["@babel/benchmark"]
+          },
+          "c007": {
+            "workspaces": ["@babel/cli"]
+          },
+          "c008": {
+            "workspaces": ["@babel/code-frame"]
+          },
+          "c009": {
+            "workspaces": ["@babel/compat-data"]
+          },
+          "c010": {
+            "workspaces": ["@babel/core"]
+          },
+          "c011": {
+            "workspaces": ["@babel/eslint-parser"]
+          },
+          "c012": {
+            "workspaces": ["@babel/eslint-plugin"]
+          },
+          "c013": {
+            "workspaces": ["@babel/eslint-plugin-development"]
+          },
+          "c014": {
+            "workspaces": ["@babel/eslint-plugin-development-internal"]
+          },
+          "c015": {
+            "workspaces": ["@babel/eslint-shared-fixtures"]
+          },
+          "c016": {
+            "workspaces": ["@babel/eslint-tests"]
+          },
+          "c017": {
+            "workspaces": ["@babel/generator"]
+          },
+          "c018": {
+            "workspaces": ["@babel/helper-annotate-as-pure"]
+          },
+          "c019": {
+            "workspaces": ["@babel/helper-builder-react-jsx"]
+          },
+          "c020": {
+            "workspaces": ["@babel/helper-check-duplicate-nodes"]
+          },
+          "c021": {
+            "workspaces": ["@babel/helper-compilation-targets"]
+          },
+          "c022": {
+            "workspaces": ["@babel/helper-create-class-features-plugin"]
+          },
+          "c023": {
+            "workspaces": ["@babel/helper-create-regexp-features-plugin"]
+          },
+          "c024": {
+            "workspaces": ["@babel/helper-fixtures"]
+          },
+          "c025": {
+            "workspaces": ["@babel/helper-import-to-platform-api"]
+          },
+          "c026": {
+            "workspaces": ["@babel/helper-member-expression-to-functions"]
+          },
+          "c027": {
+            "workspaces": ["@babel/helper-module-imports"]
+          },
+          "c028": {
+            "workspaces": ["@babel/helper-module-transforms"]
+          },
+          "c029": {
+            "workspaces": ["@babel/helper-optimise-call-expression"]
+          },
+          "c030": {
+            "workspaces": ["@babel/helper-plugin-test-runner"]
+          },
+          "c031": {
+            "workspaces": ["@babel/helper-plugin-utils"]
+          },
+          "c032": {
+            "workspaces": ["@babel/helper-remap-async-to-generator"]
+          },
+          "c033": {
+            "workspaces": ["@babel/helper-replace-supers"]
+          },
+          "c034": {
+            "workspaces": ["@babel/helper-simple-access"]
+          },
+          "c035": {
+            "workspaces": ["@babel/helper-skip-transparent-expression-wrappers"]
+          },
+          "c036": {
+            "workspaces": ["@babel/helper-string-parser"]
+          },
+          "c037": {
+            "workspaces": ["@babel/helper-transform-fixture-test-runner"]
+          },
+          "c038": {
+            "workspaces": ["@babel/helper-validator-identifier"]
+          },
+          "c039": {
+            "workspaces": ["@babel/helper-validator-option"]
+          },
+          "c040": {
+            "workspaces": ["@babel/helper-wrap-function"]
+          },
+          "c041": {
+            "workspaces": ["@babel/helpers"]
+          },
+          "c042": {
+            "workspaces": ["@babel/node"]
+          },
+          "c043": {
+            "workspaces": ["@babel/parser"]
+          },
+          "c044": {
+            "workspaces": ["@babel/plugin-bugfix-firefox-class-in-computed-class-key"]
+          },
+          "c045": {
+            "workspaces": ["@babel/plugin-bugfix-safari-class-field-initializer-scope"]
+          },
+          "c046": {
+            "workspaces": ["@babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression"]
+          },
+          "c047": {
+            "workspaces": ["@babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining"]
+          },
+          "c048": {
+            "workspaces": ["@babel/plugin-bugfix-v8-static-class-fields-redefine-readonly"]
+          },
+          "c049": {
+            "workspaces": ["@babel/plugin-codemod-object-assign-to-object-spread"]
+          },
+          "c050": {
+            "workspaces": ["@babel/plugin-codemod-optional-catch-binding"]
+          },
+          "c051": {
+            "workspaces": ["@babel/plugin-external-helpers"]
+          },
+          "c052": {
+            "workspaces": ["@babel/plugin-proposal-async-do-expressions"]
+          },
+          "c053": {
+            "workspaces": ["@babel/plugin-proposal-decorators"]
+          },
+          "c054": {
+            "workspaces": ["@babel/plugin-proposal-destructuring-private"]
+          },
+          "c055": {
+            "workspaces": ["@babel/plugin-proposal-do-expressions"]
+          },
+          "c056": {
+            "workspaces": ["@babel/plugin-proposal-explicit-resource-management"]
+          },
+          "c057": {
+            "workspaces": ["@babel/plugin-proposal-export-default-from"]
+          },
+          "c058": {
+            "workspaces": ["@babel/plugin-proposal-function-bind"]
+          },
+          "c059": {
+            "workspaces": ["@babel/plugin-proposal-function-sent"]
+          },
+          "c060": {
+            "workspaces": ["@babel/plugin-proposal-import-attributes-to-assertions"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:178714e36d8cc385ea58e5d8537e9221931e521ebcb66063b728352fdc7b85ab",
+      "changedFiles": 239,
+      "planner": {
+        "graphDigest": "sha256:bc2ea32e2ac1adc10c2e1be75b2e4c8186c2507d2f5a6e022fa936749299950e",
+        "components": 174,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "affects @babel/benchmark, @babel/cli, @babel/core, @babel/eslint-parser, @babel/eslint-plugin, @babel/eslint-plugin-development-internal, @babel/eslint-shared-fixtures, @babel/eslint-tests, @babel/generator, @babel/helper-annotate-as-pure, @babel/helper-builder-react-jsx, @babel/helper-check-duplicate-nodes, @babel/helper-compilation-targets, @babel/helper-create-class-features-plugin, @babel/helper-create-regexp-features-plugin, @babel/helper-fixtures, @babel/helper-import-to-platform-api, @babel/helper-member-expression-to-functions, @babel/helper-module-imports, @babel/helper-module-transforms, @babel/helper-optimise-call-expression, @babel/helper-plugin-test-runner, @babel/helper-plugin-utils, @babel/helper-remap-async-to-generator, @babel/helper-replace-supers, @babel/helper-simple-access, @babel/helper-skip-transparent-expression-wrappers, @babel/helper-transform-fixture-test-runner, @babel/helper-wrap-function, @babel/helpers, @babel/node, @babel/parser, @babel/plugin-bugfix-firefox-class-in-computed-class-key, @babel/plugin-bugfix-safari-class-field-initializer-scope, @babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression, @babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining, @babel/plugin-bugfix-v8-static-class-fields-redefine-readonly, @babel/plugin-codemod-object-assign-to-object-spread, @babel/plugin-codemod-optional-catch-binding, @babel/plugin-external-helpers, @babel/plugin-proposal-async-do-expressions, @babel/plugin-proposal-decorators, @babel/plugin-proposal-destructuring-private, @babel/plugin-proposal-do-expressions, @babel/plugin-proposal-explicit-resource-management, @babel/plugin-proposal-export-default-from, @babel/plugin-proposal-function-bind, @babel/plugin-proposal-function-sent, @babel/plugin-proposal-import-attributes-to-assertions, @babel/plugin-proposal-import-defer, @babel/plugin-proposal-import-wasm-source, @babel/plugin-proposal-optional-chaining-assign, @babel/plugin-proposal-partial-application, @babel/plugin-proposal-pipeline-operator, @babel/plugin-proposal-record-and-tuple, @babel/plugin-proposal-throw-expressions, @babel/plugin-syntax-async-do-expressions, @babel/plugin-syntax-decorators, @babel/plugin-syntax-destructuring-private, @babel/plugin-syntax-do-expressions, @babel/plugin-syntax-explicit-resource-management, @babel/plugin-syntax-export-default-from, @babel/plugin-syntax-flow, @babel/plugin-syntax-function-bind, @babel/plugin-syntax-function-sent, @babel/plugin-syntax-import-assertions, @babel/plugin-syntax-import-attributes, @babel/plugin-syntax-import-defer, @babel/plugin-syntax-import-source, @babel/plugin-syntax-jsx, @babel/plugin-syntax-module-blocks, @babel/plugin-syntax-optional-chaining-assign, @babel/plugin-syntax-partial-application, @babel/plugin-syntax-pipeline-operator, @babel/plugin-syntax-record-and-tuple, @babel/plugin-syntax-throw-expressions, @babel/plugin-syntax-typescript, @babel/plugin-transform-arrow-functions, @babel/plugin-transform-async-generator-functions, @babel/plugin-transform-async-to-generator, @babel/plugin-transform-block-scoped-functions, @babel/plugin-transform-block-scoping, @babel/plugin-transform-class-properties, @babel/plugin-transform-class-static-block, @babel/plugin-transform-classes, @babel/plugin-transform-computed-properties, @babel/plugin-transform-destructuring, @babel/plugin-transform-dotall-regex, @babel/plugin-transform-duplicate-keys, @babel/plugin-transform-duplicate-named-capturing-groups-regex, @babel/plugin-transform-dynamic-import, @babel/plugin-transform-explicit-resource-management, @babel/plugin-transform-exponentiation-operator, @babel/plugin-transform-export-namespace-from, @babel/plugin-transform-flow-comments, @babel/plugin-transform-flow-strip-types, @babel/plugin-transform-for-of, @babel/plugin-transform-function-name, @babel/plugin-transform-instanceof, @babel/plugin-transform-jscript, @babel/plugin-transform-json-modules, @babel/plugin-transform-json-strings, @babel/plugin-transform-literals, @babel/plugin-transform-logical-assignment-operators, @babel/plugin-transform-member-expression-literals, @babel/plugin-transform-modules-amd, @babel/plugin-transform-modules-commonjs, @babel/plugin-transform-modules-systemjs, @babel/plugin-transform-modules-umd, @babel/plugin-transform-named-capturing-groups-regex, @babel/plugin-transform-new-target, @babel/plugin-transform-nullish-coalescing-operator, @babel/plugin-transform-numeric-separator, @babel/plugin-transform-object-assign, @babel/plugin-transform-object-rest-spread, @babel/plugin-transform-object-set-prototype-of-to-assign, @babel/plugin-transform-object-super, @babel/plugin-transform-optional-catch-binding, @babel/plugin-transform-optional-chaining, @babel/plugin-transform-parameters, @babel/plugin-transform-private-methods, @babel/plugin-transform-private-property-in-object, @babel/plugin-transform-property-literals, @babel/plugin-transform-property-mutators, @babel/plugin-transform-proto-to-assign, @babel/plugin-transform-react-constant-elements, @babel/plugin-transform-react-display-name, @babel/plugin-transform-react-inline-elements, @babel/plugin-transform-react-jsx, @babel/plugin-transform-react-jsx-compat, @babel/plugin-transform-react-jsx-development, @babel/plugin-transform-react-jsx-self, @babel/plugin-transform-react-jsx-source, @babel/plugin-transform-react-pure-annotations, @babel/plugin-transform-regenerator, @babel/plugin-transform-regexp-modifiers, @babel/plugin-transform-reserved-words, @babel/plugin-transform-runtime, @babel/plugin-transform-shorthand-properties, @babel/plugin-transform-spread, @babel/plugin-transform-sticky-regex, @babel/plugin-transform-strict-mode, @babel/plugin-transform-template-literals, @babel/plugin-transform-typeof-symbol, @babel/plugin-transform-typescript, @babel/plugin-transform-unicode-escapes, @babel/plugin-transform-unicode-property-regex, @babel/plugin-transform-unicode-regex, @babel/plugin-transform-unicode-sets-regex, @babel/preset-env, @babel/preset-flow, @babel/preset-react, @babel/preset-typescript, @babel/register, @babel/standalone, @babel/template, @babel/traverse, @babel/types, babel",
+          "selected": [
+            "c006",
+            "c007",
+            "c010",
+            "c011",
+            "c012",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c037",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:bc2ea32e2ac1adc10c2e1be75b2e4c8186c2507d2f5a6e022fa936749299950e",
+        "components": 174,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "affects @babel/benchmark, @babel/cli, @babel/core, @babel/eslint-parser, @babel/eslint-plugin, @babel/eslint-plugin-development-internal, @babel/eslint-shared-fixtures, @babel/eslint-tests, @babel/generator, @babel/helper-annotate-as-pure, @babel/helper-builder-react-jsx, @babel/helper-check-duplicate-nodes, @babel/helper-compilation-targets, @babel/helper-create-class-features-plugin, @babel/helper-create-regexp-features-plugin, @babel/helper-fixtures, @babel/helper-import-to-platform-api, @babel/helper-member-expression-to-functions, @babel/helper-module-imports, @babel/helper-module-transforms, @babel/helper-optimise-call-expression, @babel/helper-plugin-test-runner, @babel/helper-plugin-utils, @babel/helper-remap-async-to-generator, @babel/helper-replace-supers, @babel/helper-simple-access, @babel/helper-skip-transparent-expression-wrappers, @babel/helper-transform-fixture-test-runner, @babel/helper-wrap-function, @babel/helpers, @babel/node, @babel/parser, @babel/plugin-bugfix-firefox-class-in-computed-class-key, @babel/plugin-bugfix-safari-class-field-initializer-scope, @babel/plugin-bugfix-safari-id-destructuring-collision-in-function-expression, @babel/plugin-bugfix-v8-spread-parameters-in-optional-chaining, @babel/plugin-bugfix-v8-static-class-fields-redefine-readonly, @babel/plugin-codemod-object-assign-to-object-spread, @babel/plugin-codemod-optional-catch-binding, @babel/plugin-external-helpers, @babel/plugin-proposal-async-do-expressions, @babel/plugin-proposal-decorators, @babel/plugin-proposal-destructuring-private, @babel/plugin-proposal-do-expressions, @babel/plugin-proposal-explicit-resource-management, @babel/plugin-proposal-export-default-from, @babel/plugin-proposal-function-bind, @babel/plugin-proposal-function-sent, @babel/plugin-proposal-import-attributes-to-assertions, @babel/plugin-proposal-import-defer, @babel/plugin-proposal-import-wasm-source, @babel/plugin-proposal-optional-chaining-assign, @babel/plugin-proposal-partial-application, @babel/plugin-proposal-pipeline-operator, @babel/plugin-proposal-record-and-tuple, @babel/plugin-proposal-throw-expressions, @babel/plugin-syntax-async-do-expressions, @babel/plugin-syntax-decorators, @babel/plugin-syntax-destructuring-private, @babel/plugin-syntax-do-expressions, @babel/plugin-syntax-explicit-resource-management, @babel/plugin-syntax-export-default-from, @babel/plugin-syntax-flow, @babel/plugin-syntax-function-bind, @babel/plugin-syntax-function-sent, @babel/plugin-syntax-import-assertions, @babel/plugin-syntax-import-attributes, @babel/plugin-syntax-import-defer, @babel/plugin-syntax-import-source, @babel/plugin-syntax-jsx, @babel/plugin-syntax-module-blocks, @babel/plugin-syntax-optional-chaining-assign, @babel/plugin-syntax-partial-application, @babel/plugin-syntax-pipeline-operator, @babel/plugin-syntax-record-and-tuple, @babel/plugin-syntax-throw-expressions, @babel/plugin-syntax-typescript, @babel/plugin-transform-arrow-functions, @babel/plugin-transform-async-generator-functions, @babel/plugin-transform-async-to-generator, @babel/plugin-transform-block-scoped-functions, @babel/plugin-transform-block-scoping, @babel/plugin-transform-class-properties, @babel/plugin-transform-class-static-block, @babel/plugin-transform-classes, @babel/plugin-transform-computed-properties, @babel/plugin-transform-destructuring, @babel/plugin-transform-dotall-regex, @babel/plugin-transform-duplicate-keys, @babel/plugin-transform-duplicate-named-capturing-groups-regex, @babel/plugin-transform-dynamic-import, @babel/plugin-transform-explicit-resource-management, @babel/plugin-transform-exponentiation-operator, @babel/plugin-transform-export-namespace-from, @babel/plugin-transform-flow-comments, @babel/plugin-transform-flow-strip-types, @babel/plugin-transform-for-of, @babel/plugin-transform-function-name, @babel/plugin-transform-instanceof, @babel/plugin-transform-jscript, @babel/plugin-transform-json-modules, @babel/plugin-transform-json-strings, @babel/plugin-transform-literals, @babel/plugin-transform-logical-assignment-operators, @babel/plugin-transform-member-expression-literals, @babel/plugin-transform-modules-amd, @babel/plugin-transform-modules-commonjs, @babel/plugin-transform-modules-systemjs, @babel/plugin-transform-modules-umd, @babel/plugin-transform-named-capturing-groups-regex, @babel/plugin-transform-new-target, @babel/plugin-transform-nullish-coalescing-operator, @babel/plugin-transform-numeric-separator, @babel/plugin-transform-object-assign, @babel/plugin-transform-object-rest-spread, @babel/plugin-transform-object-set-prototype-of-to-assign, @babel/plugin-transform-object-super, @babel/plugin-transform-optional-catch-binding, @babel/plugin-transform-optional-chaining, @babel/plugin-transform-parameters, @babel/plugin-transform-private-methods, @babel/plugin-transform-private-property-in-object, @babel/plugin-transform-property-literals, @babel/plugin-transform-property-mutators, @babel/plugin-transform-proto-to-assign, @babel/plugin-transform-react-constant-elements, @babel/plugin-transform-react-display-name, @babel/plugin-transform-react-inline-elements, @babel/plugin-transform-react-jsx, @babel/plugin-transform-react-jsx-compat, @babel/plugin-transform-react-jsx-development, @babel/plugin-transform-react-jsx-self, @babel/plugin-transform-react-jsx-source, @babel/plugin-transform-react-pure-annotations, @babel/plugin-transform-regenerator, @babel/plugin-transform-regexp-modifiers, @babel/plugin-transform-reserved-words, @babel/plugin-transform-runtime, @babel/plugin-transform-shorthand-properties, @babel/plugin-transform-spread, @babel/plugin-transform-sticky-regex, @babel/plugin-transform-strict-mode, @babel/plugin-transform-template-literals, @babel/plugin-transform-typeof-symbol, @babel/plugin-transform-typescript, @babel/plugin-transform-unicode-escapes, @babel/plugin-transform-unicode-property-regex, @babel/plugin-transform-unicode-regex, @babel/plugin-transform-unicode-sets-regex, @babel/preset-env, @babel/preset-flow, @babel/preset-react, @babel/preset-typescript, @babel/register, @babel/standalone, @babel/template, @babel/traverse, @babel/types, babel",
+          "selected": [
+            "c006",
+            "c007",
+            "c010",
+            "c011",
+            "c012",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c037",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 178,
+        "byKind": {
+          "trees": 2,
+          "blobs": 176
+        },
+        "statuses": {
+          "200": 178
+        },
+        "bytes": 28141846,
+        "largestResponse": 13767048,
+        "latencyMs": {
+          "p50": 259,
+          "p95": 367,
+          "max": 1354,
+          "sum": 49712
+        },
+        "wallMs": 50031,
+        "cache": {
+          "hits": 170,
+          "withoutCache": 348,
+          "saved": 170,
+          "hitRate": 0.489
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 197,
+          "remainingAfter": 4093,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "turborepo-rename",
+      "categories": ["mixed-language component graph", "component rename"],
+      "repository": "vercel/turborepo",
+      "base": "1dead3cc9d421e61327a13cb44a590e8e218793f",
+      "head": "f81062f6a99d860ab1e0705ed2bf6581cced5d20",
+      "notes": "renames the crate turborepo-lib to turborepo-cli",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["rust", "node"],
+        "crossEcosystemEdges": true,
+        "jobs": {
+          "c001": {
+            "workspaces": ["@repo/docs-link-checker"]
+          },
+          "c002": {
+            "workspaces": ["@turbo/codemod"]
+          },
+          "c003": {
+            "workspaces": ["@turbo/gen"]
+          },
+          "c004": {
+            "workspaces": ["@turbo/releaser"]
+          },
+          "c005": {
+            "workspaces": ["@turbo/repository"]
+          },
+          "c006": {
+            "workspaces": ["@turbo/telemetry"]
+          },
+          "c007": {
+            "workspaces": ["@turbo/test-utils"]
+          },
+          "c008": {
+            "workspaces": ["@turbo/tsconfig"]
+          },
+          "c009": {
+            "workspaces": ["@turbo/types"]
+          },
+          "c010": {
+            "workspaces": ["@turbo/utils"]
+          },
+          "c011": {
+            "workspaces": ["@turbo/workspaces"]
+          },
+          "c012": {
+            "workspaces": ["create-turbo"]
+          },
+          "c013": {
+            "workspaces": ["docs"]
+          },
+          "c014": {
+            "workspaces": ["eslint-config-turbo"]
+          },
+          "c015": {
+            "workspaces": ["eslint-plugin-turbo"]
+          },
+          "c016": {
+            "workspaces": ["examples-agent"]
+          },
+          "c017": {
+            "workspaces": ["lockfile-tests"]
+          },
+          "c018": {
+            "workspaces": ["turbo-ignore"]
+          },
+          "c019": {
+            "workspaces": ["turbo-monorepo"]
+          },
+          "c020": {
+            "workspaces": ["turbo-vsc"]
+          },
+          "c021": {
+            "workspaces": ["turborepo-examples"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:129f6e8b624afc1e09789d6980b3775c44d052ffeec18d725a13e5e204abe3ca",
+      "changedFiles": 155,
+      "planner": {
+        "graphDigest": "sha256:a6bfd7ba976d484e20f2672bb2c1d8ed4fa19846d261d4fd1877678c3c20536d",
+        "components": 21,
+        "unknown": 1,
+        "unknownReasons": ["not TOML ci-kit can read"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:a6bfd7ba976d484e20f2672bb2c1d8ed4fa19846d261d4fd1877678c3c20536d",
+        "components": 21,
+        "unknown": 1,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 26,
+        "byKind": {
+          "trees": 2,
+          "blobs": 24
+        },
+        "statuses": {
+          "200": 26
+        },
+        "bytes": 4407539,
+        "largestResponse": 2176339,
+        "latencyMs": {
+          "p50": 300,
+          "p95": 682,
+          "max": 684,
+          "sum": 8434
+        },
+        "wallMs": 8489,
+        "cache": {
+          "hits": 22,
+          "withoutCache": 48,
+          "saved": 22,
+          "hitRate": 0.458
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 38,
+          "remainingAfter": 4055,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "turborepo-add",
+      "categories": ["mixed-language component graph", "component addition"],
+      "repository": "vercel/turborepo",
+      "base": "84f0773c3fa6e0f8b301f99ab2c45fe8e76c3be9",
+      "head": "62d4d971967186b0841ed45248e5be9823d77c58",
+      "notes": "adds packages/turbo-trace",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["rust", "node"],
+        "crossEcosystemEdges": true,
+        "jobs": {
+          "c001": {
+            "workspaces": ["@repo/docs-link-checker"]
+          },
+          "c002": {
+            "workspaces": ["@turbo/codemod"]
+          },
+          "c003": {
+            "workspaces": ["@turbo/gen"]
+          },
+          "c004": {
+            "workspaces": ["@turbo/releaser"]
+          },
+          "c005": {
+            "workspaces": ["@turbo/repository"]
+          },
+          "c006": {
+            "workspaces": ["@turbo/telemetry"]
+          },
+          "c007": {
+            "workspaces": ["@turbo/test-utils"]
+          },
+          "c008": {
+            "workspaces": ["@turbo/trace"]
+          },
+          "c009": {
+            "workspaces": ["@turbo/tsconfig"]
+          },
+          "c010": {
+            "workspaces": ["@turbo/types"]
+          },
+          "c011": {
+            "workspaces": ["@turbo/utils"]
+          },
+          "c012": {
+            "workspaces": ["@turbo/workspaces"]
+          },
+          "c013": {
+            "workspaces": ["create-turbo"]
+          },
+          "c014": {
+            "workspaces": ["docs"]
+          },
+          "c015": {
+            "workspaces": ["eslint-config-turbo"]
+          },
+          "c016": {
+            "workspaces": ["eslint-plugin-turbo"]
+          },
+          "c017": {
+            "workspaces": ["examples-agent"]
+          },
+          "c018": {
+            "workspaces": ["lockfile-tests"]
+          },
+          "c019": {
+            "workspaces": ["turbo-ignore"]
+          },
+          "c020": {
+            "workspaces": ["turbo-monorepo"]
+          },
+          "c021": {
+            "workspaces": ["turbo-vsc"]
+          },
+          "c022": {
+            "workspaces": ["turborepo-examples"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:81adf42dcf2bb43f2b9e3db232e576d7969315e32ceb0dd98e1036f54ed81ec4",
+      "changedFiles": 24,
+      "planner": {
+        "graphDigest": "sha256:e63d11483c1dafab86a583ed58b11ef9cddf981b85ead39af236cc97645743fc",
+        "components": 22,
+        "unknown": 1,
+        "unknownReasons": ["not TOML ci-kit can read"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:e63d11483c1dafab86a583ed58b11ef9cddf981b85ead39af236cc97645743fc",
+        "components": 22,
+        "unknown": 1,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 26,
+        "byKind": {
+          "trees": 2,
+          "blobs": 24
+        },
+        "statuses": {
+          "200": 26
+        },
+        "bytes": 8088309,
+        "largestResponse": 4017899,
+        "latencyMs": {
+          "p50": 304,
+          "p95": 661,
+          "max": 725,
+          "sum": 8677
+        },
+        "wallMs": 8753,
+        "cache": {
+          "hits": 23,
+          "withoutCache": 49,
+          "saved": 23,
+          "hitRate": 0.469
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 27,
+          "remainingAfter": 4028,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "turborepo-rename-app",
+      "categories": ["mixed-language component graph", "component rename"],
+      "repository": "vercel/turborepo",
+      "base": "3d69e42f5b1f4dc3b5daefb1882964cd11fde92e",
+      "head": "0a01c2ded74ebf9f62eb736f4f1e9e16de73fdb0",
+      "notes": "renames apps/agents to apps/factory",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["rust", "node"],
+        "crossEcosystemEdges": true,
+        "jobs": {
+          "c001": {
+            "workspaces": ["@repo/docs-link-checker"]
+          },
+          "c002": {
+            "workspaces": ["@turbo/codemod"]
+          },
+          "c003": {
+            "workspaces": ["@turbo/gen"]
+          },
+          "c004": {
+            "workspaces": ["@turbo/releaser"]
+          },
+          "c005": {
+            "workspaces": ["@turbo/repository"]
+          },
+          "c006": {
+            "workspaces": ["@turbo/telemetry"]
+          },
+          "c007": {
+            "workspaces": ["@turbo/test-utils"]
+          },
+          "c008": {
+            "workspaces": ["@turbo/tsconfig"]
+          },
+          "c009": {
+            "workspaces": ["@turbo/types"]
+          },
+          "c010": {
+            "workspaces": ["@turbo/utils"]
+          },
+          "c011": {
+            "workspaces": ["@turbo/workspaces"]
+          },
+          "c012": {
+            "workspaces": ["create-turbo"]
+          },
+          "c013": {
+            "workspaces": ["docs"]
+          },
+          "c014": {
+            "workspaces": ["eslint-config-turbo"]
+          },
+          "c015": {
+            "workspaces": ["eslint-plugin-turbo"]
+          },
+          "c016": {
+            "workspaces": ["examples-agent"]
+          },
+          "c017": {
+            "workspaces": ["lockfile-tests"]
+          },
+          "c018": {
+            "workspaces": ["turbo-ignore"]
+          },
+          "c019": {
+            "workspaces": ["turbo-monorepo"]
+          },
+          "c020": {
+            "workspaces": ["turbo-vsc"]
+          },
+          "c021": {
+            "workspaces": ["turborepo-examples"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:129f6e8b624afc1e09789d6980b3775c44d052ffeec18d725a13e5e204abe3ca",
+      "changedFiles": 170,
+      "planner": {
+        "graphDigest": "sha256:2b064d7356185a77bf079b598347a3fda3fcce993e5839684bad10e494a9aefc",
+        "components": 22,
+        "unknown": 1,
+        "unknownReasons": ["not TOML ci-kit can read"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:2b064d7356185a77bf079b598347a3fda3fcce993e5839684bad10e494a9aefc",
+        "components": 22,
+        "unknown": 1,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 25,
+        "byKind": {
+          "trees": 2,
+          "blobs": 23
+        },
+        "statuses": {
+          "200": 25
+        },
+        "bytes": 4253399,
+        "largestResponse": 2101577,
+        "latencyMs": {
+          "p50": 332,
+          "p95": 609,
+          "max": 633,
+          "sum": 8724
+        },
+        "wallMs": 8773,
+        "cache": {
+          "hits": 23,
+          "withoutCache": 48,
+          "saved": 23,
+          "hitRate": 0.479
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 29,
+          "remainingAfter": 3998,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "arrow",
+      "categories": ["mixed-language component graph", "submodules"],
+      "repository": "apache/arrow",
+      "base": "a130249e5e95e938c07ce7a1a0260f084792e536",
+      "head": "d5c9f8313f76529a785fed22d8daa7c35ac59f98",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["go", "rust", "jvm", "dotnet", "ruby", "python", "node", "docker"],
+        "crossEcosystemEdges": true,
+        "jobs": {
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:b223f447abe76d748c736bf6300f9d2c68652072d0163e5c7711513626c8f7ee",
+      "changedFiles": 1,
+      "planner": {
+        "graphDigest": "sha256:ce3506c9cbb7f7d232dc74e90a500236d93f403c16cdc6eb0cbf79532b533bd7",
+        "components": 0,
+        "unknown": 1,
+        "unknownReasons": ["not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line)"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: compose.yaml (not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line))",
+          "selected": ["rest"]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:ce3506c9cbb7f7d232dc74e90a500236d93f403c16cdc6eb0cbf79532b533bd7",
+        "components": 0,
+        "unknown": 1,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: compose.yaml (not YAML ci-kit can read (line 307: a quoted scalar that isn't closed on its line))",
+          "selected": ["rest"]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 3,
+        "byKind": {
+          "trees": 2,
+          "blobs": 1
+        },
+        "statuses": {
+          "200": 3
+        },
+        "bytes": 2899711,
+        "largestResponse": 1402045,
+        "latencyMs": {
+          "p50": 386,
+          "p95": 591,
+          "max": 591,
+          "sum": 1247
+        },
+        "wallMs": 1280,
+        "cache": {
+          "hits": 1,
+          "withoutCache": 4,
+          "saved": 1,
+          "hitRate": 0.25
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 3,
+          "remainingAfter": 3995,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "kubernetes",
+      "categories": ["large repository"],
+      "repository": "kubernetes/kubernetes",
+      "base": "c92a66da9306ce9fed1724bfe84b55968ae1eba1",
+      "head": "4738781fff52b9985c3bbf68e3a745a6e974a414",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["go"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["k8s.io/api"]
+          },
+          "c002": {
+            "workspaces": ["k8s.io/apiextensions-api"]
+          },
+          "c003": {
+            "workspaces": ["k8s.io/apiextensions-apiserver"]
+          },
+          "c004": {
+            "workspaces": ["k8s.io/apimachinery"]
+          },
+          "c005": {
+            "workspaces": ["k8s.io/apiserver"]
+          },
+          "c006": {
+            "workspaces": ["k8s.io/cli-runtime"]
+          },
+          "c007": {
+            "workspaces": ["k8s.io/client-go"]
+          },
+          "c008": {
+            "workspaces": ["k8s.io/cloud-provider"]
+          },
+          "c009": {
+            "workspaces": ["k8s.io/cluster-bootstrap"]
+          },
+          "c010": {
+            "workspaces": ["k8s.io/code-generator"]
+          },
+          "c011": {
+            "workspaces": ["k8s.io/component-base"]
+          },
+          "c012": {
+            "workspaces": ["k8s.io/component-helpers"]
+          },
+          "c013": {
+            "workspaces": ["k8s.io/controller-manager"]
+          },
+          "c014": {
+            "workspaces": ["k8s.io/cri-api"]
+          },
+          "c015": {
+            "workspaces": ["k8s.io/cri-client"]
+          },
+          "c016": {
+            "workspaces": ["k8s.io/cri-streaming"]
+          },
+          "c017": {
+            "workspaces": ["k8s.io/csi-translation-lib"]
+          },
+          "c018": {
+            "workspaces": ["k8s.io/dynamic-resource-allocation"]
+          },
+          "c019": {
+            "workspaces": ["k8s.io/endpointslice"]
+          },
+          "c020": {
+            "workspaces": ["k8s.io/externaljwt"]
+          },
+          "c021": {
+            "workspaces": ["k8s.io/kms"]
+          },
+          "c022": {
+            "workspaces": ["k8s.io/ktesting"]
+          },
+          "c023": {
+            "workspaces": ["k8s.io/kube-aggregator"]
+          },
+          "c024": {
+            "workspaces": ["k8s.io/kube-controller-manager"]
+          },
+          "c025": {
+            "workspaces": ["k8s.io/kube-proxy"]
+          },
+          "c026": {
+            "workspaces": ["k8s.io/kube-scheduler"]
+          },
+          "c027": {
+            "workspaces": ["k8s.io/kubectl"]
+          },
+          "c028": {
+            "workspaces": ["k8s.io/kubelet"]
+          },
+          "c029": {
+            "workspaces": ["k8s.io/kubernetes"]
+          },
+          "c030": {
+            "workspaces": ["k8s.io/metrics"]
+          },
+          "c031": {
+            "workspaces": ["k8s.io/mount-utils"]
+          },
+          "c032": {
+            "workspaces": ["k8s.io/pod-security-admission"]
+          },
+          "c033": {
+            "workspaces": ["k8s.io/sample-apiserver"]
+          },
+          "c034": {
+            "workspaces": ["k8s.io/sample-cli-plugin"]
+          },
+          "c035": {
+            "workspaces": ["k8s.io/sample-controller"]
+          },
+          "c036": {
+            "workspaces": ["k8s.io/streaming"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:338bd8242a430d557a57d0c9844c24abff7eecdfb0ff7dc429a9d8af23df690f",
+      "changedFiles": 2,
+      "planner": {
+        "graphDigest": "sha256:5b86855c6ffa882292ac5232fd7767189f44fdfaf95b1266fb92b2e0c7d3a8bd",
+        "components": 36,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:5b86855c6ffa882292ac5232fd7767189f44fdfaf95b1266fb92b2e0c7d3a8bd",
+        "components": 36,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 39,
+        "byKind": {
+          "trees": 2,
+          "blobs": 37
+        },
+        "statuses": {
+          "200": 39
+        },
+        "bytes": 21232518,
+        "largestResponse": 10543356,
+        "latencyMs": {
+          "p50": 269,
+          "p95": 1076,
+          "max": 1151,
+          "sum": 12267
+        },
+        "wallMs": 12444,
+        "cache": {
+          "hits": 37,
+          "withoutCache": 76,
+          "saved": 37,
+          "hitRate": 0.487
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 41,
+          "remainingAfter": 3954,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "rust",
+      "categories": ["large repository", "truncated recursive tree", "submodules"],
+      "repository": "rust-lang/rust",
+      "base": "75a3786afbc93bbddf2c0259033b63957b45ace1",
+      "head": "16311efcb3bef9ac628e6ad905ac532536391e26",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["rust"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["build-manifest"]
+          },
+          "c002": {
+            "workspaces": ["build_helper"]
+          },
+          "c003": {
+            "workspaces": ["bump-stage0"]
+          },
+          "c004": {
+            "workspaces": ["cargo-miri"]
+          },
+          "c005": {
+            "workspaces": ["cargotest2"]
+          },
+          "c006": {
+            "workspaces": ["clippy"]
+          },
+          "c007": {
+            "workspaces": ["clippy-dev"]
+          },
+          "c008": {
+            "workspaces": ["clippy_config"]
+          },
+          "c009": {
+            "workspaces": ["clippy_lints"]
+          },
+          "c010": {
+            "workspaces": ["clippy_lints_internal"]
+          },
+          "c011": {
+            "workspaces": ["clippy_utils"]
+          },
+          "c012": {
+            "workspaces": ["collect-license-metadata"]
+          },
+          "c013": {
+            "workspaces": ["compiletest"]
+          },
+          "c014": {
+            "workspaces": ["compiletest-lint-driver"]
+          },
+          "c015": {
+            "workspaces": ["coverage-dump"]
+          },
+          "c016": {
+            "workspaces": ["declare_clippy_lint"]
+          },
+          "c017": {
+            "workspaces": ["features-status-dump"]
+          },
+          "c018": {
+            "workspaces": ["generate-copyright"]
+          },
+          "c019": {
+            "workspaces": ["generate-windows-sys"]
+          },
+          "c020": {
+            "workspaces": ["html-checker"]
+          },
+          "c021": {
+            "workspaces": ["installer"]
+          },
+          "c022": {
+            "workspaces": ["jsondocck"]
+          },
+          "c023": {
+            "workspaces": ["jsondoclint"]
+          },
+          "c024": {
+            "workspaces": ["linkchecker"]
+          },
+          "c025": {
+            "workspaces": ["lint-docs"]
+          },
+          "c026": {
+            "workspaces": ["lld-wrapper"]
+          },
+          "c027": {
+            "workspaces": ["llvm-bitcode-linker"]
+          },
+          "c028": {
+            "workspaces": ["miropt-test-tools"]
+          },
+          "c029": {
+            "workspaces": ["opt-dist"]
+          },
+          "c030": {
+            "workspaces": ["remote-test-client"]
+          },
+          "c031": {
+            "workspaces": ["remote-test-server"]
+          },
+          "c032": {
+            "workspaces": ["replace-version-placeholder"]
+          },
+          "c033": {
+            "workspaces": ["run_make_support"]
+          },
+          "c034": {
+            "workspaces": ["rustc-main"]
+          },
+          "c035": {
+            "workspaces": ["rustc-std-workspace-alloc"]
+          },
+          "c036": {
+            "workspaces": ["rustc-std-workspace-core"]
+          },
+          "c037": {
+            "workspaces": ["rustc-std-workspace-std"]
+          },
+          "c038": {
+            "workspaces": ["rustc_abi"]
+          },
+          "c039": {
+            "workspaces": ["rustc_arena"]
+          },
+          "c040": {
+            "workspaces": ["rustc_ast"]
+          },
+          "c041": {
+            "workspaces": ["rustc_ast_ir"]
+          },
+          "c042": {
+            "workspaces": ["rustc_ast_lowering"]
+          },
+          "c043": {
+            "workspaces": ["rustc_ast_passes"]
+          },
+          "c044": {
+            "workspaces": ["rustc_ast_pretty"]
+          },
+          "c045": {
+            "workspaces": ["rustc_attr_ir"]
+          },
+          "c046": {
+            "workspaces": ["rustc_attr_parsing"]
+          },
+          "c047": {
+            "workspaces": ["rustc_borrowck"]
+          },
+          "c048": {
+            "workspaces": ["rustc_builtin_macros"]
+          },
+          "c049": {
+            "workspaces": ["rustc_codegen_llvm"]
+          },
+          "c050": {
+            "workspaces": ["rustc_codegen_ssa"]
+          },
+          "c051": {
+            "workspaces": ["rustc_const_eval"]
+          },
+          "c052": {
+            "workspaces": ["rustc_crate_store"]
+          },
+          "c053": {
+            "workspaces": ["rustc_driver"]
+          },
+          "c054": {
+            "workspaces": ["rustc_driver_impl"]
+          },
+          "c055": {
+            "workspaces": ["rustc_error_codes"]
+          },
+          "c056": {
+            "workspaces": ["rustc_error_messages"]
+          },
+          "c057": {
+            "workspaces": ["rustc_errors"]
+          },
+          "c058": {
+            "workspaces": ["rustc_expand"]
+          },
+          "c059": {
+            "workspaces": ["rustc_expand_queries"]
+          },
+          "c060": {
+            "workspaces": ["rustc_feature"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:ab3d93b4333a4945e01a454cef0a17d366c331fd48fff96bfa7705d73496bd28",
+      "changedFiles": 577,
+      "planner": {
+        "graphDigest": "sha256:c1295dc539f418d6dd13895cb738b607721724b36837615fef02e27c006855f7",
+        "components": 126,
+        "unknown": 4,
+        "unknownReasons": ["not TOML ci-kit can read"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: compiler/rustc_resolve/Cargo.toml (not TOML ci-kit can read), src/tools/miri/Cargo.toml (not TOML ci-kit can read), compiler/rustc_data_structures/Cargo.toml (not TOML ci-kit can read), compiler/rustc_type_ir/Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c038",
+            "c039",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:c1295dc539f418d6dd13895cb738b607721724b36837615fef02e27c006855f7",
+        "components": 126,
+        "unknown": 4,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: compiler/rustc_resolve/Cargo.toml (not TOML ci-kit can read), src/tools/miri/Cargo.toml (not TOML ci-kit can read), compiler/rustc_data_structures/Cargo.toml (not TOML ci-kit can read), compiler/rustc_type_ir/Cargo.toml (not TOML ci-kit can read)",
+          "selected": [
+            "c001",
+            "c002",
+            "c003",
+            "c004",
+            "c005",
+            "c006",
+            "c007",
+            "c008",
+            "c009",
+            "c010",
+            "c011",
+            "c012",
+            "c013",
+            "c014",
+            "c015",
+            "c016",
+            "c017",
+            "c018",
+            "c019",
+            "c020",
+            "c021",
+            "c022",
+            "c023",
+            "c024",
+            "c025",
+            "c026",
+            "c027",
+            "c028",
+            "c029",
+            "c030",
+            "c031",
+            "c032",
+            "c033",
+            "c034",
+            "c035",
+            "c036",
+            "c037",
+            "c038",
+            "c039",
+            "c040",
+            "c041",
+            "c042",
+            "c043",
+            "c044",
+            "c045",
+            "c046",
+            "c047",
+            "c048",
+            "c049",
+            "c050",
+            "c051",
+            "c052",
+            "c053",
+            "c054",
+            "c055",
+            "c056",
+            "c057",
+            "c058",
+            "c059",
+            "c060",
+            "rest"
+          ]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 290,
+        "byKind": {
+          "trees": 159,
+          "blobs": 131
+        },
+        "statuses": {
+          "200": 290
+        },
+        "bytes": 33485848,
+        "largestResponse": 16555299,
+        "latencyMs": {
+          "p50": 259,
+          "p95": 332,
+          "max": 1698,
+          "sum": 79769
+        },
+        "wallMs": 80201,
+        "cache": {
+          "hits": 244,
+          "withoutCache": 534,
+          "saved": 244,
+          "hitRate": 0.457
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 300,
+          "remainingAfter": 3648,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "linux",
+      "categories": ["large repository", "truncated recursive tree"],
+      "repository": "torvalds/linux",
+      "base": "95c201c4d3b78d2a1f273f40b13106a566de6272",
+      "head": "19cc08c1a6a650f8e54c0461ff198be6448f425d",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["rust", "python", "docker"],
+        "jobs": {
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:c30de0ad7c5fb41ae16a5c532f8a08b0666412b948580b9277f458a0564339be",
+      "changedFiles": 3,
+      "planner": {
+        "graphDigest": "sha256:d9a98721a6cf016c319196dffd255d7566323544f93746da5bedbba75f40a885",
+        "components": 0,
+        "unknown": 0,
+        "unknownReasons": [],
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:d9a98721a6cf016c319196dffd255d7566323544f93746da5bedbba75f40a885",
+        "components": 0,
+        "unknown": 0,
+        "plan": {
+          "mode": "impact",
+          "reason": "no workspace affected",
+          "selected": ["rest"]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 4,
+        "byKind": {
+          "trees": 4
+        },
+        "statuses": {
+          "200": 4
+        },
+        "bytes": 35205944,
+        "largestResponse": 17594119,
+        "latencyMs": {
+          "p50": 234,
+          "p95": 2475,
+          "max": 2475,
+          "sum": 5282
+        },
+        "wallMs": 5439,
+        "cache": {
+          "hits": 0,
+          "withoutCache": 4,
+          "saved": 0,
+          "hitRate": 0
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 4,
+          "remainingAfter": 3643,
+          "retryAfter": null
+        }
+      }
+    },
+    {
+      "id": "definitelytyped",
+      "categories": ["large repository", "budget"],
+      "repository": "DefinitelyTyped/DefinitelyTyped",
+      "base": "9b06ed7f0e7353db5b851944e56ce2c3dfeb3ce8",
+      "head": "8541299bc76575e56269f9192828b4608fc12646",
+      "notes": "",
+      "config": {
+        "workflow": ".github/workflows/ci.yml",
+        "fullBranches": [],
+        "components": ["node"],
+        "jobs": {
+          "c001": {
+            "workspaces": ["definitely-typed"]
+          },
+          "rest": {
+            "paths": ["**"]
+          }
+        }
+      },
+      "configDigest": "sha256:8579530c8ad3511746ea94edeb600afbcfe0078de7b5887709c7e93b6a9d956c",
+      "changedFiles": 6,
+      "planner": {
+        "graphDigest": "sha256:813fc79f41a91aa14faafa4547c0f2621fb36206ec0fd45a3c1e3598a24fe8ff",
+        "components": 1,
+        "unknown": 1,
+        "unknownReasons": ["\"types/**\": a ** pattern matches more than 1000 directories"],
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: pnpm-workspace.yaml (\"types/**\": a ** pattern matches more than 1000 directories)",
+          "selected": ["c001", "rest"]
+        }
+      },
+      "verifier": {
+        "graphDigest": "sha256:813fc79f41a91aa14faafa4547c0f2621fb36206ec0fd45a3c1e3598a24fe8ff",
+        "components": 1,
+        "unknown": 1,
+        "plan": {
+          "mode": "full",
+          "reason": "components ci-kit can't read: pnpm-workspace.yaml (\"types/**\": a ** pattern matches more than 1000 directories)",
+          "selected": ["c001", "rest"]
+        }
+      },
+      "parity": "equal",
+      "graphParity": true,
+      "planParity": true,
+      "cost": {
+        "requests": 5,
+        "byKind": {
+          "trees": 2,
+          "blobs": 3
+        },
+        "statuses": {
+          "200": 5
+        },
+        "bytes": 37332678,
+        "largestResponse": 18663719,
+        "latencyMs": {
+          "p50": 281,
+          "p95": 2191,
+          "max": 2191,
+          "sum": 5060
+        },
+        "wallMs": 5342,
+        "cache": {
+          "hits": 3,
+          "withoutCache": 8,
+          "saved": 3,
+          "hitRate": 0.375
+        },
+        "rateLimit": {
+          "resource": "core",
+          "limit": 5000,
+          "consumed": 5,
+          "remainingAfter": 3638,
+          "retryAfter": null
+        }
+      }
+    }
+  ]
+}

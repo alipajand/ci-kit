@@ -31,10 +31,15 @@ import { mergeComponentGraphs, readComponents } from "./adapters/index.mjs";
 import { MAX_MANIFEST_BYTES, treeReader } from "./adapters/reader.mjs";
 import { GIT_READ_BYTES } from "./github.mjs";
 
-/** The most the verifier reads to reconstruct one commit's component graph. */
+/**
+ * The most the verifier reads to reconstruct one commit's component graph. The request budget is
+ * an experimental ceiling (docs/VERIFIER.md, "API cost"), not an accepted production budget.
+ */
 export const GRAPH_LIMITS = Object.freeze({
-  /** API requests (trees and blobs). */
+  /** API requests (trees and blobs) that reach GitHub; an answer from the cache isn't one. */
   requests: 600,
+  /** Milliseconds for the whole commit, every request included. */
+  ms: 120_000,
   /** Passes of the adapters over what has been fetched. */
   passes: 64,
   /** Bytes of blobs. */
@@ -53,6 +58,79 @@ const MODES = Object.freeze({
   "040000": "tree",
   160000: "commit",
 });
+
+/**
+ * The most one verification keeps of the git objects it has read (`objectCache`), so a tree or a
+ * blob the base and the head share is fetched once.
+ */
+export const CACHE_LIMITS = Object.freeze({
+  /** Objects kept. */
+  entries: 20_000,
+  /** Bytes kept: a blob's base64 text, a tree's entries at 128 bytes each. */
+  bytes: 64 * 1024 * 1024,
+});
+
+const KINDS = new Set(["tree", "treeAt", "blob"]);
+
+/**
+ * A bounded cache of the git database API's answers for one verification of one repository.
+ *
+ * It keys an answer by the repository (the security context the token reads in) and the
+ * object's own SHA: a git object can't change, so the same key always names the same bytes. It
+ * holds only answers that arrived: an error, a timeout or a rate-limit answer is never kept, so it
+ * is asked again or fails the read. A kept answer is checked again at each use, exactly as a
+ * fetched one is (a blob's bytes against its SHA, a tree's shape), so the cache can't stand in for
+ * a check. When it is full it keeps nothing more and every miss is fetched: it never evicts, and
+ * it lives only as long as the verification that made it. `stats` counts `hits`, `misses` and
+ * answers `kept` or `refused` for lack of room.
+ */
+export function objectCache({ repository, limits = CACHE_LIMITS } = {}) {
+  if (
+    typeof repository !== "string" ||
+    !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
+    repository.split("/").some((part) => part === "." || part === "..")
+  ) {
+    throw new Error("an object cache needs the repository it reads");
+  }
+  const kept = new Map();
+  let bytes = 0;
+  const stats = { hits: 0, misses: 0, kept: 0, refused: 0, bytes: 0 };
+  const sizeOf = (answer) =>
+    typeof answer?.content === "string"
+      ? answer.content.length
+      : Array.isArray(answer?.tree)
+        ? answer.tree.length * 128
+        : 1024;
+  return {
+    stats,
+    /** The answer for `kind` (`tree`, `treeAt`, `blob`) of object `sha` in `owner`: kept, or `fetch()`ed. */
+    async read(owner, kind, sha, fetch) {
+      if (owner !== repository) {
+        throw new Error("refusing an object of another repository from this verification's cache");
+      }
+      if (!KINDS.has(kind) || !OBJECT.test(sha ?? "")) {
+        throw new Error("refusing an unexpected object for the cache");
+      }
+      const key = `${kind}\0${sha}`;
+      if (kept.has(key)) {
+        stats.hits += 1;
+        return structuredClone(kept.get(key));
+      }
+      stats.misses += 1;
+      const answer = await fetch();
+      const size = sizeOf(answer);
+      if (kept.size < limits.entries && bytes + size <= limits.bytes) {
+        kept.set(key, structuredClone(answer));
+        bytes += size;
+        stats.kept += 1;
+        stats.bytes = bytes;
+      } else {
+        stats.refused += 1;
+      }
+      return answer;
+    },
+  };
+}
 
 /** Thrown by the reader for what hasn't been fetched yet. Never leaves this module. */
 class Pending extends Error {}
@@ -89,22 +167,58 @@ const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
 
 /**
  * The component graph `selection` (the normalized `components` config) reads at commit `sha`, as
- * `readComponents` returns it (`{ components, unknown }`), with `stats` (`{ requests, passes,
- * bytes, largest }`, `largest` the size of the largest file read). `api` is `verifierApi`
- * (src/github.mjs): `tree`, `treeAt` and `blob`. `maxBytes` is the largest file the reader reads
- * (`treeReader`). Throws when the graph can't be read completely within `limits`.
+ * `readComponents` returns it (`{ components, unknown }`), with `stats` (`{ requests, cached,
+ * passes, bytes, largest, ms }`: `requests` that reached the API, answers taken from the `cache`,
+ * `largest` the size of the largest file read). `api` is `verifierApi` (src/github.mjs): `tree`,
+ * `treeAt` and `blob`. `maxBytes` is the largest file the reader reads (`treeReader`). `cache`
+ * (`objectCache`, for `repository`) is shared by the commits of one verification. Throws when the
+ * graph can't be read completely within `limits`, its time included.
  */
-export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIMITS, { maxBytes } = {}) {
+export async function componentsAtCommit(
+  api,
+  sha,
+  selection,
+  limits = GRAPH_LIMITS,
+  { maxBytes, cache = null, repository = "" } = {}
+) {
   if (!OBJECT.test(sha ?? "")) {
     throw new Error("refusing a commit that isn't a full SHA");
   }
-  const stats = { requests: 0, passes: 0, bytes: 0, largest: 0 };
+  const stats = { requests: 0, cached: 0, passes: 0, bytes: 0, largest: 0, ms: 0 };
+  const started = Date.now();
+  const ms = Number.isSafeInteger(limits.ms) && limits.ms > 0 ? limits.ms : GRAPH_LIMITS.ms;
   let entries = 0;
-  const ask = (call) => {
+  // One request, within the request budget and the time left. A request that outlasts the time
+  // left fails the read; its answer, when it comes, is dropped.
+  const fetchOne = async (call) => {
     if (++stats.requests > limits.requests) {
       throw new Error(`reading it would take more than ${limits.requests} API requests`);
     }
-    return call();
+    const left = ms - (Date.now() - started);
+    if (left <= 0) {
+      throw new Error(`reading it took more than ${ms} ms`);
+    }
+    let timer;
+    try {
+      return await Promise.race([
+        call(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`reading it took more than ${ms} ms`)), left);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const ask = async (kind, object, call) => {
+    if (!cache) {
+      return fetchOne(call);
+    }
+    const before = cache.stats.hits;
+    const answer = await cache.read(repository, kind, object, () => fetchOne(call));
+    stats.cached += cache.stats.hits - before;
+    return answer;
   };
   const dirs = new Map();
   const blobs = new Map();
@@ -127,7 +241,7 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
 
   // The commit's root tree, named by its own SHA: a truncated listing is read again by that SHA,
   // and the answer must name the same tree, as each subtree's does.
-  const top = await ask(() => api.tree(sha));
+  const top = await ask("tree", sha, () => api.tree(sha));
   if (!OBJECT.test(top?.sha ?? "")) {
     throw new Error("the API didn't name the commit's tree");
   }
@@ -161,7 +275,7 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     }
   } else if (top.truncated === true) {
     // GitHub truncates a large recursive listing: read the trees one at a time, as needed.
-    add("", flat(await ask(() => api.treeAt(top.sha)), top.sha));
+    add("", flat(await ask("treeAt", top.sha, () => api.treeAt(top.sha)), top.sha));
   } else {
     throw new Error("the API didn't return the commit's tree");
   }
@@ -171,14 +285,14 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
     if (!entry) {
       throw new Error("a directory was asked for before its parent listed it");
     }
-    add(dir, flat(await ask(() => api.treeAt(entry.sha)), entry.sha));
+    add(dir, flat(await ask("treeAt", entry.sha, () => api.treeAt(entry.sha)), entry.sha));
   };
   const loadBlob = async (path, entry) => {
     // The tree gives each blob's size: one that can't fit what is left of the budget isn't fetched.
     if (stats.bytes + entry.size > limits.bytes) {
       throw new Error(`it has more than ${limits.bytes} bytes of manifests`);
     }
-    const answer = await ask(() => api.blob(entry.sha));
+    const answer = await ask("blob", entry.sha, () => api.blob(entry.sha));
     const content = typeof answer?.content === "string" ? answer.content.replace(/\n/g, "") : null;
     if (
       answer?.encoding !== "base64" ||
@@ -232,6 +346,7 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
       if (failure) {
         throw failure;
       }
+      stats.ms = Date.now() - started;
       return { ...graph, stats };
     }
     for (const dir of [...wantDirs].sort()) {
@@ -246,21 +361,26 @@ export async function componentsAtCommit(api, sha, selection, limits = GRAPH_LIM
 
 /**
  * The pull request's component graph, as the planner merges it: the base tip's and the head's
- * (`mergeComponentGraphs`), each read with `componentsAtCommit`. Returns `{ graph, stats }`, or
- * throws when either can't be read completely.
+ * (`mergeComponentGraphs`), each read with `componentsAtCommit`, through one `objectCache` when
+ * `repository` names the repository both are read in, so an object they share is fetched once.
+ * Returns `{ graph, stats }` (`stats`: `requests`, `cached`, `bytes`, `ms`), or throws when either
+ * can't be read completely.
  */
-export async function componentGraphs(api, { baseSha, headSha, selection, limits = GRAPH_LIMITS }) {
+export async function componentGraphs(
+  api,
+  { baseSha, headSha, selection, limits = GRAPH_LIMITS, repository = "", cacheLimits = CACHE_LIMITS }
+) {
+  const cache = repository ? objectCache({ repository, limits: cacheLimits }) : null;
+  const options = { cache, repository };
   // The planner reads the base with `commitReader` and the head from the checkout, each with its
   // own limit on a file. The base's graph serves for the same commit as the head only when it read
   // no file larger than the head's limit.
-  const base = await componentsAtCommit(api, baseSha, selection, limits, { maxBytes: GIT_READ_BYTES });
+  const base = await componentsAtCommit(api, baseSha, selection, limits, { ...options, maxBytes: GIT_READ_BYTES });
   const head =
     headSha === baseSha && base.stats.largest <= MAX_MANIFEST_BYTES
       ? base
-      : await componentsAtCommit(api, headSha, selection, limits, { maxBytes: MAX_MANIFEST_BYTES });
-  const stats = {
-    requests: base.stats.requests + (head === base ? 0 : head.stats.requests),
-    bytes: base.stats.bytes + (head === base ? 0 : head.stats.bytes),
-  };
+      : await componentsAtCommit(api, headSha, selection, limits, { ...options, maxBytes: MAX_MANIFEST_BYTES });
+  const both = (key) => base.stats[key] + (head === base ? 0 : head.stats[key]);
+  const stats = { requests: both("requests"), cached: both("cached"), bytes: both("bytes"), ms: both("ms") };
   return { graph: mergeComponentGraphs(base, head), stats };
 }
