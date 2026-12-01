@@ -224,7 +224,7 @@ ${interfaces}
 
 ## Plan evidence across releases
 
-How CI result reads the plan's \`evidence\` when the plan and result actions are pinned to different releases. Pinning both to the same release stays the recommendation. \`producer\` (1.7.0) is additive and optional in the v1 evidence contract ([\`schema/ci-kit.actions.v1.json\`](../schema/ci-kit.actions.v1.json)): a judge checks it when it is there and requires it only with \`plan-authenticity: api\`. Since 1.6.0, when evidence began, the judge also requires the evidence's ci-kit version to be its own, so with \`plan-evidence\` on, a pair of different releases makes the plan unusable: every planned job is then required, never fewer. \`test/evidence-compat.test.mjs\` holds each row, against 1.6.0's own code.
+How CI result reads the plan's \`evidence\` when the plan and result actions are pinned to different releases. With \`plan-evidence\` on, such a pair isn't supported: upgrade or roll back both actions together, preferably pinned to the same immutable commit SHA. The rows below show that a mismatch fails closed. \`producer\` (1.7.0) is additive and optional in the v1 evidence contract ([\`schema/ci-kit.actions.v1.json\`](../schema/ci-kit.actions.v1.json)): a judge checks it when it is there and requires it only with \`plan-authenticity: api\`. Since 1.6.0, when evidence began, the judge also requires the evidence's ci-kit version to be its own, so with \`plan-evidence\` on, a pair of different releases makes the plan unusable: every planned job is then required, never fewer. \`test/evidence-compat.test.mjs\` holds each row, against 1.6.0's own code.
 
 ${evidencePairs}
 
