@@ -34,13 +34,13 @@ The plan job reads the change and the config, and decides which jobs the change 
 
 ## Features
 
-- **Change-aware planning.** Jobs are selected by the workspaces and components a change affects, followed through their dependents. The ecosystem adapters read Node.js, Python, Go, Rust, JVM (Maven and Gradle), .NET, Ruby, Docker and Terraform/OpenTofu manifests ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)). The next release adds one dependency graph across ecosystems, with edges you declare and edges it derives, such as a Docker image that builds a Go module.
+- **Change-aware planning.** Jobs are selected by the workspaces and components a change affects, followed through their dependents. The ecosystem adapters read Node.js, Python, Go, Rust, JVM (Maven and Gradle), .NET, Ruby, Docker and Terraform/OpenTofu manifests ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)). From 1.6.0 the plan follows one dependency graph across ecosystems, with edges you declare and, opt-in, edges it derives, such as a Docker image that builds a Go module.
 - **A fail-closed judge.** CI result passes a skipped job only when the plan didn't need it, and requires every job when there is no usable plan.
 - **Trusted policy.** With `config-source: base`, a pull request is planned and judged by its base branch's config, and [plan evidence](#plan-evidence) lets the judge check, or recompute, the plan it was given.
-- **Merge queues and draft profiles.** A `merge_group` run can be planned from its own changes ([merge queues](#merge-queues)), and, in the next release, a draft can run a cheap profile of jobs ([draft profiles](#draft-profiles)).
+- **Merge queues and draft profiles.** A `merge_group` run can be planned from its own changes ([merge queues](#merge-queues)), and, from 1.6.0, a draft can run a cheap profile of jobs ([draft profiles](#draft-profiles)).
 - **Workflow rules.** `ci-kit lint` checks the workflows against the rules in [RULES.md](RULES.md), and checks the config against the planned workflow.
 - **A protected verifier.** An optional check that judges each run from the default branch, through the API, outside the pull request's control ([Protected verifier](#protected-verifier)).
-- **Onboarding commands.** `init`, `validate`, `doctor`, `explain`, `migrate` and `upgrade`, with versioned `--json` contracts; `generate` writes the planned workflow in the next release ([docs/CLI.md](docs/CLI.md)).
+- **Onboarding commands.** `init`, `validate`, `doctor`, `explain`, `migrate`, `upgrade`, `generate` (the planned workflow) and `diff` (how a config change plans differently), with versioned `--json` contracts ([docs/CLI.md](docs/CLI.md)).
 - **Verifiable releases.** Signed tags, a reproducible tarball, a CycloneDX SBOM, signed build provenance, and `ci-kit release verify` to check them ([docs/INSTALL.md](docs/INSTALL.md)).
 - **No runtime dependencies.** Node.js 22 or later; the actions install nothing.
 
@@ -54,7 +54,7 @@ A reusable workflow renames every check to `caller / job`, which breaks required
 This is the quick start: six steps from nothing to one required check, and a seventh that makes the verdict independent of the pull request's own workflow. The [guides](docs/guides/README.md) work through adoption, monorepos, release jobs, trusted config and merge queues with examples that ci-kit's CI executes, and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists the runtimes, the mode for each event and the action interfaces, generated from the source.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
-2. Pin every `alipajand/ci-kit/*@…` reference to the same release commit SHA, keeping the tag as a comment (`@<sha> # v1.5.0`). The template needs 1.4.0 or later, the first release with `config-source`. Dependabot's `github-actions` ecosystem then proposes upgrades; check each bump with `release verify-upgrade` ([Versions](#versions)).
+2. Pin every `alipajand/ci-kit/*@…` reference to the same release commit SHA, keeping the tag as a comment (`@<sha> # v1.6.0`). The template needs 1.4.0 or later, the first release with `config-source`. Dependabot's `github-actions` ecosystem then proposes upgrades; check each bump with `release verify-upgrade` ([Versions](#versions)).
 3. Wire each planned job the way the template does, and let `ci-kit lint` confirm the wiring:
    - the plan job exposes `mode` and one output per planned job: `<job>: ${{ fromJSON(steps.plan.outputs.jobs)['<job>'] }}`;
    - a planned job `needs` the plan job and runs `if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false') }}`. This is fail-open: a failed or skipped plan runs the job;
@@ -70,7 +70,7 @@ This is the quick start: six steps from nothing to one required check, and a sev
 
 ### Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.5.0`, with `<sha>` the commit that the signed `v1.5.0` tag points to. Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable, every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades, and `ci-kit release verify-upgrade` checks one before you merge it.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.6.0`, with `<sha>` the commit that the signed `v1.6.0` tag points to. Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable, every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades, and `ci-kit release verify-upgrade` checks one before you merge it.
 
 [docs/INSTALL.md](docs/INSTALL.md) shows how to resolve a tag to its commit, verify a release (its signature, checksums, SBOM and provenance attestations) and rebuild it byte for byte, and covers each way to get ci-kit: the actions, the CLI from GitHub, the release tarball, and npm, which is prepared but not yet published.
 
@@ -254,9 +254,9 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 | `discover` | 1.4.0 | Static repository discovery ([Repository discovery](docs/CLI.md#repository-discovery)) |
 | `verify` | 1.4.0 | The [protected verifier](#protected-verifier), as the `verify` action runs it |
 | `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification ([Release commands](docs/CLI.md#release-commands)) |
-| `generate` | Unreleased | The planned workflow from the config and the manifests ([Workflow generation](docs/CLI.md#workflow-generation)) |
+| `generate` | 1.6.0 | The planned workflow from the config and the manifests ([Workflow generation](docs/CLI.md#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
-| `diff` | Unreleased | How the head's config plans a change differently from the base's ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
+| `diff` | 1.6.0 | How the head's config plans a change differently from the base's ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there. [docs/CLI.md](docs/CLI.md) has every command's options, its `--json` contract and its exit codes.
@@ -291,7 +291,7 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 
 ## Project status
 
-The latest release is 1.5.0. `main` holds the next release's work, listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md): the dependency graph across ecosystems (`workspaceDependencies`, `crossEcosystemEdges`), `ci-kit generate` and draft profiles. The npm package and the Marketplace listing are prepared but not published, and the protected verifier works only once set up with its own GitHub App; ci-kit's own repository doesn't require it yet.
+The latest release is 1.6.0: the dependency graph across ecosystems (`workspaceDependencies`, `crossEcosystemEdges`), `ci-kit generate` and `diff`, and draft profiles. [CHANGELOG.md](CHANGELOG.md) lists its known limitations, and `main`'s work toward the next release under "Unreleased". The protected verifier doesn't yet reconstruct the component graphs in production ([#26](https://github.com/alipajand/ci-kit/issues/26)): with `components` or `crossEcosystemEdges` set it requires every job. The npm package and the Marketplace listing are prepared but not published, and the protected verifier works only once set up with its own GitHub App; ci-kit's own repository doesn't require it yet.
 
 ## Developing
 
