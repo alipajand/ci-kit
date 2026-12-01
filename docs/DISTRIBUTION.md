@@ -76,11 +76,11 @@ The docs don't settle whether the first version of a new package can be publishe
 - The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
 - Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
 
-So the checklist has two paths for v1.6.0, the first version published to npm (v1.5.0 was released on GitHub only). It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists. Otherwise the owner publishes v1.6.0 once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
+v1.6.0 is the proposed first npm release (v1.5.0 was released on GitHub only). It is a proposal, not an authorized publication: v1.6.0 is released on GitHub, and publishing it to npm waits for the owner's separate decision. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists. Otherwise the owner publishes v1.6.0 once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
-Done once, before the first version is published to npm (v1.6.0):
+Done once, before the first version is published to npm (proposed: v1.6.0):
 
 1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
 2. In the repository settings, create an environment named `npm`:
