@@ -1037,6 +1037,21 @@ describe("plan wiring", () => {
       ).join(),
       /The workflow sets `NODE_OPTIONS` for every job/
     );
+    // The search path for the programs the plan runs (a `git` from the checkout), and git's own variables.
+    for (const name of ["PATH", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH", "BASH_ENV"]) {
+      assert.match(
+        rules(
+          "permissions:\n  contents: read\n\n",
+          `permissions:\n  contents: read\n\nenv:\n  ${name}: ./tools\n  FORCE_COLOR: 1\n\n`
+        ).join(),
+        new RegExp(`The workflow sets \`${name}\` for every job, .* what git shows it`),
+        name
+      );
+    }
+    assert.deepEqual(
+      rules("permissions:\n  contents: read\n\n", "permissions:\n  contents: read\n\nenv:\n  FORCE_COLOR: 1\n\n"),
+      []
+    );
     // A workflow `env:` the reader can't take key by key could hide one.
     for (const env of ["env: { NODE_OPTIONS: --require ./x.js }", "env:\n  NODE_OPTIONS : --require ./x.js"]) {
       assert.match(
@@ -1057,6 +1072,13 @@ describe("plan wiring", () => {
       ).join(),
       /sets `strategy:`: a matrix runs several plans/
     );
+    assert.match(
+      rules(
+        block,
+        block.replace("    outputs:", "    services:\n      db:\n        image: postgres:17\n    outputs:")
+      ).join(),
+      /sets `services:`: service containers run other code beside the plan/
+    );
     // A self-hosted runner, in any spelling of runs-on; an ignore comment for an ephemeral one.
     const runner =
       "    # Runs on a draft too: its plan selects the draft profile's jobs, or none without one.\n    runs-on: ubuntu-24.04";
@@ -1065,6 +1087,30 @@ describe("plan wiring", () => {
     }
     assert.deepEqual(
       rules(runner, runner.replace("ubuntu-24.04", "self-hosted # ci-kit-ignore: plan-isolation ephemeral runners")),
+      []
+    );
+    // A runner ci-kit can't tell is GitHub-hosted: a group, a custom label, two labels, an expression.
+    for (const value of [
+      "\n      group: internal-builders",
+      "[linux, x64]",
+      "build-box",
+      "[ubuntu-24.04, gpu]",
+      "${{ inputs.runner }}",
+    ]) {
+      assert.match(
+        rules(runner, runner.replace("ubuntu-24.04", value)).join(),
+        /can't tell that plan job `changes`'s `runs-on:` is a GitHub-hosted runner/,
+        value
+      );
+    }
+    for (const value of ["ubuntu-latest", "ubuntu-22.04-arm", "windows-11-arm", "macos-15-xlarge", "[ubuntu-24.04]"]) {
+      assert.deepEqual(rules(runner, runner.replace("ubuntu-24.04", value)), [], value);
+    }
+    assert.deepEqual(
+      rules(
+        runner,
+        runner.replace("ubuntu-24.04", "build-box # ci-kit-ignore: plan-isolation reviewed ephemeral pool")
+      ),
       []
     );
     // No permissions at all: neither the job nor the workflow.

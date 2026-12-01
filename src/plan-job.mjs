@@ -22,7 +22,7 @@
  * job.
  */
 
-import { fieldKeys, readableMapping, scalarOf, stepFields, valueOf } from "./workflow.mjs";
+import { fieldKeys, listOf, readableMapping, scalarOf, stepFields, valueOf } from "./workflow.mjs";
 
 /**
  * Whether `ref` is ci-kit's `name` action (`plan`, `result`): `<owner>/ci-kit/<name>@<ref>`, or
@@ -82,10 +82,21 @@ export function jobSteps(wf, job) {
 /** A step's name for a message: its `name:`, its action, or `run`. */
 const label = (step) => step.name || step.uses || "run";
 
-/** Environment variables that load code into a process the runner starts, set for every job. */
-const LOADERS = /^(?:NODE_OPTIONS|NODE_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Z_]+)$/;
+/**
+ * Environment variables that change the code the plan action runs or what git shows it, set for
+ * every job: a loader (`NODE_OPTIONS`, `LD_PRELOAD`), the search path for the programs it runs
+ * (`PATH`: a `git` from the checkout), a shell's start-up file, or git's own (`GIT_DIR`,
+ * `GIT_CONFIG_*`, `GIT_EXEC_PATH`).
+ */
+const LOADERS = /^(?:NODE_OPTIONS|NODE_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Z_]+|PATH|BASH_ENV|ENV|GIT_[A-Z_]+)$/;
 
 const SELF_HOSTED = /(?:^|[\s,[\-"'])self-hosted(?:$|[\s,\]"'])/;
+
+/**
+ * A GitHub-hosted runner's label (`ubuntu-24.04`, `windows-11-arm`, `macos-15-xlarge`). A group, a
+ * custom label or an expression could reach a self-hosted runner, so ci-kit can't call it hosted.
+ */
+const HOSTED = /^(?:ubuntu|windows|macos)-(?:latest|slim|\d+(?:\.\d+)?)(?:-(?:arm|arm64|intel|large|xlarge))?$/;
 
 /**
  * Every way plan job `jobId` of workflow `wf` does more than check out and run ci-kit's plan
@@ -111,6 +122,7 @@ export function planJobProblems(wf, jobId, { requirePlanStep = false } = {}) {
     env: "its process inherits the variables, and `NODE_OPTIONS` can load code into the plan action",
     container: "the image chooses the programs the plan action runs with",
     strategy: "a matrix runs several plans, and whichever finishes last writes the job's outputs",
+    services: "service containers run other code beside the plan, and can share the runner's files",
   };
   for (const [key, reason] of Object.entries(why)) {
     if (job.keys.has(key)) {
@@ -119,11 +131,19 @@ export function planJobProblems(wf, jobId, { requirePlanStep = false } = {}) {
   }
 
   const runsOn = job.keys.get("runs-on");
+  const labels = runsOn ? listOf(runsOn) : null;
   if (runsOn && SELF_HOSTED.test(valueOf(runsOn))) {
     add(
       runsOn.line,
       `Plan job \`${jobId}\` runs on a self-hosted runner, which can keep files and processes from an earlier ` +
         "job. Plan on a GitHub-hosted runner, or add `# ci-kit-ignore: plan-isolation <reason>` for an ephemeral one."
+    );
+  } else if (runsOn && !(labels?.length === 1 && HOSTED.test(labels[0]))) {
+    add(
+      runsOn.line,
+      `ci-kit can't tell that plan job \`${jobId}\`'s \`runs-on:\` is a GitHub-hosted runner: a group, a custom ` +
+        "label or an expression can select a self-hosted one. Plan on one GitHub-hosted label such as " +
+        "`ubuntu-24.04`, or add `# ci-kit-ignore: plan-isolation <reason>` for a reviewed runner."
     );
   }
 
@@ -161,8 +181,8 @@ export function planJobProblems(wf, jobId, { requirePlanStep = false } = {}) {
     if (LOADERS.test(name)) {
       add(
         entry.line,
-        `The workflow sets \`${name}\` for every job, plan job \`${jobId}\` included, which can load code into ` +
-          "the plan action. Set it on the jobs that need it."
+        `The workflow sets \`${name}\` for every job, plan job \`${jobId}\` included, which can change the code ` +
+          "the plan action runs or what git shows it. Set it on the jobs that need it."
       );
     }
   }
