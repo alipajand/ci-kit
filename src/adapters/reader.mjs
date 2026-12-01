@@ -1,7 +1,8 @@
 /**
  * Readers for the ecosystem adapters. An adapter never touches the file system or git itself: it
- * is handed a reader, so the same pure code reads a checkout, a commit (the pull request's base)
- * or a test's in-memory tree.
+ * is handed a reader, so the same pure code reads a checkout, a commit (the pull request's base),
+ * a commit's tree as the API returns it (the protected verifier, `treeReader`) or a test's
+ * in-memory tree.
  *
  * A reader has two functions, both on repository-relative posix paths ("" is the root):
  * - `read(path)`: the file's text, or null when there is no such file. It throws when the file is
@@ -168,6 +169,67 @@ export function commitReader(root, sha) {
     listDirs: (dir) => (found(dir, true) ? [...dirs(dir)] : []),
     listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
     listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
+  };
+}
+
+/** A git tree entry's mode for a regular file (plain or executable). */
+const REGULAR = new Set(["100644", "100755"]);
+
+/**
+ * A reader over one commit's git tree, as a listing of each directory, so the same pure adapters
+ * read a commit through the API (the protected verifier, src/verify-graph.mjs) exactly as
+ * `commitReader` reads it through git. `tree` has two functions:
+ * - `entries(dir)`: the entries directly in `dir`, each `{ name, type, mode, sha, size }` as git
+ *   records them (`type` "blob", "tree" or "commit", `size` for a blob). It is called only for the
+ *   root and for a directory its parent lists as a tree.
+ * - `text(path, entry)`: the text of the blob `entry` at `path`.
+ * Either may throw; the reader passes the error on, so a file or directory that couldn't be
+ * fetched is never read as absent.
+ *
+ * It answers as `commitReader` does: a path through a symbolic link throws, a path through a
+ * regular file or a missing directory is absent, a submodule is neither a file nor a directory.
+ * Reading a path that isn't a regular file (a directory or a submodule) throws, and so does a file
+ * larger than `maxBytes`, before its text is asked for. `maxBytes` is the limit of the reader the
+ * planner reads that commit with: `MAX_MANIFEST_BYTES` (the default) for the head, which it reads
+ * from the checkout, and `GIT_READ_BYTES` (src/github.mjs) for the base, which `commitReader`
+ * reads through git.
+ */
+export function treeReader(tree, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
+  const names = (dir, keep) =>
+    tree
+      .entries(dir)
+      .filter(keep)
+      .map((entry) => entry.name)
+      .sort(compare);
+  const links = (dir) => names(dir, (entry) => entry.mode === "120000");
+  const dirs = (dir) => names(dir, (entry) => entry.type === "tree");
+  const found = (path, isDir) => walkPath(requirePlain(path), links, dirs, isDir);
+  return {
+    read(path) {
+      if (!found(path, false)) {
+        return null;
+      }
+      if (path === "") {
+        throw new Error("the root isn't a regular file");
+      }
+      const at = path.lastIndexOf("/");
+      const name = path.slice(at + 1);
+      const entry = tree.entries(at < 0 ? "" : path.slice(0, at)).find((item) => item.name === name);
+      if (!entry) {
+        return null;
+      }
+      if (entry.type !== "blob" || !REGULAR.has(entry.mode)) {
+        throw new Error(`${path} isn't a regular file`);
+      }
+      if (!(Number.isSafeInteger(entry.size) && entry.size <= maxBytes)) {
+        throw new Error(`${path} is larger than ${maxBytes} bytes`);
+      }
+      return tree.text(path, entry);
+    },
+    listDirs: (dir) => (found(dir, true) ? dirs(dir) : []),
+    listFiles: (dir) =>
+      found(dir, true) ? names(dir, (entry) => entry.type === "blob" && REGULAR.has(entry.mode)) : [],
+    listLinks: (dir) => (found(dir, true) ? links(dir) : []),
   };
 }
 
