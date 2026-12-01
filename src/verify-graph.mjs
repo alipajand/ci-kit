@@ -423,6 +423,9 @@ async function readCommit(api, sha, selection, limits, { maxBytes, cache, reposi
       if (failure) {
         throw failure;
       }
+      // The adapters' last pass is local work the timer can't interrupt: a graph it finished
+      // after the deadline doesn't count either.
+      session.check();
       counted();
       return { ...graph, stats };
     }
@@ -442,7 +445,8 @@ async function readCommit(api, sha, selection, limits, { maxBytes, cache, reposi
  * `repository` names the repository both are read in, so an object they share is fetched once,
  * and within one `graphSession`: one budget of `requests` (at most `limits.requests`) and one
  * deadline for both. Returns `{ graph, stats }` (`stats`: `requests`, `retries`, `cached`,
- * `bytes`, `ms`), or throws when either can't be read completely within them.
+ * `bytes`, `ms`), or throws when either can't be read completely within them, the merge included.
+ * `now` is the session's monotonic clock, for tests.
  */
 export async function componentGraphs(
   api,
@@ -454,10 +458,11 @@ export async function componentGraphs(
     requests = limits.requests,
     repository = "",
     cacheLimits = CACHE_LIMITS,
+    now,
   }
 ) {
   const cache = repository ? objectCache({ repository, limits: cacheLimits }) : null;
-  const session = graphSession({ limits, requests });
+  const session = graphSession({ limits, requests, ...(now ? { now } : {}) });
   const options = { cache, repository, session };
   try {
     // The planner reads the base with `commitReader` and the head from the checkout, each with
@@ -468,6 +473,9 @@ export async function componentGraphs(
       headSha === baseSha && base.stats.largest <= MAX_MANIFEST_BYTES
         ? base
         : await componentsAtCommit(api, headSha, selection, limits, { ...options, maxBytes: MAX_MANIFEST_BYTES });
+    // Merging is local work too: the deadline is checked once it is done.
+    const graph = mergeComponentGraphs(base, head);
+    session.check();
     const stats = {
       requests: session.stats.requests,
       retries: session.stats.retries,
@@ -475,7 +483,7 @@ export async function componentGraphs(
       bytes: base.stats.bytes + (head === base ? 0 : head.stats.bytes),
       ms: Math.round(session.elapsed()),
     };
-    return { graph: mergeComponentGraphs(base, head), stats };
+    return { graph, stats };
   } finally {
     session.close();
   }

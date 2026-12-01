@@ -124,6 +124,17 @@ describe("protected verifier: version skew on every reduced plan (#26)", () => {
     assert.match(text, /Plan \(recomputed\): full \(label ci:full requests full verification\)/);
     assert.doesNotMatch(text, /can't establish that the run's planner/);
   });
+
+  it("doesn't read the head's workflow for a plan that requires every job before selection: a full branch", async () => {
+    const config = JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), fullBranches: ["develop"] });
+    const { text, asked } = await verify(
+      { routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", config) } },
+      { implementation: null }
+    );
+    assert.match(text, /Plan \(recomputed\): full \(pull request into develop\)/);
+    assert.doesNotMatch(text, /can't establish that the run's planner/);
+    assert.ok(!asked.some((path) => path.includes(`ref=${HEAD}`) && path.includes("/contents/.github/workflows/")));
+  });
 });
 
 describe("protected verifier: API budget (#26)", () => {
@@ -144,6 +155,37 @@ describe("protected verifier: API budget (#26)", () => {
     assert.match(text, /Plan \(recomputed\): full/);
     assert.equal(result.ok, true, text);
     assert.ok(budget.spent <= 60);
+  });
+
+  it("keeps the reserve from the planner check too: a budget that refuses its read requires every job", async () => {
+    const jobs = IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" }));
+    // Where the head's workflow is read, with a budget large enough for everything.
+    const probe = fakeGitHub({ jobs });
+    await verifyRun({
+      api: verifierApi({ repository: REPO, token: "t", get: probe.get, post: probe.post, patch: probe.patch }),
+      repository: REPO,
+      runId: RUN_ID,
+      conflictAttempts: 1,
+      conflictIntervalMs: 0,
+    });
+    const at = probe.asked.findIndex(
+      (path) => path.includes(`ref=${HEAD}`) && path.includes("/contents/.github/workflows/")
+    );
+    assert.ok(at > 0, probe.asked.join("\n"));
+    // The optional share ends just before that read.
+    const gh = fakeGitHub({ jobs });
+    const budget = requestBudget({ requests: 500, reserve: 500 - at });
+    const result = await verifyRun({
+      api: verifierApi({ repository: REPO, token: "t", get: gh.get, post: gh.post, patch: gh.patch, budget }),
+      repository: REPO,
+      runId: RUN_ID,
+      conflictAttempts: 1,
+      conflictIntervalMs: 0,
+    });
+    const text = result.lines.join("\n");
+    assert.match(text, /can't establish that the run's planner is its own ci-kit \(.*keeps its last/);
+    assert.match(text, /Plan \(recomputed\): full/);
+    assert.equal(result.ok, true, text);
   });
 
   it("fails the verdict when the mandatory checks can't complete within the budget", async () => {

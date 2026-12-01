@@ -1196,7 +1196,12 @@ describe("component graph reconstruction: shared budget, deadline and retry (#26
       new RegExp(`more than ${requests} API requests`)
     );
     // Never more than the graph limit, whatever is offered.
-    assert.equal(graphSession({ requests: 10_000 }).requests, GRAPH_LIMITS.requests);
+    const capped = graphSession({ requests: 10_000 });
+    try {
+      assert.equal(capped.requests, GRAPH_LIMITS.requests);
+    } finally {
+      capped.close();
+    }
   });
 
   it("retries a transient failure once, counting the retry against both budgets", async () => {
@@ -1318,6 +1323,46 @@ describe("component graph reconstruction: shared budget, deadline and retry (#26
     } finally {
       session.close();
     }
+  });
+
+  it("checks the deadline after the last local pass, and after merging the graphs", async () => {
+    // A clock that stands still until the last API answer has arrived and passed its own check,
+    // then jumps past the deadline at the `after`-th reading: the time spent in local work.
+    const probe = await componentGraphs(store.api(), { baseSha: base, headSha: head, selection });
+    const timed = (total, after) => {
+      const objects = store.api();
+      let answered = 0;
+      let readings = 0;
+      const count = (read) => async (sha) => {
+        const answer = await read(sha);
+        answered += 1;
+        return answer;
+      };
+      return {
+        api: { tree: count(objects.tree), treeAt: count(objects.treeAt), blob: count(objects.blob) },
+        now: () => (answered >= total && ++readings >= after ? 1e12 : 0),
+      };
+    };
+    const limits = { ...GRAPH_LIMITS, ms: 600_000 };
+    // One commit: after the last answer's check, the next reading is the check after the pass.
+    const alone = await componentsAtCommit(store.api(), head, selection);
+    const one = timed(alone.stats.requests, 2);
+    const session = graphSession({ limits, now: one.now });
+    try {
+      await assert.rejects(
+        componentsAtCommit(one.api, head, selection, limits, { session }),
+        /took more than 600000 ms/
+      );
+    } finally {
+      session.close();
+    }
+    // Both commits: after the last answer's check, the head's own check and its elapsed time, the
+    // next reading is the check after the merge.
+    const both = timed(probe.stats.requests, 4);
+    await assert.rejects(
+      componentGraphs(both.api, { baseSha: base, headSha: head, selection, limits, now: both.now }),
+      /took more than 600000 ms/
+    );
   });
 
   it("keeps the mandatory checks' reserve out of what only narrows the plan", async () => {

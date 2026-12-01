@@ -13,7 +13,7 @@
     "budget": {
       "completed": false,
       "failure": "reading it would take more than 20 API requests",
-      "ms": 6942,
+      "ms": 6963,
       "attempts": 20,
       "answered": 20,
       "injected": 0,
@@ -27,16 +27,16 @@
     "deadline": {
       "completed": false,
       "failure": "reading it took more than 2000 ms",
-      "ms": 2001,
-      "attempts": 6,
-      "answered": 6,
+      "ms": 2010,
+      "attempts": 5,
+      "answered": 4,
       "injected": 0,
       "cancelled": 1,
       "inFlightAfterReturn": 0,
       "startedAfterReturn": 0,
       "statuses": {
         "0": 1,
-        "200": 5
+        "200": 4
       }
     },
     "retried": {
@@ -47,9 +47,9 @@
         "retries": 1,
         "cached": 22,
         "bytes": 67418,
-        "ms": 8515
+        "ms": 10377
       },
-      "ms": 8515,
+      "ms": 10377,
       "attempts": 27,
       "answered": 26,
       "injected": 1,
@@ -63,7 +63,7 @@
     "retryFailed": {
       "completed": false,
       "failure": "fetch failed (injected)",
-      "ms": 1799,
+      "ms": 1946,
       "attempts": 6,
       "answered": 4,
       "injected": 2,

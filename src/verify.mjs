@@ -1036,15 +1036,28 @@ export async function verifyRun({
   // Version skew, on every path that could require less than every job, the workspace graph's
   // alone included: the plan the verifier recomputes is its own ci-kit's, which stands in for the
   // run's planner only when that planner is the same implementation, by commit.
-  if (!untrusted) {
-    const skew = await plannerSkew(api, {
-      run,
-      sha,
-      workflow: config.workflow,
-      inventoryText,
-      planJob: config.planJob,
-      implementation,
-    });
+  // Not for a plan that requires every job before selection (a full branch): there is nothing to
+  // narrow. The read only narrows the plan, so it stays out of the mandatory checks' reserve; a
+  // budget that refuses it is a reason like any read that fails.
+  const before = planBeforeSelection(config, {
+    event: "pull_request",
+    baseRef,
+    draft,
+    conflict,
+    changedFiles: files,
+    labels,
+  });
+  if (!untrusted && before?.mode !== "full") {
+    const skew = await optional(() =>
+      plannerSkew(api, {
+        run,
+        sha,
+        workflow: config.workflow,
+        inventoryText,
+        planJob: config.planJob,
+        implementation,
+      })
+    );
     if (skew) {
       untrusted = `the verifier can't establish that the run's planner is its own ci-kit (${printable(skew, 200)}): every job is required`;
     }

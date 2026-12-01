@@ -386,7 +386,8 @@ async function faultRun(trial, selection, token, { failAt, limits, requests }) {
     ...outcome,
     ms,
     attempts: atFailure.started,
-    answered: meter.records.length,
+    // A request cancelled before its headers is recorded with status 0: an attempt, not an answer.
+    answered: meter.records.filter((record) => record.status !== 0).length,
     injected: atFailure.injected,
     cancelled: atFailure.cancelled,
     inFlightAfterReturn: atFailure.started - atFailure.settled,

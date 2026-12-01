@@ -100,12 +100,12 @@ One failure was seen live. In an earlier run of the same cases, the first reques
 
 ## Faults
 
-[faults.json](faults.json) reads turborepo-rename (a mixed-language graph, 26 requests) through the real API with the provisional limits and the retry policy (`GRAPH_LIMITS`, `VERIFIER_LIMITS`), four times, each with one thing made to fail. The harness wraps the real API's `get` to count the requests started, settled and cancelled, waits 3 s after the reconstruction returns, and checks that nothing more starts or settles.
+[faults.json](faults.json) reads turborepo-rename (a mixed-language graph, 26 requests) through the real API with the provisional limits and the retry policy (`GRAPH_LIMITS`, `VERIFIER_LIMITS`), four times, each with one thing made to fail. The harness wraps the real API's `get` to count the requests started (attempts), answered (an HTTP status came back) and cancelled, waits 3 s after the reconstruction returns, and checks that nothing more starts or settles.
 
 | Run | What failed | Outcome | Attempts | Answered | Cancelled | Started or in flight after return |
 | --- | --- | --- | --- | --- | --- | --- |
 | budget | a graph budget of 20 requests | stopped: "would take more than 20 API requests" | 20 | 20 | 0 | 0 |
-| deadline | a deadline of 2,000 ms | stopped at 2,001 ms: "took more than 2000 ms" | 6 | 5, and 1 cancelled | 1 | 0 |
+| deadline | a deadline of 2,000 ms | stopped at 2,010 ms: "took more than 2000 ms" | 5 | 4 | 1 | 0 |
 | retried | a network failure injected into the 5th request | completed, the planner's digest; `retries: 1`, `requests: 27` | 27 | 26 | 0 | 0 |
 | retryFailed | the 5th request and its retry | stopped: the retry's failure | 6 | 4 | 0 | 0 |
 
