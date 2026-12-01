@@ -189,7 +189,9 @@ export async function componentsAtCommit(
   const ms = Number.isSafeInteger(limits.ms) && limits.ms > 0 ? limits.ms : GRAPH_LIMITS.ms;
   let entries = 0;
   // One request, within the request budget and the time left. A request that outlasts the time
-  // left fails the read; its answer, when it comes, is dropped.
+  // left fails the read; its answer, when it comes, is dropped. The timer keeps the process alive
+  // (it is cleared as soon as the race settles), so a request that holds nothing open, and never
+  // answers, still ends in that failure rather than in a process that exits with the read pending.
   const fetchOne = async (call) => {
     if (++stats.requests > limits.requests) {
       throw new Error(`reading it would take more than ${limits.requests} API requests`);
@@ -204,7 +206,6 @@ export async function componentsAtCommit(
         call(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error(`reading it took more than ${ms} ms`)), left);
-          timer.unref?.();
         }),
       ]);
     } finally {
