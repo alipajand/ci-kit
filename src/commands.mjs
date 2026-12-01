@@ -485,9 +485,14 @@ export async function runResult({
   // before diagnostics existed; the diagnostics then get only the room the file has left, measured
   // after that write, and none when it can't be measured, so they can't push the verdict out.
   summary(verdictBlock.join("\n"));
-  const size = summarySize();
-  const fitting = size === null ? [] : diagnosesWithin(diagnostics, SUMMARY_BYTES - size);
-  if (fitting.length > 0) summary(fitting.join("\n"));
+  try {
+    const size = summarySize();
+    const fitting = size === null ? [] : diagnosesWithin(diagnostics, SUMMARY_BYTES - size);
+    if (fitting.length > 0) summary(fitting.join("\n"));
+  } catch {
+    // The verdict is written and stands: diagnostics that can't be appended are left out, and the
+    // verdict is reported as it was before diagnostics existed.
+  }
   return report(result.ok, result.lines);
 }
 
