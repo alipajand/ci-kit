@@ -1,6 +1,6 @@
 {
   "name": "@alipajand/ci-kit",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Change-impact planning, a fail-closed result gate and workflow rules for GitHub Actions. Node built-ins only.",
   "keywords": [
     "github-actions",
