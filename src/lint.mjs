@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
+import { isCiKit, planJobProblems } from "./plan-job.mjs";
 import {
   fieldKeys,
   needsList,
@@ -47,7 +48,8 @@ export const RULES = {
   "result-job": "The result job runs always() and needs every other job of the workflow.",
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
-  "plan-isolation": "Nothing but actions/checkout runs in the plan job before the ci-kit plan step.",
+  "plan-isolation":
+    "The plan job only checks out and plans: actions/checkout, then the ci-kit plan step, with read-only permissions, no `env:`, container or matrix, on a GitHub-hosted runner.",
   "plan-evidence":
     "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
   "workflow-text":
@@ -569,13 +571,11 @@ function lintPlanWiring(file, wf, config) {
     }
   }
 
-  for (const step of stepsBeforePlan(wf, planJob)) {
-    add(
-      "plan-isolation",
-      step.line,
-      `Step \`${step.name}\` runs in \`${plan}\` before the plan. Only actions/checkout may: anything else ` +
-        "could rewrite the config, the clone or the event the plan reads. Move it to another job."
-    );
+  // The plan job only checks out and plans (src/plan-job.mjs): the same reading the evidence's
+  // authenticity check and the protected verifier's note use.
+  unsure("plan-isolation", planJob);
+  for (const problem of planJobProblems(wf, plan)) {
+    add("plan-isolation", problem.line, problem.message);
   }
 
   // A plan made from one config and judged against another protects nothing: the judge accepts
@@ -662,51 +662,6 @@ function lintPlanWiring(file, wf, config) {
   }
   return found;
 }
-
-/**
- * The steps of `job` before its ci-kit plan step that aren't actions/checkout, as
- * { line, name }. Empty when the job has no plan step (the `plan-job` rule covers that).
- */
-function stepsBeforePlan(wf, job) {
-  const steps = job?.keys.get("steps");
-  if (!steps) {
-    return [];
-  }
-  const starts = [];
-  let indent = Infinity;
-  for (let i = steps.line + 1; i < job.end; i++) {
-    const line = wf.lines[i];
-    if (line.trimStart().startsWith("- ")) {
-      const at = line.length - line.trimStart().length;
-      if (at < indent) {
-        indent = at;
-        starts.length = 0;
-      }
-      if (at === indent) {
-        starts.push(i);
-      }
-    }
-  }
-  const outside = [];
-  for (const start of starts) {
-    // A step read from its own keys only: a `uses:` line inside a multiline name isn't its action.
-    const fields = stepFields(wf.lines, start);
-    const uses = scalarOf(fields?.get("uses"));
-    if (fields && isCiKit(uses, "plan")) {
-      return outside;
-    }
-    if (!fields || !/^actions\/checkout@/.test(uses)) {
-      outside.push({ line: start, name: scalarOf(fields?.get("name")) || uses || "run" });
-    }
-  }
-  return [];
-}
-
-/**
- * Whether `ref` is ci-kit's `name` action (`plan`, `result`): `<owner>/ci-kit/<name>@<ref>`, or
- * `$/<name>` and `./<name>` in ci-kit's own repository. A local `./tools/plan` isn't.
- */
-const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+|[$.]/${name})$`).test(ref);
 
 /**
  * The `config-source` of every ci-kit `name` step (`plan`, `result`) in `job`, in order, each

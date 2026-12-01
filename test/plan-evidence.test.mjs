@@ -31,6 +31,8 @@ function scenario(changes = { "apps/api/a.ts": "a\n" }) {
     GITHUB_WORKFLOW_REF: "acme/repo/.github/workflows/ci.yml@refs/pull/7/merge",
     GITHUB_WORKFLOW_SHA: merge,
     GITHUB_SHA: merge,
+    GITHUB_JOB: "changes",
+    GITHUB_RUN_ATTEMPT: "1",
   };
   return { root, base, head, merge, payload, env };
 }

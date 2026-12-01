@@ -23,6 +23,8 @@ const ENV = {
   GITHUB_WORKFLOW_REF: "o/r/.github/workflows/ci.yml@refs/pull/7/merge",
   GITHUB_WORKFLOW_SHA: MERGE,
   GITHUB_SHA: MERGE,
+  GITHUB_JOB: "changes",
+  GITHUB_RUN_ATTEMPT: "1",
 };
 const CONTEXT = { event: "pull_request", baseRef: "develop", draft: false };
 const PAYLOAD = { pull_request: { number: 7, draft: false, base: { ref: "develop", sha: BASE }, head: { sha: HEAD } } };

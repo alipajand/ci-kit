@@ -39,7 +39,7 @@
             "contentMediaType": "application/json",
             "contentSchema": {
               "type": "object",
-              "required": ["ciKit", "run", "event", "config", "jobs"]
+              "required": ["ciKit", "run", "event", "config", "producer", "jobs"]
             }
           }
         },
@@ -69,6 +69,11 @@
           "required": false,
           "default": "off",
           "schema": { "enum": ["off", "verify", "recompute"] }
+        },
+        "plan-authenticity": {
+          "required": false,
+          "default": "off",
+          "schema": { "enum": ["off", "api"] }
         },
         "bootstrap": {
           "required": false,

@@ -72,7 +72,13 @@ describe("fresh verification of the merge candidate", () => {
       for (const type of ["opened", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled"]) {
         assert.ok(types?.includes(type), type);
       }
-      assert.doesNotMatch(ci, /^ +actions: read/m, "no remerge lookup, so no actions: read");
+      // No remerge lookup, so the plan job never reads the Actions API. The result job does, only to
+      // check where the plan's evidence came from (plan-authenticity: api, #26).
+      const granted = [...ci.matchAll(/^ +actions: read(.*)$/gm)];
+      assert.equal(granted.length, 1, "actions: read once");
+      assert.match(granted[0][1], /plan-authenticity/);
+      const resultJob = ci.slice(ci.indexOf("\n  result:\n"));
+      assert.ok(resultJob.includes(granted[0][0]), "on the result job");
     });
   });
 

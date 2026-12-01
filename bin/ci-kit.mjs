@@ -7,7 +7,8 @@
  *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source workspace|base]
  *                                                           (reads the Actions environment)
  *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
- *                 [--plan-evidence off|verify|recompute] [--bootstrap allow|require-inventory] [--json]
+ *                 [--plan-evidence off|verify|recompute] [--plan-authenticity off|api]
+ *                 [--bootstrap allow|require-inventory] [--json]
  *                                                           (NEEDS='${{ toJSON(needs) }}')
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
@@ -72,7 +73,7 @@ import { runValidate } from "../src/validate.mjs";
 
 const USAGE =
   "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
-  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] " +
+  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
   "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
@@ -196,6 +197,7 @@ async function main(argv) {
         needsJson: process.env.NEEDS,
         sha: arg(args, "sha", process.env.PINNED_SHA ?? ""),
         planEvidence: arg(args, "plan-evidence", "off"),
+        planAuthenticity: arg(args, "plan-authenticity", "off"),
         bootstrap: arg(args, "bootstrap", "allow"),
         json: args.includes("--json"),
         payload: eventPayload(),

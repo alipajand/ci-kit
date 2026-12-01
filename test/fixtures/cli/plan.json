@@ -39,6 +39,13 @@
         "worker": false
       },
       "mode": "impact",
+      "producer": {
+        "action": "",
+        "actionRef": "",
+        "attempt": "",
+        "job": "",
+        "step": ""
+      },
       "pullRequest": {
         "baseSha": "<base>",
         "headSha": "<head>",

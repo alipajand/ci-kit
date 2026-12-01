@@ -49,7 +49,7 @@ The action paths and their inputs and outputs, as each action.yml declares them.
 | Action | Inputs (required in bold) | Outputs |
 | --- | --- | --- |
 | `alipajand/ci-kit/plan@<sha>` | `config`, `config-source`, `token` | `mode`, `reason`, `jobs`, `evidence`, `evidence-digest` |
-| `alipajand/ci-kit/result@<sha>` | **`needs`**, `config`, `config-source`, `token`, `plan-evidence`, `bootstrap`, `sha` | none |
+| `alipajand/ci-kit/result@<sha>` | **`needs`**, `config`, `config-source`, `token`, `plan-evidence`, `plan-authenticity`, `bootstrap`, `sha` | none |
 | `alipajand/ci-kit/merge-conflict@<sha>` | `fail`, `token` | `conflict` |
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
 | `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |

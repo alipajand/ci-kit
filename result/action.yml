@@ -19,7 +19,8 @@ inputs:
   token:
     description: >-
       Token for reading the base's config with config-source base (contents: read). A shallow
-      checkout doesn't hold the base commit, so the judge asks the API.
+      checkout doesn't hold the base commit, so the judge asks the API. plan-authenticity api
+      also reads the run's jobs with it (actions: read).
     required: false
     default: ${{ github.token }}
   plan-evidence:
@@ -31,6 +32,17 @@ inputs:
       to select at least as much. A plan that fails a check is unusable, so every planned job must
       have succeeded. These are consistency checks inside a workflow the pull request can edit, not
       proof that a trusted planner ran (docs/TRUST_MODEL.md).
+    required: false
+    default: "off"
+  plan-authenticity:
+    description: >-
+      Whether the judge checks where the plan's evidence came from. off (the default) doesn't. api
+      needs plan-evidence verify or recompute and actions: read. It reads the workflow file this run
+      executed and the run's jobs, and requires the evidence to come from the ci-kit plan step of
+      the plan job, in this run and the plan job's latest attempt, in a plan job that only checks
+      out and plans (RULES.md rule 29). Anything it can't read or match makes the plan unusable, so
+      every planned job must have succeeded. It can't stop a pull request that rewrites this step
+      (docs/TRUST_MODEL.md).
     required: false
     default: "off"
   bootstrap:

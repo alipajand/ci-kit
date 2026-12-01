@@ -41,6 +41,7 @@ import { plainText } from "./encode.mjs";
 import { matchesAny } from "./glob.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planBeforeSelection, planJobs } from "./plan.mjs";
+import { planJobProblems } from "./plan-job.mjs";
 import { verifyResults } from "./result.mjs";
 import { componentGraphs } from "./verify-graph.mjs";
 import { readWorkflow, splitLines, usesLines } from "./workflow.mjs";
@@ -923,6 +924,16 @@ export async function verifyRun({
     }
     inventoryText = headWorkflow.text;
     lines.push(`Policy change: ${named}. Every job is required; the inventory is the head's ${config.workflow}.`);
+  }
+  // A note, never a reason: the verdict comes from the verifier's own plan, not the plan job's
+  // outputs. It tells the owner that the workflow's own CI result can't trust them (RULES.md 29).
+  const unsafe = planJobProblems(readWorkflow(inventoryText), config.planJob);
+  if (unsafe.length > 0) {
+    const more = unsafe.length > 1 ? ` (and ${unsafe.length - 1} more)` : "";
+    lines.push(
+      `NOTE plan job ${printable(config.planJob, 40)} does more than check out and plan: ` +
+        `${printable(unsafe[0].message, 200)}${more} The verdict doesn't use its outputs; CI result in the run does.`
+    );
   }
 
   // 6. The plan, recomputed from the base's config and both workspace graphs.

@@ -35,7 +35,7 @@ Repository settings, read with the API:
 | 4 | The property "a failed or cancelled job never passes" counted the plan job, whose failure by design only makes every job required. It fails intermittently. | Low (test only) | [#13](https://github.com/alipajand/ci-kit/issues/13) | Draft [#35](https://github.com/alipajand/ci-kit/pull/35) |
 | 5 | The agent instruction list misses `AGENT.md`, `.github/agents/`, `.github/chatmodes/`, `.gemini/`, `.junie/`, `.kiro/`, `.clinerules/`, `.roo/`, `.codex/`, `.amazonq/` and `.continue/`, and it matches case-sensitively. With `markdownOnly` on, a change to one of those files can skip the always-run jobs. | Medium | [#15](https://github.com/alipajand/ci-kit/issues/15) | Open |
 | 6 | `git diff --name-only` quotes non-ASCII paths (`"\303\244.ts"`), so a glob for the real name doesn't match. | Medium | [#15](https://github.com/alipajand/ci-kit/issues/15) | Open |
-| 7 | Nothing checks that the plan job only plans. A step before `ci-kit/plan` can run pull request code that rewrites the config or the checkout the plan reads. | Low | [#15](https://github.com/alipajand/ci-kit/issues/15) (`plan-isolation` lint rule: checkout and `ci-kit/plan` only) | Open |
+| 7 | Nothing checks that the plan job only plans. A step before `ci-kit/plan` can run pull request code that rewrites the config or the checkout the plan reads. | Low | [#15](https://github.com/alipajand/ci-kit/issues/15) (`plan-isolation` lint rule: checkout and `ci-kit/plan` only) | Lint rule `plan-isolation` (1.4.0); since 1.7.0 (unreleased, [#26](https://github.com/alipajand/ci-kit/issues/26)) it covers the whole plan job, and `plan-authenticity: api` checks the run's own plan job |
 
 ## Gaps against the roadmap
 

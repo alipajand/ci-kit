@@ -419,6 +419,25 @@ describe("protected verifier", () => {
     assert.match(text, /job "test-api"'s name has an expression, so its result can't be told from the run/);
   });
 
+  it("notes a plan job that does more than check out and plan, and judges by its own plan (#26)", async () => {
+    const honest = await verify();
+    assert.equal(honest.code, 0, honest.text);
+    assert.doesNotMatch(honest.text, /does more than check out and plan/);
+    const planStep = /( +)uses: [\w./-]+\/plan@[^\n]*\n(?:\1 [^\n]*\n)*/.exec(TEMPLATE);
+    assert.ok(planStep, "the template has a plan step");
+    const at = planStep.index + planStep[0].length;
+    const indent = planStep[1].slice(2);
+    const workflow = `${TEMPLATE.slice(0, at)}${indent}- run: echo "test-api=false" >> "$GITHUB_OUTPUT"\n${TEMPLATE.slice(at)}`;
+    const unsafe = await verify({
+      routes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", workflow) },
+    });
+    assert.equal(unsafe.code, 0, unsafe.text);
+    assert.match(
+      unsafe.text,
+      /NOTE plan job changes does more than check out and plan: Step .run. runs in .changes. after the plan\..* The verdict doesn't use its outputs/
+    );
+  });
+
   it("fails on an incomplete job list", async () => {
     const { code, text } = await verify({
       routes: { [`${R}/actions/runs/${RUN_ID}/jobs`]: { total_count: 9, jobs: IMPACT_JOBS() } },

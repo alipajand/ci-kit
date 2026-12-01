@@ -1,9 +1,11 @@
 /**
  * Threat: the pull request changes what the plan job outputs. A step before `ci-kit/plan` runs
  * its code (an install script, say) and writes `test-api=false` to $GITHUB_OUTPUT, rewrites the
- * config or the event file, or plants a refs/replace entry so git returns another config. Or the
+ * config or the event file, or plants a refs/replace entry so git returns another config; a step
+ * after it writes the outputs the job forwards; `env:` loads code into the plan action. Or the
  * outputs arrive malformed or contradict the event.
- * Defence: lint `plan-isolation` allows only actions/checkout before the plan (RULES.md rule 29);
+ * Defence: lint `plan-isolation` allows only actions/checkout and the plan in the plan job, with
+ * read-only permissions and no `env:`, container or matrix (RULES.md rule 29);
  * git runs with --no-replace-objects; the judge discards outputs that are malformed or don't fit
  * the event and then requires every job. Well-formed outputs that fit the event are the
  * forged-evidence limitation (forged-evidence.test.mjs).
@@ -40,6 +42,20 @@ describe("adversarial: plan outputs", () => {
         (f) => f.rule
       );
       assert.ok(rules.includes("plan-isolation"), step);
+    }
+  });
+
+  it("lint flags a step after the plan, and env that reaches the plan action (#26)", () => {
+    const after = "          config-source: base\n";
+    for (const [from, to] of [
+      [after, `${after}\n      - run: echo "test-api=false" >> "$GITHUB_OUTPUT"\n`],
+      [after, `${after}\n      - uses: actions/github-script@0000000000000000000000000000000000000000 # v1\n`],
+      [PLAN_STEP, `${PLAN_STEP}        env:\n          NODE_OPTIONS: --require ./x.js\n`],
+      ["      pull-requests: read # the merge-conflict check\n", "      pull-requests: write\n"],
+    ]) {
+      assert.ok(TEMPLATE.includes(from), from);
+      const rules = lintWorkflow("ci.yml", TEMPLATE.replace(from, to), TEMPLATE_CONFIG).map((f) => f.rule);
+      assert.ok(rules.includes("plan-isolation"), to);
     }
   });
 

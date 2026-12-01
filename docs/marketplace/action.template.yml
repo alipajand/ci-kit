@@ -38,6 +38,10 @@ inputs:
     description: (result) off, verify or recompute.
     required: false
     default: "off"
+  plan-authenticity:
+    description: (result) off or api.
+    required: false
+    default: "off"
   bootstrap:
     description: (result) allow or require-inventory.
     required: false
@@ -107,6 +111,7 @@ runs:
         config-source: ${{ inputs.config-source }}
         token: ${{ inputs.token }}
         plan-evidence: ${{ inputs.plan-evidence }}
+        plan-authenticity: ${{ inputs.plan-authenticity }}
         bootstrap: ${{ inputs.bootstrap }}
         sha: ${{ inputs.sha }}
 

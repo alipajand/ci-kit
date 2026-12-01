@@ -175,7 +175,7 @@ On a `pull_request` run, the checkout is the pull request's own merge commit. Wi
 
 ### Plan evidence
 
-The plan step also writes `evidence`: canonical JSON of what it saw and decided (the run, the workflow, the event, the commit it checked out and compared, the pull request's base and head, the config's origin and `sha256` digest, a digest of the changed files, the mode and the jobs), and `evidence-digest`. Forward it as a plan job output (`evidence: ${{ steps.plan.outputs.evidence }}`) and set `plan-evidence` on `ci-kit/result`:
+The plan step also writes `evidence`: canonical JSON of what it saw and decided (the run, the workflow, the event, the commit it checked out and compared, the pull request's base and head, the config's origin and `sha256` digest, the step that wrote it (`producer`: the job, the run attempt, the step id and the action), a digest of the changed files, the mode and the jobs), and `evidence-digest`. The same inputs always give the same bytes. Forward it as a plan job output (`evidence: ${{ steps.plan.outputs.evidence }}`) and set `plan-evidence` on `ci-kit/result`:
 
 | `plan-evidence` | The judge checks |
 | --- | --- |
@@ -185,7 +185,15 @@ The plan step also writes `evidence`: canonical JSON of what it saw and decided 
 
 A plan that fails a check is unusable: every planned job must have succeeded, and with `exactPlan` CI result fails. `ci-kit lint` fails (`plan-evidence`) when the result step checks evidence the plan job doesn't forward. The template uses `recompute`; the default stays `off` in 1.x.
 
-These are consistency checks. `verify` checks identity and agreement: it catches a plan made from another config, or from another run or commit. A plan step that was replaced or fed other inputs can still write evidence that is consistent with this run, and `verify` accepts it; `recompute` checks coverage and catches such a plan when it selects less than the judge's own. Neither proves a trusted planner ran: on a pull request the result step is part of the same workflow the pull request can edit. [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) covers what has to enforce policy from outside it.
+`plan-authenticity: api` (1.7.0, unreleased; with `verify` or `recompute`, and `actions: read` on the result job) also checks where the evidence came from. The judge reads the workflow file this run executed (`GITHUB_WORKFLOW_REF` at `GITHUB_WORKFLOW_SHA`) and the run's jobs from the API, and requires:
+
+- a plan job that does nothing but check out and plan ([RULES.md](RULES.md) rule 29; no `# ci-kit-ignore` counts here), whose `evidence` output is the plan step's own, and a result step that takes `needs: ${{ toJSON(needs) }}` and runs the same ci-kit as the plan step;
+- evidence whose `producer` names that job, that step and that action;
+- one record of the plan job in this run, completed and successful on the run's commit, of the attempt the evidence names, whose steps as GitHub ran them are the workflow's (`Set up job`, checkout, the plan, their `Post` steps, `Complete job`).
+
+Anything it can't read or match, an API error included, makes the plan unusable. The default is `off`, and the template leaves it off; ci-kit's own CI turns it on. An `actions/attest` attestation of the evidence is optional and ci-kit doesn't read one.
+
+`verify` and `recompute` are consistency checks, and `api` checks provenance inside the run. `verify` checks identity and agreement: it catches a plan made from another config, or from another run or commit. A plan step that was replaced or fed other inputs can still write evidence that is consistent with this run, and `verify` accepts it; `recompute` checks coverage and catches such a plan when it selects less than the judge's own. None of them proves a trusted planner ran: on a pull request the result step, and the choice to check authenticity at all, are part of the same workflow the pull request can edit. [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) covers what has to enforce policy from outside it.
 
 ### Merge queues
 
@@ -216,7 +224,7 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 ## What CI result requires
 
-- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, a skipping mode on any other event except a merge group that the judge's own base config and event let it scope ([merge queues](#merge-queues)), or `remerge`, which is disabled since 1.3.2.
+- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, or, with `plan-authenticity: api`, didn't come from the plan step of this run's plan job, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, a skipping mode on any other event except a merge group that the judge's own base config and event let it scope ([merge queues](#merge-queues)), or `remerge`, which is disabled since 1.3.2.
 - **Always-run jobs**: success, except on a `markdown` plan or a draft.
 - **Planned jobs**: success when the plan says true. A job the plan didn't need may be skipped or succeed. With no usable plan, all of them are required. If `exactPlan` is enabled, an unusable plan fails the result even if every job succeeded, and a deselected planned job must report `skipped`. This option covers the plan and the `jobs` group.
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.

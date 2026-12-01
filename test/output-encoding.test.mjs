@@ -100,6 +100,8 @@ function hostileCheckout(paths) {
     GITHUB_WORKFLOW_REF: "acme/repo/.github/workflows/ci.yml@refs/pull/7/merge",
     GITHUB_WORKFLOW_SHA: merge,
     GITHUB_SHA: merge,
+    GITHUB_JOB: "changes",
+    GITHUB_RUN_ATTEMPT: "1",
   };
   // No pull request number: the merge-conflict lookup (an API call) is skipped.
   const payload = { pull_request: { draft: false, base: { ref: "develop", sha: base }, head: { sha: head } } };
