@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
+import fc from "fast-check";
 import {
   ADAPTER_IDS,
   checkoutReader,
@@ -829,5 +830,94 @@ describe("component graph reconstruction keeps the policy inputs' contract", () 
         name
       );
     }
+  });
+});
+
+// The acceptance evidence docs/VERIFIER.md ("Component-graph reconstruction: acceptance") cites,
+// beyond the parity, tamper and limit tests above. None of it turns the reconstruction on.
+describe("component graph reconstruction: acceptance (#26)", () => {
+  const RUNS = {
+    numRuns: 8,
+    ...(/^-?[0-9]{1,10}$/.test(process.env.FC_SEED ?? "") ? { seed: Number(process.env.FC_SEED) } : {}),
+  };
+
+  it("reads a SHA-256 repository as the planner does", async () => {
+    const sha256 = gitStore({ objectFormat: "sha256" });
+    try {
+      // The mixed fixture holds every adapter's ecosystem; the SHA-1 parity tests above read each one.
+      for (const id of ["mixed"]) {
+        const dir = join(ECOSYSTEMS, id);
+        const selection = loadConfig(dir).components;
+        const sha = sha256.commit(filesOf(dir));
+        assert.match(sha, /^[0-9a-f]{64}$/);
+        const planner = readComponents(commitReader(sha256.root, sha), selection);
+        assert.deepEqual(await graphOf(sha256.api(), sha, selection), planner, id);
+        assert.deepEqual(await graphOf(sha256.api({ truncate: true }), sha, selection), planner, `${id}, truncated`);
+        // The object format changes no component, edge or unknown.
+        assert.deepEqual(planner, readComponents(commitReader(store.root, store.commit(filesOf(dir))), selection), id);
+      }
+    } finally {
+      sha256.cleanup();
+    }
+  });
+
+  it("reads the same commits to the same graph every time, with the same requests", async () => {
+    const files = filesOf(MIXED);
+    const base = store.commit(files);
+    const head = store.commit({ ...files, "web/app/index.js": "export const y = 1;\n" }, base);
+    const selection = MIXED_CONFIG.components;
+    const reads = [];
+    for (const options of [{}, {}, { truncate: true }, { truncate: true }]) {
+      const api = store.api(options);
+      const { graph, stats } = await componentGraphs(api, { baseSha: base, headSha: head, selection });
+      reads.push({ graph, stats, count: { ...api.count }, truncate: Boolean(options.truncate) });
+    }
+    assert.deepEqual(reads[0], reads[1]);
+    assert.deepEqual(reads[2], reads[3]);
+    assert.deepEqual(reads[0].graph, reads[2].graph, "a truncated listing reads the same graph");
+    assert.equal(JSON.stringify(reads[0].graph), JSON.stringify(plannerGraph(base, head, selection)));
+  });
+
+  it("plans what the planner plans for generated heads: edited, broken, moved and deleted manifests", async () => {
+    const baseFiles = filesOf(MIXED);
+    const base = store.commit(baseFiles);
+    const selection = MIXED_CONFIG.components;
+    const paths = Object.keys(baseFiles).sort();
+    const edit = fc.constantFrom("delete", "break", "touch", "move", "empty");
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(fc.tuple(fc.constantFrom(...paths), edit), { minLength: 1, maxLength: 4, selector: ([p]) => p }),
+        fc.subarray(paths, { minLength: 0, maxLength: 3 }),
+        async (edits, alsoChanged) => {
+          const files = { ...baseFiles };
+          for (const [path, kind] of edits) {
+            if (kind === "delete") delete files[path];
+            if (kind === "break") files[path] = "{ [ not: a manifest\n\u0000";
+            if (kind === "touch") files[path] = `${files[path]}\n`;
+            if (kind === "empty") files[path] = "";
+            if (kind === "move") {
+              files[`moved/${path}`] = files[path];
+              delete files[path];
+            }
+          }
+          const head = store.commit(files, base);
+          const expected = plannerGraph(base, head, selection);
+          const { graph } = await componentGraphs(store.api({ truncate: edits.length % 2 === 0 }), {
+            baseSha: base,
+            headSha: head,
+            selection,
+          });
+          assert.deepEqual(graph, expected);
+          const changedFiles = [
+            ...new Set([
+              ...edits.flatMap(([path, kind]) => (kind === "move" ? [path, `moved/${path}`] : [path])),
+              ...alsoChanged,
+            ]),
+          ];
+          assert.deepEqual(planWith(MIXED_CONFIG, graph, changedFiles), planWith(MIXED_CONFIG, expected, changedFiles));
+        }
+      ),
+      RUNS
+    );
   });
 });

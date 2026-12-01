@@ -33,3 +33,37 @@ A label in a `fullLabels` setting ([#52](https://github.com/alipajand/ci-kit/iss
 | `config` | `.github/ci-kit.json` | Read from the base branch's tip |
 
 docs/TRUST_MODEL.md, "Protected verifier", has what a passing check does and doesn't guarantee. It is not a substitute for independent human review.
+
+## Component-graph reconstruction: acceptance
+
+[src/verify-graph.mjs](../src/verify-graph.mjs) reconstructs the ecosystem adapters' component graphs at the base's tip and at the pull request's head through the git database API, so the verifier could plan a config with `components` or `crossEcosystemEdges` as the planner does, instead of requiring every job ([#26](https://github.com/alipajand/ci-kit/issues/26)). **It is off.** Nothing in production can turn it on: the `verify` action, the CLI and the published contracts have no input for it, and only a test passes `componentGraph: "reconstruct"` to `verifyRun`. `POLICY_INPUTS` keeps `components` and `crossEcosystemEdges` as `full` (not reconstructed), so with either set the verifier requires every job. Turning it on is a separate security acceptance decision. This section is what that decision reviews: the criteria the reconstruction has to meet, the evidence for each, and what is still open.
+
+All the evidence is in [test/verify-graph.test.mjs](../test/verify-graph.test.mjs), against [test/git-api.mjs](../test/git-api.mjs). That fake serves a real git repository in the shapes GitHub's git database API returns, so the verifier's reading and the planner's `commitReader` read the same objects.
+
+| # | Criterion | Evidence | Met |
+| --- | --- | --- | --- |
+| 1 | **Parity.** For one commit, the reconstructed graph equals the planner's graph: components, edges and unknowns. This holds for every adapter, whether the tree listing is whole or truncated (read tree by tree), and for paths that hold a newline. | "planner/verifier parity", one test per adapter fixture and the mixed fixture | Yes |
+| 2 | **Base and head.** The verifier unites the base's and the head's graphs as the planner does, and plans alike. A component only the head declares can't place files (GHSA-22rh-jppg-7h4h). Declared, derived and transitive edges are followed across ecosystems. | "base and head": a head that adds, removes or renames a component, adds a cross-language dependency, or drops an edge, each with ten change sets | Yes |
+| 3 | **Generated heads.** For heads generated from the mixed fixture (manifests edited, broken, emptied, moved or deleted), the graph and the plan equal the planner's. | "acceptance (#26)": a fast-check property, 8 runs per test run; `FC_SEED` replays one | Yes |
+| 4 | **Object formats.** A SHA-256 repository reads as the planner reads it, and the format changes no component, edge or unknown. | "acceptance (#26)": "reads a SHA-256 repository" | Yes |
+| 5 | **Determinism.** The same commits give the same graph, the same read statistics and the same requests, every time. A truncated listing gives the same graph. | "acceptance (#26)": "reads the same commits to the same graph every time" | Yes |
+| 6 | **Untrusted answers.** A blob whose bytes don't hash to its SHA fails the read. So does a tree entry of an unexpected mode, type, SHA or name (`..`, `/`, NUL), and an answer of an unexpected shape. A symbolic link, a submodule, or a manifest over the size cap is unknown, as it is in the plan, and isn't fetched. | "the API's answers", "manifests it can't read" | Yes |
+| 7 | **Bounded.** Each commit has a budget: 600 requests, 64 adapter passes, 32 MiB of blobs and 100,000 tree entries (`GRAPH_LIMITS`). A blob that can't fit what is left of the budget isn't fetched. Any limit reached requires every job. | "stops at each limit instead of reading on", "doesn't fetch a blob that can't fit", "requires every job at a limit" | Yes |
+| 8 | **Fail closed.** An API error, a missing object or a tree truncated below a truncated listing requires every job, and never passes an impact run. | "fails on an API error, a missing object or an unexpected answer", "never passes an impact run when any one read of the graphs fails" | Yes |
+| 9 | **Reads by commit only.** It requests objects only by SHA through `verifierApi`'s commit-addressed paths, never a path at a branch. It reads only the blobs the adapters ask for. | "reads through verifierApi's commit-addressed paths only", "reads only the blobs the adapters ask for" | Yes |
+| 10 | **Reads only when it matters.** It reads nothing when another input already requires every job, or for a plan made before selection (a full branch, a full label). | "reads nothing when another input already requires every job", "reads nothing for a plan made before selection" | Yes |
+| 11 | **Runs none of the pull request's code.** The adapters read manifests statically, and the verifier checks out nothing. | The adapters' static readers ([docs/ECOSYSTEMS.md](ECOSYSTEMS.md)); the verifier workflow has no checkout ([templates/.github/workflows/ci-kit-verify.yml](../templates/.github/workflows/ci-kit-verify.yml)) | Yes, by design |
+| 12 | **Off until accepted.** There is no production activation, `components` and `crossEcosystemEdges` stay `full`, and every published 1.x config plans the same with the reconstruction on. | "keeps the policy inputs' contract" | Yes |
+
+Still open, and for the acceptance decision rather than for these tests:
+
+- **The real API.** The tests use a git-backed fake in GitHub's shapes, not GitHub itself. Before turning it on, run a trial against the real git database API on representative repositories. It should confirm how GitHub truncates a large tree, how it encodes blobs, and that the request counts come out as the fake's do.
+- **Cost.** In the worst case, the reconstruction makes 1,200 requests for one verification (600 per commit). Measure it against the verifier App's rate limit on the largest repositories expected, and decide whether the budget stays as it is.
+- **Version skew.** Parity holds when the verifier and the planner run the same ci-kit release. The verifier runs from the default branch's pin, and the run's planner may be another release. Decide whether a different planner version requires every job.
+- **The switch itself.** Turning it on means:
+  - a reviewed input on the `verify` action;
+  - `components` and `crossEcosystemEdges` moving to `reconstructed` in `POLICY_INPUTS`;
+  - TRUST_MODEL ("What the verifier reconstructs"), this page and the CHANGELOG updated;
+  - the "has no production activation" test changed to match.
+
+  Each of those is part of the acceptance change, not of this record.

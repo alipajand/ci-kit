@@ -52,9 +52,10 @@ export function filesOf(dir, prefix = "") {
  * (`{ path: text | link(target) | submodule(sha) }`) and returns its SHA. `api(options)` serves
  * the repository's objects as `verifierApi`'s `tree`, `treeAt` and `blob` do; `routes(aliases)`
  * serves them as `fakeGitHub` routes, with `aliases` mapping a fake commit SHA to a real one.
- * `cleanup()` removes it.
+ * `cleanup()` removes it. `objectFormat` is the repository's hash: `sha1` (the default) or
+ * `sha256`.
  */
-export function gitStore() {
+export function gitStore({ objectFormat = "sha1" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ci-kit-git-api-"));
   const index = join(root, ".git", "ci-kit-test-index");
   const git = (args, { input, buffer = false, env = {} } = {}) =>
@@ -71,13 +72,13 @@ export function gitStore() {
         maxBuffer: 64 * 1024 * 1024,
       }
     );
-  git(["init", "-q", "--object-format=sha1"]);
+  git(["init", "-q", `--object-format=${objectFormat}`]);
 
   /** Writes `text` as a loose blob, as `git hash-object -w --no-filters` does, and returns its id. */
   const writeBlob = (text) => {
     const bytes = Buffer.from(text, "utf8");
     const object = Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes]);
-    const sha = createHash("sha1").update(object).digest("hex");
+    const sha = createHash(objectFormat).update(object).digest("hex");
     const dir = join(root, ".git", "objects", sha.slice(0, 2));
     if (!existsSync(join(dir, sha.slice(2)))) {
       mkdirSync(dir, { recursive: true });
