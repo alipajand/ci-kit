@@ -357,13 +357,26 @@ export function changedFilesBetween(root, base, head, { threeDot = false } = {})
   }
 }
 
-const gitRead = (root, args) =>
-  spawnSync("git", [...GIT, ...args], {
+/**
+ * The most a git read returns. A larger answer fails, so `commitReader` (src/adapters/reader.mjs)
+ * refuses a blob larger than this, and the verifier's `treeReader` of the base does too.
+ */
+export const GIT_READ_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Runs a read-only git command. An answer larger than `GIT_READ_BYTES` sets `error` (ENOBUFS) but
+ * can still leave `status` 0, so any `error` reads as a failed status: the limit is the same on
+ * every run, and no caller takes an answer past it.
+ */
+const gitRead = (root, args) => {
+  const result = spawnSync("git", [...GIT, ...args], {
     cwd: root,
     encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: GIT_READ_BYTES,
     stdio: ["ignore", "pipe", "ignore"],
   });
+  return result.error ? { ...result, status: null } : result;
+};
 
 /** Throws unless `sha` is a full commit SHA the clone holds. */
 function requireCommit(root, sha) {
@@ -776,6 +789,13 @@ export function verifierApi({ repository, token, get = api, post = apiPost, patc
     pull: (n) => get(`${repo}/pulls/${number(n, "pull request number")}`, token),
     /** GET /git/trees/{sha}?recursive=1: every path of the commit's tree, with `truncated`. */
     tree: (sha) => get(`${repo}/git/trees/${commit(sha)}?recursive=1`, token),
+    /**
+     * GET /git/trees/{sha}: the entries directly in one tree (a commit's root tree when `sha` is a
+     * commit), for a recursive listing GitHub truncated. Each tree is addressed by its own SHA.
+     */
+    treeAt: (sha) => get(`${repo}/git/trees/${commit(sha)}`, token),
+    /** GET /git/blobs/{sha}: one blob, base64-encoded, addressed by its SHA. */
+    blob: (sha) => get(`${repo}/git/blobs/${commit(sha)}`, token),
     /** GET /branches/{branch}: the branch, and the commit at its tip. */
     branch: (name) => {
       if (!BRANCH_NAME.test(name ?? "") || name.split("/").some((part) => /^\.\.?$/.test(part))) {

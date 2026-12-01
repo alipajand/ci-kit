@@ -17,7 +17,8 @@
  * 2. fails if the pull request changes a workflow, a local action or the config: the run executed
  *    those files from the pull request, so its job results say nothing without a human review
  *    (`approval` is the audited procedure for that review, below);
- * 3. recomputes the plan with the base's config and the base's and head's workspace graphs;
+ * 3. recomputes the plan with the base's config and the base's and head's workspace graphs (and,
+ *    with `componentGraph: "reconstruct"`, their ecosystem component graphs, src/verify-graph.mjs);
  * 4. takes the run's inventory: every job of the workflow, and every leg of each matrix, must be
  *    in the run exactly once, and the run must have no job the workflow doesn't define;
  * 5. judges the results with `verifyResults`, as CI result would with a trusted plan.
@@ -39,8 +40,9 @@ import { parseConfig, repositoryPath } from "./config.mjs";
 import { plainText } from "./encode.mjs";
 import { matchesAny } from "./glob.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
-import { planJobs } from "./plan.mjs";
+import { planBeforeSelection, planJobs } from "./plan.mjs";
 import { verifyResults } from "./result.mjs";
+import { componentGraphs } from "./verify-graph.mjs";
 import { readWorkflow, splitLines, usesLines } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces } from "./workspaces.mjs";
 
@@ -75,6 +77,8 @@ const MANIFESTS_CAP = 300;
  * - `judge`: changes how results are judged, not which jobs are required.
  * - `inert`: changes neither.
  * - `full`: not reconstructed yet. While `active` holds for its value, every job is required.
+ *   `reconstructedBy` names the reconstruction that would settle it (`unreconstructedInput`'s
+ *   `reconstructs`), which isn't on by default yet.
  */
 export const POLICY_INPUTS = Object.freeze({
   $schema: { handling: "inert" },
@@ -102,12 +106,23 @@ export const POLICY_INPUTS = Object.freeze({
   exactPlan: { handling: "judge" },
   remerge: { handling: "inert" },
   lint: { handling: "inert" },
-  // GHSA-65r6-pc6f-g83v: the plan merges the adapters' component graphs into its own, and the
-  // verifier doesn't read them yet. (The step 6 check names this one itself.)
-  components: { handling: "full", active: (value) => Array.isArray(value) && value.length > 0 },
-  // The edges it derives come from the components' graphs, which the verifier doesn't read. (The
-  // step 6 check names this one itself too.)
-  crossEcosystemEdges: { handling: "full", active: (value) => value === true },
+  // GHSA-65r6-pc6f-g83v: the plan merges the adapters' component graphs into its own. The
+  // verifier can read them through the API (src/verify-graph.mjs), but only with
+  // `componentGraph: "reconstruct"`, off by default until that reading is accepted as equal to
+  // the planner's: by default every job is required, as in 1.4.1. (The step 6 check names this
+  // one itself.)
+  components: {
+    handling: "full",
+    active: (value) => Array.isArray(value) && value.length > 0,
+    reconstructedBy: "component-graph",
+  },
+  // The edges it derives come from the components' graphs: the same reconstruction settles it.
+  // (The step 6 check names this one itself too.)
+  crossEcosystemEdges: {
+    handling: "full",
+    active: (value) => value === true,
+    reconstructedBy: "component-graph",
+  },
 });
 
 /** The handlings that leave a key's value out of what the recomputed plan can't account for. */
@@ -119,12 +134,13 @@ const SETTLED = new Set(["reconstructed", "event", "judge", "inert"]);
  *
  * - a key `inputs` doesn't list;
  * - a key whose entry has a handling this function doesn't know;
- * - a `full` key whose value is active. An `active` that is missing, throws, or answers anything
- *   but `false` counts as active.
+ * - a `full` key whose value is active, unless `reconstructs` names its `reconstructedBy`: the
+ *   caller reconstructed it. An `active` that is missing, throws, or answers anything but `false`
+ *   counts as active.
  *
  * `inputs` is `POLICY_INPUTS`; the tests pass others to check the fail-closed paths.
  */
-export function unreconstructedInput(config, inputs = POLICY_INPUTS) {
+export function unreconstructedInput(config, inputs = POLICY_INPUTS, { reconstructs = [] } = {}) {
   for (const key of Object.keys(config).sort()) {
     const input = Object.hasOwn(inputs, key) ? inputs[key] : undefined;
     const name = JSON.stringify(printable(key, 40));
@@ -136,6 +152,9 @@ export function unreconstructedInput(config, inputs = POLICY_INPUTS) {
     }
     if (input.handling !== "full") {
       return `the verifier doesn't know how to read the config key ${name}: every job is required`;
+    }
+    if (typeof input.reconstructedBy === "string" && reconstructs.includes(input.reconstructedBy)) {
+      continue;
     }
     let active = true;
     try {
@@ -614,6 +633,9 @@ async function workspacesAt(api, sha, patterns, which) {
   }
 }
 
+/** How the verifier treats the config's `components` (`verifyRun`'s `componentGraph`). */
+export const COMPONENT_GRAPH_MODES = Object.freeze(["full", "reconstruct"]);
+
 /** The run's workflow path and ref: `path` may carry `@<ref>`. */
 function workflowOf(run) {
   const raw = typeof run?.path === "string" ? run.path : "";
@@ -689,9 +711,13 @@ function runMismatches(run, { runId, eventRun, sha, number, pull, repository, wo
  * @param {{ api: ReturnType<import("./github.mjs").verifierApi>, repository: string, runId?: number,
  *   eventRun?: object | null, approval?: { number: number, headSha: string, actor: string } | null,
  *   configPath?: string, conflictAttempts?: number, conflictIntervalMs?: number,
- *   progress?: { sha?: string } }} input
+ *   componentGraph?: "full" | "reconstruct", graphLimits?: object, progress?: { sha?: string } }} input
  *   `progress.sha` is set as soon as the head commit is known, so a caller can post a failure on
- *   it when a later step throws.
+ *   it when a later step throws. `componentGraph` is how a config with `components` (or
+ *   `crossEcosystemEdges`) is planned: "full" (the default, as in 1.4.1) requires every job;
+ *   "reconstruct" reads the component graphs at the base and the head through the API
+ *   (src/verify-graph.mjs, within `graphLimits`) and plans from them, and requires every job when
+ *   it can't read them completely. No action input or CLI option sets it yet (#26).
  * @returns {Promise<{ ok: boolean, lines: string[], sha: string, summary: string }>}
  *   `sha` is the head commit the check belongs on ("" when it couldn't be told), and `summary` one
  *   short line for the check's title.
@@ -705,11 +731,16 @@ export async function verifyRun({
   configPath = ".github/ci-kit.json",
   conflictAttempts = 10,
   conflictIntervalMs = 3000,
+  componentGraph = "full",
+  graphLimits,
   progress = {},
 }) {
   const lines = [];
   let sha = "";
   const fail = (why) => ({ ok: false, lines: [...lines, `FAIL ${why}`], sha, summary: why });
+  if (!COMPONENT_GRAPH_MODES.includes(componentGraph)) {
+    return fail("componentGraph must be full or reconstruct");
+  }
 
   // 1. The pull request, and the run's claim to be its run.
   let run = null;
@@ -918,32 +949,54 @@ export async function verifyRun({
     ? headGraph
     : { workspaces: mergeWorkspaces(baseGraph.workspaces, headGraph.workspaces) };
   const label = fullLabelRequested(config, labels);
-  // The verifier reads the workspace graph but not the ecosystem adapters' components, which the
-  // plan merges into its own (GHSA-65r6-pc6f-g83v): a job a component edge selects is one the
-  // base's policy requires. Until the verifier reads those graphs, components require every job.
+  const reconstruct = componentGraph === "reconstruct";
+  const adapters = config.components ?? [];
+  // By default the verifier doesn't read the ecosystem adapters' components, which the plan merges
+  // into its own (GHSA-65r6-pc6f-g83v): a job a component edge selects is one the base's policy
+  // requires, so components require every job. With `componentGraph: "reconstruct"` it reads them
+  // below, and only a graph it read completely stands in for that.
   const components =
-    (config.components ?? []).length > 0
+    adapters.length > 0 && !reconstruct
       ? "components is set and the verifier doesn't read the component graphs: every job is required"
       : "";
-  // Nor can it follow the edges `crossEcosystemEdges` derives between components: a job only such
-  // an edge selects would look optional here. Until it reads that graph, it requires every job.
+  // Nor, by default, can it follow the edges `crossEcosystemEdges` derives between components: a
+  // job only such an edge selects would look optional here. `planJobs` derives them from the graph
+  // the reconstruction reads, as the planner does.
   const crossEcosystem =
-    config.crossEcosystemEdges === true
+    config.crossEcosystemEdges === true && !reconstruct
       ? "crossEcosystemEdges is on and the verifier doesn't read the component graph: every job is required"
       : "";
-  const untrusted = approval
+  let untrusted = approval
     ? `a policy change, approved at ${sha.slice(0, 9)}: every job is required`
     : label
       ? `label ${printable(label, 50)} requests full verification`
-      : (graph.untrusted ?? (components || crossEcosystem || unreconstructedInput(config)));
+      : (graph.untrusted ??
+        (components ||
+          crossEcosystem ||
+          unreconstructedInput(config, POLICY_INPUTS, { reconstructs: reconstruct ? ["component-graph"] : [] })));
+  // The component graphs, the base tip's and the head's merged as the planner merges them, read
+  // only when the plan selects jobs by them: not when something already requires every job, nor
+  // for a plan made before selection (a full branch, a draft, a conflict, a Markdown-only change).
+  // One that can't be read completely requires every job: an incomplete graph could leave out a
+  // dependent the plan would select.
+  const planInput = { event: "pull_request", baseRef, draft, conflict, changedFiles: files, labels, untrusted };
+  let componentPlan = { components: [], unknown: [] };
+  if (reconstruct && adapters.length > 0 && !untrusted && !planBeforeSelection(config, planInput)) {
+    try {
+      const read = await componentGraphs(api, { baseSha, headSha: sha, selection: adapters, limits: graphLimits });
+      componentPlan = read.graph;
+      lines.push(
+        `Component graph: ${read.graph.components.length} components, ${read.graph.unknown.length} unknown, ` +
+          `read at ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} (${read.stats.requests} API requests).`
+      );
+    } catch (error) {
+      untrusted = `the component graphs couldn't be read completely (${printable(error?.message ?? String(error), 120)}): every job is required`;
+    }
+  }
   const plan = planJobs(config, {
-    event: "pull_request",
-    baseRef,
-    draft,
-    conflict,
-    changedFiles: files,
-    workspaces: graph.workspaces ?? [],
-    labels,
+    ...planInput,
+    workspaces: [...(graph.workspaces ?? []), ...componentPlan.components],
+    unknown: componentPlan.unknown,
     untrusted,
   });
   lines.push(`Plan (recomputed): ${plan.mode} (${plan.reason}).`);
