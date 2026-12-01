@@ -13,10 +13,17 @@ import {
 } from "../src/adapters/index.mjs";
 import { MAX_MANIFEST_BYTES, treeReader } from "../src/adapters/reader.mjs";
 import { loadConfig, parseConfig } from "../src/config.mjs";
-import { GIT_READ_BYTES, verifierApi } from "../src/github.mjs";
+import { GIT_READ_BYTES, VERIFIER_LIMITS, quotaShortfall, requestBudget, verifierApi } from "../src/github.mjs";
 import { planBeforeSelection, planJobs } from "../src/plan.mjs";
 import { POLICY_INPUTS, unreconstructedInput } from "../src/verify.mjs";
-import { CACHE_LIMITS, GRAPH_LIMITS, componentGraphs, componentsAtCommit, objectCache } from "../src/verify-graph.mjs";
+import {
+  CACHE_LIMITS,
+  GRAPH_LIMITS,
+  componentGraphs,
+  componentsAtCommit,
+  graphSession,
+  objectCache,
+} from "../src/verify-graph.mjs";
 import { filesOf, gitStore, link, submodule } from "./git-api.mjs";
 import { BASE, HEAD, PULL, R, RUN, changed, file, httpError, job, verify } from "./verifier-fake.mjs";
 
@@ -619,6 +626,26 @@ describe("verifier with the component graph reconstructed (#26)", () => {
     assert.match(text, /Plan \(recomputed\): impact/);
   });
 
+  it("reads no graph when the primary rate limit is below its floor, or unknown: every job is required", async () => {
+    const head = headOf({ "web/app/index.js": "export const x = 2;\n" });
+    for (const [rate, why] of [
+      [
+        { limit: 5000, remaining: 999, resource: "core", reset: 1 },
+        /999 of the primary rate limit's 5000 requests are left, fewer than 1000/,
+      ],
+      [{ limit: 15000, remaining: 2999, resource: "core", reset: 1 }, /fewer than 3000/],
+      [null, /remaining quota isn't known/],
+    ]) {
+      const { scenario: s } = scenario(head, ["web/app/index.js"], { jobs: MIXED_JOBS({ "test-web": "success" }) });
+      const { code, text, asked } = await verify({ ...s, rate }, reconstruct);
+      assert.equal(code, 1, text);
+      assert.match(text, /the component graphs weren't read \(/);
+      assert.match(text, why);
+      assert.match(text, /Plan \(recomputed\): full/);
+      assert.ok(!asked.some((path) => path.includes("/git/")), asked.join("\n"));
+    }
+  });
+
   it("fails a run that skipped a job only a cross-ecosystem or declared edge selects", async () => {
     const head = headOf({ "libs/common/common.go": "package common\n\nconst X = 2\n" });
     const ran = { "build-image": "success", "test-go": "success", "test-web": "success" };
@@ -692,7 +719,8 @@ describe("verifier with the component graph reconstructed (#26)", () => {
         options: {
           edit: (kind, sha, answer) => {
             if (++seen === failAt) {
-              throw Object.assign(new Error("HTTP 502"), { status: 502 });
+              // An error a read isn't retried for (a 502 is: see "retries a transient failure once").
+              throw Object.assign(new Error("HTTP 500"), { status: 500 });
             }
             return answer;
           },
@@ -700,7 +728,7 @@ describe("verifier with the component graph reconstructed (#26)", () => {
       });
       const { code, text } = await verify(broken.scenario, reconstruct);
       assert.equal(code, 1, `request ${failAt}: ${text}`);
-      assert.match(text, /the component graphs couldn't be read completely \(HTTP 502\): every job is required/);
+      assert.match(text, /the component graphs couldn't be read completely \(HTTP 500\): every job is required/);
     }
   });
 
@@ -985,7 +1013,9 @@ describe("component graph reconstruction: bounded cost (#26)", () => {
     const first = await cache.read(REPO, "treeAt", sha, fetch);
     first.tree.push({ path: "planted" });
     assert.deepEqual((await cache.read(REPO, "treeAt", sha, fetch)).tree, []);
-    assert.deepEqual(cache.stats, { hits: 3, misses: 2, kept: 2, refused: 0, bytes: 0 });
+    // Charged what it holds: each answer's JSON text, measured.
+    const bytes = 2 * Buffer.byteLength(JSON.stringify({ sha, tree: [], truncated: false }));
+    assert.deepEqual(cache.stats, { hits: 3, misses: 2, kept: 2, refused: 0, bytes });
   });
 
   it("keeps no error, timeout or rate-limit answer: the next read asks again", async () => {
@@ -1005,22 +1035,25 @@ describe("component graph reconstruction: bounded cost (#26)", () => {
     assert.equal(cache.stats.kept, 1);
   });
 
-  it("checks a kept answer at every use: a corrupt blob fails the head's read too, never passes from the cache", async () => {
-    let corrupt = 0;
-    const api = store.api({
-      edit: (kind, sha, answer) => {
-        if (kind === "blob" && answer.size > 0) {
-          corrupt += 1;
-          return { ...answer, content: Buffer.from("x".repeat(answer.size)).toString("base64") };
-        }
-        return answer;
-      },
-    });
+  it("checks a kept answer at every use: a corrupt blob from the cache fails the read, never passes", async () => {
+    // A blob the head's graph needs, kept corrupt before the head is read: the read takes it from
+    // the cache, never from the API, and still refuses it by its SHA.
+    const probe = recorded();
+    await componentsAtCommit(probe.api, head, selection);
+    const needed = probe.keys.find((key) => key.startsWith("blob:"));
+    assert.ok(needed, probe.keys.join("\n"));
+    const blobSha = needed.slice("blob:".length);
+    const cache = objectCache({ repository: REPO });
+    const real = await store.api().blob(blobSha);
+    const corrupt = { ...real, content: Buffer.from("x".repeat(real.size)).toString("base64") };
+    await cache.read(REPO, "blob", blobSha, async () => corrupt);
+    const asked = recorded();
     await assert.rejects(
-      componentGraphs(api, { baseSha: base, headSha: head, selection, repository: REPO }),
+      componentsAtCommit(asked.api, head, selection, GRAPH_LIMITS, { cache, repository: REPO }),
       /don't match its SHA/
     );
-    assert.ok(corrupt >= 1);
+    assert.ok(!asked.keys.includes(needed), "the corrupt blob was fetched instead of taken from the cache");
+    assert.ok(cache.stats.hits >= 1);
   });
 
   it("stays within its bounds when full: it keeps nothing more and fetches every miss", async () => {
@@ -1108,6 +1141,209 @@ describe("component graph reconstruction: bounded cost (#26)", () => {
         new RegExp(`HTTP ${status}`)
       );
     }
+  });
+});
+
+describe("component graph reconstruction: shared budget, deadline and retry (#26)", () => {
+  const files = filesOf(MIXED);
+  const base = store.commit(files);
+  const head = store.commit({ ...files, "web/app/index.js": "export const z = 1;\n" }, base);
+  const selection = MIXED_CONFIG.components;
+  const REPO = "o/r";
+  // verifierApi over the store's objects; `fail(path, attempt)` may throw for a request.
+  const served = (fail = () => {}) => {
+    const { routes } = store.routes({}, [base, head]);
+    const tries = new Map();
+    const signals = [];
+    const budget = requestBudget();
+    const api = verifierApi({
+      repository: REPO,
+      token: "t",
+      budget,
+      retry: { delayMs: 0 },
+      get: async (path, _token, options = {}) => {
+        signals.push(options.signal);
+        const attempt = (tries.get(path) ?? 0) + 1;
+        tries.set(path, attempt);
+        fail(path, attempt);
+        return routes[path.split("?")[0]](path);
+      },
+    });
+    return { api, budget, tries, signals };
+  };
+
+  it("has the provisional limits the acceptance decision set", () => {
+    assert.equal(GRAPH_LIMITS.requests, 400);
+    assert.equal(GRAPH_LIMITS.ms, 120_000);
+    assert.equal(CACHE_LIMITS.bytes, 64 * 1024 * 1024);
+    assert.equal(CACHE_LIMITS.entries, 20_000);
+    assert.equal(VERIFIER_LIMITS.requests, 500);
+    assert.ok(VERIFIER_LIMITS.reserve > 0);
+    assert.equal(VERIFIER_LIMITS.quotaFloor, 1000);
+    assert.equal(VERIFIER_LIMITS.quotaShare, 0.2);
+    assert.equal(VERIFIER_LIMITS.attempts, 2);
+  });
+
+  it("shares one request budget between the base and the head", async () => {
+    const probe = await componentGraphs(served().api, { baseSha: base, headSha: head, selection, repository: REPO });
+    const baseOnly = await componentsAtCommit(served().api, base, selection, GRAPH_LIMITS, {});
+    assert.ok(probe.stats.requests > baseOnly.stats.requests, JSON.stringify(probe.stats));
+    // Enough for either commit alone, not for both.
+    const requests = probe.stats.requests - 1;
+    assert.ok(requests >= baseOnly.stats.requests);
+    await assert.rejects(
+      componentGraphs(served().api, { baseSha: base, headSha: head, selection, repository: REPO, requests }),
+      new RegExp(`more than ${requests} API requests`)
+    );
+    // Never more than the graph limit, whatever is offered.
+    assert.equal(graphSession({ requests: 10_000 }).requests, GRAPH_LIMITS.requests);
+  });
+
+  it("retries a transient failure once, counting the retry against both budgets", async () => {
+    let failed = "";
+    const once = served((path, attempt) => {
+      if (!failed && path.includes("/git/blobs/") && attempt === 1) {
+        failed = path;
+        throw Object.assign(new TypeError("fetch failed"), { network: true });
+      }
+    });
+    const read = await componentGraphs(once.api, { baseSha: base, headSha: head, selection, repository: REPO });
+    assert.equal(read.stats.retries, 1);
+    assert.equal(once.tries.get(failed), 2);
+    const sent = [...once.tries.values()].reduce((sum, n) => sum + n, 0);
+    assert.equal(read.stats.requests, sent);
+    assert.equal(once.budget.spent, sent);
+    // A second failure of the same read isn't retried again: the read fails, and every job is required.
+    const twice = served((path) => {
+      if (path.includes("/git/blobs/")) {
+        throw Object.assign(new Error("HTTP 503"), { status: 503 });
+      }
+    });
+    await assert.rejects(
+      componentGraphs(twice.api, { baseSha: base, headSha: head, selection, repository: REPO }),
+      /HTTP 503/
+    );
+    assert.equal(Math.max(...twice.tries.values()), 2);
+  });
+
+  it("doesn't retry a rate limit, an authorization failure, a malformed answer or an integrity mismatch", async () => {
+    for (const [error, pattern] of [
+      [Object.assign(new Error("HTTP 403"), { status: 403 }), /HTTP 403/],
+      [Object.assign(new Error("HTTP 429"), { status: 429 }), /HTTP 429/],
+      [Object.assign(new Error("HTTP 401"), { status: 401 }), /HTTP 401/],
+      [Object.assign(new Error("HTTP 500"), { status: 500 }), /HTTP 500/],
+      [new SyntaxError("Unexpected token"), /Unexpected token/],
+    ]) {
+      const one = served((path) => {
+        if (path.includes("/git/blobs/")) {
+          throw error;
+        }
+      });
+      await assert.rejects(
+        componentGraphs(one.api, { baseSha: base, headSha: head, selection, repository: REPO }),
+        pattern
+      );
+      assert.equal(Math.max(...one.tries.values()), 1, String(error));
+    }
+    // An answer whose bytes don't match its SHA isn't asked for again.
+    const { routes } = store.routes({}, [base, head]);
+    const tries = new Map();
+    const api = verifierApi({
+      repository: REPO,
+      token: "t",
+      retry: { delayMs: 0 },
+      get: async (path) => {
+        tries.set(path, (tries.get(path) ?? 0) + 1);
+        const answer = await routes[path.split("?")[0]](path);
+        return path.includes("/git/blobs/") && answer.size > 0
+          ? { ...answer, content: Buffer.from("x".repeat(answer.size)).toString("base64") }
+          : answer;
+      },
+    });
+    await assert.rejects(componentsAtCommit(api, head, selection), /don't match its SHA/);
+    assert.equal(Math.max(...tries.values()), 1);
+  });
+
+  it("cancels the outstanding request at the deadline, and a retry's pause with it", async () => {
+    let signal = null;
+    const hanging = {
+      tree: (sha, options) =>
+        new Promise((_, reject) => {
+          signal = options.signal;
+          options.signal.addEventListener("abort", () => reject(options.signal.reason));
+        }),
+      treeAt: () => new Promise(() => {}),
+      blob: () => new Promise(() => {}),
+    };
+    await assert.rejects(
+      componentsAtCommit(hanging, head, selection, { ...GRAPH_LIMITS, ms: 30 }),
+      /took more than 30 ms/
+    );
+    assert.ok(signal?.aborted, "the request in flight was cancelled");
+    // A transient failure whose retry would outlast the deadline: the pause is cancelled too.
+    const pausing = verifierApi({
+      repository: REPO,
+      token: "t",
+      retry: { delayMs: 60_000, maxDelayMs: 60_000 },
+      get: () => Promise.reject(Object.assign(new TypeError("fetch failed"), { network: true })),
+    });
+    const started = performance.now();
+    await assert.rejects(
+      componentsAtCommit(pausing, head, selection, { ...GRAPH_LIMITS, ms: 40 }),
+      /took more than 40 ms/
+    );
+    assert.ok(performance.now() - started < 5000);
+  });
+
+  it("checks the deadline on a monotonic clock, again once an answer arrives", async () => {
+    // The clock passes the deadline while the last request is answered: the answer arrives, and
+    // the read still fails.
+    let clock = 0;
+    const objects = store.api();
+    const ticking = {
+      tree: async (sha) => ((clock += 10), objects.tree(sha)),
+      treeAt: async (sha) => ((clock += 10), objects.treeAt(sha)),
+      blob: async (sha) => ((clock += 10), objects.blob(sha)),
+    };
+    const probe = await componentsAtCommit(store.api(), head, selection);
+    const ms = probe.stats.requests * 10 - 5;
+    const session = graphSession({ limits: { ...GRAPH_LIMITS, ms }, now: () => clock });
+    try {
+      await assert.rejects(
+        componentsAtCommit(ticking, head, selection, GRAPH_LIMITS, { session }),
+        new RegExp(`took more than ${ms} ms`)
+      );
+      // Every request was answered: the deadline was found once the last answer arrived.
+      assert.equal(session.stats.requests, probe.stats.requests);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("keeps the mandatory checks' reserve out of what only narrows the plan", async () => {
+    const budget = requestBudget({ requests: 10, reserve: 4 });
+    await budget.optional(async () => {
+      for (let i = 0; i < 6; i++) {
+        budget.take();
+      }
+      assert.throws(() => budget.take(), /keeps its last 4 of 10 API requests/);
+    });
+    assert.equal(budget.optionalLeft, 0);
+    for (let i = 0; i < 4; i++) {
+      budget.take();
+    }
+    assert.throws(() => budget.take(), /more than 10 API requests/);
+    assert.throws(() => requestBudget({ requests: -1 }), /whole numbers/);
+  });
+
+  it("starts only with the core quota at the floor: 1000 or 20% of the limit, the larger", () => {
+    assert.equal(quotaShortfall({ limit: 5000, remaining: 1000, resource: "core" }), "");
+    assert.match(quotaShortfall({ limit: 5000, remaining: 999, resource: "core" }), /fewer than 1000/);
+    assert.equal(quotaShortfall({ limit: 15000, remaining: 3000, resource: "core" }), "");
+    assert.match(quotaShortfall({ limit: 15000, remaining: 2999, resource: "core" }), /fewer than 3000/);
+    assert.match(quotaShortfall(null), /isn't known/);
+    assert.match(quotaShortfall({ limit: 5000, remaining: null, resource: "core" }), /isn't known/);
+    assert.match(quotaShortfall({ limit: 5000, remaining: 4000, resource: "search" }), /isn't the core API's/);
   });
 });
 

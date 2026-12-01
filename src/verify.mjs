@@ -38,13 +38,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig, repositoryPath } from "./config.mjs";
 import { plainText } from "./encode.mjs";
+import { quotaShortfall } from "./github.mjs";
 import { matchesAny } from "./glob.mjs";
 import { checkMergeConflict } from "./merge-conflict.mjs";
 import { planBeforeSelection, planJobs } from "./plan.mjs";
 import { planJobProblems } from "./plan-job.mjs";
 import { verifyResults } from "./result.mjs";
 import { implementationSkew } from "./implementation.mjs";
-import { componentGraphs } from "./verify-graph.mjs";
+import { GRAPH_LIMITS, componentGraphs } from "./verify-graph.mjs";
 import { readWorkflow, splitLines, usesLines } from "./workflow.mjs";
 import { mergeWorkspaces, readWorkspaces } from "./workspaces.mjs";
 
@@ -646,6 +647,40 @@ function workflowOf(run) {
 }
 
 /**
+ * Why the verifier can't establish that the run's planner is its own ci-kit (`implementation`,
+ * src/implementation.mjs), or "" when it is.
+ *
+ * The planner is read from the workflow the run executed, never from the plan's evidence or
+ * outputs. The verifier verifies `pull_request` runs only (`runMismatches`), and GitHub runs one
+ * from the test merge of its head into the base branch's tip at the time; the run's record names
+ * the head, not that merge commit. So the merge's tree is established instead: the head contains
+ * the base branch's current tip (step 2), and every earlier tip of a branch that only moves
+ * forward is an ancestor of that one, so the merge, whichever tip it was made with, has the head's
+ * tree. The base branch only moving forward is what the verifier already trusts when it reads its
+ * policy there (docs/TRUST_MODEL.md). The workflow file at the head must also be the one the
+ * policy names, as the base has it (a pull request that changes it failed in step 5). Another
+ * event, another head, or a workflow that can't be read is a reason.
+ */
+async function plannerSkew(api, { run, sha, workflow, inventoryText, planJob, implementation }) {
+  if (run?.event !== "pull_request" || run?.head_sha !== sha) {
+    return "the run isn't a pull_request run of this head, the only run whose executed workflow the verifier can establish";
+  }
+  let executed;
+  try {
+    executed = await api.file(sha, workflow);
+  } catch (error) {
+    return `${workflow} couldn't be read at the head (${printable(error?.message ?? String(error), 80)})`;
+  }
+  if (executed === null || typeof executed?.text !== "string") {
+    return `${workflow} couldn't be read at the head`;
+  }
+  if (executed.text !== inventoryText) {
+    return `${workflow} at the head isn't the base's`;
+  }
+  return implementationSkew(implementation, executed.text, planJob);
+}
+
+/**
  * Problems with the run as the pull request's run: anything that doesn't match fails. `eventRun`
  * is the `workflow_run` the event carried, when there is one: it must name the same run, attempt
  * and commit as the API's answer, so a delayed or replayed event can't stand for a later run.
@@ -958,10 +993,17 @@ export async function verifyRun({
       lines.push(`NOTE couldn't tell whether #${number} conflicts (${printable(found.detail, 80)}); planned as usual.`);
     }
   }
+  // What only narrows the plan, the workspace and component graphs, is read within what the API
+  // budget leaves above its reserve for the mandatory checks (VERIFIER_LIMITS, src/github.mjs): a
+  // read it stops is an incomplete graph, which requires every job.
+  const budget = api.budget ?? null;
+  const optional = (read) => (budget ? budget.optional(read) : read());
   // The base's graph and the head's, merged as the plan merges them (GHSA-22rh-jppg-7h4h): the
   // pull request's manifests can only add to a change's impact, never take from it.
-  const baseGraph = await workspacesAt(api, baseSha, config.workspaces, "base");
-  const headGraph = baseGraph.untrusted ? baseGraph : await workspacesAt(api, sha, config.workspaces, "head");
+  const baseGraph = await optional(() => workspacesAt(api, baseSha, config.workspaces, "base"));
+  const headGraph = baseGraph.untrusted
+    ? baseGraph
+    : await optional(() => workspacesAt(api, sha, config.workspaces, "head"));
   const graph = headGraph.untrusted
     ? headGraph
     : { workspaces: mergeWorkspaces(baseGraph.workspaces, headGraph.workspaces) };
@@ -991,50 +1033,61 @@ export async function verifyRun({
         (components ||
           crossEcosystem ||
           unreconstructedInput(config, POLICY_INPUTS, { reconstructs: reconstruct ? ["component-graph"] : [] })));
-  // The component graphs, the base tip's and the head's merged as the planner merges them, read
-  // only when the plan selects jobs by them: not when something already requires every job, nor
-  // for a plan made before selection (a full branch, a draft, a conflict, a Markdown-only change).
-  // One that can't be read completely requires every job: an incomplete graph could leave out a
-  // dependent the plan would select.
-  const planInput = { event: "pull_request", baseRef, draft, conflict, changedFiles: files, labels, untrusted };
-  let componentPlan = { components: [], unknown: [] };
-  if (reconstruct && adapters.length > 0 && !untrusted && !planBeforeSelection(config, planInput)) {
-    // Version skew: the graph is the planner's only when the run's planner is the verifier's own
-    // ci-kit, by commit. That is read from the workflow the run executed, at its head, which must
-    // be the base's (a policy change failed above); never from the plan's evidence or outputs.
-    let skew = "";
-    try {
-      const executed = await api.file(sha, config.workflow);
-      skew =
-        executed === null || typeof executed?.text !== "string"
-          ? `${config.workflow} couldn't be read at the head`
-          : executed.text !== inventoryText
-            ? `${config.workflow} at the head isn't the base's`
-            : implementationSkew(implementation, executed.text, config.planJob);
-    } catch (error) {
-      skew = `${config.workflow} couldn't be read at the head (${printable(error?.message ?? String(error), 80)})`;
-    }
+  // Version skew, on every path that could require less than every job, the workspace graph's
+  // alone included: the plan the verifier recomputes is its own ci-kit's, which stands in for the
+  // run's planner only when that planner is the same implementation, by commit.
+  if (!untrusted) {
+    const skew = await plannerSkew(api, {
+      run,
+      sha,
+      workflow: config.workflow,
+      inventoryText,
+      planJob: config.planJob,
+      implementation,
+    });
     if (skew) {
       untrusted = `the verifier can't establish that the run's planner is its own ci-kit (${printable(skew, 200)}): every job is required`;
     }
   }
+  // The component graphs, the base tip's and the head's merged as the planner merges them, read
+  // only when the plan selects jobs by them: not when something already requires every job, nor
+  // for a plan made before selection (a full branch, a draft, a conflict, a Markdown-only change).
+  // One that can't be read completely requires every job: an incomplete graph could leave out a
+  // dependent the plan would select. Nor are they read when the primary rate limit is low, or when
+  // the budget has no requests left for them above the reserve.
+  const planInput = { event: "pull_request", baseRef, draft, conflict, changedFiles: files, labels, untrusted };
+  let componentPlan = { components: [], unknown: [] };
   if (reconstruct && adapters.length > 0 && !untrusted && !planBeforeSelection(config, planInput)) {
-    try {
-      const read = await componentGraphs(api, {
-        baseSha,
-        headSha: sha,
-        selection: adapters,
-        limits: graphLimits,
-        repository,
-      });
-      componentPlan = read.graph;
-      lines.push(
-        `Component graph: ${read.graph.components.length} components, ${read.graph.unknown.length} unknown, ` +
-          `read at ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} (${read.stats.requests} API requests, ` +
-          `${read.stats.cached} answered from the cache).`
-      );
-    } catch (error) {
-      untrusted = `the component graphs couldn't be read completely (${printable(error?.message ?? String(error), 120)}): every job is required`;
+    const limits = graphLimits ?? GRAPH_LIMITS;
+    const allowance = budget ? Math.min(limits.requests, budget.optionalLeft) : 0;
+    const short = quotaShortfall(budget?.rate);
+    if (short) {
+      untrusted = `the component graphs weren't read (${printable(short, 120)}): every job is required`;
+    } else if (allowance <= 0) {
+      untrusted =
+        "the component graphs weren't read (no API requests are left for them above the mandatory checks' " +
+        "reserve): every job is required";
+    } else {
+      try {
+        const read = await optional(() =>
+          componentGraphs(api, {
+            baseSha,
+            headSha: sha,
+            selection: adapters,
+            limits,
+            requests: allowance,
+            repository,
+          })
+        );
+        componentPlan = read.graph;
+        lines.push(
+          `Component graph: ${read.graph.components.length} components, ${read.graph.unknown.length} unknown, ` +
+            `read at ${baseSha.slice(0, 9)} and ${sha.slice(0, 9)} (${read.stats.requests} API requests, ` +
+            `${read.stats.retries} of them retries, ${read.stats.cached} answered from the cache).`
+        );
+      } catch (error) {
+        untrusted = `the component graphs couldn't be read completely (${printable(error?.message ?? String(error), 120)}): every job is required`;
+      }
     }
   }
   const plan = planJobs(config, {

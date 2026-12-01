@@ -54,7 +54,7 @@ describe("version skew: the planner's and the verifier's implementations", () =>
   it("refuses the same commit from another repository: a fork is another implementation's provenance", () => {
     assert.match(
       implementationSkew(verifier(A), at(`someone/ci-kit/plan@${A}`), "changes"),
-      /planner runs ci-kit from `someone\/ci-kit`, the verifier from `alipajand\/ci-kit`/
+      /planner runs ci-kit from "someone\/ci-kit", the verifier from "alipajand\/ci-kit"/
     );
   });
 
@@ -84,7 +84,7 @@ describe("version skew: the planner's and the verifier's implementations", () =>
     for (const text of [null, undefined, "", "   \n"]) {
       assert.match(implementationSkew(verifier(A), text, "changes"), /couldn't be read/, String(text));
     }
-    assert.match(implementationSkew(verifier(A), at(`alipajand/ci-kit/plan@${A}`), "plan"), /has no plan job `plan`/);
+    assert.match(implementationSkew(verifier(A), at(`alipajand/ci-kit/plan@${A}`), "plan"), /has no plan job "plan"/);
     // A plan job that is an alias, or uses a merge key, reads as fewer keys than it has.
     const merged = at(`alipajand/ci-kit/plan@${A}`).replace("  changes:\n", "  changes:\n    <<: *defaults\n");
     assert.match(implementationSkew(verifier(A), merged, "changes"), /can't read/);

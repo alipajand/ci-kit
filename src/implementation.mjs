@@ -29,10 +29,10 @@ import { readWorkflow, unreadableJob, unreadableStructure } from "./workflow.mjs
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
-/** Printable for a reason: plain characters only, at most `max`. */
+/** Printable for a reason: plain characters only, at most `max`, in double quotes (a backtick would be Markdown). */
 const shown = (value, max = 80) => {
-  const text = String(value ?? "").replace(/[^\x20-\x7e]/g, "?");
-  return `\`${text.length > max ? `${text.slice(0, max)}…` : text}\``;
+  const text = String(value ?? "").replace(/[^\x20-\x7e]|["`]/g, "?");
+  return `"${text.length > max ? `${text.slice(0, max)}…` : text}"`;
 };
 
 /**

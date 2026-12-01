@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { GITHUB_ACTIONS_APP_ID, runUrl, runVerify } from "../src/commands.mjs";
-import { api, encodeQueryValue, listPages, verifierApi } from "../src/github.mjs";
+import { api, encodeQueryValue, listPages, requestBudget, verifierApi } from "../src/github.mjs";
 import { readFileSync } from "node:fs";
 import { parseConfig } from "../src/config.mjs";
 import { planJobs } from "../src/plan.mjs";
@@ -18,8 +18,10 @@ import {
   policyPatterns,
   printable,
   unreconstructedInput,
+  verifyRun,
 } from "../src/verify.mjs";
 import { readWorkflow } from "../src/workflow.mjs";
+import { implementationSkew } from "../src/implementation.mjs";
 import {
   ACTIONS_APP,
   BASE,
@@ -31,6 +33,7 @@ import {
   REPO,
   RUN,
   RUN_ID,
+  SAME_COMMIT,
   TEMPLATE,
   TEMPLATE_CONFIG,
   VERIFIER_APP,
@@ -44,6 +47,115 @@ import {
   job,
   verify,
 } from "./verifier-fake.mjs";
+
+describe("protected verifier: version skew on every reduced plan (#26)", () => {
+  const OTHER = "1".repeat(40);
+  const ALL = () => IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" }));
+
+  it("plans by impact from the workspace graph only when the run's planner is its own ci-kit", async () => {
+    const same = await verify({});
+    assert.equal(same.code, 0, same.text);
+    assert.match(same.text, /Plan \(recomputed\): impact/);
+  });
+
+  for (const [name, implementation, why] of [
+    [
+      "another commit",
+      { repository: "alipajand/ci-kit", commit: OTHER },
+      /planner runs ci-kit at 0{40}, the verifier at 1{40}/,
+    ],
+    [
+      "another repository",
+      { repository: "someone/ci-kit", commit: SAME_COMMIT },
+      /from "alipajand\/ci-kit", the verifier from "someone\/ci-kit"/,
+    ],
+    [
+      "no commit it can name (run from a tag, or outside an action)",
+      null,
+      /verifier's own implementation isn't pinned/,
+    ],
+  ]) {
+    it(`requires every job without the component graph when the verifier runs ${name}`, async () => {
+      const skewed = await verify({}, { implementation });
+      assert.equal(skewed.code, 1, skewed.text);
+      assert.match(skewed.text, /can't establish that the run's planner is its own ci-kit/);
+      assert.match(skewed.text, why);
+      assert.match(skewed.text, /Plan \(recomputed\): full/);
+      // A run that ran every job still passes: skew requires more, it doesn't fail the run.
+      const all = await verify({ jobs: ALL() }, { implementation });
+      assert.equal(all.code, 0, all.text);
+    });
+  }
+
+  it("requires every job when the run's planner is pinned to a tag, a branch or a local action", async () => {
+    for (const uses of ["alipajand/ci-kit/plan@v1.7.0", "alipajand/ci-kit/plan@main", "./plan"]) {
+      const workflow = TEMPLATE.replace(/alipajand\/ci-kit\/plan@[0-9a-f]{40}/, uses);
+      assert.notEqual(workflow, TEMPLATE);
+      const { code, text } = await verify({
+        routes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", workflow) },
+      });
+      assert.equal(code, 1, `${uses}: ${text}`);
+      assert.match(text, /can't establish that the run's planner is its own ci-kit/);
+    }
+  });
+
+  it("requires every job when the workflow at the head can't be read, or isn't the base's", async () => {
+    const missing = await verify({
+      headRoutes: { [`${R}/contents/.github/workflows/ci.yml`]: httpError(500, "boom") },
+    });
+    assert.equal(missing.code, 1, missing.text);
+    assert.match(missing.text, /couldn't be read at the head \(HTTP 500/);
+    const other = await verify({
+      headRoutes: { [`${R}/contents/.github/workflows/ci.yml`]: file(".github/workflows/ci.yml", `${TEMPLATE}\n`) },
+    });
+    assert.equal(other.code, 1, other.text);
+    assert.match(other.text, /at the head isn't the base's/);
+  });
+
+  it("checks nothing more once something else requires every job: a full label", async () => {
+    const config = JSON.stringify({ ...JSON.parse(TEMPLATE_CONFIG), fullLabels: ["ci:full"] });
+    const { text } = await verify(
+      {
+        pull: { ...PULL, labels: [{ name: "ci:full" }] },
+        routes: { [`${R}/contents/.github/ci-kit.json`]: file(".github/ci-kit.json", config) },
+      },
+      { implementation: null }
+    );
+    assert.match(text, /Plan \(recomputed\): full \(label ci:full requests full verification\)/);
+    assert.doesNotMatch(text, /can't establish that the run's planner/);
+  });
+});
+
+describe("protected verifier: API budget (#26)", () => {
+  it("keeps the mandatory checks' reserve: graph reads it stops require every job, and the verdict is still made", async () => {
+    // A budget whose optional share ends inside the workspace graph's reads.
+    const gh = fakeGitHub({ jobs: IMPACT_JOBS().map((entry) => ({ ...entry, conclusion: "success" })) });
+    const budget = requestBudget({ requests: 60, reserve: 50 });
+    const api = verifierApi({ repository: REPO, token: "t", get: gh.get, post: gh.post, patch: gh.patch, budget });
+    const result = await verifyRun({
+      api,
+      repository: REPO,
+      runId: RUN_ID,
+      conflictAttempts: 1,
+      conflictIntervalMs: 0,
+    });
+    const text = result.lines.join("\n");
+    assert.match(text, /keeps its last 50 of 60 API requests for the mandatory checks/);
+    assert.match(text, /Plan \(recomputed\): full/);
+    assert.equal(result.ok, true, text);
+    assert.ok(budget.spent <= 60);
+  });
+
+  it("fails the verdict when the mandatory checks can't complete within the budget", async () => {
+    const gh = fakeGitHub({});
+    const budget = requestBudget({ requests: 12, reserve: 0 });
+    const api = verifierApi({ repository: REPO, token: "t", get: gh.get, post: gh.post, patch: gh.patch, budget });
+    await assert.rejects(
+      verifyRun({ api, repository: REPO, runId: RUN_ID, conflictAttempts: 1, conflictIntervalMs: 0 }),
+      /more than 12 API requests/
+    );
+  });
+});
 
 describe("protected verifier", () => {
   it("passes a run whose jobs followed the base's plan, and posts success on the head", async () => {
@@ -81,7 +193,8 @@ describe("protected verifier", () => {
     // The base branch's tip, and the head's relation to it, come from the API.
     assert.ok(asked.includes(`${R}/branches/develop`));
     assert.ok(asked.includes(`${R}/compare/${BASE}...${HEAD}?per_page=1`));
-    // The policy is read at the base's tip only; the head is read for its workspace manifests.
+    // The policy is read at the base's tip only; the head is read for its workspace manifests and
+    // for the workflow it executed, whose plan step names the planner's ci-kit (version skew).
     const contents = asked.filter((path) => path.includes("/contents"));
     const atHead = contents.filter((path) => path.endsWith(`?ref=${HEAD}`));
     assert.ok(contents.length > atHead.length && atHead.length > 0);
@@ -90,7 +203,9 @@ describe("protected verifier", () => {
       contents.join("\n")
     );
     assert.ok(
-      atHead.every((path) => /\/contents\/(apps|packages)(\/[a-z]+\/package\.json)?\?/.test(path)),
+      atHead.every((path) =>
+        /\/contents\/((apps|packages)(\/[a-z]+\/package\.json)?|\.github\/workflows\/ci\.yml)\?/.test(path)
+      ),
       atHead.join("\n")
     );
     assert.ok(asked.includes(`${R}/pulls?state=open&head=o%3Afeature%2Fapi&per_page=100&page=1`));
@@ -875,7 +990,14 @@ describe("verifier policy inputs (#26)", () => {
   };
   const planned = (config, files, labels = [], draft = false) => {
     const parsed = parseConfig(JSON.stringify(config));
-    const untrusted = unreconstructedInput(parsed);
+    // Version skew, which the verifier checks when nothing else requires every job: the template's
+    // plan step is pinned to the verifier's own commit, so only a plan job it can't find is one.
+    const skew = implementationSkew({ repository: "alipajand/ci-kit", commit: SAME_COMMIT }, TEMPLATE, parsed.planJob);
+    const untrusted =
+      unreconstructedInput(parsed) ||
+      (skew && !fullLabelRequested(parsed, labels)
+        ? `the verifier can't establish that the run's planner is its own ci-kit (${printable(skew, 200)}): every job is required`
+        : "");
     const plan = planJobs(parsed, {
       event: "pull_request",
       baseRef: PULL.base.ref,
@@ -1140,7 +1262,8 @@ describe("verifier evidence that changes while it's read", () => {
   });
 
   it("doesn't record a pass when the run is re-run just before the verdict is written", async () => {
-    // verifyRun reads the run twice; runVerify reads it once more before the passing write.
+    // verifyRun reads the run twice; runVerify reads it once more before the passing write, and
+    // once again after a 502, a transient failure a read is retried once for.
     for (const later of [
       { ...RUN, run_attempt: 2, status: "in_progress", conclusion: null },
       { ...RUN, conclusion: "failure" },
@@ -1168,7 +1291,7 @@ describe("verifier evidence that changes while it's read", () => {
           : /the run was re-run before its verdict was recorded/
       );
       assert.equal(check.conclusion, "failure");
-      assert.equal(reads, 3);
+      assert.equal(reads, later instanceof Error ? 4 : 3);
     }
   });
 

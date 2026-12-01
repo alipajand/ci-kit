@@ -11,6 +11,8 @@ import { FIXTURE } from "./helpers.mjs";
 
 export const ROOT = join(import.meta.dirname, "..");
 export const TEMPLATE = readFileSync(join(ROOT, "templates/.github/workflows/ci.yml"), "utf8");
+/** The commit the template pins ci-kit's actions to: a placeholder, and the fake verifier's own. */
+export const SAME_COMMIT = "0".repeat(40);
 export const TEMPLATE_CONFIG = readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8");
 export const VERIFY_TEMPLATE = readFileSync(join(ROOT, "templates/.github/workflows/ci-kit-verify.yml"), "utf8");
 
@@ -129,7 +131,9 @@ export const checkRun = (id, appId, name = "ci-kit verify") => ({
  * `posted` and `patched` (`{ path, body }`). The check runs the fake posts come from App `appId`,
  * and a PATCH updates the posted check, so `own` holds each one's latest state; `otherChecks` are
  * check runs other Apps already posted. `routes.post` and `routes.patch` may be an Error to throw,
- * and `routes.post` may be "no-id" for a created check without an id.
+ * and `routes.post` may be "no-id" for a created check without an id. Every answer reports the
+ * primary rate limit `rate` (`{ limit, remaining, resource, reset }`) to the caller's `observe`,
+ * as `request` does from GitHub's headers; null reports none.
  */
 export function fakeGitHub({
   run = RUN,
@@ -143,6 +147,7 @@ export function fakeGitHub({
   otherChecks = [],
   baseTip = BASE,
   compare = {},
+  rate = { limit: 5000, remaining: 4900, resource: "core", reset: 1796146197 },
 } = {}) {
   const asked = [];
   const posted = [];
@@ -183,8 +188,11 @@ export function fakeGitHub({
     ),
     ...routes,
   };
-  const get = async (path) => {
+  const get = async (path, _token, options = {}) => {
     asked.push(path);
+    if (rate) {
+      options.observe?.({ path: path.split("?")[0], status: 200, bytes: 0, ms: 0, ...rate });
+    }
     const bare = path.split("?")[0];
     const answer = path.endsWith(`?ref=${HEAD}`) && bare in headRoutes ? headRoutes[bare] : table[bare];
     if (answer === undefined) {
@@ -238,7 +246,14 @@ export async function verify(scenario = {}, extra = {}) {
   const code = await runVerify({
     token: "t",
     payload: { workflow_run: structuredClone(scenario.run ?? RUN) },
-    env: { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: "555", GITHUB_SERVER_URL: "https://github.com" },
+    // The verifier runs the ci-kit the template's plan step is pinned to (src/implementation.mjs).
+    env: {
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_RUN_ID: "555",
+      GITHUB_SERVER_URL: "https://github.com",
+      GITHUB_ACTION_REPOSITORY: "alipajand/ci-kit",
+      GITHUB_ACTION_REF: SAME_COMMIT,
+    },
     get: gh.get,
     post: gh.post,
     patch: gh.patch,

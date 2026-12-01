@@ -8,8 +8,10 @@
  *
  * - the planner's: the base read through git (`readComponentsAtCommit`), the head from a checkout
  *   (`readComponentsInCheckout`), merged by `mergeComponentGraphs`, exactly as `ci-kit plan` does
- *   (src/commands.mjs). The checkout is `git archive` of the head, extracted, with an empty
- *   directory for each submodule as actions/checkout leaves one;
+ *   (src/commands.mjs). The checkout is the head's tree as git checks it out (`read-tree` into a
+ *   scratch index, then `checkout-index`), never `git archive`, whose `export-ignore` and
+ *   `export-subst` attributes would drop or rewrite files a checkout has; with an empty directory
+ *   for each submodule, as actions/checkout leaves one;
  * - the verifier's: `componentGraphs` (src/verify-graph.mjs) through `verifierApi` against the
  *   real GitHub git database API, metered by `meteredApi` (src/github.mjs), the script's only
  *   network access.
@@ -25,14 +27,21 @@
  * repository is configured.
  *
  *   GITHUB_TOKEN=… node scripts/graph-trial.mjs --cases <cases.json> --repos <dir> --out <results.json>
- *     [--only <id,…>] [--burst <id> --concurrency <n>]
+ *     [--only <id,…>] [--burst <id> --concurrency <n>] [--faults <id>]
+ *
+ * `--faults <id>` runs one case's reconstruction against the real API under the verification's
+ * limits, each time with one thing made to fail: a graph budget smaller than the case needs, a
+ * deadline shorter than its reads, and a transient network failure injected into one request
+ * (once, then twice in a row). It records what each attempt cost and whether the reconstruction
+ * stopped, cancelled what was in flight and counted the retry, without changing any limit's code.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "../src/adapters/index.mjs";
 import { parseConfig } from "../src/config.mjs";
 import { GIT, changedFilesBetween, meteredApi, verifierApi } from "../src/github.mjs";
@@ -65,19 +74,34 @@ const git = (root, ...rest) =>
 
 const digest = (value) => `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
 
-/** The head as actions/checkout leaves it: the tree's files, links, and an empty directory per submodule. */
-function checkout(root, sha) {
-  const dir = mkdtempSync(join(tmpdir(), "ci-kit-trial-"));
-  const archive = spawnSync("git", [...GIT, "-c", "core.hooksPath=/dev/null", "archive", "--format=tar", sha], {
-    cwd: root,
-    maxBuffer: 4 * 1024 * 1024 * 1024,
-  });
-  if (archive.status !== 0) {
-    throw new Error(`git archive failed for ${sha}`);
+/**
+ * The head as actions/checkout leaves it: the tree's files and links, with an empty directory per
+ * submodule. Written by `checkout-index` from a scratch index of the commit's tree, as a checkout
+ * writes them; `git archive` would apply `export-ignore` and `export-subst`, which a checkout
+ * doesn't. Exported for the regression test (test/graph-trial.test.mjs).
+ */
+export function checkout(root, sha) {
+  if (!SHA.test(sha ?? "")) {
+    throw new Error("checkout needs a full commit SHA");
   }
-  const tar = spawnSync("tar", ["-x", "-f", "-", "-C", dir], { input: archive.stdout, maxBuffer: 64 * 1024 * 1024 });
-  if (tar.status !== 0) {
-    throw new Error(`tar failed for ${sha}: ${tar.stderr}`);
+  const dir = mkdtempSync(join(tmpdir(), "ci-kit-trial-"));
+  const scratch = mkdtempSync(join(tmpdir(), "ci-kit-trial-index-"));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, "index") };
+    const run = (...rest) => {
+      const done = spawnSync("git", [...GIT, "-c", "core.hooksPath=/dev/null", ...rest], {
+        cwd: root,
+        env,
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      if (done.status !== 0) {
+        throw new Error(`git ${rest[0]} failed for ${sha}: ${done.stderr}`);
+      }
+    };
+    run("read-tree", sha);
+    run(`--work-tree=${dir}`, "checkout-index", "--all", "--force");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
   for (const line of git(root, "ls-tree", "-r", "-z", sha).split("\0").filter(Boolean)) {
     const [meta, path] = line.split("\t");
@@ -307,6 +331,91 @@ async function runCase(trial, repos, token) {
   };
 }
 
+/**
+ * The real API's `get`, metered, with a network failure injected into the requests `failAt`
+ * names (1-based), as `request` reports one, and a count of the requests started, settled and
+ * cancelled.
+ */
+function faulty(failAt = []) {
+  const meter = meteredApi();
+  const counts = { started: 0, settled: 0, cancelled: 0, injected: 0 };
+  const get = async (path, token, options) => {
+    counts.started += 1;
+    const n = counts.started;
+    try {
+      if (failAt.includes(n)) {
+        counts.injected += 1;
+        throw Object.assign(new Error("fetch failed (injected)"), { network: true });
+      }
+      return await meter.get(path, token, options);
+    } catch (error) {
+      if (error?.name === "AbortError" || options?.signal?.aborted) {
+        counts.cancelled += 1;
+      }
+      throw error;
+    } finally {
+      counts.settled += 1;
+    }
+  };
+  return { get, meter, counts };
+}
+
+async function faultRun(trial, selection, token, { failAt, limits, requests }) {
+  const { get, meter, counts } = faulty(failAt);
+  const api = verifierApi({ repository: trial.repository, token, get });
+  const started = performance.now();
+  let outcome;
+  try {
+    const read = await componentGraphs(api, {
+      baseSha: trial.base,
+      headSha: trial.head,
+      selection,
+      repository: trial.repository,
+      limits,
+      requests,
+    });
+    outcome = { completed: true, graphDigest: digest(read.graph), stats: read.stats };
+  } catch (error) {
+    outcome = { completed: false, failure: String(error?.message ?? error).slice(0, 200) };
+  }
+  const ms = Math.round(performance.now() - started);
+  const atFailure = { ...counts };
+  // Anything still in flight after the reconstruction returned would settle here.
+  await new Promise((done) => setTimeout(done, 3000));
+  return {
+    ...outcome,
+    ms,
+    attempts: atFailure.started,
+    answered: meter.records.length,
+    injected: atFailure.injected,
+    cancelled: atFailure.cancelled,
+    inFlightAfterReturn: atFailure.started - atFailure.settled,
+    startedAfterReturn: counts.started - atFailure.started,
+    statuses: cost(meter.records, ms, null).statuses,
+  };
+}
+
+/** One case's reconstruction under each injected fault (`--faults`). */
+async function faults(trial, repos, token) {
+  const selection = parseConfig(
+    JSON.stringify({ components: trial.components, jobs: { all: { paths: ["**"] } } }),
+    "the case"
+  ).components;
+  const planner = plannerGraph(
+    join(repos, `${trial.repository.replace("/", "__")}.git`),
+    trial.base,
+    trial.head,
+    selection
+  );
+  const runs = {
+    budget: await faultRun(trial, selection, token, { limits: GRAPH_LIMITS, requests: 20 }),
+    deadline: await faultRun(trial, selection, token, { limits: { ...GRAPH_LIMITS, ms: 2000 } }),
+    retried: await faultRun(trial, selection, token, { failAt: [5], limits: GRAPH_LIMITS }),
+    retryFailed: await faultRun(trial, selection, token, { failAt: [5, 6], limits: GRAPH_LIMITS }),
+  };
+  return { id: trial.id, repository: trial.repository, limits: GRAPH_LIMITS, plannerDigest: digest(planner), runs };
+}
+
 /** `concurrency` reconstructions of one case at once: what a burst of verifications meets. */
 async function burst(trial, repos, token, concurrency) {
   const selection = parseConfig(
@@ -341,6 +450,12 @@ async function main() {
   }
   const cases = JSON.parse(readFileSync(options.cases, "utf8"));
   const only = options.only ? new Set(options.only.split(",")) : null;
+  if (options.faults) {
+    const trial = cases.find((entry) => entry.id === options.faults);
+    const result = await faults(trial, options.repos, token);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
   if (options.burst) {
     const trial = cases.find((entry) => entry.id === options.burst);
     const result = await burst(trial, options.repos, token, Number(options.concurrency ?? 4));
@@ -385,7 +500,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`graph-trial: ${error?.message ?? error}\n`);
-  process.exitCode = 1;
-});
+// Run as a script, not when a test imports it.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write(`graph-trial: ${error?.message ?? error}\n`);
+    process.exitCode = 1;
+  });
+}

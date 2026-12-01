@@ -2,7 +2,7 @@
 
 The protected verifier's component-graph reconstruction ([src/verify-graph.mjs](../../../src/verify-graph.mjs)) is off. This trial is part of the evidence for deciding whether to turn it on ([docs/VERIFIER.md](../../VERIFIER.md), "Component-graph reconstruction: acceptance"). For each case it builds one pull request's component graph twice from the same two commits and compares the results:
 
-- **The planner's graph.** The base is read through git (`readComponentsAtCommit`). The head is read from a checkout (`readComponentsInCheckout`): `git archive` of the head, extracted, with an empty directory for each submodule, as actions/checkout leaves one. The two are merged by `mergeComponentGraphs`, as `ci-kit plan` merges them.
+- **The planner's graph.** The base is read through git (`readComponentsAtCommit`). The head is read from a checkout (`readComponentsInCheckout`): the head's tree written out by `git checkout-index` from a scratch index, with an empty directory for each submodule, as actions/checkout leaves one. (The recorded run used `git archive`, which applies `export-ignore` and `export-subst`; none of the cases' repositories uses either on a manifest, and the harness no longer depends on that.) The two are merged by `mergeComponentGraphs`, as `ci-kit plan` merges them.
 - **The verifier's graph.** `componentGraphs` reads it through `verifierApi`, against GitHub's real git database API (`/git/trees`, `/git/blobs`), and `meteredApi` meters every request.
 
 Both graphs are then planned with `planJobs` for the files `git diff` lists between the two commits. The config has one job per component the planner found (the first 60 by name), plus a catch-all job `rest` with `paths: ["**"]`, so a changed root file doesn't make the plan `full`. `fullBranches` is empty, so a pull request into `main` plans by its changes.
@@ -12,6 +12,7 @@ Both graphs are then planned with `planJobs` for the files `git diff` lists betw
 - [cases.json](cases.json) lists the cases: the repository, the exact base and head commits, the adapters, and what each covers.
 - [results.json](results.json) holds everything recorded for each case: the config and its digest, the changed files, each graph's digest, component and unknown counts, the plans and selected jobs, the parity, and the cost of the API reads.
 - [burst.json](burst.json) holds the concurrent-demand run.
+- [faults.json](faults.json) holds the fault run: one case read under the provisional limits with a budget too small, a deadline too short, and an injected network failure ("Faults", below).
 
 ## Results
 
@@ -89,19 +90,35 @@ One failure was seen live. In an earlier run of the same cases, the first reques
 
 **Cache.** One verification has one object cache, keyed by the repository and each object's SHA. Within it, the head reuses every tree and blob it shares with the base. On every monorepo here that saved 46 to 50% of the requests: vite would have made 512 without it, and rust 534. The cache lasts for one verification only. Sharing it across runs would need storage that no pull request can write to, and this change adds none.
 
-**Latency.** Reads are sequential, one request at a time, at a median of 230 to 390 ms. A verification's wall time is therefore close to its request count times 0.3 s: rust took 80 s and vite 63 s. The deadline is 120 s a commit, so at this latency it binds near 400 requests, before the 600-request ceiling. A commit that reaches it requires every job.
+**Latency.** Reads are sequential, one request at a time, at a median of 230 to 390 ms. A verification's wall time is therefore close to its request count times 0.3 s: rust took 80 s and vite 63 s. The trial ran with a deadline of 120 s a commit; the provisional limits make it 120 s for the base and the head together, which at this latency binds near 400 requests, about where the 400-request graph budget does. rust (80 s) and vite (63 s) fit in both. A verification that reaches either requires every job.
 
-**The primary rate limit.** The trial ran on a user's OAuth token (5,000 requests an hour, the `core` resource the git database endpoints count against). The verifier runs as a GitHub App installation, which this trial didn't have. Per GitHub's documentation, an installation gets at least 5,000 requests an hour, rising with the organization's repositories and users to 12,500, and 15,000 on GitHub Enterprise Cloud. At 5,000 an hour, that is about 17 verifications an hour of the largest observed (rust's 290 requests) and about 50 of vite's size. At the experimental ceiling (600 a commit, 1,200 a verification) it would be 4. The rest of the verifier's own reads (the run, its jobs, the pull request, the workflow and config) aren't in these numbers.
+**The primary rate limit.** The trial ran on a user's OAuth token (5,000 requests an hour, the `core` resource the git database endpoints count against). The verifier runs as a GitHub App installation, which this trial didn't have. Per GitHub's documentation, an installation gets at least 5,000 requests an hour, rising with the organization's repositories and users to 12,500, and 15,000 on GitHub Enterprise Cloud. At 5,000 an hour, that is about 17 verifications an hour of the largest observed (rust's 290 requests) and about 19 of vite's size (254 requests). At the trial's experimental ceiling (600 a commit, 1,200 a verification) it would be 4; at the provisional budget the acceptance decision set since (400 graph requests a verification, 500 for the whole verification), 12 verifications an hour that spend their whole graph budget, or 10 that spend all 500. The rest of the verifier's own reads (the run, its jobs, the pull request, the workflow and config) aren't in these numbers.
 
 **Concurrent demand and secondary limits.** GitHub's secondary limits allow at most 100 concurrent requests and 900 points a minute on the REST API, where a GET is one point. [burst.json](burst.json) ran four vite reconstructions at once: 1,016 requests in 75.6 s, about 807 a minute. All of them answered 200, all four graphs had the same digest, and no secondary limit was met. Since each verification is sequential, concurrency stays low. Instead, about four large verifications at once per installation reach the per-minute limit, and a fifth would likely pass it. The trial didn't exceed the limit on purpose, since it ran on a person's token. A 403 or 429, primary or secondary, requires every job. It isn't retried. Tests cover this ("bounded cost (#26)" in [test/verify-graph.test.mjs](../../../test/verify-graph.test.mjs)), not a live limit.
 
-**Failures.** Two of the trial's runs had a request fail with a network error (`fetch failed`, `UND_ERR_SOCKET`). Each time, the reconstruction required every job. A failure like this costs a full run, never coverage.
+**Failures.** Two of the trial's runs had a request fail with a network error (`fetch failed`, `UND_ERR_SOCKET`). Each time, the reconstruction required every job. A failure like this costs a full run, never coverage. The retry policy decided since tries such a read once more, within the same budget and deadline, and requires every job when the retry fails too.
 
-**What this doesn't decide.** The 600-request budget a commit stays an experimental ceiling; it isn't accepted as a production budget. These questions are for the acceptance decision, not answered here:
+## Faults
 
-- A budget for a whole verification rather than a commit. Every observed case fits in 600 for both commits, with room to spare.
-- Whether verifications for one installation should be serialized, through the verifier workflow's `concurrency`, to stay under 900 a minute.
-- Whether to retry a network error once. A rate limit would still never be retried.
+[faults.json](faults.json) reads turborepo-rename (a mixed-language graph, 26 requests) through the real API with the provisional limits and the retry policy (`GRAPH_LIMITS`, `VERIFIER_LIMITS`), four times, each with one thing made to fail. The harness wraps the real API's `get` to count the requests started, settled and cancelled, waits 3 s after the reconstruction returns, and checks that nothing more starts or settles.
+
+| Run | What failed | Outcome | Attempts | Answered | Cancelled | Started or in flight after return |
+| --- | --- | --- | --- | --- | --- | --- |
+| budget | a graph budget of 20 requests | stopped: "would take more than 20 API requests" | 20 | 20 | 0 | 0 |
+| deadline | a deadline of 2,000 ms | stopped at 2,001 ms: "took more than 2000 ms" | 6 | 5, and 1 cancelled | 1 | 0 |
+| retried | a network failure injected into the 5th request | completed, the planner's digest; `retries: 1`, `requests: 27` | 27 | 26 | 0 | 0 |
+| retryFailed | the 5th request and its retry | stopped: the retry's failure | 6 | 4 | 0 | 0 |
+
+The graph budget is taken before a request is sent, so the 21st was never sent. The deadline aborted the one request in flight, recorded with status 0 and no bytes, and none followed. The retry was one more request on the same budget: 27 attempts for 26 answers, and the graph equal to the planner's. A retry that also failed stopped the reconstruction, and the verifier then requires every job. The faults are injected; the trial didn't wait for a real network failure.
+
+## Scope
+
+What these 16 cases establish, and what they don't. They are preliminary acceptance evidence ([#94](https://github.com/alipajand/ci-kit/pull/94)).
+
+- **They establish** that, for these commit pairs, the graphs read through GitHub's real git database API equal the planner's, and the plans select the same jobs; and the cost of those reads on a user's OAuth token.
+- **They ran under the earlier limits**: 600 requests and 120 s for each commit. Every case's total for both commits (at most 290) fits the provisional budget of 400 graph requests for a verification, and every case's time fits its shared 120 s.
+- **The fault run adds**, on the real API with a user's token, graph-budget exhaustion, cancellation at the deadline and retry accounting ("Faults").
+- **They don't cover** the protected verifier end to end (`componentGraphs` was called directly, with no run, check or verdict), scoped plans with declared cross-ecosystem edges, a GitHub App installation token, the plan job's version-skew check (the workspace-only path included), the verification's 500-request budget and its reserve, the mandatory inventory check after a graph fallback, the quota floor, or concurrent demand under one reconstruction at a time per installation. Those are covered by tests against the fake API ([docs/VERIFIER.md](../../VERIFIER.md), criteria 7 and 13 to 18) and remain for the extended trial on an authorized App installation, which has to pass before the reconstruction is turned on.
 
 ## Reproducing it
 
@@ -121,4 +138,4 @@ GITHUB_TOKEN="$(gh auth token)" node scripts/graph-trial.mjs \
   --cases docs/evidence/graph-trial/cases.json --repos "$repos" --out results.json
 ```
 
-`--only <id,…>` reruns some cases and keeps the others' results from `--out`. `--burst <id> --concurrency <n>` runs one case's reconstruction `n` times at once and prints what that demand met.
+`--only <id,…>` reruns some cases and keeps the others' results from `--out`. `--burst <id> --concurrency <n>` runs one case's reconstruction `n` times at once and prints what that demand met. `--faults <id>` runs one case under each injected fault and prints [faults.json](faults.json)'s shape.

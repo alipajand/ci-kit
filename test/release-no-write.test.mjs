@@ -292,10 +292,10 @@ describe("ci-kit release can't write", { skip: POSIX_ONLY }, () => {
     const source = (file) => readFileSync(join(import.meta.dirname, "..", "src", file), "utf8");
     const github = source("github.mjs");
     // github.mjs also has POST and PATCH, for the protected verifier's check run. The release
-    // commands reach neither: `api` is a GET with no body, and `downloadAsset` sends no method or body.
+    // commands reach neither: `api` is a GET with no body (its `options` carry only a signal and an observer), and `downloadAsset` sends no method or body.
     assert.match(
       github,
-      /\nexport const api = \(path, token = process\.env\.GITHUB_TOKEN\) => request\("GET", path, token\);\n/
+      /\nexport const api = \(path, token = process\.env\.GITHUB_TOKEN, options = \{\}\) =>\n  request\("GET", path, token, undefined, options\);\n/
     );
     const download = github.slice(github.indexOf("export async function downloadAsset("));
     assert.doesNotMatch(download.slice(0, download.indexOf("\n}\n")), /\bmethod\s*:|\bbody\s*:/);

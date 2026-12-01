@@ -1,0 +1,78 @@
+{
+  "id": "turborepo-rename",
+  "repository": "vercel/turborepo",
+  "limits": {
+    "requests": 400,
+    "ms": 120000,
+    "passes": 64,
+    "bytes": 33554432,
+    "entries": 100000
+  },
+  "plannerDigest": "sha256:a6bfd7ba976d484e20f2672bb2c1d8ed4fa19846d261d4fd1877678c3c20536d",
+  "runs": {
+    "budget": {
+      "completed": false,
+      "failure": "reading it would take more than 20 API requests",
+      "ms": 6942,
+      "attempts": 20,
+      "answered": 20,
+      "injected": 0,
+      "cancelled": 0,
+      "inFlightAfterReturn": 0,
+      "startedAfterReturn": 0,
+      "statuses": {
+        "200": 20
+      }
+    },
+    "deadline": {
+      "completed": false,
+      "failure": "reading it took more than 2000 ms",
+      "ms": 2001,
+      "attempts": 6,
+      "answered": 6,
+      "injected": 0,
+      "cancelled": 1,
+      "inFlightAfterReturn": 0,
+      "startedAfterReturn": 0,
+      "statuses": {
+        "0": 1,
+        "200": 5
+      }
+    },
+    "retried": {
+      "completed": true,
+      "graphDigest": "sha256:a6bfd7ba976d484e20f2672bb2c1d8ed4fa19846d261d4fd1877678c3c20536d",
+      "stats": {
+        "requests": 27,
+        "retries": 1,
+        "cached": 22,
+        "bytes": 67418,
+        "ms": 8515
+      },
+      "ms": 8515,
+      "attempts": 27,
+      "answered": 26,
+      "injected": 1,
+      "cancelled": 0,
+      "inFlightAfterReturn": 0,
+      "startedAfterReturn": 0,
+      "statuses": {
+        "200": 26
+      }
+    },
+    "retryFailed": {
+      "completed": false,
+      "failure": "fetch failed (injected)",
+      "ms": 1799,
+      "attempts": 6,
+      "answered": 4,
+      "injected": 2,
+      "cancelled": 0,
+      "inFlightAfterReturn": 0,
+      "startedAfterReturn": 0,
+      "statuses": {
+        "200": 4
+      }
+    }
+  }
+}

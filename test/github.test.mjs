@@ -10,6 +10,7 @@ import {
   codeBlock,
   downloadAsset,
   ghAttestationVerify,
+  isTransient,
   meteredApi,
   readFileAtCommit,
   runContext,
@@ -100,6 +101,72 @@ describe("meteredApi", () => {
 
   it("refuses the paths api refuses", async () => {
     await assert.rejects(meteredApi().get("/users/x"), /unexpected API path/);
+  });
+
+  it("records a request whose body can't be read, keeping an error answer's status", async () => {
+    // The status and headers arrive, then the connection drops in the body.
+    const cut = (status) => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"sha":'));
+          controller.error(Object.assign(new TypeError("terminated"), { cause: { code: "UND_ERR_SOCKET" } }));
+        },
+      });
+      return new Response(body, { status, headers: { "x-ratelimit-remaining": "4000", "x-ratelimit-limit": "5000" } });
+    };
+    const answers = [cut(200), cut(404), new Response("", { status: 200 })];
+    await withFetch(
+      () => answers.shift(),
+      async () => {
+        const meter = meteredApi();
+        const ok = await meter.get("/repos/o/r/git/blobs/abc").catch((error) => error);
+        assert.equal(ok.network, true, "a 200 whose body was cut off is a network failure");
+        assert.ok(isTransient(ok));
+        const missing = await meter.get("/repos/o/r/git/blobs/def").catch((error) => error);
+        assert.equal(missing.status, 404);
+        assert.ok(!isTransient(missing));
+        const empty = await meter.get("/repos/o/r/git/blobs/fed").catch((error) => error);
+        assert.ok(empty instanceof SyntaxError, "an answer that isn't JSON is malformed, not transient");
+        assert.ok(!isTransient(empty));
+        assert.deepEqual(
+          meter.records.map((record) => [record.status, record.bytes, record.remaining]),
+          [
+            [200, null, 4000],
+            [404, null, 4000],
+            [200, 0, null],
+          ]
+        );
+      }
+    );
+  });
+
+  it("passes its signal to fetch: a cancelled request rejects, recorded, and isn't transient", async () => {
+    const realFetch = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = (url, init) =>
+      new Promise((_, reject) => {
+        seen.push(init.signal);
+        init.signal.addEventListener("abort", () => reject(init.signal.reason));
+      });
+    try {
+      const meter = meteredApi();
+      const controller = new AbortController();
+      const pending = meter.get("/repos/o/r/git/trees/abc", "t", { signal: controller.signal });
+      controller.abort(new Error("deadline"));
+      const error = await pending.catch((failure) => failure);
+      assert.equal(error.message, "deadline");
+      assert.equal(seen[0], controller.signal);
+      assert.ok(!isTransient(error));
+      assert.equal(meter.records.length, 1);
+      assert.equal(meter.records[0].status, 0);
+      // A network failure with no signal aborted is transient.
+      globalThis.fetch = () => Promise.reject(new TypeError("fetch failed"));
+      const network = await meter.get("/repos/o/r/git/trees/abc").catch((failure) => failure);
+      assert.equal(network.network, true);
+      assert.ok(isTransient(network));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
 
