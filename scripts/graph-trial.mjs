@@ -99,7 +99,9 @@ export function checkout(root, sha) {
       }
     };
     run("read-tree", sha);
-    run(`--work-tree=${dir}`, "checkout-index", "--all", "--force");
+    // The committed bytes, as a Linux runner's checkout writes them: no line-ending conversion
+    // from the machine's own git config (core.autocrlf is on by default on Windows).
+    run("-c", "core.autocrlf=false", "-c", "core.eol=lf", `--work-tree=${dir}`, "checkout-index", "--all", "--force");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
