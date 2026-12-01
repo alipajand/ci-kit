@@ -88,7 +88,7 @@ const label = (step) => step.name || step.uses || "run";
  * (`PATH`: a `git` from the checkout), a shell's start-up file, or git's own (`GIT_DIR`,
  * `GIT_CONFIG_*`, `GIT_EXEC_PATH`).
  */
-const LOADERS = /^(?:NODE_OPTIONS|NODE_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Z_]+|PATH|BASH_ENV|ENV|GIT_[A-Z_]+)$/;
+const LOADERS = /^(?:NODE_OPTIONS|NODE_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_[A-Z_]+|PATH|BASH_ENV|ENV|GIT_[A-Z0-9_]+)$/;
 
 const SELF_HOSTED = /(?:^|[\s,[\-"'])self-hosted(?:$|[\s,\]"'])/;
 

@@ -1038,7 +1038,7 @@ describe("plan wiring", () => {
       /The workflow sets `NODE_OPTIONS` for every job/
     );
     // The search path for the programs the plan runs (a `git` from the checkout), and git's own variables.
-    for (const name of ["PATH", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH", "BASH_ENV"]) {
+    for (const name of ["PATH", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_EXEC_PATH", "BASH_ENV"]) {
       assert.match(
         rules(
           "permissions:\n  contents: read\n\n",
