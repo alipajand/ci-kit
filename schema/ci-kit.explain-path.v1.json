@@ -103,21 +103,21 @@
       }
     },
     "unknown": {
-      "description": "The components ci-kit can't read that the change reaches; any makes the plan full.",
+      "description": "The components ci-kit can't read that the change reaches. Any makes the plan full, unless a mode decided before the selection (markdown) stands; mode says which.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/unknown"
       }
     },
     "unplaced": {
-      "description": "Changed files nothing in the config places; any makes the plan full.",
+      "description": "Changed files nothing in the config places. Any makes the plan full, unless a mode decided before the selection (markdown) stands; mode says which.",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
     "truncated": {
-      "description": "A chain of dependents is longer than the planner follows (1,000 edges); the plan is then full.",
+      "description": "A chain of dependents is longer than the planner follows (1,000 edges). The plan is then full, unless a mode decided before the selection (markdown) stands; mode says which.",
       "type": "boolean"
     }
   },

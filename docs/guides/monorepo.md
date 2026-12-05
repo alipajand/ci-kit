@@ -134,7 +134,7 @@ On a pull request the plan action reads the workspace graph from the pull reques
 
 ## Why a path selects what it does
 
-`ci-kit explain <path>` answers the same question for one path, from your clone: which workspaces own it, the chain of dependencies from them to each dependent, with the file and line each edge comes from, and the jobs a pull request that changes only that path selects, and why. It plans that pull request with the plan's own planner, over the graph at `HEAD` (`--ref` picks another commit), so it never explains fewer jobs than the plan runs. A directory stands for every file git tracks below it. The sample first commits the example repository, since `explain` reads the graph from git; `tail` drops the first line, which names the commit:
+`ci-kit explain <path>` answers the same question for one path, from your clone: which workspaces own it, the chain of dependencies from them to each dependent, with the file and line each edge comes from, and the jobs a pull request that changes only that path selects, and why. It simulates that change at one commit, `HEAD` (`--ref` picks another), with the plan's own planner. A real pull request's plan can select more: it also reads the base's graph, so one that removes `api`'s dependency on `money` while changing `money` still runs `test-api`, and it plans every file the pull request changes. A directory stands for every file git tracks below it. The sample first commits the example repository, since `explain` reads the graph from git; `tail` drops the first line, which names the commit:
 
 <!-- doctest: run -->
 ```bash

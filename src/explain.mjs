@@ -13,8 +13,9 @@
  * `ci-kit explain <path>` (#19) explains one repository path instead: the components that own it,
  * the chain of edges from them to each dependent, each edge's kind and provenance, and the jobs a
  * pull request changing only that path selects, and why. It plans that change with `planJobs`,
- * over the graph at `--ref` (default `HEAD`), and takes every reason from `selectJobs`, so it
- * can't explain a narrower selection than the plan makes. A directory stands for every file git
+ * over the graph at `--ref` (default `HEAD`), and takes every reason from `selectJobs`, so for
+ * that change, graph and config it explains exactly the plan's selection. It is a simulation: a
+ * pull request's plan also reads the base's graph and every file it changes, and can select more. A directory stands for every file git
  * tracks below it, and a path the commit doesn't have for a file added there. Its `--json`
  * document is `ci-kit.explain-path/v1`.
  */
@@ -192,7 +193,7 @@ export function explainPath(
 ) {
   const input = pullRequestInput({ branch, labels, changedFiles, graph, unknown });
   const plan = planJobs(config, input);
-  const selection = selectJobs(config, changedFiles, graph, unknown);
+  const selection = selectJobs(config, changedFiles, graph, unknown, { explain: true });
 
   const owned = new Map();
   for (const file of changedFiles) {
@@ -537,16 +538,22 @@ function explainPathCommand({ options, path, ref, labels, root, config, configPa
   }
   out(`mode ${plan.mode}: ${printable(plan.reason)}`);
   for (const item of explained.affected) out(`affected ${printable(item.name)}: ${printable(describePathCause(item))}`);
+  // What each finding does to the plan: it plans every job, unless a mode decided before the
+  // selection (Markdown only, a draft) stands, and then it changes nothing.
+  const effect =
+    plan.mode === "full"
+      ? "so the plan runs every job"
+      : `which would make the plan run every job, but the plan is ${plan.mode} before it selects jobs`;
   for (const item of explained.unknown) {
     out(
       printable(
-        `unknown ${item.manifest}: ${item.reason}; ci-kit can't read this ${item.ecosystem} component, so the plan runs every job`
+        `unknown ${item.manifest}: ${item.reason}; ci-kit can't read this ${item.ecosystem} component, ${effect}`
       )
     );
   }
   for (const file of explained.unplaced.slice(0, 20))
-    out(`unplaced ${printable(file)}: no workspace, input or job path, so the plan runs every job`);
-  if (explained.truncated) out("truncated: a chain of dependents is too long to follow, so the plan runs every job");
+    out(printable(`unplaced ${file}: no workspace, input or job path, ${effect}`));
+  if (explained.truncated) out(`truncated: a chain of dependents is too long to follow, ${effect}`);
   for (const job of explained.jobs)
     out(`job ${printable(job.id)}: ${job.runs ? "runs" : "skipped"} (${printable(job.reason)})`);
   for (const id of config.alwaysRun)

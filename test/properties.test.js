@@ -12,7 +12,7 @@ import { explainPath } from "../src/explain.mjs";
 import { withDependents } from "../src/workspaces.mjs";
 import { api } from "../src/github.mjs";
 import { globToRegExp, matchesAny } from "../src/glob.mjs";
-import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs, planProblems } from "../src/plan.mjs";
+import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs, planProblems, selectJobs } from "../src/plan.mjs";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -330,6 +330,11 @@ describe("properties", () => {
             const explained = explainPath(config, { changedFiles: files, graph: workspaces, branch });
             const plan = planJobs(config, { event: "pull_request", baseRef: branch, changedFiles: files, workspaces });
             assert.deepEqual(explained.plan, plan);
+            // The plan's own call stops at each job's first match; the explanation's collects every one.
+            const quick = selectJobs(config, files, workspaces);
+            const full = selectJobs(config, files, workspaces, [], { explain: true });
+            assert.deepEqual(full.jobs, quick.jobs);
+            assert.equal(quick.selected, undefined);
             assert.deepEqual(Object.fromEntries(explained.jobs.map((job) => [job.id, job.runs])), plan.jobs);
             if (plan.mode === "impact") {
               for (const job of explained.jobs) {

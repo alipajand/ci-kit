@@ -260,6 +260,20 @@ describe("ci-kit explain <path>", () => {
       assert.ok(Object.values(jobsOf(result.json)).every(Boolean));
       assertGoldens("unreadable-manifest", result, sha);
     });
+    it("an unplaced file in a Markdown-only change: says the plan is markdown, not that every job runs", async () => {
+      const config = { ...MIXED_CONFIG, markdownOnly: true, noImpact: [] };
+      const { root } = mixedRepository({ ".github/ci-kit.json": `${JSON.stringify(config, null, 2)}\n` });
+      const { json, out } = await explain(root, ["docs/index.md"]);
+      assertConsistent(json);
+      assert.equal(json.mode, "markdown");
+      assert.deepEqual(json.unplaced, ["docs/index.md"]);
+      assert.ok(Object.values(jobsOf(json)).every((runs) => !runs));
+      assert.match(
+        out,
+        /^unplaced docs\/index\.md: no workspace, input or job path, which would make the plan run every job, but the plan is markdown before it selects jobs$/m
+      );
+      assert.doesNotMatch(out, /so the plan runs every job/);
+    });
   });
 
   describe("explainPath, over a graph", () => {
@@ -402,8 +416,9 @@ describe("ci-kit explain <path>", () => {
     });
 
     it("matches a path literally at a commit, never as a glob", () => {
-      const { root, sha } = mixedRepository({ "st*r/a.txt": "1\n", "stXr/b.txt": "2\n" });
-      assert.deepEqual(pathAtCommit(root, sha, "st*r"), { kind: "directory", files: ["st*r/a.txt"] });
+      // `st[a]r` as a glob would match `star`; a file name can't hold `*` on Windows.
+      const { root, sha } = mixedRepository({ "st[a]r/a.txt": "1\n", "star/b.txt": "2\n" });
+      assert.deepEqual(pathAtCommit(root, sha, "st[a]r"), { kind: "directory", files: ["st[a]r/a.txt"] });
       assert.deepEqual(pathAtCommit(root, sha, "web/app/index.js"), { kind: "file", files: ["web/app/index.js"] });
       assert.deepEqual(pathAtCommit(root, sha, "web/ap"), { kind: "absent", files: [] });
       assert.throws(() => pathAtCommit(root, "0".repeat(40), "web"), /isn't in the clone/);

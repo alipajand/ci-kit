@@ -264,10 +264,11 @@ const describeUnknown = (item) => printable(`${item.manifest} (${item.reason})`)
  * maps each name the change affects directly to the first cause found (`{ via: "file", file }`,
  * `{ via: "reads", file }`, `{ via: "input", file }` or `{ via: "uncertain", reason }`), `via` is
  * the closure's edge that first reached each other affected name, `edges` the edges followed, and
- * `selected` gives each job the affected names (`workspaces`) and changed files (`files`) that
- * select it: a job is selected exactly when either is non-empty.
+ * with `{ explain: true }`, `selected` gives each job the affected names (`workspaces`) and changed
+ * files (`files`) that select it: a job is selected exactly when either is non-empty. Without it
+ * (the plan's own call) each job stops at its first match, through the same predicates.
  */
-export function selectJobs(config, changedFiles, workspaces = [], unknown = []) {
+export function selectJobs(config, changedFiles, workspaces = [], unknown = [], { explain = false } = {}) {
   const owners = new Set();
   const causes = new Map();
   const seed = (name, cause) => {
@@ -327,16 +328,25 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     }
   }
   const named = new Set(Object.values(config.jobs).flatMap((selector) => selector.workspaces.filter((n) => n !== "*")));
-  const unnamed = [...affected].filter((ws) => !named.has(ws)).sort();
+  const isUnnamed = (ws) => !named.has(ws);
+  // The two predicates a job is selected by: an affected name it lists ("*": one no job names),
+  // and a changed file its paths match.
+  const byName = (name) => (name === "*" ? [...affected].some(isUnnamed) : affected.has(name));
+  const byPath = (selector, path) => matchesAny(selector.paths, path);
+  const unnamed = explain ? [...affected].filter(isUnnamed).sort() : [];
   const jobs = {};
   const selected = {};
   for (const [job, selector] of Object.entries(config.jobs)) {
-    const byWorkspace = [
-      ...new Set(selector.workspaces.flatMap((name) => (name === "*" ? unnamed : affected.has(name) ? [name] : []))),
+    if (!explain) {
+      jobs[job] = selector.workspaces.some(byName) || changedFiles.some((path) => byPath(selector, path));
+      continue;
+    }
+    const names = [
+      ...new Set(selector.workspaces.filter(byName).flatMap((name) => (name === "*" ? unnamed : [name]))),
     ].sort();
-    const byPath = changedFiles.filter((path) => matchesAny(selector.paths, path));
-    selected[job] = { workspaces: byWorkspace, files: byPath };
-    jobs[job] = byWorkspace.length > 0 || byPath.length > 0;
+    const files = changedFiles.filter((path) => byPath(selector, path));
+    selected[job] = { workspaces: names, files };
+    jobs[job] = names.length > 0 || files.length > 0;
   }
   // A name can come from a config key or a pull request's manifest: printable, so no control
   // character (a line break before `::error::`, say) reaches the log through the reason.
@@ -344,7 +354,7 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
   const doubt = graph.uncertain.length > 0 ? `; uncertain: ${list(graph.uncertain.map(describeUncertain))}` : "";
   return {
     jobs,
-    selected,
+    ...(explain ? { selected } : {}),
     unplaced,
     unknown: [...reached],
     truncated,
