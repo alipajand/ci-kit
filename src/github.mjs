@@ -960,8 +960,10 @@ export const VERIFIER_LIMITS = Object.freeze({
    * Of those, the requests only the mandatory checks may use: the run's jobs and its attempt,
    * and the verifier's own check run. What only narrows the plan (the workspace and component
    * graphs) stops short of them, and then every job is required.
+   * 100, the reserve the acceptance decision approved: an inferred count of the mandatory
+   * checks (32 attempts) was never measured or accepted, so it doesn't replace it (#26).
    */
-  reserve: 32,
+  reserve: 100,
   /** The primary rate limit's remaining quota below which the component graphs aren't read. */
   quotaFloor: 1000,
   /** The same, as a share of the limit: the larger of the two applies. */
