@@ -1,0 +1,10 @@
+explain compose.yaml (a file) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner: none (no workspace or component owns it)
+mode full: outside any mapped path: compose.yaml
+affected api: reads compose.yaml
+affected infra/lambda: depends on api (runtime, declared edge, .github/ci-kit.json); chain api → infra/lambda
+unplaced compose.yaml: no workspace, input or job path, so the plan runs every job
+job test-go: runs (the plan is full: outside any mapped path: compose.yaml)
+job build-image: runs (the plan is full: outside any mapped path: compose.yaml)
+job plan-infra: runs (the plan is full: outside any mapped path: compose.yaml)
+job test-web: runs (the plan is full: outside any mapped path: compose.yaml)

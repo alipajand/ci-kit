@@ -1,0 +1,8 @@
+explain web/app (a directory, 2 file(s)) at <ref>, as a pull request into main that changes only it
+owner @mixed/app: node component at web/app (web/app/package.json), 2 of its file(s)
+mode full: pull request into main
+affected @mixed/app: owns web/app/index.js
+job test-go: runs (the plan is full: pull request into main)
+job build-image: runs (the plan is full: pull request into main)
+job plan-infra: runs (the plan is full: pull request into main)
+job test-web: runs (the plan is full: pull request into main)

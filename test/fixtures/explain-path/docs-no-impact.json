@@ -1,0 +1,56 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "docs/index.md",
+  "kind": "file",
+  "ref": "<ref>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "docs/index.md"
+  ],
+  "mode": "impact",
+  "reason": "no workspace affected",
+  "owners": [],
+  "affected": [],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "build-image",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "plan-infra",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "test-web",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [],
+  "unplaced": [],
+  "truncated": false
+}

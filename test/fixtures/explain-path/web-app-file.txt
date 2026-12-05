@@ -1,0 +1,8 @@
+explain web/app/index.js (a file) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner @mixed/app: node component at web/app (web/app/package.json)
+mode impact: affects @mixed/app
+affected @mixed/app: owns web/app/index.js
+job test-go: skipped (nothing it selects changed)
+job build-image: skipped (nothing it selects changed)
+job plan-infra: skipped (nothing it selects changed)
+job test-web: runs (affected workspace(s) @mixed/app)
