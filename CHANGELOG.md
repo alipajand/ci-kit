@@ -4,6 +4,12 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+- **Release tags must target the accepted commit on `main`'s first-parent history** ([#110](https://github.com/alipajand/ci-kit/issues/110)). v1.7.0 was tagged on the head of its release pull request (`48957f2`) instead of the merge commit the owner accepted (`09bf481`), with the same tree; nothing caught it, because every check accepted a commit merely contained in `main`.
+  - `release check`'s `branch` check, and so the release workflow's check of the pushed tag, now requires HEAD to be on the branch's first-parent history.
+  - The new `--commit <sha>` makes it require HEAD to be the commit you accepted.
+  - The printed tagging command names the commit: `git tag -s vX.Y.Z -m vX.Y.Z <sha>`.
+  - `release verify`'s `tag-commit` check, and `verify-upgrade` and `upgrade` with it, follows `main`'s first parents from its tip through GitHub's compare. A tag off that history fails, except v1.4.1 (`8600f30`) and v1.7.0 (`48957f2`), which are pinned at their exact commits as accepted deviations. Past 1,000 commits it isn't verified.
+
 ## 1.7.0 (2026-12-05)
 
 A feature and security release: repository governance, with `ci-kit policy check` and the `policy` action ([#24](https://github.com/alipajand/ci-kit/issues/24)); CI failure diagnostics in CI result's summary and `ci-kit diagnose` ([#25](https://github.com/alipajand/ci-kit/issues/25)); plan evidence authenticity, plan-job isolation, run evidence (`ci-kit.evidence/v1`) with `ci-kit verify-evidence`, and the protected verifier's version-skew gate and bounded reads ([#26](https://github.com/alipajand/ci-kit/issues/26)); `ci-kit explain <path>` ([#19](https://github.com/alipajand/ci-kit/issues/19)); and checkout readers that refuse symbolic links and unbounded reads ([#103](https://github.com/alipajand/ci-kit/issues/103)). Every new input defaults to off, and without them a 1.6.0 workflow and configuration plan and judge the same way, apart from the changes below that run or report more.

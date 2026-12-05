@@ -61,6 +61,86 @@ export function remoteDeps({ token, root }) {
 }
 
 /**
+ * Release tags of this repository that point at a commit on `main` only through a merge's second
+ * parent (a pull request's head) instead of a commit on its first-parent history. Each was accepted
+ * as it is: a published, immutable release's tag can't move. Only these exact tag and commit pairs
+ * pass; any other tag off the first-parent history fails (#110).
+ */
+export const ACCEPTED_TAG_DEVIATIONS = {
+  "alipajand/ci-kit": {
+    // The merge of the changelog correction (806915c) has it as its second parent.
+    "v1.4.1": "8600f3076d8c06243cb2931a6568e89290848429",
+    // The head of #109; the accepted commit was its merge, 09bf481, with the same tree (#34).
+    "v1.7.0": "48957f268b1d96efa1ea31fa4c4a7ce92f9ff409",
+  },
+};
+
+/** The most compare pages read to walk a branch's first parents back to a tag's commit. */
+export const FIRST_PARENT_PAGES = 10;
+
+/**
+ * Whether `commit` is on `branch`'s first-parent history: a commit the branch itself pointed to,
+ * not one it reached through a merge's second parent. GitHub's compare of `commit...branch` lists
+ * the commits the branch has that `commit` doesn't, each with its parents; following first parents
+ * from the branch's tip either reaches `commit` or leaves that list somewhere else. A list longer
+ * than `FIRST_PARENT_PAGES` pages is not verified, never passed.
+ */
+async function tagCommitOn({ get, repo, repository, tag, commit, branch }) {
+  const short = commit.slice(0, 12);
+  const path = `${repo}/compare/${commit}...${branch}`;
+  const compare = await get(path);
+  if (compare?.status === "behind" || compare?.status === "diverged") {
+    return fail(`${short} isn't on ${branch} (${compare.status})`);
+  }
+  if (compare?.status === "identical") return pass(`${short} is on ${branch}`);
+  if (compare?.status !== "ahead") return unknown("GitHub's compare gave no status");
+
+  const total = compare.total_commits;
+  let commits = compare.commits;
+  if (!Number.isSafeInteger(total) || total < 1 || !Array.isArray(commits)) {
+    return unknown("GitHub's compare listed no commits to follow");
+  }
+  if (commits.length < total) {
+    commits = [];
+    for (let page = 1; commits.length < total; page++) {
+      if (page > FIRST_PARENT_PAGES) {
+        return unknown(
+          `${branch} is more than ${FIRST_PARENT_PAGES * 100} commits past ${short}: its first parents weren't followed`
+        );
+      }
+      const listed = (await get(`${path}?per_page=100&page=${page}`))?.commits;
+      if (!Array.isArray(listed) || listed.length === 0)
+        return unknown("GitHub's compare listed fewer commits than it counted");
+      commits.push(...listed);
+    }
+  }
+
+  const bySha = new Map();
+  for (const entry of commits) {
+    if (typeof entry?.sha === "string" && Array.isArray(entry.parents)) bySha.set(entry.sha, entry);
+  }
+  const parented = new Set([...bySha.values()].flatMap((entry) => entry.parents.map((parent) => parent?.sha)));
+  const tips = [...bySha.keys()].filter((sha) => !parented.has(sha));
+  if (bySha.size !== commits.length || tips.length !== 1) {
+    return unknown("GitHub's compare didn't list one branch tip to follow");
+  }
+  let at = tips[0];
+  for (let steps = 0; steps <= bySha.size; steps++) {
+    const first = bySha.get(at)?.parents?.[0]?.sha;
+    if (first === commit) return pass(`${short} is on ${branch}'s first-parent history`);
+    if (!bySha.has(first)) break;
+    at = first;
+  }
+  const accepted = branch === "main" ? ACCEPTED_TAG_DEVIATIONS[repository?.toLowerCase()]?.[tag] : undefined;
+  if (accepted === commit) {
+    return pass(`${short} is on ${branch} only through a merge's second parent: an accepted deviation (#110)`);
+  }
+  return fail(
+    `${short} is on ${branch} only through a merge's second parent (a pull request's head, say), not on its first-parent history`
+  );
+}
+
+/**
  * Verifies the published release `tag` of `repository`. `signers` is the list of expected
  * fingerprints, or an Error saying why there is none. With `expectCommit`, the tag must point at
  * that commit. Returns `{ commit, results }`.
@@ -112,12 +192,7 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
 
   if (commit) {
     try {
-      const compare = await get(`${repo}/compare/${commit}...${branch}`);
-      results["tag-commit"] = ["identical", "ahead"].includes(compare?.status)
-        ? pass(`${commit.slice(0, 12)} is on ${branch}`)
-        : compare?.status === "behind" || compare?.status === "diverged"
-          ? fail(`${commit.slice(0, 12)} isn't on ${branch} (${compare.status})`)
-          : unknown("GitHub's compare gave no status");
+      results["tag-commit"] = await tagCommitOn({ get, repo, repository, tag, commit, branch });
     } catch (error) {
       results["tag-commit"] = requestFailed(error, `the compare with ${branch}`);
     }

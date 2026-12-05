@@ -237,7 +237,7 @@ Each prints a table of `pass`, `FAIL`, `not verified` and `note` rows and exits 
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash
-node bin/ci-kit.mjs release check [--tag vX.Y.Z] [--branch main] [--only <check,...>] [--signers <file>]
+node bin/ci-kit.mjs release check [--tag vX.Y.Z] [--branch main] [--commit <sha>] [--only <check,...>] [--signers <file>]
                                   [--sbom <file>] [--tarball <file>] [--no-runtime-deps] [--json]
 npm run release:check               # the same, with --no-runtime-deps: ci-kit has no runtime dependencies
 ```
@@ -250,14 +250,14 @@ npm run release:check               # the same, with --no-runtime-deps: ci-kit h
 | `unreleased` | nothing is left under `## Unreleased` |
 | `doc-refs` | every `<owner>/<name>/<action>@<ref>` in the tracked Markdown and `templates/` has a `# vX.Y.Z` comment naming the version, and pins `<sha>` or the commit that tag points to locally. Placeholders pass: `<sha>` with no comment (a path in prose, not a pin), the Marketplace template's `CI_KIT_SHA`, and the all-zero SHA, with `# vX.Y.Z` under `templates/` and with the version elsewhere (guide samples that `ci-kit lint` runs). A real SHA always needs the version and the tag's commit |
 | `clean-tree` | `git status` shows no changed or untracked file |
-| `branch` | HEAD is contained in the local branch `--branch` (default `main`; `origin/main`, `refs/heads/…` and `refs/remotes/…` work too, a tag never does), judged with local git only |
+| `branch` | HEAD is on the first-parent history of the local branch `--branch` (default `main`; `origin/main`, `refs/heads/…` and `refs/remotes/…` work too, a tag never does): a commit the branch itself pointed to, such as a release pull request's merge commit, not one it holds only as a merge's second parent, such as that pull request's head ([#110](https://github.com/alipajand/ci-kit/issues/110)). With `--commit <sha>`, HEAD must also be that commit, the one you accepted. Judged with local git only |
 | `tag-absent` | the tag doesn't exist locally yet |
 | `signing-key` | git's `user.signingkey` (OpenPGP key ID or fingerprint, or SSH key) is one of the expected signers in `.github/release-signers` (or `--signers`) |
 | `pack-reproducible` | two `npm pack` runs give the same SHA-256 (the code `scripts/pack-check.mjs` uses) |
 | `pack-files` | every file in the packed tarball is covered by package.json `files` (`*`, `**`, `?` and `[...]` as npm reads them), or is one npm always ships (package.json, README, LICENSE, COPYING, `main`, `bin`); no `!` entry is shipped, and every entry ships something. A tarball that can't be read as tar reads it (a truncated member, a global pax header, a file outside `package/`) fails |
 | `sbom` | the CycloneDX SBOM (`npm sbom`, without the dev dependencies; or `--sbom`) names the package.json and the tarball's package, and lists exactly the lockfile's runtime packages, covering every declared and bundled dependency; with `--no-runtime-deps`, none at all |
 
-git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
+git runs only `status`, `rev-parse`, `show-ref`, `merge-base`, `rev-list`, `ls-files`, `cat-file` and `config --get`, behind an allow-list, and npm packs with `--ignore-scripts --offline` into a temporary directory. When everything passes it prints the tagging commands for you to run, with the tag naming HEAD's full commit SHA: `git tag -s vX.Y.Z -m vX.Y.Z <sha>`, never a tag of whatever HEAD is where you run it. Run it with `--commit <the accepted sha>` so the check also fails when HEAD isn't that commit. The release workflow runs `--only version,changelog,branch` on the pushed tag and `--only sbom --sbom <file> --tarball <file> --no-runtime-deps` on the SBOM it attaches, so both are checked by the same code.
 
 The synopses below use `node bin/ci-kit.mjs`, the form in a ci-kit checkout. Outside one, run the same commands from GitHub at a commit you trust (1.4.0 or later): `npx --yes --allow-git=all github:alipajand/ci-kit#<trusted sha> release verify --tag v<version> --repository alipajand/ci-kit --signers <file>`. Name the repository and the tag: without them the command reads them from your project's `package.json` (or `GITHUB_REPOSITORY`) and checks your project, not ci-kit. It needs `--signers` too, because your project has no `.github/release-signers`; [Install and verify](INSTALL.md#versions) shows how to get a trusted copy.
 
@@ -269,7 +269,7 @@ node bin/ci-kit.mjs release verify [--tag vX.Y.Z] [--repository owner/name] [--b
 | Check | Passes when |
 | --- | --- |
 | `tag-signed` | the tag is annotated, GitHub verifies its signature, and the signer (the hashed issuer fingerprint) is in `.github/release-signers` or `--signers`; without a signers list it is `not verified` |
-| `tag-commit` | the tagged commit is on `--branch` (GitHub's compare says identical or ahead) |
+| `tag-commit` | the tagged commit is on `--branch`'s first-parent history: GitHub's compare says identical, or ahead with a commit list whose first parents, followed from the branch's tip, reach the tagged commit (at most 10 pages of 100 commits; past that it isn't verified). A commit the branch holds only as a merge's second parent fails, except the two accepted deviations pinned in `src/release-verify.mjs` at their exact commits: v1.4.1 (`8600f30`) and v1.7.0 (`48957f2`) ([#110](https://github.com/alipajand/ci-kit/issues/110)) |
 | `release-immutable` | the release names the tag, isn't a draft, and is immutable |
 | `release-workflow` | a successful push run of `.github/workflows/release.yml` for the tag and its commit exists |
 | `assets` | `SHA256SUMS` lists exactly one tarball, every listed asset downloads and hashes to its line (and to GitHub's own digest), and nothing else is attached but the tarball's two Sigstore bundles (`<tarball>.sigstore.json` and `<tarball>.sbom.sigstore.json`), which also match GitHub's digest. A confirmed mismatch fails even when another download got no answer |

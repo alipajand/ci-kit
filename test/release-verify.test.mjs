@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runRelease } from "../src/commands.mjs";
-import { compareVersions, releaseVerify, upgradeVerify, VERIFY_CHECKS } from "../src/release-verify.mjs";
+import {
+  ACCEPTED_TAG_DEVIATIONS,
+  compareVersions,
+  releaseVerify,
+  upgradeVerify,
+  VERIFY_CHECKS,
+} from "../src/release-verify.mjs";
 import {
   SIGNATURE,
   OWNER,
@@ -111,13 +117,98 @@ describe("release verify: remote availability", () => {
     assert.equal(gone.results.attestation.status, "fail");
   });
 
+  describe("the tag's commit on main's first-parent history (#110)", () => {
+    const compare = `/repos/${REPO}/compare/${COMMIT}...main`;
+    const node = (sha, ...parents) => ({ sha, parents: parents.map((parent) => ({ sha: parent })) });
+    // main: COMMIT's base P, then a release pull request's head H (parent P) merged as M (P, H).
+    const P = "1".repeat(40);
+    const H = "2".repeat(40);
+    const M = "3".repeat(40);
+    const N = "4".repeat(40);
+    const tagCommit = async (commits, { tag, repository, extra = {} } = {}) => {
+      const answer = { status: "ahead", total_commits: commits.length, commits };
+      const { results } = await verify(
+        { ...(tag ? { tag } : {}), ...(repository ? { repository } : {}) },
+        { over: { [compare]: answer, ...extra } }
+      );
+      return results["tag-commit"];
+    };
+
+    it("passes the merge commit main accepted", async () => {
+      // COMMIT is the merge; main moved on to N after it.
+      const result = await tagCommit([node(N, COMMIT)]);
+      assert.equal(result.status, "pass", result.detail);
+      assert.match(result.detail, /first-parent history/);
+    });
+
+    it("fails a release pull request's head tagged instead of its merge commit", async () => {
+      // COMMIT is the head; main's merge M has it as its second parent.
+      const result = await tagCommit([node(M, P, COMMIT), node(N, M)]);
+      assert.equal(result.status, "fail");
+      assert.match(result.detail, /only through a merge's second parent/);
+    });
+
+    it("follows first parents across pages, and doesn't verify a history past its bound", async () => {
+      const chain = [node(N, COMMIT)];
+      for (let i = 0; i < 150; i++) chain.push(node(i.toString(16).padStart(40, "a"), chain[chain.length - 1].sha));
+      const first = { status: "ahead", total_commits: chain.length, commits: chain.slice(0, 100) };
+      const pages = {
+        [`${compare}?per_page=100&page=1`]: { commits: chain.slice(0, 100) },
+        [`${compare}?per_page=100&page=2`]: { commits: chain.slice(100) },
+      };
+      const { results } = await verify({}, { over: { [compare]: first, ...pages } });
+      assert.equal(results["tag-commit"].status, "pass", results["tag-commit"].detail);
+
+      const long = { status: "ahead", total_commits: 1001, commits: [] };
+      const many = Object.fromEntries(
+        Array.from({ length: 10 }, (_, i) => [
+          `${compare}?per_page=100&page=${i + 1}`,
+          { commits: [node(`${i}`.padStart(40, "e"), COMMIT)] },
+        ])
+      );
+      const bounded = await verify({}, { over: { [compare]: long, ...many } });
+      assert.equal(bounded.results["tag-commit"].status, "unknown");
+    });
+
+    it("doesn't verify a list without one tip or with fewer commits than counted", async () => {
+      assert.equal((await tagCommit([node(M, COMMIT), node(N, COMMIT)])).status, "unknown");
+      const short = { status: "ahead", total_commits: 3, commits: [node(N, COMMIT)] };
+      const empty = { [`${compare}?per_page=100&page=1`]: { commits: [] } };
+      assert.equal(
+        (await verify({}, { over: { [compare]: short, ...empty } })).results["tag-commit"].status,
+        "unknown"
+      );
+    });
+
+    it("passes only the accepted deviations, at their exact commits, in this repository", async () => {
+      for (const [tag, sha] of Object.entries(ACCEPTED_TAG_DEVIATIONS["alipajand/ci-kit"])) {
+        assert.match(sha, /^[0-9a-f]{40}$/, tag);
+      }
+      // The world's tag points at COMMIT, so pin COMMIT as a deviation of a stand-in repository.
+      ACCEPTED_TAG_DEVIATIONS[REPO] = { [TAG]: COMMIT };
+      try {
+        const accepted = await tagCommit([node(M, P, COMMIT), node(N, M)]);
+        assert.equal(accepted.status, "pass", accepted.detail);
+        assert.match(accepted.detail, /accepted deviation/);
+        ACCEPTED_TAG_DEVIATIONS[REPO] = { [TAG]: H };
+        assert.equal((await tagCommit([node(M, P, COMMIT), node(N, M)])).status, "fail");
+      } finally {
+        delete ACCEPTED_TAG_DEVIATIONS[REPO];
+      }
+    });
+  });
+
   it("fails a commit off the branch, a draft, a mutable release and no release.yml run", async () => {
     const compare = `/repos/${REPO}/compare/${COMMIT}...main`;
     assert.equal(
       (await verify({}, { over: { [compare]: { status: "diverged" } } })).results["tag-commit"].status,
       "fail"
     );
-    assert.equal((await verify({}, { over: { [compare]: { status: "ahead" } } })).results["tag-commit"].status, "pass");
+    // "ahead" alone doesn't say the commit is on main's first-parent history: not verified.
+    assert.equal(
+      (await verify({}, { over: { [compare]: { status: "ahead" } } })).results["tag-commit"].status,
+      "unknown"
+    );
     assert.equal((await verify({}, { over: { [compare]: {} } })).results["tag-commit"].status, "unknown");
     assert.equal((await verify({}, { over: { [compare]: status(500) } })).results["tag-commit"].status, "unknown");
 
