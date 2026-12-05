@@ -542,7 +542,8 @@ export function readBlobAtCommit(root, sha, path) {
 }
 
 /**
- * The text of `path` at commit `sha`, or null when the commit has no such file. Reads from git
+ * The text of `path` at commit `sha` (`{ text, via, blob }`, `blob` the git blob id of the file
+ * when the reader reports one), or null when the commit has no such file. Reads from git
  * when the commit is in the clone (a full plan checkout), otherwise from the contents API with
  * the run's token (a shallow result job). Anything that isn't a clear answer throws, so a caller
  * can't mistake an error for "no file". `sha` must be a full commit SHA and `path` a plain
@@ -574,7 +575,7 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
     if (blob.status !== 0) {
       throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
     }
-    return { text: blob.stdout, via: "git" };
+    return { text: blob.stdout, via: "git", blob: oid };
   }
   if (!repository) {
     throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone, and there is no repository to ask the API`);
@@ -619,7 +620,8 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
   }
-  return { text: Buffer.from(body.content, "base64").toString("utf8"), via: "api" };
+  const blob = typeof body.sha === "string" && /^[0-9a-f]{40,64}$/.test(body.sha) ? body.sha : "";
+  return { text: Buffer.from(body.content, "base64").toString("utf8"), via: "api", blob };
 }
 
 const BRANCH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;

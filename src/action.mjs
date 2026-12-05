@@ -25,6 +25,8 @@ export function runAction(command) {
           planEvidence: input("plan-evidence", "off"),
           planAuthenticity: input("plan-authenticity", "off"),
           bootstrap: input("bootstrap", "allow"),
+          runEvidence: input("run-evidence", "off"),
+          runEvidencePath: input("run-evidence-path", ""),
           payload: eventPayload(),
         });
       case "merge-conflict":
