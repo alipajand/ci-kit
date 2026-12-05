@@ -210,6 +210,22 @@ describe("ci-kit diff", () => {
   });
 });
 
+describe("diff: a head config the checkout readers refuse", () => {
+  it("is a configuration error when the head's config is larger than ci-kit reads from a checkout", async () => {
+    // Git reads it, so it would plan here; every checkout read (config-source workspace, lint)
+    // refuses it once it merges, so diff doesn't report a plan for it (#103).
+    const config = headConfig();
+    config.$comment = " ".repeat(1024 * 1024);
+    const { root, base, head } = checkout(config);
+    const { code, json } = await capture(runDiff, { argv: ["--base", base, "--head", head, "--json"], root });
+    assert.equal(code, EXIT.config);
+    assertContract("diff", json);
+    assert.equal(json.configs.head.status, "invalid");
+    assert.equal(json.configs.base.status, "valid");
+    assert.match(json.error, /^the head's config is larger than 1048576 bytes, more than ci-kit reads from a checkout/);
+  });
+});
+
 describe("diff: config changes and job changes", () => {
   it("compares objects key by key and anything else whole", () => {
     assert.deepEqual(configChanges({ a: 1, b: [1], c: { d: 1 } }, { a: 1, b: [1, 2], c: { d: 2, e: 3 }, f: true }), [

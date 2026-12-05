@@ -5,10 +5,13 @@
 // the golden files in test/fixtures/cli/.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
+import { runPolicyStep } from "../src/commands.mjs";
 import { readPolicyInputs } from "../src/github.mjs";
 import {
   EMPTY_POLICY,
@@ -23,7 +26,8 @@ import {
   secretReferences,
 } from "../src/policy.mjs";
 import { loadSchema } from "./json-schema.mjs";
-import { assertContract, assertGolden, capture, cli } from "./cli-helpers.mjs";
+import { ROOT, assertContract, assertGolden, capture, cli } from "./cli-helpers.mjs";
+import { outputsOf, runnerCommands } from "./runner.mjs";
 
 const FIXTURES = join(import.meta.dirname, "fixtures/policy");
 const fixture = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
@@ -1040,5 +1044,140 @@ describe("policy check: arguments and the reader", () => {
     });
     assert.deepEqual(inputs.workflows, { value: [] });
     assert.deepEqual(inputs.config, { value: null });
+  });
+});
+
+describe("the policy action (policy/action.yml)", () => {
+  // The action runs `ci-kit policy check` with its inputs and the run's token: the report goes to
+  // the log, the job summary and the `ok` and `report` outputs, and the step fails unless every
+  // required check was read and passes.
+  const READ_ONLY = {
+    "branches/main/protection": { status: 403, message: "Resource not accessible by integration" },
+    collaborators: { status: 403, message: "Resource not accessible by integration" },
+    "rulesets/1": { id: 1, name: "main", target: "branch", enforcement: "active" },
+  };
+
+  /** runPolicyStep on a fixture, in a step's environment: { code, log, outputs, summary, asked }. */
+  async function step(t, name, { override = {}, files, ...options } = {}) {
+    const world = fixture(name);
+    if (files) world.files = { ...world.files, ...files };
+    const { get, asked } = fakeApi(world, override);
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-policy-step-"));
+    const saved = { output: process.env.GITHUB_OUTPUT, summary: process.env.GITHUB_STEP_SUMMARY };
+    t.after(() => {
+      for (const [key, value] of [
+        ["GITHUB_OUTPUT", saved.output],
+        ["GITHUB_STEP_SUMMARY", saved.summary],
+      ]) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    process.env.GITHUB_OUTPUT = join(dir, "output");
+    process.env.GITHUB_STEP_SUMMARY = join(dir, "summary");
+    writeFileSync(process.env.GITHUB_OUTPUT, "");
+    writeFileSync(process.env.GITHUB_STEP_SUMMARY, "");
+    const lines = [];
+    const code = await runPolicyStep({
+      token: "t0ken",
+      env: { GITHUB_REPOSITORY: world.repository },
+      payload: { repository: { default_branch: "main" } },
+      get,
+      out: (line) => lines.push(line),
+      ...options,
+    });
+    const log = lines.join("\n");
+    // A Windows runner ends each line of the file at CR LF, and reads it that way.
+    const outputs = outputsOf(readFileSync(process.env.GITHUB_OUTPUT, "utf8"), {
+      windows: process.platform === "win32",
+    });
+    const summary = readFileSync(process.env.GITHUB_STEP_SUMMARY, "utf8");
+    for (const text of [log, summary, JSON.stringify(outputs)]) {
+      assert.ok(!text.includes("t0ken"), "the token is never printed");
+    }
+    return { code, log, outputs, summary, asked };
+  }
+
+  it("passes a compliant repository with the default read-only token, reading through GET only", async (t) => {
+    const { code, log, outputs, summary, asked } = await step(t, "compliant", { override: READ_ONLY });
+    assert.equal(code, EXIT.ok);
+    assert.equal(outputs.ok, "true");
+    const report = JSON.parse(outputs.report);
+    assertContract("policy", report);
+    assert.ok(report.checks.every((entry) => entry.status === "pass"));
+    assert.match(log, /^policy: compliant\. Every required check of example\/compliant@main/m);
+    assert.deepEqual(runnerCommands(log), []);
+    assert.match(summary, /^### ci-kit policy: compliant$/m);
+    assert.ok(asked.every((request) => request.method === "GET" && request.token === "t0ken"));
+  });
+
+  it("fails the step on a non-compliant repository, with an error annotation", async (t) => {
+    const { code, log, outputs, summary } = await step(t, "noncompliant");
+    assert.equal(code, EXIT.findings);
+    assert.equal(outputs.ok, "false");
+    assert.equal(JSON.parse(outputs.report).failed, 7);
+    assert.match(log, /^FAIL fork-secrets: /m);
+    const commands = runnerCommands(log);
+    assert.deepEqual(
+      commands.map((command) => [command.name, command.data]),
+      [["error", "policy: not shown compliant. 7 required check(s) failed, 0 couldn't be read."]]
+    );
+    assert.match(summary, /^### ci-kit policy: not shown compliant$/m);
+  });
+
+  it("fails the step, never passes it, when a permission is missing", async (t) => {
+    const { code, outputs } = await step(t, "compliant", {
+      override: { ...READ_ONLY, "rules/branches/main": { status: 403, message: "Forbidden" } },
+    });
+    assert.equal(code, EXIT.findings);
+    assert.equal(outputs.ok, "false");
+    const report = JSON.parse(outputs.report);
+    assert.equal(statusOf(report)["required-check"], "unknown");
+    assert.ok(report.unknown > 0);
+  });
+
+  it("checks the event's default branch when no branch is given, and the input's when one is", async (t) => {
+    const trunk = await step(t, "compliant", { payload: { repository: { default_branch: "trunk" } } });
+    assert.ok(trunk.asked.some((request) => request.path === "/repos/example/compliant/branches/trunk"));
+    // The fixture has no trunk: every check that reads it is unknown, and the step fails.
+    assert.deepEqual([trunk.code, trunk.outputs.ok], [EXIT.findings, "false"]);
+    const named = await step(t, "compliant", { branch: "main", payload: { repository: { default_branch: "trunk" } } });
+    assert.deepEqual([named.code, named.outputs.ok], [EXIT.ok, "true"]);
+  });
+
+  it("fails the step on a policy file it was told to read and can't find, with the error as output", async (t) => {
+    const { code, log, outputs, summary } = await step(t, "compliant", { policyPath: ".github/missing.json" });
+    assert.equal(code, EXIT.config);
+    assert.equal(outputs.ok, "false");
+    assert.match(JSON.parse(outputs.report).error, /no policy file \.github\/missing\.json/);
+    assert.deepEqual(
+      runnerCommands(log).map((command) => command.name),
+      ["error"]
+    );
+    assert.match(summary, /no policy file/);
+  });
+
+  it("fails a usage error with an annotation and writes no output", async (t) => {
+    const { code, log, outputs } = await step(t, "compliant", { policyRef: "main", policyRepository: "org/p" });
+    assert.equal(code, EXIT.usage);
+    assert.deepEqual(outputs, {});
+    const [command] = runnerCommands(log);
+    assert.equal(command.name, "error");
+    assert.match(command.data, /^ci-kit policy: --policy-ref must be a full commit SHA/);
+  });
+
+  it("runs from policy/index.mjs with the action's inputs", () => {
+    // A repository input it won't put in an API path stops before any request: no network.
+    const result = spawnSync(process.execPath, [join(ROOT, "policy/index.mjs")], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, INPUT_REPOSITORY: "not a repository", INPUT_TOKEN: "s3cret-t0ken" },
+    });
+    assert.equal(result.status, EXIT.usage, result.stderr);
+    assert.ok(!result.stdout.includes("s3cret-t0ken"));
+    const [command] = runnerCommands(result.stdout);
+    assert.deepEqual(
+      [command.name, command.data],
+      ["error", "ci-kit policy: needs --repository owner/name (or GITHUB_REPOSITORY)"]
+    );
   });
 });

@@ -11,8 +11,7 @@
  * belongs to the workspace with the longest directory prefix.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { checkoutReader } from "./adapters/reader.mjs";
 import { listTreeDirs, readBlobAtCommit } from "./github.mjs";
 
 /**
@@ -61,22 +60,20 @@ function expand(pattern, listDirs) {
     .sort();
 }
 
-/** The workspaces of the checkout at `root`. */
+/**
+ * The workspaces of the checkout at `root`, read as the component reader reads it: a symbolic link
+ * on a manifest's path, a manifest that isn't a regular file or one larger than
+ * `MAX_MANIFEST_BYTES` throws, so a pull request can't have a file outside the checkout read
+ * into the graph (or the plan's errors), nor make the plan read without end. A linked directory
+ * under `<dir>/*` isn't listed, as git lists none.
+ */
 export function readWorkspaces(root, patterns) {
+  const reader = checkoutReader(root);
+  // `./apps/*` and `.` name the same directories as `apps/*` and the root.
+  const plain = (dir) => dir.replace(/^(\.\/)+/, "").replace(/^\.$/, "");
   return scanWorkspaces(patterns, {
-    listDirs: (parent) => {
-      const dir = join(root, parent);
-      if (!existsSync(dir)) {
-        return [];
-      }
-      return readdirSync(dir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name);
-    },
-    readManifest: (dir) => {
-      const path = join(root, dir, "package.json");
-      return existsSync(path) ? readFileSync(path, "utf8") : null;
-    },
+    listDirs: (parent) => reader.listDirs(plain(parent)),
+    readManifest: (dir) => reader.read(plain(dir) ? `${plain(dir)}/package.json` : "package.json"),
   });
 }
 

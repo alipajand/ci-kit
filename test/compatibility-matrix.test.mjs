@@ -15,7 +15,7 @@ describe("compatibility matrix", () => {
     const text = generate();
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
     assert.ok(text.includes(`Node.js \`${pkg.engines.node}\``), "the engines range");
-    for (const action of ["plan", "result", "merge-conflict", "lint", "verify"]) {
+    for (const action of ["plan", "result", "merge-conflict", "lint", "verify", "policy"]) {
       const using = /^\s+using:\s*(\S+)/m.exec(readFileSync(join(ROOT, action, "action.yml"), "utf8"))[1];
       assert.ok(text.includes(`| The \`${action}\` action | the runner's \`${using}\` |`), action);
     }

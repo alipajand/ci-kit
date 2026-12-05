@@ -8,7 +8,7 @@
 
 Change-aware CI for GitHub Actions. ci-kit decides which jobs a pull request needs, and checks at the end that every job ran as planned. This makes one required check, **CI result**, safe to lean on: a job skipped by mistake can't pass as "not needed".
 
-It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
+It ships as six JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
 
 | Action | What it does |
 | --- | --- |
@@ -16,6 +16,7 @@ It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies
 | `ci-kit/result` | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check. |
 | `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed. |
 | `ci-kit/lint` | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
+| `ci-kit/policy` | Reports whether the branch rules, CODEOWNERS, the workflows and the config hold what CI result relies on ([Policy check](docs/CLI.md#policy-check)). Read-only; a check it can't read is unknown and fails the step. Unreleased (1.7.0). |
 | `ci-kit/verify` | The protected verifier. Runs after CI from the default branch, judges the run against the base's policy through the API, and posts the `ci-kit verify` check run. Not independently trusted until set up as [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) describes. |
 
 ## How it works
@@ -126,7 +127,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 | `resultJob` | `result` | The job that runs `ci-kit/result`. |
 | `fullBranches` | `["main"]` | Base branches whose pull requests and pushes run every job. |
 | `fullLabels` | `[]` | Available in 1.3.2. Pull request labels (at most 50 characters each) that force a `full` plan on a ready pull request. CI result rejects a skipping plan while one is on. Add `labeled` and `unlabeled` to the workflow's `pull_request` types. |
-| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
+| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`, a regular file of at most 1 MiB with no symbolic link on its path: the plan fails on one that isn't, and every job runs. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
 | `components` | `[]` | Available in 1.4.0; `"docker"` and `"terraform"` in 1.5.0. Ecosystem adapters that read components and their dependencies from the repository's manifests: `"node"`, `"python"`, `"go"`, `"rust"`, `"jvm"` (Maven and Gradle), `"dotnet"` (MSBuild projects and solutions), `"ruby"` (Bundler and gemspecs), `"docker"` (Compose services and Dockerfiles), `"terraform"` (Terraform and OpenTofu modules), or `{ "adapter": "<id>", "include": [dirs] }`. Jobs select components by name in `workspaces`. The plan reads the graph at the base commit and in the checkout, a component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for the changes it reaches. A root file a component reads, such as one a root-context `COPY` copies, runs its jobs without placing the file. See [docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md) for the compatibility matrix. The protected verifier doesn't read the component graphs yet: with `components` set it requires every job (1.4.1). |
 | `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace or component is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace or component no other job names. |
 | `workspaceInputs` | `{}` | Workspace name → globs outside its directory that also affect it, such as `db/**`. |

@@ -289,14 +289,14 @@ describe("cli conventions", () => {
     const result = cli(["doctor", "--root", root]);
     assert.equal(result.status, EXIT.environment);
     assert.equal(result.stdout, "");
-    assert.match(result.stderr, /^ci-kit doctor: EISDIR/);
+    assert.match(result.stderr, /^ci-kit doctor: \.github\/workflows\/odd\.yml isn't a regular file/);
     // With --json the document still comes, so a reader has one to parse.
     const json = cli(["doctor", "--root", root, "--json"]);
     assert.equal(json.status, EXIT.environment);
     const document = JSON.parse(json.stdout);
     assertContract("doctor", document);
     assert.equal(document.ok, false);
-    assert.match(document.error, /^EISDIR/);
+    assert.match(document.error, /odd\.yml isn't a regular file/);
   });
 });
 

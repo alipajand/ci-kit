@@ -78,7 +78,11 @@ describe("config source", () => {
     const readAt = async () => ({ text: FIXTURE_TEXT, via: "git" });
     const args = { configPath: ".github/ci-kit.json", source: "base", event: "pull_request", payload: pr(), readAt };
     assert.equal((await resolveConfig({ ...args, root: checkout(FIXTURE_TEXT) })).changed, false);
-    assert.equal((await resolveConfig({ ...args, root: join(tmpdir(), "ci-kit-missing-checkout") })).changed, false);
+    assert.equal(
+      (await resolveConfig({ ...args, root: join(mkdtempSync(join(tmpdir(), "ci-kit-")), "missing-checkout") }))
+        .changed,
+      false
+    );
   });
 
   it("notices no change when only the line endings differ (a core.autocrlf checkout)", async () => {
