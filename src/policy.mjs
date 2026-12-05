@@ -660,7 +660,6 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
     return stop(EXIT.environment, problem instanceof Error ? problem.message : String(problem));
   }
   head.commit = inputs.summary.value?.sha ?? null;
-  const commit = head.commit;
   let policy = EMPTY_POLICY;
   let source = where;
   // A branch the token can't read leaves its optional policy file unread too. The report goes on
@@ -701,19 +700,28 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
       })
     );
   } else {
-    for (const check of report.checks) {
-      out(
-        printable(
-          `${MARK[check.status]} ${check.id}${check.level === "recommended" ? " (recommended)" : ""}: ${check.detail}`
-        )
-      );
-    }
-    const at = commit ? `${repository}@${branch} (${commit.slice(0, 12)})` : `${repository}@${branch}`;
-    out(
-      report.ok
-        ? `policy: compliant. Every required check of ${at} was read and passes.`
-        : `policy: not shown compliant. ${report.failed} required check(s) failed, ${report.unknown} couldn't be read.`
-    );
+    for (const line of policyLines({ ...head, ...report })) out(line);
   }
   return report.ok ? EXIT.ok : EXIT.findings;
+}
+
+/**
+ * A report as text: one line per check, then the verdict. Each line is plain text (`printable`),
+ * so a detail can't start a line the runner reads as a workflow command. `report` is a
+ * `ci-kit.policy/v1` document, or `assessPolicy`'s answer with the document's head.
+ */
+export function policyLines({ repository, branch, commit, ok, checks, failed, unknown }) {
+  const at = commit ? `${repository}@${branch} (${commit.slice(0, 12)})` : `${repository}@${branch}`;
+  return [
+    ...checks.map((check) =>
+      printable(
+        `${MARK[check.status]} ${check.id}${check.level === "recommended" ? " (recommended)" : ""}: ${check.detail}`
+      )
+    ),
+    printable(
+      ok
+        ? `policy: compliant. Every required check of ${at} was read and passes.`
+        : `policy: not shown compliant. ${failed} required check(s) failed, ${unknown} couldn't be read.`
+    ),
+  ];
 }

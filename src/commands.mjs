@@ -1,6 +1,6 @@
 /**
- * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
- * and the `ci-kit` CLI (which also has `settings`, `discover` and `release`). Each returns an exit code; any
+ * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`,
+ * `policy/`) and the `ci-kit` CLI (which also has `settings`, `discover` and `release`). Each returns an exit code; any
  * thrown error fails the step, which is always the safe direction (a failed plan makes the judge
  * require every job).
  */
@@ -57,6 +57,7 @@ import {
 } from "./release.mjs";
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
+import { policyLines, runPolicy } from "./policy.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
 import { verifierImplementation } from "./implementation.mjs";
@@ -783,6 +784,70 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/**
+ * The `policy` action (#24): `ci-kit policy check` (src/policy.mjs) with the action's inputs and
+ * the run's token. The report goes to the log, the job summary and the `ok` and `report` outputs,
+ * and the step fails unless every required check was read and passes: a check the token couldn't
+ * read is unknown, never pass. It reads through GET requests only and changes no setting. An empty
+ * `branch` is the event's repository's default branch, then `main`.
+ */
+export async function runPolicyStep({
+  token,
+  repository = "",
+  branch = "",
+  configPath = DEFAULT_CONFIG_PATH,
+  check = "",
+  policyPath = "",
+  policyRepository = "",
+  policyRef = "",
+  payload = {},
+  env = process.env,
+  get,
+  out = log,
+}) {
+  const defaultBranch = payload?.repository?.default_branch;
+  const argv = ["check", "--json"];
+  for (const [name, value] of [
+    ["repository", repository],
+    ["branch", branch || (typeof defaultBranch === "string" ? defaultBranch : "")],
+    ["config", configPath],
+    ["check", check],
+    ["policy", policyPath],
+    ["policy-repository", policyRepository],
+    ["policy-ref", policyRef],
+  ]) {
+    if (value) argv.push(`--${name}`, value);
+  }
+  const printed = [];
+  const problems = [];
+  const code = await runPolicy({
+    argv,
+    env: { GITHUB_REPOSITORY: env.GITHUB_REPOSITORY ?? "", GITHUB_TOKEN: token ?? "" },
+    out: (text) => printed.push(text),
+    err: (text) => problems.push(text),
+    ...(get ? { get } : {}),
+  });
+  if (printed.length === 0) {
+    // A usage error: runPolicy wrote the message, then the usage line.
+    out(workflowCommand("error", problems[0] ?? "ci-kit policy: no report"));
+    return code === 0 ? 1 : code;
+  }
+  const report = JSON.parse(printed.join("\n"));
+  setOutputs({ ok: String(report.ok === true), report: jsonText(report, 0) });
+  if (report.error !== undefined) {
+    out(workflowCommand("error", `ci-kit policy: ${report.error}`));
+    summary(`### ci-kit policy: not shown compliant\n\n${markdownText(report.error)}`);
+    return code === 0 ? 1 : code;
+  }
+  const lines = policyLines(report);
+  for (const line of lines) out(line);
+  if (!report.ok) out(workflowCommand("error", lines.at(-1)));
+  summary(
+    [`### ci-kit policy: ${report.ok ? "compliant" : "not shown compliant"}`, "", ...codeBlock(lines)].join("\n")
+  );
+  return code;
 }
 
 /**

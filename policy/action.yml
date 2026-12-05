@@ -1,0 +1,58 @@
+name: ci-kit policy check
+description: >-
+  Report whether the branch rules, CODEOWNERS, the workflows and the ci-kit config hold what CI
+  result's verdict relies on, as a ci-kit.policy/v1 report. Reads through GET requests only and
+  never changes a setting. A check the token can't read is unknown, never pass, and fails the step.
+author: alipajand
+inputs:
+  repository:
+    description: The repository to check, owner/name. Empty checks the run's own repository.
+    required: false
+    default: ""
+  branch:
+    description: >-
+      The branch to check. Empty checks the event's repository's default branch, or main when the
+      event doesn't name one.
+    required: false
+    default: ""
+  config:
+    description: Path of the ci-kit config, read from the branch through the API (never the checkout).
+    required: false
+    default: .github/ci-kit.json
+  check:
+    description: >-
+      The required check's name. Empty reads it from the policy file's requiredCheck, else from the
+      result job's name in the planned workflow.
+    required: false
+    default: ""
+  policy:
+    description: >-
+      Path of the policy file. Empty reads .github/ci-kit-policy.json when it's there; a path named
+      here must be there.
+    required: false
+    default: ""
+  policy-repository:
+    description: >-
+      Read the policy file from this repository (owner/name), at policy-ref, instead of from the
+      branch. Set both or neither.
+    required: false
+    default: ""
+  policy-ref:
+    description: With policy-repository, the full commit SHA to read the policy file at.
+    required: false
+    default: ""
+  token:
+    description: >-
+      Token for the API. The default read-only token (contents read) is enough for rulesets, files
+      and the classic protection summary; reading classic protection's review settings needs
+      administration read, and without it they are unknown.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  ok:
+    description: true when every required check was read and passes, else false.
+  report:
+    description: The ci-kit.policy/v1 report, as JSON text.
+runs:
+  using: node24
+  main: index.mjs

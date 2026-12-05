@@ -1,7 +1,7 @@
 /** Shared entry for the JavaScript actions: runs one command with the action's inputs. */
 
 import { resolve } from "node:path";
-import { runLint, runMergeConflict, runPlan, runResult, runVerify } from "./commands.mjs";
+import { runLint, runMergeConflict, runPlan, runPolicyStep, runResult, runVerify } from "./commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
 import { errorText, escapeData, eventPayload, input } from "./github.mjs";
 
@@ -40,6 +40,18 @@ export function runAction(command) {
           appId: input("app-id", ""),
           approve: input("approve-policy", ""),
           headSha: input("head-sha", ""),
+        });
+      case "policy":
+        return runPolicyStep({
+          token,
+          repository: input("repository"),
+          branch: input("branch"),
+          configPath,
+          check: input("check"),
+          policyPath: input("policy"),
+          policyRepository: input("policy-repository"),
+          policyRef: input("policy-ref"),
+          payload: eventPayload(),
         });
       default:
         throw new Error(`unknown command ${command}`);
