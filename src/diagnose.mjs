@@ -869,7 +869,9 @@ export async function runDiagnose({
   // The verdict comes from the judge itself, only when the saved needs carry the plan's outputs. A
   // manual run with pinnedSha isn't judged here: its sha input isn't known locally.
   const pinned = config.manual?.pinnedSha && context.event === config.manual.event;
-  const verdict = outputsKnown && planKnown && !pinned ? verifyResults(config, needs, context) : null;
+  const judgement = outputsKnown && planKnown && !pinned ? verifyResults(config, needs, context) : null;
+  // The verdict as CI result reports it: its ok and lines (the plan's usability is for run evidence).
+  const verdict = judgement && { ok: judgement.ok, lines: judgement.lines };
   const allNotes = [
     ...notes,
     ...result.notes,

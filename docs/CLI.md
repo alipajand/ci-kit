@@ -16,6 +16,7 @@ Every `ci-kit` command, its options and its exit codes. The [README](../README.m
 | `diagnose` | Unreleased (1.7.0) | Why a run is in the state CI result found, and what to do ([Onboarding commands](#onboarding-commands)) |
 | `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
+| `verify-evidence` | Unreleased (1.7.0) | Check saved run evidence (`ci-kit.evidence/v1`) offline against a repository and commit ([Run evidence](#run-evidence)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
@@ -189,6 +190,27 @@ The optional policy file (`.github/ci-kit-policy.json`, [`schema/ci-kit.policy-f
 ```
 
 Exit codes follow the [onboarding commands](#onboarding-commands): `0` every required check was read and passes, `1` one failed or couldn't be read, `2` a usage error, `3` a policy file that isn't valid (or one named that isn't there), `4` a policy file that couldn't be read. On a branch the token can't read, the optional policy file is skipped and every check that reads the branch is unknown; one named with `--policy` or `--policy-repository` that can't be read is still `4`. Not in this version: an action that runs it, organization-wide reports, and remediation.
+
+## Run evidence
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha> [--repo-id <id>] [--base <sha>] [--event <name>] [--workflow <path>] [--workflow-blob <sha>] [--config-digest <sha256:hex>] [--run-id <id>] [--attempt <n>] [--head-sha <sha>] [--json]
+ci-kit verify <evidence.json> --repo <owner/name> --sha <sha> [...]
+```
+
+`verify-evidence` (1.7.0, unreleased) checks the run evidence CI result writes with `run-evidence: write` ([schema](../schema/ci-kit.evidence.v1.json), [trust model](TRUST_MODEL.md#run-evidence)), offline: it reads the file and nothing else. `ci-kit verify` with a file as its first argument is the same command; with options only it is still the [protected verifier](../README.md#protected-verifier), which never takes a file. It follows the [onboarding commands' conventions](#onboarding-commands): its contract is `ci-kit.verify-evidence/v1` ([schema](../schema/ci-kit.verify-evidence.v1.json)).
+
+It exits 0 only when every check passes, and 1 with every problem it found otherwise:
+
+- **encoding**: the bytes are UTF-8 with no byte order mark, one JSON object, in canonical form (keys sorted, no whitespace, strings as `JSON.stringify` writes them, safe integers only), followed by at most one line feed. A truncated file, reordered or duplicate keys, an unneeded escape, `2.0` or a CRLF fail.
+- **contract**: `contract` is `ci-kit.evidence/v1`. Any other version fails: a newer document isn't read as this one.
+- **digest**: `digest` is the SHA-256 of every other field's canonical JSON, so an edited field fails unless the digest was recomputed too.
+- **shape**: the [schema](../schema/ci-kit.evidence.v1.json), which is closed: a field the contract doesn't list fails.
+- **consistency**, **config** and **verdict**: the fields agree. A verdict that went by the plan did so with the judge's config digest; a passing verdict has no failed, cancelled or missing job, every job a usable plan selected succeeded, and with an unusable plan every planned job did; a pull request appears exactly on `pull_request` runs; the workflow ref names the workflow path in this repository. The verdict must be `pass`.
+- **repository**, **commit**, and each expectation given: `--repo` (without case, as GitHub names are; `--repo-id` survives a rename), `--sha` (the run's `GITHUB_SHA`: on a pull request, GitHub's merge commit; `--head-sha` checks the pull request's head), `--base`, `--event`, `--workflow`, `--workflow-blob` (`git rev-parse <commit>:<path>`), `--config-digest` (`sha256:` and the hex SHA-256 of the config file's bytes), `--run-id` and `--attempt`. Evidence of another run of the same commit passes unless you name the run.
+
+A malformed option, a missing file argument, `--repo` or `--sha` is a usage error (exit 2); a file that can't be read exits 4. A pass means the file is intact and consistent with what you checked it against, not that CI result wrote it: check an attestation over it for that ([trust model](TRUST_MODEL.md#run-evidence)).
 
 ## Release commands
 

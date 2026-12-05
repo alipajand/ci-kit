@@ -51,7 +51,7 @@ export const RULES = {
   "plan-isolation":
     "The plan job only checks out and plans: actions/checkout, then the ci-kit plan step, with read-only permissions, no `env:`, container or matrix, on a GitHub-hosted runner.",
   "plan-evidence":
-    "A result step with `plan-evidence` verify or recompute gets the plan's `evidence` as a plan job output.",
+    "A result step with `plan-evidence` verify or recompute, or `run-evidence: write`, gets the plan's `evidence` as a plan job output.",
   "workflow-text":
     "The workflow has no control character, and no NEL, LS or PS, which YAML parsers read differently (a line break or text).",
   "merge-queue":
@@ -643,7 +643,11 @@ function lintPlanWiring(file, wf, config) {
   // A judge told to check the plan's evidence, with no evidence forwarded, finds every plan
   // unusable: every planned job then runs, and a deselected one fails CI result.
   // Any value but `off` counts, an expression included: the lint can't tell what it evaluates to.
-  const evidence = inputOf(wf, result, "result", "plan-evidence");
+  // `run-evidence: write` reads the plan's config digest from the same output (src/run-evidence.mjs).
+  const checks = inputOf(wf, result, "result", "plan-evidence");
+  const writes = inputOf(wf, result, "result", "run-evidence");
+  const evidence = checks?.value && checks.value !== "off" ? checks : writes;
+  const input = evidence === checks ? "plan-evidence" : "run-evidence";
   if (evidence?.value && evidence.value !== "off" && planJob) {
     const outputs = valueOf(planJob.keys.get("outputs"));
     // The output must come from the plan step itself: another step's `evidence` output is empty.
@@ -655,7 +659,7 @@ function lintPlanWiring(file, wf, config) {
       add(
         "plan-evidence",
         evidence.line,
-        `The result step checks the plan's evidence (\`plan-evidence: ${evidence.value}\`), but plan job ` +
+        `The result step checks the plan's evidence (\`${input}: ${evidence.value}\`), but plan job ` +
           `\`${plan}\` doesn't expose \`evidence: \${{ steps.${id || "<id>"}.outputs.evidence }}\` from its plan step.`
       );
     }

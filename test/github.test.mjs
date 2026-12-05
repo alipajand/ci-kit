@@ -269,6 +269,7 @@ describe("github", () => {
     assert.deepEqual(await readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), {
       text: '{"jobs":{"a":{}}}',
       via: "git",
+      blob: real,
     });
   });
 
@@ -319,9 +320,27 @@ describe("github", () => {
       async (requests) => {
         const root = mkdtempSync(join(tmpdir(), "ci-kit-no-git-"));
         const args = { root, sha: "b".repeat(40), path: "config/ci..json", repository: "o/r", token: "t" };
-        assert.deepEqual(await readFileAtCommit(args), { text: "{}", via: "api" });
+        assert.deepEqual(await readFileAtCommit(args), { text: "{}", via: "api", blob: "" });
         assert.match(requests[0].url, /\/contents\/config\/ci\.\.json\?ref=b{40}$/);
       }
+    );
+  });
+
+  it("reports the contents API's blob id with the file, and none that isn't one (#26)", async () => {
+    const content = Buffer.from("x").toString("base64");
+    const args = {
+      root: mkdtempSync(join(tmpdir(), "ci-kit-no-git-")),
+      sha: "b".repeat(40),
+      path: "a.yml",
+      repository: "o/r",
+    };
+    await withFetch(
+      () => Response.json({ type: "file", encoding: "base64", content, sha: "e".repeat(40) }),
+      async () => assert.deepEqual(await readFileAtCommit(args), { text: "x", via: "api", blob: "e".repeat(40) })
+    );
+    await withFetch(
+      () => Response.json({ type: "file", encoding: "base64", content, sha: "HEAD" }),
+      async () => assert.equal((await readFileAtCommit(args)).blob, "")
     );
   });
 
@@ -532,6 +551,10 @@ describe("github", () => {
         assert.deepEqual(await readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), {
           text: '{"jobs":{}}\n',
           via: "git",
+          blob: execFileSync("git", ["rev-parse", `${sha}:.github/ci-kit.json`], {
+            cwd: root,
+            encoding: "utf8",
+          }).trim(),
         });
         assert.equal(await readFileAtCommit({ root, sha, path: ".github/other.json" }), null);
         assert.equal(requests.length, 0);
@@ -547,7 +570,7 @@ describe("github", () => {
     await withFetch(
       () => Response.json({ type: "file", encoding: "base64", content }),
       async (requests) => {
-        assert.deepEqual(await readFileAtCommit(args), { text: '{"jobs":{}}', via: "api" });
+        assert.deepEqual(await readFileAtCommit(args), { text: '{"jobs":{}}', via: "api", blob: "" });
         assert.equal(
           requests[0].url,
           `https://api.github.com/repos/owner/repo/contents/.github/ci-kit.json?ref=${sha}`
