@@ -14,6 +14,7 @@ What ci-kit runs on, what it does on each event, and the interfaces it keeps sta
 | The `merge-conflict` action | the runner's `node24` | `runs.using` in merge-conflict/action.yml |
 | The `lint` action | the runner's `node24` | `runs.using` in lint/action.yml |
 | The `verify` action | the runner's `node24` | `runs.using` in verify/action.yml |
+| The `policy` action | the runner's `node24` | `runs.using` in policy/action.yml |
 | Tested in `.github/workflows/ci.yml` | Node.js `22`, `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Tested in `.github/workflows/release.yml` | Node.js `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Runtime dependencies | none | `dependencies` in package.json |
@@ -53,6 +54,7 @@ The action paths and their inputs and outputs, as each action.yml declares them.
 | `alipajand/ci-kit/merge-conflict@<sha>` | `fail`, `token` | `conflict` |
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
 | `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |
+| `alipajand/ci-kit/policy@<sha>` | `repository`, `branch`, `config`, `check`, `policy`, `policy-repository`, `policy-ref`, `token` | `ok`, `report` |
 
 ## Plan evidence across releases
 

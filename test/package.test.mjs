@@ -8,7 +8,7 @@ import { execNpm } from "../src/pack.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const PKG = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const ACTIONS = ["plan", "result", "merge-conflict", "lint"];
+const ACTIONS = ["plan", "result", "merge-conflict", "lint", "verify", "policy"];
 
 /** The file list `npm pack --dry-run` would put in the tarball, sorted. */
 function packedFiles() {

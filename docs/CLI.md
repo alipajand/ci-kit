@@ -191,7 +191,19 @@ The optional policy file (`.github/ci-kit-policy.json`, [`schema/ci-kit.policy-f
 }
 ```
 
-Exit codes follow the [onboarding commands](#onboarding-commands): `0` every required check was read and passes, `1` one failed or couldn't be read, `2` a usage error, `3` a policy file that isn't valid (or one named that isn't there), `4` a policy file that couldn't be read. On a branch the token can't read, the optional policy file is skipped and every check that reads the branch is unknown; one named with `--policy` or `--policy-repository` that can't be read is still `4`. Not in this version: an action that runs it, organization-wide reports, and remediation.
+Exit codes follow the [onboarding commands](#onboarding-commands): `0` every required check was read and passes, `1` one failed or couldn't be read, `2` a usage error, `3` a policy file that isn't valid (or one named that isn't there), `4` a policy file that couldn't be read. On a branch the token can't read, the optional policy file is skipped and every check that reads the branch is unknown; one named with `--policy` or `--policy-repository` that can't be read is still `4`. Not in this version: organization-wide reports and remediation.
+
+The `policy` action (Unreleased, planned for 1.7.0) runs the same check in a workflow, with the run's own token by default. It needs `contents: read` for rulesets and files. On a branch protected only by classic protection, it also needs `administration: read` to read the review settings: without it they are `unknown`, and the step fails. It writes the report to the log and the job summary, sets the outputs `ok` (`true` or `false`) and `report` (the `ci-kit.policy/v1` document as JSON text), and fails the step unless every required check was read and passes. A usage error (an input it won't use) sets neither output. `ok` is the report's verdict, not the step's outcome: the step can still fail after the outputs are set (writing the summary, say), so a workflow that continues past a failed step (`continue-on-error`, `if: always()`) checks `steps.<id>.outcome` too. Its inputs are the command's options: `repository` (the run's repository when empty), `branch` (the event's repository's default branch when empty, else `main`), `config`, `check`, `policy`, `policy-repository` and `policy-ref`, and `token`. Like the command, it reads through GET requests only and never changes a setting. The report, with workflow paths and the names of the secrets they read, goes into the calling run's log, summary and outputs, which everyone who can see that run can read. So when `repository` names another repository, run the action only where the run's audience can already read that repository. In a job, for example:
+
+<!-- doctest: skip fragment: a job's steps; the action's own tests run it (test/policy.test.mjs) -->
+```yaml
+permissions:
+  contents: read
+steps:
+  - uses: alipajand/ci-kit/policy@0000000000000000000000000000000000000000 # v1.7.0 or later: replace with the release commit SHA
+    with:
+      branch: main
+```
 
 ## Run evidence
 
