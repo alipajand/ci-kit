@@ -26,7 +26,7 @@ Only the latest release gets security fixes. Pin a release commit SHA and let De
 
 In scope:
 
-- the `plan`, `result`, `merge-conflict` and `lint` actions;
+- the `plan`, `result`, `merge-conflict`, `lint`, `verify` and `policy` actions;
 - the `ci-kit` CLI;
 - the templates;
 - this repository's own workflows.
