@@ -18,7 +18,7 @@ import { describe, it } from "node:test";
 import { checkoutReader, MAX_MANIFEST_BYTES, readCheckoutFile } from "../src/adapters/reader.mjs";
 import { loadConfig, MAX_CONFIG_BYTES, readConfigText } from "../src/config.mjs";
 import { resolveConfig } from "../src/config-source.mjs";
-import { readConfigFile } from "../src/generate.mjs";
+import { checkGeneratedSize, readConfigFile } from "../src/generate.mjs";
 import { lintRepository } from "../src/lint.mjs";
 import { readWorkspaces } from "../src/workspaces.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -199,6 +199,29 @@ describe("reading the checkout", () => {
     assert.match(fromDangling[0].message, /symbolic link/);
     // No config at all is still no finding.
     assert.deepEqual(lintRepository(checkout()), []);
+  });
+
+  it("generate never writes a derived config or a workflow larger than the checkout readers read", () => {
+    // A repository with enough components can derive one; it takes tens of thousands, so the
+    // check generateFiles runs on both files is tested on its own.
+    assert.doesNotThrow(() => checkGeneratedSize("é".repeat(MAX_CONFIG_BYTES / 2), MAX_CONFIG_BYTES, "x", "y"));
+    assert.throws(
+      () =>
+        checkGeneratedSize(
+          "é".repeat(MAX_CONFIG_BYTES / 2) + "a",
+          MAX_CONFIG_BYTES,
+          "the config derived from discovery",
+          "write it by hand"
+        ),
+      (error) => {
+        assert.equal(
+          error.message,
+          "the config derived from discovery would be 1048577 bytes, more than the 1048576 ci-kit reads from a checkout: write it by hand"
+        );
+        assert.equal(error.exit, 3);
+        return true;
+      }
+    );
   });
 
   it("generate refuses a config larger than the plan reads", () => {
