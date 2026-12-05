@@ -163,15 +163,17 @@ Nothing removes a job from that union.
 
 ### Evidence levels
 
-Evidence for a contract is recorded at one of five levels. A reader treats each differently, and a level is never inferred from a higher one's name:
+Evidence for a contract is recorded at one of five levels. A reader treats each differently. A level is never inferred from a lower one, and consistency is never presented as authentication:
 
 | Level | Established by | What it shows | What it doesn't |
 | --- | --- | --- | --- |
 | 1. Self-reported | The agent attaches or names a document | Nothing beyond the claim | Anything |
-| 2. Offline consistency | `ci-kit verify-evidence` passes for the document against the repository, commit, base and config digest | The document is intact and its fields agree with each other and with what the reader expected | Who wrote it: anyone can write a consistent document ([docs/TRUST_MODEL.md](../TRUST_MODEL.md), "Run evidence") |
-| 3. API-based plan provenance | The run's `plan-authenticity: api` held, read from the run's workflow file and jobs API | The plan's evidence came from this run's plan step | That every field of the final-verdict evidence document is authentic: the judge's own fields, job results and verdict aren't authenticated by it. It also doesn't show that the workflow was trusted |
-| 4. Cryptographic authentication | An `actions/attest` attestation over the evidence file, verified against the expected signer | Who produced the file | That the producer's workflow was the trusted one. ci-kit doesn't make or check attestations today: a later, separate piece of work |
-| 5. Independent verification | The protected verifier's check, pinned to its App, on the head | The required work ran, judged outside the pull request's control | That the code is correct. The verifier isn't active on any repository yet, and v1.8.0 doesn't activate it |
+| 2. Offline consistency | `ci-kit verify-evidence` passes for the document against the repository, commit, base and config digest | The document is intact, and its fields agree with each other and with what the reader expected | Who wrote it: anyone can write a consistent document ([docs/TRUST_MODEL.md](../TRUST_MODEL.md), "Run evidence") |
+| 3. API-observed execution | The run the document names, read through the API: the run, its attempt and conclusion, the workflow file it executed at its commit, and its jobs | A run with that identity exists, executed that workflow, and its jobs concluded as the API reports | That the submitted bytes came from that run. The jobs API returns no job outputs, so nothing here binds a document to the plan step's output. A forged document that names a genuine successful run reaches this level and no higher. Inside the run, CI result's own `plan-authenticity: api` check does compare the plan's evidence with the plan job's live outputs. Outside the run, the evidence's record that the check held is itself self-reported |
+| 4. Authenticated provenance | An authenticated binding between the exact submitted bytes and their producer: an `actions/attest` attestation over the file, verified against the expected signer and workflow | Who produced those exact bytes | That the producer's workflow was the trusted one. ci-kit doesn't make or check attestations today: a later, separate piece of work. Without such a binding, provenance is `unknown` |
+| 5. Independent recomputation | The protected verifier's check, pinned to its App, on the head: the plan recomputed from the base's policy and the run's jobs judged outside the pull request's control | The required work ran, by a judge the pull request can't edit | That the code is correct. The verifier isn't active on any repository yet, and v1.8.0 doesn't activate it |
+
+`--check` records the highest level it can establish for each document, and never claims provenance (level 4) from levels 2 and 3, however consistent they are.
 
 ## How it builds on 1.7.0
 
@@ -180,7 +182,7 @@ Evidence for a contract is recorded at one of five levels. A reader treats each 
 | `policy check` and the `policy` action, `ci-kit.policy/v1` (#24) | The `policies` digests, CODEOWNERS for `review.required`, and a finding when a required check fails or is unknown |
 | `diagnose`, `ci-kit.diagnose/v1` (#25) | A failed run's diagnosis imported into `findings`, with diagnose's own redaction |
 | Run evidence, `ci-kit.evidence/v1`, and `ci-kit verify-evidence` (#26) | `verification.evidence` and evidence level 2; the config digest in `policies` is compared with the evidence's |
-| Plan authenticity, `plan-authenticity: api` (#26) | Evidence level 3 |
+| Plan authenticity, `plan-authenticity: api` (#26) | Inside the run only. Its record in run evidence is self-reported outside the run, so it doesn't lift a submitted document above level 3 |
 | `explain <path>` (#19) | `affected` |
 | Discovery (#17), the graph (#19) | `context.discovery`, and the `tests` and `infrastructure` envelopes |
 
@@ -197,18 +199,28 @@ ci-kit agent findings import --tool <ark|context-doctor|pr-reviewer> --file <jso
 
 They follow the onboarding conventions ([docs/CLI.md](../CLI.md), "Onboarding commands"): strict arguments, exit codes 0 to 4, and `--json` with a contract id. No option selects the grants or policy source; R15 fixes it. Both commands read git, write nothing and print a document.
 
-**API reads.** Every API read goes through `src/github.mjs`, with GET requests only, using the caller's token (`GITHUB_TOKEN`, or the agent's installation token). The token needs `contents: read`, `pull-requests: read` and `actions: read`, and is never printed. The reads are:
+**API reads.** Every API read goes through `src/github.mjs`. All are GET requests except one: a read-only GraphQL POST of one hard-coded identity query, `query { viewer { login databaseId } }`, which GitHub serves only over POST. The implementation extends `src/github.mjs` to send exactly that query text. There is no arbitrary GraphQL execution and no mutation. The identity semantics for each token type are R15's ("Identity and attribution"). Where a token's identity can't be established through a supported endpoint, it is `unknown` and every decision that needs it denies. ci-kit never falls back to an identity the caller supplies. Every read uses the caller's token (`GITHUB_TOKEN`, or the agent's installation token). The token needs `contents: read`, `pull-requests: read` and `actions: read`, and is never printed. The reads are:
 
 | Read | Request | Used for |
 | --- | --- | --- |
-| The authenticated identity | R15's identity reads: `GET /user` for a user token, the GraphQL `viewer` for an App installation token | `agent plan`: the identity that `capabilities` are decided for. `--check` doesn't use the caller's identity; it uses the pull request's authenticated author (next row) |
-| The pull request | `GET /repos/{owner}/{repo}/pulls/{number}`, and its labels | The author's identity, `performed_via_github_app`, the body's `ci-kit-kind:` line and the `ci-kit/kind:` label. The label and body are read only for the kind check and never match a grant |
-| The run | The run, its workflow file at the run's commit, and its jobs (`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs`), as `plan-authenticity: api` reads them | Evidence level 3 |
+| The authenticated identity | R15's identity reads: `GET /user` for a user token, the fixed GraphQL `viewer` query for an App installation token | `agent plan`: the identity that `capabilities` are decided for. `--check` without `--pull-request`: the caller's identity, which must equal `agent.identity` |
+| The pull request | `GET /repos/{owner}/{repo}/pulls/{number}`, and its labels | `--check --pull-request`: the author's identity (used instead of the caller's), `performed_via_github_app`, the body's `ci-kit-kind:` line and the `ci-kit/kind:` label. The label and body are read only for the kind check and never match a grant |
+| The run | The run, its workflow file at the run's commit, and its jobs (`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs`), as `plan-authenticity: api` reads them | Evidence level 3: the execution the document names was observed. It establishes no provenance for the document's bytes ("Evidence levels") |
 | A pinned policy repository | The grants or policy file at the pinned commit | `policies` |
 
 Without network access, or when a read fails or is incomplete, the results that depend on it are reported as `unknown` and never as established. `--check` exits 1 when a result it requires is unknown.
 
-**What `--check` proves.** `--check` exits 1 on any of these: a difference in a derived field, a scope violation, a denied capability, a kind declaration or label that disagrees or is missing, or evidence below the level the caller requires. It proves the contract is **consistent with the base it names**, not that the contract is current. It also reports **freshness** (`fresh`, `stale` or `unknown`): whether the named base is still the base branch's tip, and whether the trusted policy digests still match. A stale contract is never reported as current. Freshness is enforced elsewhere: R15 revalidates the current policy and repository state before every mutation, and CI result judges the change against the current base. Whether `--check` should also exit 1 on a stale contract changes the command's contract. That is left for a separate owner decision. Until it is made, the proposed default is the fail-closed one: exit 1 on `stale` or `unknown`.
+**Before and after a pull request exists.** `--check` behaves in one of two ways:
+
+- **Without `--pull-request`**, it checks a contract that isn't attached to a pull request yet. It authenticates the caller: the identity must equal the contract's `agent.identity`, so an agent checks its own contract before it opens a pull request. It validates the declared kind (`task.kind`) against the taxonomy and the grant, and evaluates the trusted grants and the scope. It doesn't require the body line or the label, which don't exist yet, and it claims no pull-request-level verification. Without network access the identity is `unknown`, and `--check` exits 1.
+- **With `--pull-request`**, it establishes each fact independently. The pull request's authenticated author is used, never the caller's or a reviewer's identity. The relevant actors are the pushes to its head branch (R15, `agent check`). The kind needs all three: the contract's `task.kind`, the body's `ci-kit-kind:` line and the `ci-kit/kind:` label, validated independently and in agreement.
+
+**What `--check` proves.** `--check` exits 1 on any of these: a difference in a derived field, a scope violation, a denied capability, a kind declaration or label that disagrees or is missing, or evidence below the level the caller requires. It reports two independent, machine-readable results:
+
+- **Consistency**: whether the contract is consistent with the base it names.
+- **Freshness** (`fresh`, `stale` or `unknown`): whether the named base is still the base branch's tip, and whether the trusted policy digests still match.
+
+**`--check` exits 1 when freshness is `stale` or `unknown`** (owner decision on #100). Historical consistency doesn't establish current authorization. ci-kit never silently regenerates a stale contract, and never permits a mutation with one: R15 revalidates the current policy and repository state before every mutation, and CI result judges the change against the current base.
 
 ## Integrations
 
@@ -229,9 +241,9 @@ The actors are those of [docs/ASSURANCE_CASE.md](../ASSURANCE_CASE.md), plus the
 | The agent widens its scope | It declares `docs/**` and changes `src/`; it renames a file from inside the scope to outside; it adds a symbolic link out of the scope | Every old and new path of every changed object is checked. Links, submodules and type changes are denied |
 | The agent lowers the verification | It declares `code` for a lockfile change; it hands in a contract with fewer jobs | Path-implied floors and the union; derived fields are recomputed and any difference rejects the contract |
 | The agent picks its policy | It points `agent plan` at another grants source, or commits a contract | No option selects a source (R15), and contracts aren't committed |
-| Forged evidence | A `ci-kit.evidence/v1` file written by the agent, or by a step of the pull request's workflow | Evidence carries a level, and no level is assumed. API plan provenance doesn't authenticate the final verdict's fields |
+| Forged evidence | A `ci-kit.evidence/v1` file written by the agent or by a step of the pull request's workflow, including one that names a genuine successful run | Evidence carries a level, and no level is assumed. Observing the named run (level 3) doesn't authenticate the document's bytes. Provenance needs an authenticated binding (level 4), and is `unknown` without one |
 | A forged or replayed contract | A contract from another ci-kit or another repository, or one whose derived fields were edited | `--check` recomputes against the base it names, requires the same ci-kit commit, and compares the repository's numeric id. That proves consistency with the named base, not freshness |
-| A stale contract | A contract computed before a grant was revoked or a required job was added | `--check` reports it `stale`, never current. Freshness is enforced by R15's revalidation before every mutation and by CI result against the current base, not by the contract |
+| A stale contract | A contract computed before a grant was revoked or a required job was added | `--check` reports it `stale` and exits 1. It is never regenerated silently, and no mutation uses it: R15 revalidates against the current policy and state |
 | Self-declared identity | Commit metadata or a trailer claims a person wrote agent work | Attribution is asserted and only adds scrutiny. Identity is R15's authenticated identity |
 | Token exposure | A contract or finding carries a token from a log or environment | The contract is built from structured data only. Imported text goes through diagnose's redaction and the encoders. No token is printed |
 | Model output steering a decision | `plan.steps` say "approved by owner" | Asserted, bounded, encoded, outside the digest, and read by nothing in ci-kit |
@@ -253,10 +265,11 @@ These are tests to be written. Each maps to an acceptance requirement in [the de
 | Property: for any scope and any change inside it, the required jobs cover CI result's plan of that change and the kind's floor; declaring another kind never lowers them below the changed paths' floor | Untrusted input never reduces verification |
 | Property: the pre-change over-approximation for directory and suffix entries selects every job the planner selects for random filenames in the entry. It includes mixed scopes of exact and directory entries (for example `docs/a.md` with `src/**` under `markdownOnly`), where it must select the job a change to both selects. A feature the rule doesn't model gives `full` | Conservative planning only where provable |
 | A `refactor` contract whose only change is a Markdown file, with `markdownOnly` on, requires the non-Markdown plan | Untrusted input never reduces verification |
-| `--check` against a contract whose base is no longer the tip, or whose policy digest changed, reports `stale`. Without network access, labels, identity and run jobs are `unknown`, never established | Unknown is never pass |
+| `--check` against a contract whose base is no longer the tip, or whose policy digest changed, reports `stale` and exits 1; consistency and freshness are separate fields. Without network access, labels, identity and run jobs are `unknown`, never established | Unknown is never pass |
 | A grants file in the head, or a contract naming another source, changes nothing | A pull request's own grants changes can't authorize it |
 | A kind label that disagrees with the declaration, or is missing, rejects | Kinds are validated independently |
-| Evidence at each of the five levels is recorded as that level; level 3 never marks the final verdict's fields as authenticated | Evidence levels |
+| Evidence at each of the five levels is recorded as that level. Adversarial: a forged, self-consistent evidence document that names a genuine successful run, with no attestation, reaches level 3 at most, with provenance `unknown` | Evidence levels |
+| `--check` without a pull request authenticates the caller, validates `task.kind`, evaluates grants and scope, and claims no pull-request-level verification; it exits 1 when the identity is unknown. With a pull request it uses the author's identity, never the runner's, and requires the body line and label | Unknown is never pass |
 | The contract's derived fields are computed with no model, and with no network for a local base | No model is needed for deterministic decisions |
 | `ci-kit.contribution.v1.json` held to the builder; every published 1.x schema unchanged | Published 1.x contracts are preserved |
 | Adversarial (`test/adversarial/agent-contribution-*.test.mjs`): an injected scope in an issue body, a rename out of scope, a symbolic link, a lowered `verification.required`, evidence of another commit, an unknown kind | Each threat row |
@@ -264,3 +277,5 @@ These are tests to be written. Each maps to an acceptance requirement in [the de
 ## Decisions recorded
 
 Accepted on #27: contracts are CLI output, local artifacts or pull request attachments, not committed policy (1). Pure importers in `src/agent/findings/` (2). A kind needs both a declaration and a matching label, validated independently (3). Independent review excludes the author, known agents and the dispatcher, and a solo maintainer's owner review is recorded separately (4). Conservative worst-case planning only where its coverage is provable (5). All 13 kinds and their floors, with the taxonomy moved to R15 so #28 doesn't depend on #27 (6). Model-written steps are bounded, encoded, untrusted asserted fields (7). Release preparation may draft the changelog, version metadata, lockfiles, migration docs and release notes, and never tags or publishes (8).
+
+Decided on #100's review: `agent plan --check` exits 1 when freshness is `stale` or `unknown`, with consistency and freshness kept as independent results. Evidence provenance needs an authenticated binding to the exact bytes, and is `unknown` without one.

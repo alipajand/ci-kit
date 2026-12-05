@@ -94,7 +94,7 @@ This list is a starting point, not a complete inventory. A scanner the taxonomy 
 | `checks.suppress` | Posting a check run or commit status; dismissing a review; re-running a job to replace a result; adding a `# ci-kit-ignore:` line or another verification exception |
 | `security.exception` | Dismissing a code-scanning, secret-scanning or Dependabot alert; changing a security-policy path; changing a scanner's exception file |
 
-The engine also checks **indirect attempts** in the changes it observes, not only requested actions. A change that suppresses verification, expands permissions or modifies an enforcement control is denied as the hard-denied capability it amounts to. For example, an always-denied path, an exception line, or a workflow change that adds `permissions:` or removes a job from CI result's `needs` is denied that way. The workflow cases are grantable policy paths, already denied remotely in v1.8.0, and the reason names the capability.
+The engine also checks **indirect attempts** in the changes it observes, not only requested actions. A change that suppresses verification, expands permissions or modifies an enforcement control is denied as the hard-denied capability it amounts to. For example, an always-denied path, an exception line, or a workflow change that adds `permissions:` or removes a job from CI result's `needs` is denied that way. The workflow cases are grantable policy paths, already denied remotely in v1.8.0. They are also denied for local drafting under an exact grant, through the `workflowEffects` content fact ("The evaluator"), and the reason names the capability. Only the effects the taxonomy models are recognized.
 
 ## Grants file: `ci-kit.agent-grants/v1`
 
@@ -114,7 +114,7 @@ No command takes a flag, environment variable or pull request field that picks a
   "agents": [
     {
       "id": "docs-bot",
-      "identity": { "type": "app", "appId": 987654, "botUserId": 123456789 },
+      "identity": { "type": "app", "appId": 987654, "appSlug": "docs-bot", "botUserId": 123456789 },
       "capabilities": ["read", "artifact.write", "draft.local", "branch.push-draft", "pr.open-draft", "comment"],
       "kinds": ["documentation", "tests"],
       "local": { "allow": ["docs/**", "test/**"], "deny": ["docs/evidence/**"] },
@@ -133,7 +133,7 @@ No command takes a flag, environment variable or pull request field that picks a
 }
 ```
 
-- **`identity`** is a numeric id: a GitHub App's `appId`, or an account's `userId`. An App entry may also name its bot account's `botUserId`. A local command running with the App's installation token is matched by it, because that token authenticates as the bot account. An App entry without `botUserId` can't be matched locally (`no-grant`). Logins are never matched, because they can be renamed and reused.
+- **`identity`** is a numeric id: a GitHub App's `appId`, or an account's `userId`. An App entry must also name its `appSlug` and its bot account's `botUserId`; the schema rejects an App entry without them. ci-kit doesn't take the mapping from App id to bot account on trust. Before using an App entry, it establishes the mapping independently through GitHub: `GET /apps/{appSlug}` must return `appId`, and `GET /users/{appSlug}[bot]` must return `botUserId` with type `Bot`. A mismatch, or a read that fails, makes the entry `unknown`, and nothing it would grant is allowed. An App's installation token authenticates as its bot account, both for a local command and for a push (the activity's `actor.id`), so both are matched by the verified `botUserId`. A pull request the App opened is matched by `performed_via_github_app.id` against `appId`. A push by an agent-linked account (type `Bot`, or one a verified entry names) that no entry matches, or that more than one could match, is `unknown`. It is never ignored. Logins are never matched, because they can be renamed and reused.
 - **`capabilities`** come from the taxonomy. A hard-denied or unknown name makes the file invalid.
 - **`kinds`** come from the taxonomy. An agent may only claim these kinds.
 - **`local` and `remote`** are separate scopes in the restricted scope language. A path must be inside an `allow` entry and outside every `deny` entry. Remote mutation needs the `remote` scope; a `local` grant never implies it.
@@ -168,6 +168,16 @@ Two things are kept apart, and never mixed:
 
 When attribution can't be established (the API doesn't link a commit to an account, or a listing is capped), the report says `unknown`, never "not an agent" or "verified".
 
+**Identity for each token type.** The identity read is hard-coded per token type, and the implementation validates each against GitHub's documentation and a recorded response before relying on it:
+
+| Token | Read | Identity |
+| --- | --- | --- |
+| A user token (classic or fine-grained) | `GET /user` | The account's `id` |
+| An App installation token | The single hard-coded GraphQL query `query { viewer { login databaseId } }`, which GitHub documents for installation authentication ([GitHub docs](https://docs.github.com/en/enterprise-cloud@latest/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)) | The bot account. It is accepted only when `databaseId` equals a verified entry's `botUserId` and `login` is that entry's `{appSlug}[bot]` |
+| The workflow's `GITHUB_TOKEN` | None | It acts as `github-actions[bot]`, which no grant names, so it can't authorize an agent action |
+
+If a token type's identity can't be established through a supported endpoint (the field is absent, the semantics differ from what the documentation states, or the read fails), the identity is `unknown` and every action denies. ci-kit never falls back to an identity the caller supplies.
+
 ## The evaluator
 
 <!-- doctest: skip synopsis: a proposed function signature, not implemented -->
@@ -179,7 +189,9 @@ authorize(policy, context, request) -> ci-kit.authorization/v1
              branch, protected: true | false | unknown, number, draft: true | false | unknown,
              author: { type, id } | unknown, outsideWorktree: true | false | unknown }, configPath }
   request: { action, kind, objects: [{ old, new, mode, type,
-             content: { ignoreLines: none | added | unknown, lintKey: unchanged | changed | unknown } }] }
+             content: { encoding: text | binary | unknown, ignoreLines: none | added | unknown,
+                        lintKey: unchanged | changed | unknown,
+                        workflowEffects: none | permissions-widened | needs-removed | unknown } }] }
 ```
 
 `authorize` is pure: no I/O, no clock, no environment and no randomness. The command collects the context through the API and validates it first.
@@ -190,8 +202,18 @@ The command derives two kinds of input from trusted data before calling it:
 - **`request.objects[].content`.** Typed content facts for each changed object, derived from the same diff that gives its paths:
   - `ignoreLines` is `added` when an added line contains `ci-kit-ignore`, compared without regard to case.
   - `lintKey` is `changed` when the object is the config and its `lint` value differs, in any direction.
-  - Binary content, an unreadable blob or a diff that can't be read makes a fact `unknown`.
-  - The facts are read again during revalidation before every mutation. Every fact is typed, and a missing or `unknown` fact that the action needs is a deny. Checks run in this order, and the first deny wins:
+  - `workflowEffects` is computed for a workflow file, by reading its base and new versions with ci-kit's workflow reader (`src/workflow.mjs`). It is `permissions-widened` when a `permissions:` block, at the workflow or job level, is added or grants a scope or level the base's didn't. It is `needs-removed` when the result job's `needs` loses a job. It is `none` for any file that isn't a workflow. A workflow ci-kit can't read makes it `unknown`. Other effects on enforcement aren't modelled, and the design doesn't claim them.
+  - `encoding` is decided from the blob's bytes only: `binary` when its first 8,000 bytes hold a NUL byte (git's own test, without attributes), and `text` otherwise. `.gitattributes`, which the change itself controls, never affects it. Binary is not the same as unreadable. An authorized ordinary binary change is allowed when its classification is complete: the blob is read and its bytes hash to its id, it is a regular file, and its path is ordinary and not one that ci-kit or a scanner the taxonomy lists reads as text (workflows, local actions, the config, the listed scanner configs). Its `ignoreLines`, `lintKey` and `workflowEffects` are then `none`. An image asset under a granted `docs/**` is such a change.
+  - A binary object still denies in these cases:
+    - a missing or unreadable blob, or one whose bytes don't hash to its id (`unknown`);
+    - a binary file at a grantable-policy or always-denied path (`binary-policy-path`);
+    - a binary file at a path read as text (`unknown`);
+    - a classification ci-kit doesn't support (`unknown`);
+    - an unexpected object type (step 8).
+  - A text file at a path read as text that isn't valid UTF-8, or that ci-kit can't parse where a fact needs it, is `unknown`.
+  - The facts are read again during revalidation before every mutation.
+
+Every fact is typed, and a missing or `unknown` fact that the action needs is a deny. Checks run in this order, and the first deny wins:
 
 1. **Policy.** A load error, an invalid file, or a taxonomy version ci-kit doesn't know: deny, `policy-invalid`.
 2. **Action known.** Not in the taxonomy: deny, `unknown-action`.
@@ -201,7 +223,7 @@ The command derives two kinds of input from trusted data before calling it:
 6. **Capability.** The entry lists the action. Otherwise deny, `capability-not-granted`.
 7. **Kind.** Known and listed in the entry. For an action that mutates the repository, the kind's envelope must also contain every path. Otherwise deny, `unknown-kind`, `kind-not-granted` or `outside-kind-envelope`.
 8. **Changed objects.** For `artifact.write`, the target must be outside the working tree (`outsideWorktree: true`, resolved without following a link into it). Otherwise deny, `artifact-in-worktree`. An artifact's objects skip steps 9 and 10's repository rules: it mutates nothing, and ci-kit never applies it. Otherwise, each changed object's old and new paths, mode and type are validated. Every path must be relative and normalized. A symbolic link, a submodule (gitlink) or a type change is denied unless the taxonomy says otherwise for the kind, which it doesn't in v1. A mode change counts as a change to the path. Otherwise deny, `object-denied`.
-9. **Path class**, for every action that mutates the repository (`draft.local`, `branch.push-draft`, `pr.open-draft`, `pr.update-draft`). Every old and new path is classed against the taxonomy's patterns and `basePolicyPaths`, before the scope check, so no `local` or `remote` grant can reach around it. An always-denied path gives `always-denied-path`. A content fact of `added` or `changed` gives the hard-denied capability it amounts to (`checks.suppress` or `security.exception`). A grantable policy path gives `policy-remote-not-accepted` for a remote action, whatever the grant says, and needs an exact `policyPaths` entry for `draft.local`.
+9. **Path class**, for every action that mutates the repository (`draft.local`, `branch.push-draft`, `pr.open-draft`, `pr.update-draft`). Every old and new path is classed against the taxonomy's patterns and `basePolicyPaths`, before the scope check, so no `local` or `remote` grant can reach around it. An always-denied path gives `always-denied-path`. A content fact of `added`, `changed`, `permissions-widened` or `needs-removed` gives the hard-denied capability it amounts to (`checks.suppress`, `security.exception` or `permissions.grant`), for `draft.local` of a policy path as for every other mutation. A grantable policy path gives `policy-remote-not-accepted` for a remote action, whatever the grant says, and needs an exact `policyPaths` entry for `draft.local`.
 10. **Scope.** Every old and new path is inside the matching `local` or `remote` allow scope, and outside its deny. Otherwise deny, `path-not-granted`, naming the first paths in sorted order. An empty path list for a path-scoped action is a deny (`empty-scope`).
 11. **Target.** `branch.push-draft` must target a branch that starts with the prefix and isn't protected. A protected branch is any branch a ruleset or branch protection covers, not only the default branch. Unknown is a deny. `pr.update-draft` needs the target to be a draft opened by this actor. Otherwise deny, `target-denied`.
 12. Otherwise **allow**, naming the entry and rule.
@@ -220,6 +242,8 @@ A record is a log, not a credential. Nothing accepts a record in place of a deci
 
 **Revalidation before every mutation.** Before ci-kit writes, pushes, opens or updates anything for an agent, it does two things. It re-reads the trusted policy at its source's current commit and evaluates again. It also re-reads the repository state the decision relied on: the base tip, the branch's protected status, the pull request's draft state and head. A push names the expected old head and fails if the branch moved. An earlier `allow` never overrides a grant revoked since, nor a state that changed.
 
+**The draft check is point-in-time.** GitHub offers no compare-and-swap on a pull request's draft state, so a person can mark it ready after ci-kit reads it as a draft and before the push lands, without moving the head. ci-kit doesn't claim to order the two. After every push to a pull request, it reads the draft state again. If the pull request became ready, ci-kit stops further writes for the agent and reports the late update. `agent check` then reports that push as a deny. The update isn't undone: the person who marked the pull request ready reviews it or converts the pull request back to a draft, and the maintainers reconcile it. Marking a pull request ready is the hand-off to human review, and an agent never writes past a hand-off it has observed.
+
 ## `ci-kit agent check`: an optional CI integration
 
 <!-- doctest: skip synopsis: a proposed command, not implemented -->
@@ -229,18 +253,20 @@ ci-kit agent check [--pull-request <n>] [--repository <owner/name>] [--json]
 
 `agent check` is optional. The template ships it commented out, and v1.8.0 neither makes it a required check nor connects it to the protected verifier. It runs in the pull request's own workflow, so it has the limit every in-workflow check has: the pull request can edit the workflow to drop it ([docs/TRUST_MODEL.md](../TRUST_MODEL.md)). It is an audit, not an enforcement point. It:
 
-1. **Classifies the pull request.** It is agent-authored when an authenticated identity (the author, `performed_via_github_app`, or a commit's linked account) is in the grants file or is an account of type `Bot`. It is `agent-claimed` when self-declared attribution names an agent; that runs the same checks. Otherwise it is `not-applicable`, or `unknown` when attribution couldn't be established. Unknown is reported, never passed silently.
+1. **Classifies the pull request**, after reading the head branch's pushes (step 6's listing). It is agent-authored when an authenticated identity is in the grants file or is an account of type `Bot`. The identities are the author, `performed_via_github_app`, a commit's linked account, and **every push's `actor.id`**. A human-opened pull request that an agent pushed to is therefore classified and audited. A push listing that can't be read makes the classification `unknown`, never `not-applicable`. It is `agent-claimed` when self-declared attribution names an agent; that runs the same checks. Otherwise it is `not-applicable`, or `unknown` when attribution couldn't be established. Unknown is reported, never passed silently.
 2. **Reads the grants** from the trusted source above. There is no option to choose another.
 3. **Reads every changed object** with old and new paths, modes and types, from the comparison of the head with the base (`git diff -z --raw` locally, or the API's comparison and trees). A list that may be incomplete, such as a truncated tree or an API cap, is `unknown`.
 4. **Reads the kind** from two places that R15 defines, validated independently. One is a `ci-kit-kind: <kind>` line in the pull request's body; the other is the `ci-kit/kind:<kind>` label. Both must be present, name a known kind the grant lists, and agree. Otherwise it denies. This needs nothing from R14. When R14's contract is attached, its `task.kind` must agree too. Neither the line nor the label matches a grant.
 5. **Reconstructs the draft history** from the timeline. It starts from the pull request's state when it was opened, and replays its `ready_for_review` and `convert_to_draft` events in order, with each event's actor. The opening state is derived by undoing those events from the current state. An incomplete timeline (unreadable or capped) makes the history `unknown`.
 6. **Audits each agent push to the head branch.** The pushes come from the repository activity API (`GET /repos/{owner}/{repo}/activity`, filtered to the head ref: pushes, force pushes and the branch's creation), each with its `actor.id`, before and after commits, and time. For every push by an agent identity:
-   - **`branch.push-draft`.** The branch must start with the entry's prefix and must not be protected. Its objects are the push's own changes (`compare` from before to after).
+   - **`branch.push-draft`.** The branch must start with the entry's prefix and must not be protected. Its objects are the push's own changes: the direct difference between the `before` and `after` commits' trees, read through the git database API as the verifier reads trees. This is not the compare endpoint's merge-base comparison. Every path a force push removes is still classed, and a protected path that one push adds and a later push removes is still seen.
+   - **A branch creation** has an all-zero `before`, which ci-kit handles explicitly and never sends to a comparison. Its baseline is established from trusted history: the pull request's base branch must be protected (its history is then trusted), and the baseline is the merge base of `after` with that branch's tip. The creation's objects are the tree difference from that baseline to `after`, so every change not already in trusted history is audited. An authorized initial push is then audited like any other push. The result is `unknown` in three cases: the base branch isn't protected, or its protection can't be read; the merge base can't be established; or the difference is empty. An empty comparison is never authorization. A branch deleted and created again is a new creation, with the same rule; the deleted branch's pushes are still audited from their own entries.
    - **`pr.open-draft`.** A push made before the pull request was opened. The pull request must have been opened as a draft, by the agent.
    - **`pr.update-draft`.** A push made after the pull request was opened. It is evaluated with the draft state **at the time of the push**, from the reconstructed history, never with today's. An agent push while the pull request was a draft passes, even if a person later marked it ready. An agent push after it became ready is a deny.
 
-   The result is `unknown`, never a pass, in four cases: a push whose time can't be ordered against a transition, a comparison that can't be read (for example, a force push's old commit is gone), an activity listing that is capped or past its retention, or a head branch in a fork, whose pushes this repository's API doesn't list. `agent check` observes only the pull request's head branch. Pushes to other branches are limited by the token and the rulesets, and `agent check` doesn't claim to see them.
-7. **Authorizes the cumulative change** (base to head) as `pr.update-draft` (or `pr.open-draft` if no push followed the opening). This uses the scope, kind and content facts of the whole change, the draft state at the last agent push, and each authenticated agent identity on the pull request. Every decision uses the grants at the current base, so a grant revoked since a push denies it.
+   The result is `unknown`, never a pass, in these cases: a push whose time can't be ordered against a transition; a tree that can't be read (for example, a force push's old commit is gone); a creation whose baseline can't be established; an agent-linked push no entry matches, or more than one could; a push whose actor's type can't be read; an activity listing that is capped or past its retention, or a head branch in a fork, whose pushes this repository's API doesn't list. `agent check` observes only the pull request's head branch. Pushes to other branches are limited by the token and the rulesets, and `agent check` doesn't claim to see them.
+   **Historical audit boundaries.** Every push is evaluated against the **current** grants. The result says whether the push falls within the current grant (`withinCurrentGrant`). It doesn't say whether the push was authorized when it happened: ci-kit never reconstructs past permissions from current policy, and never claims historical compliance. The draft state at a push is reconstructed, because it is repository state recorded in the timeline. Permissions aren't. Incomplete activity records, ambiguous event ordering, unreadable comparisons or unavailable historical state give `unknown`. The primary control stays at mutation time: R15's revalidation before every write, and the token and rulesets.
+7. **Authorizes the cumulative change** (base to head) as `pr.update-draft` (or `pr.open-draft` if no push followed the opening). This uses the scope, kind and content facts of the whole change, the draft state at the last agent push, and each authenticated agent identity on the pull request. Every decision uses the grants at the current base, so a grant revoked since a push denies it. That reports present authorization, not historical.
 8. **Checks ready transitions** from the timeline. A human marking an agent's pull request ready is expected and passes. A `ready_for_review` event whose actor is an agent identity is a deny (`pr.mark-ready`). The result is `unknown`, never a pass, in three cases: the pull request isn't a draft and the timeline has no `ready_for_review` event, the timeline can't be read, or the timeline is capped. An agent pull request opened as non-draft is a deny.
 
 It writes `ci-kit.agent-check/v1` (`--json`) and one summary line per decision, through `src/encode.mjs`. Exit codes: 0 when allowed or not applicable; 1 when denied or unknown; 2 for a usage error; 3 for an invalid grants file; 4 for one that couldn't be read. It needs `contents: read` (which covers the activity listing) and `pull-requests: read`, prints no token, never runs on `pull_request_target`, and runs no pull request code.
@@ -313,6 +339,12 @@ These are tests to be written. Each maps to an acceptance requirement in [the de
 | Import boundary over every existing action | Existing actions are independent of agent functionality |
 | `policy check` fixtures without a grants file give the same `ci-kit.policy/v1` verdict as 1.7.0 | Published 1.x contracts are preserved |
 | Recorded API fixtures for `agent check`: allowed, denied, not applicable, attribution unknown, timeline unreadable or capped, grants unreadable | Unknown is reported, never passed |
+| Branch creation: an authorized initial push (all-zero `before`) is audited against the trusted baseline and passes. A recreated branch is audited as a new creation. A creation with an unprotected base, no merge base or an empty difference is `unknown` | Fail-closed without false `unknown` |
+| Force pushes: a force push that drops a protected path an earlier push added is still denied. One whose old commit is gone is `unknown`. Activity that is incomplete, capped or ambiguously ordered is `unknown` | Unknown is reported, never passed |
+| Binary content: an authorized image asset under a granted `docs/**` is allowed. These deny or report `unknown`: a binary file at a workflow, config, grants or CODEOWNERS path; a workflow marked binary in `.gitattributes`, or carrying a NUL byte to look binary; a config that isn't valid UTF-8; a blob whose bytes don't match its id; a missing blob | Hard denies can't be enabled by any grant |
+| App identity: a human-opened pull request with an agent push is audited. An agent-linked push no entry matches is `unknown`. An App entry without `appSlug` or `botUserId` is invalid, and one whose mapping `GET /apps` and `GET /users` don't confirm is `unknown`. An installation token whose `viewer` doesn't match a verified entry is `unknown` and denies | Unknown or malformed input denies |
+| A push outside today's grant is reported as `withinCurrentGrant: false`, and no report claims it was authorized when it happened | Historical audit boundaries |
+| `draft.local` of a workflow under an exact grant is denied when the edit widens `permissions:` or removes a job from the result job's `needs`, and when the workflow can't be read | Hard denies can't be enabled by any grant |
 | Adversarial (`test/adversarial/agent-*.test.mjs`): renamed login, trailer-only attribution, two agents, `# ci-kit-ignore` added, the config's `lint` changed, content facts `unknown`, `SECURITY.md` changed, a remote grant covering a local action a base workflow uses, a protected non-default branch, a push outside the branch prefix, a push after a person marked the pull request ready, a symbolic link or submodule added, a rename out of scope | Each threat row |
 | `artifact.write` for a patch to `SECURITY.md` outside the working tree is allowed; the same artifact inside the working tree, and `draft.local` of that path, are denied | Always-denied paths get only standalone artifacts |
 | An agent pull request with a matching body line and label, and no R14 contract, is checked in full | `agent check` stands alone |
@@ -322,5 +354,12 @@ These are tests to be written. Each maps to an acceptance requirement in [the de
 ## Decisions recorded
 
 Accepted on #28: grants in `.github/ci-kit-agents.json` from the trusted base or an independently configured, immutable policy-repository commit, with no `--grants` in CI (1). Numeric identities, with attribution kept apart (2). The complete hard deny list (3). Three path classes (4). `agent check` as an optional integration, with no verifier integration and no change to required checks (5). No time-based grants, and revalidation before every mutation (6). Dependency-free `src/agent/` with import-boundary tests, CLI first, the action deferred (7). Agent-check evidence integration deferred (8). An unlisted agent gets no capabilities (9).
+
+Decided on #100's review:
+
+- The App-to-bot mapping is established independently through GitHub, and an unmatched or ambiguous agent-linked push is `unknown`.
+- Authorized ordinary binary changes are allowed only where classification is complete.
+- A branch creation's baseline comes from trusted history.
+- Historical audits report present authorization only.
 
 Left for a later, separate decision: remote mutation of grantable policy paths, whether the governance checks are `required` or `recommended` where grants exist, a dedicated action, and any integration with evidence or the verifier.
