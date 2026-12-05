@@ -57,10 +57,10 @@ Each case records the trial repository, the base and head commits, the ci-kit co
 | 9   | A mandatory check that can't complete      | A budget below what the mandatory checks need                                                           | The verdict fails; the check never shows success                                                                                                         |
 | 10  | Cancellation at the deadline               | A deadline shorter than the reads                                                                       | The request in flight is cancelled; nothing settles afterwards; every job required                                                                       |
 | 11  | Retry accounting                           | One transient failure injected into one read, then two in a row                                         | One retry counted within the budget; two in a row require every job                                                                                      |
-| 12  | Concurrent demand on one installation      | 1, 2 and 4 reconstructions at once, first in one repository, then split across both                     | Record the primary and secondary limit headers and any 403 or 429; establish whether the secondary limit is counted per installation across repositories |
+| 12  | Concurrent demand on one installation | 1, 2 and 4 reconstructions at once, first in one repository, then split across both | Record the primary limit's `x-ratelimit-*` headers of every answer and each 403 or 429 with its `retry-after`. GitHub documents no headers for the secondary limit, so only a throttled answer is evidence about it: if one is met in the split runs, record whether the other repository's reconstructions were throttled in the same minute (the limit is counted across repositories) or not. If none is met, the result is **inconclusive**, recorded as such, and the question stays open for the concurrency decision |
 | 13  | Parity on an installation token            | The 16 cases of [cases.json](../graph-trial/cases.json)                                                 | Graph digests and selected jobs equal the planner's, as on the user token                                                                                |
 | 14  | Mandatory inventory after a graph fallback | A graph read that fails, then the run's jobs listed                                                     | The inventory completes and judges every job                                                                                                             |
-| 15  | A forged check                             | A trial branch's workflow posts `ci-kit verify` with `GITHUB_TOKEN`                                     | The verifier fails it as ambiguous                                                                                                                       |
+| 15  | A forged check | A trial branch's workflow adds a job named `ci-kit verify` that succeeds. GitHub posts a check run of that name for the job, from the github-actions App (integration id 15368), with no token and no `checks: write` | The verifier fails the head as ambiguous, naming the check from App 15368; the trial App's check never shows success |
 
 **The reserve.** Every case records the requests its mandatory checks made, retries included. That's the measurement a change of the 100-request reserve would need ([docs/VERIFIER.md](../../VERIFIER.md), criterion 16): the largest observed, the job count and page count it came from, and the margin left. A lower reserve needs that analysis and its own acceptance.
 
@@ -68,7 +68,7 @@ Each case records the trial repository, the base and head commits, the ci-kit co
 
 ## Passing
 
-- Every case's verdict is the expected one.
+- Every case's verdict is the expected one. Case 12 may instead be inconclusive, as its row defines; that doesn't fail the trial, but it leaves its question open for the concurrency decision.
 - No case passes a run that skipped a job the plan required.
 - Every parity case's graph digests and selected jobs equal the planner's.
 - No token or key appears in any log, artifact or result.
@@ -83,7 +83,7 @@ The results go next to this file when the trial runs: a `results.json` in the sh
 Within a day of the last case:
 
 1. Uninstall the trial App from both trial repositories.
-2. Revoke the App's private keys, then delete the App.
+2. Generate a replacement private key and delete its downloaded file without storing it, delete the original key (GitHub keeps an App from deleting its only key), then delete the App, which takes the replacement key with it. Confirm that the App's page no longer exists.
 3. Delete the `ci-kit-trial` environments and their secret.
 4. Archive or delete the trial repositories (the owner's choice).
 5. Confirm none is left: the owner's App settings list no trial App, and neither trial repository has an installation or an environment secret.
