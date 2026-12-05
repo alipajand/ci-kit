@@ -1,0 +1,92 @@
+# Installation-token trial: specification
+
+This is the specification for the protected verifier's trial on a GitHub App installation token ([#26](https://github.com/alipajand/ci-kit/issues/26); [docs/VERIFIER.md](../../VERIFIER.md), "The acceptance trial"). It's a plan, not a record. Nothing here has run, and no App, repository, environment or secret exists for it.
+
+Running it needs the owner's authorization. Creating the trial App, its repositories and its secret is an owner action, as in [docs/VERIFIER_SETUP.md](../../VERIFIER_SETUP.md). ci-kit and its agents don't create Apps, set secrets or change repository settings.
+
+## Why
+
+The trial on a user's OAuth token established graph parity and cost on 16 real repositories ([graph-trial](../graph-trial/README.md)). It didn't cover the protected verifier end to end, an installation token's rate limits, or the cases the fake API is the only evidence for. Activation of the component-graph reconstruction requires this trial to pass first, along with its own decision. Publishing v1.7.0 doesn't.
+
+## Isolation
+
+- **A trial App, not the verifier App.** A new GitHub App, created for the trial and named for it. The production verifier App (if one exists) is never used, and its key is never read.
+- **Installed on the trial repositories only.** "Only select repositories", with two new private repositories created for the trial, `ci-kit-trial-a` and `ci-kit-trial-b`, under the owner's account. Never ci-kit itself, never a repository with other people's code or secrets. Two repositories are needed for one case: whether GitHub counts an installation's secondary limit across repositories (case 12).
+- **Public repositories are read as public data.** The parity cases (case 13) read public repositories (spf13/cobra, vitejs/vite and the rest of [cases.json](../graph-trial/cases.json)) through the installation token, which can read public repositories without being installed on them. Nothing is written to them. If GitHub refuses those reads, the case is recorded as not run; the trial App isn't installed anywhere else to get around that.
+- **No coordination repository, no second App, no lease.** The ref lease stays an architecture candidate ([docs/VERIFIER.md](../../VERIFIER.md), "Concurrency: the evaluation"), and its credentials aren't provisioned. The concurrency cases measure demand without a lock.
+- **Nothing is switched on.** The published `verify` action gains no input, and `POLICY_INPUTS` doesn't change. The trial drives `verifyRun` with `componentGraph: "reconstruct"`, the entry point the tests use, from a trial workflow in the trial repositories that pins ci-kit to one full commit SHA. That workflow and its script live in the trial repositories, not in the package.
+
+## Minimum permissions
+
+The trial App has the production verifier App's repository permissions, and nothing else:
+
+| Permission    | Access         | Used for                                                                              |
+| ------------- | -------------- | ------------------------------------------------------------------------------------- |
+| Checks        | Read and write | The verifier's check run on the trial pull requests                                   |
+| Actions       | Read-only      | The CI run, its jobs and its attempt                                                  |
+| Contents      | Read-only      | The base's tip, config and workflow; the git trees and blobs the reconstruction reads |
+| Pull requests | Read-only      | The pull request a run belongs to                                                     |
+| Metadata      | Read-only      | Set by GitHub                                                                         |
+
+- Organization and account permissions: none. Webhook: inactive. Installable: only on the owner's account.
+- Each job mints its installation token with exactly those four `permission-*` inputs and `repositories:` set to the trial repository it runs in, so a token can't carry more even if the App gains a permission. Tokens expire after an hour.
+- No personal access token, no `GITHUB_TOKEN` with `checks: write`, and no `contents: write` anywhere in the trial.
+
+## Credential handling
+
+- The App's private key is generated once, stored only as the environment secret `CI_KIT_TRIAL_PRIVATE_KEY` of an environment `ci-kit-trial` in each trial repository, and the downloaded file is deleted. It's never written to a runner's disk outside the token step, a local file, a log, an artifact or the evidence.
+- The `ci-kit-trial` environment admits only the default branch and requires the owner's review, so a pull request's workflow can't read the key.
+- The trial runs only in GitHub Actions. No token is minted on a workstation.
+- `meteredApi` records status, bytes, time and rate-limit headers, never a token or a query. Before any result is copied into this directory, every log and result file is searched for `ghs_`, `ghu_`, `gho_`, `ghp_`, `github_pat_` and `-----BEGIN`, and any hit stops the copy until it is removed and the key rotated.
+- If the key or a token is ever exposed, the key is revoked in the App's settings at once and a new one generated; the exposure is recorded in the evidence.
+
+## Cases
+
+Each case records the trial repository, the base and head commits, the ci-kit commit, the run and attempt, the expected and actual verdict, the requests made (mandatory and optional apart), and the rate-limit headers of the first and last answers.
+
+| #   | Case                                       | Set-up                                                                                                  | Expected                                                                                                                                                 |
+| --- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | End to end, every job ran                  | A pull request whose run ran every job                                                                  | Pass; the check comes from the trial App                                                                                                                 |
+| 2   | End to end, scoped plan                    | A change to one component; the plan skips the others                                                    | Pass; the skipped jobs are the ones the reconstructed graphs don't select                                                                                |
+| 3   | A skipped required job                     | The selected job fails or is cancelled at run time                                                      | Fail, naming the job                                                                                                                                     |
+| 4   | Declared and derived cross-ecosystem edges | `components` with a declared edge and `crossEcosystemEdges` across two ecosystems; a change on one side | Pass with the other side selected; graph digests equal the planner's                                                                                     |
+| 5   | Version skew, workspace-only path          | The plan step pinned to another ci-kit commit than the verifier's                                       | Every job required                                                                                                                                       |
+| 6   | Version skew, reconstruction path          | As case 5, with `components`                                                                            | Every job required; no graph read                                                                                                                        |
+| 7   | Graph budget exhausted                     | The trial script's graph budget below what the case needs                                               | Every job required; the verdict is made                                                                                                                  |
+| 8   | The mandatory reserve                      | The verification's budget set so the optional reads reach the reserve                                   | Optional reads stop; the mandatory checks complete within the reserve                                                                                    |
+| 9   | A mandatory check that can't complete      | A budget below what the mandatory checks need                                                           | The verdict fails; the check never shows success                                                                                                         |
+| 10  | Cancellation at the deadline               | A deadline shorter than the reads                                                                       | The request in flight is cancelled; nothing settles afterwards; every job required                                                                       |
+| 11  | Retry accounting                           | One transient failure injected into one read, then two in a row                                         | One retry counted within the budget; two in a row require every job                                                                                      |
+| 12  | Concurrent demand on one installation      | 1, 2 and 4 reconstructions at once, first in one repository, then split across both                     | Record the primary and secondary limit headers and any 403 or 429; establish whether the secondary limit is counted per installation across repositories |
+| 13  | Parity on an installation token            | The 16 cases of [cases.json](../graph-trial/cases.json)                                                 | Graph digests and selected jobs equal the planner's, as on the user token                                                                                |
+| 14  | Mandatory inventory after a graph fallback | A graph read that fails, then the run's jobs listed                                                     | The inventory completes and judges every job                                                                                                             |
+| 15  | A forged check                             | A trial branch's workflow posts `ci-kit verify` with `GITHUB_TOKEN`                                     | The verifier fails it as ambiguous                                                                                                                       |
+
+**The reserve.** Every case records the requests its mandatory checks made, retries included. That's the measurement a change of the 100-request reserve would need ([docs/VERIFIER.md](../../VERIFIER.md), criterion 16): the largest observed, the job count and page count it came from, and the margin left. A lower reserve needs that analysis and its own acceptance.
+
+**Not provoked.** The primary-quota floor isn't spent down on purpose: the tests cover it, and the trial records the quota each reconstruction started with.
+
+## Passing
+
+- Every case's verdict is the expected one.
+- No case passes a run that skipped a job the plan required.
+- Every parity case's graph digests and selected jobs equal the planner's.
+- No token or key appears in any log, artifact or result.
+- Cleanup is complete and recorded.
+
+## Evidence
+
+The results go next to this file when the trial runs: a `results.json` in the shape of the graph trial's, the run URLs, and a README with what was and wasn't covered, as [graph-trial](../graph-trial/README.md) does. A failed case is recorded as failed, with its logs, not rerun until it passes.
+
+## Cleanup
+
+Within a day of the last case:
+
+1. Uninstall the trial App from both trial repositories.
+2. Revoke the App's private keys, then delete the App.
+3. Delete the `ci-kit-trial` environments and their secret.
+4. Archive or delete the trial repositories (the owner's choice).
+5. Confirm none is left: the owner's App settings list no trial App, and neither trial repository has an installation or an environment secret.
+6. Record each step, with its date, in the evidence README.
+
+Installation tokens expire within the hour, so none outlives step 2.
