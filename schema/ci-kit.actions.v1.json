@@ -177,6 +177,44 @@
         }
       },
       "outputs": {}
+    },
+    "policy": {
+      "inputs": {
+        "repository": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$" }
+        },
+        "branch": { "required": false, "default": "", "schema": { "type": "string" } },
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "check": { "required": false, "default": "", "schema": { "type": "string" } },
+        "policy": { "required": false, "default": "", "schema": { "type": "string" } },
+        "policy-repository": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$" }
+        },
+        "policy-ref": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[0-9a-f]{40,64})$" }
+        },
+        "token": { "required": false, "default": "${{ github.token }}", "secret": true, "schema": { "type": "string" } }
+      },
+      "outputs": {
+        "ok": { "schema": { "enum": ["true", "false"] } },
+        "report": {
+          "schema": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": { "$ref": "ci-kit.policy.v1.json" }
+          }
+        }
+      }
     }
   }
 }
