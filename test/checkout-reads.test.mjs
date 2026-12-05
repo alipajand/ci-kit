@@ -1,0 +1,154 @@
+/**
+ * The plan, result and lint actions read the pull request's checkout: its workspace manifests,
+ * its config and its workflows. A pull request can commit a symbolic link in place of any of
+ * them, pointing outside the checkout (a runner file, `/dev/zero`), or a file far larger than any
+ * manifest. These reads go through the component reader's checks (src/adapters/reader.mjs): a
+ * link anywhere on the path, a file that isn't regular or one over the size limit throws, so
+ * nothing outside the checkout is read into the plan, its errors or lint's findings, and no read
+ * runs without end. Every link here is made at test time, so nothing is committed that breaks on
+ * Windows.
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { checkoutReader, MAX_MANIFEST_BYTES, readCheckoutFile } from "../src/adapters/reader.mjs";
+import { loadConfig, MAX_CONFIG_BYTES, readConfigText } from "../src/config.mjs";
+import { lintRepository } from "../src/lint.mjs";
+import { readWorkspaces } from "../src/workspaces.mjs";
+import { pr, pullRequestCheckout, run } from "./cli.mjs";
+
+const SECRET = "outside-the-checkout-7f3a";
+
+/** A directory outside every checkout, holding files a link could point at. */
+function outside() {
+  const dir = mkdtempSync(join(tmpdir(), "ci-kit-outside-"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: SECRET }));
+  writeFileSync(join(dir, "ci-kit.json"), `${SECRET} is not JSON`);
+  writeFileSync(join(dir, "ci.yml"), `on: push\njobs:\n  a:\n    steps:\n      - uses: ${SECRET}/x@v1\n`);
+  return dir;
+}
+
+const checkout = () => mkdtempSync(join(tmpdir(), "ci-kit-reads-"));
+
+describe("reading the checkout", () => {
+  it("the workspace graph doesn't follow a link out of the checkout", () => {
+    const away = outside();
+    const root = checkout();
+    mkdirSync(join(root, "apps/a"), { recursive: true });
+    writeFileSync(join(root, "apps/a/package.json"), '{"name":"a"}');
+    symlinkSync(away, join(root, "apps/linked"), "junction");
+    // A linked directory under `apps/*` isn't listed, as git lists none.
+    assert.deepEqual(readWorkspaces(root, ["apps/*"]), [{ name: "a", dir: "apps/a", deps: [] }]);
+    // Named directly, it throws: the plan fails, and every job runs.
+    assert.throws(() => readWorkspaces(root, ["apps/linked"]), /apps\/linked\/package\.json is or passes through/);
+    // A linked manifest throws, whatever it points at.
+    rmSync(join(root, "apps/a/package.json"));
+    symlinkSync(join(away, "package.json"), join(root, "apps/a/package.json"), "file");
+    assert.throws(
+      () => readWorkspaces(root, ["apps/*"]),
+      (error) => {
+        assert.match(error.message, /apps\/a\/package\.json is or passes through a symbolic link/);
+        assert.doesNotMatch(error.message, new RegExp(SECRET));
+        return true;
+      }
+    );
+    // `./apps/*` and `.` still read the checkout's own directories (named as the pattern names them).
+    rmSync(join(root, "apps/a/package.json"));
+    writeFileSync(join(root, "apps/a/package.json"), '{"name":"a"}');
+    writeFileSync(join(root, "package.json"), '{"name":"root"}');
+    assert.deepEqual(
+      readWorkspaces(root, ["./apps/*", "."]).map((ws) => ws.dir),
+      ["./apps/a", "."]
+    );
+    // A path that leaves the checkout is refused, not read.
+    assert.throws(() => readWorkspaces(root, ["../x"]), /isn't plain repository-relative segments/);
+  });
+
+  it("the workspace graph reads a manifest up to the limit and refuses a larger one", () => {
+    const root = checkout();
+    mkdirSync(join(root, "apps/a"), { recursive: true });
+    const name = '{"name":"a"}';
+    writeFileSync(join(root, "apps/a/package.json"), name + " ".repeat(MAX_MANIFEST_BYTES - name.length));
+    assert.deepEqual(readWorkspaces(root, ["apps/*"]), [{ name: "a", dir: "apps/a", deps: [] }]);
+    writeFileSync(join(root, "apps/a/package.json"), name + " ".repeat(MAX_MANIFEST_BYTES + 1 - name.length));
+    assert.throws(() => readWorkspaces(root, ["apps/*"]), /larger than 1048576 bytes/);
+  });
+
+  it("the config isn't read through a link, past its limit or from outside the repository", () => {
+    const away = outside();
+    const root = checkout();
+    mkdirSync(join(root, ".github"));
+    symlinkSync(join(away, "ci-kit.json"), join(root, ".github/ci-kit.json"), "file");
+    for (const read of [() => loadConfig(root), () => readConfigText(root)]) {
+      assert.throws(read, (error) => {
+        assert.match(error.message, /^ci-kit config: cannot read \.github\/ci-kit\.json \(.*symbolic link\)$/);
+        assert.doesNotMatch(error.message, new RegExp(SECRET));
+        return true;
+      });
+    }
+    // A linked .github directory too.
+    const linkedDir = checkout();
+    symlinkSync(away, join(linkedDir, ".github"), "junction");
+    assert.throws(() => loadConfig(linkedDir, ".github/ci-kit.json"), /symbolic link/);
+    // Too large, missing, and a path outside the repository.
+    rmSync(join(root, ".github/ci-kit.json"));
+    writeFileSync(join(root, ".github/ci-kit.json"), " ".repeat(MAX_CONFIG_BYTES + 1));
+    assert.throws(() => loadConfig(root), /cannot read \.github\/ci-kit\.json \(.*larger than 1048576 bytes\)/);
+    assert.throws(() => loadConfig(checkout()), /cannot read \.github\/ci-kit\.json \(ENOENT\)/);
+    assert.throws(
+      () => loadConfig(root, "../ci-kit.json"),
+      /cannot read \.\.\/ci-kit\.json \(the config path must be a plain path/
+    );
+    // `./` still names the same file.
+    writeFileSync(
+      join(root, ".github/ci-kit.json"),
+      '{"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}'
+    );
+    assert.equal(loadConfig(root, "./.github/ci-kit.json").workflow, ".github/workflows/ci.yml");
+  });
+
+  it("lint doesn't read or quote a linked workflow", () => {
+    const away = outside();
+    const root = checkout();
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    symlinkSync(join(away, "ci.yml"), join(root, ".github/workflows/ci.yml"), "file");
+    assert.throws(
+      () => lintRepository(root),
+      (error) => {
+        assert.match(error.message, /\.github\/workflows\/ci\.yml is or passes through a symbolic link/);
+        assert.doesNotMatch(error.message, new RegExp(SECRET));
+        return true;
+      }
+    );
+    // A linked config becomes a finding that doesn't quote the file either.
+    const configured = checkout();
+    mkdirSync(join(configured, ".github"));
+    symlinkSync(join(away, "ci-kit.json"), join(configured, ".github/ci-kit.json"), "file");
+    const findings = lintRepository(configured);
+    assert.equal(findings[0].rule, "config");
+    assert.match(findings[0].message, /symbolic link/);
+    assert.doesNotMatch(JSON.stringify(findings), new RegExp(SECRET));
+  });
+
+  it("refuses a FIFO without waiting on it", { skip: process.platform === "win32" && "no FIFOs on Windows" }, () => {
+    const root = checkout();
+    execFileSync("mkfifo", [join(root, "package.json")]);
+    assert.throws(() => readCheckoutFile(root, "package.json"), /isn't a regular file/);
+    assert.throws(() => checkoutReader(root).read("package.json"), /isn't a regular file/);
+  });
+
+  it("a pull request's linked manifest fails the plan without reading the file", () => {
+    const away = outside();
+    const { root, base, head } = pullRequestCheckout({ "apps/api/src/index.js": "changed\n" });
+    rmSync(join(root, "apps/api/package.json"));
+    symlinkSync(join(away, "package.json"), join(root, "apps/api/package.json"), "file");
+    const result = run("plan", root, { payload: pr(base, head), env: { GITHUB_EVENT_NAME: "pull_request" } });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /apps\/api\/package\.json is or passes through a symbolic link/);
+    assert.doesNotMatch(result.stdout + result.summary + JSON.stringify(result.outputs), new RegExp(SECRET));
+  });
+});

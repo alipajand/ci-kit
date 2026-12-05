@@ -9,8 +9,9 @@
  * reason in the same comment.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { checkoutReader, MAX_MANIFEST_BYTES } from "./adapters/reader.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
@@ -782,8 +783,12 @@ export function lintRepository(root, configPath = DEFAULT_CONFIG_PATH) {
         .sort()
         .map((name) => `.github/workflows/${name}`)
     : [];
+  // Each one is read as the component reader reads a manifest: a workflow that is, or sits under,
+  // a symbolic link, isn't a regular file or is larger than MAX_MANIFEST_BYTES (1 MiB) throws, so
+  // a pull request can't have lint read, and quote in its findings, a file outside the checkout.
+  const reader = files.length > 0 ? checkoutReader(root, { maxBytes: MAX_MANIFEST_BYTES }) : null;
   for (const file of files) {
-    const text = readFileSync(join(root, file), "utf8");
+    const text = reader.read(file);
     const planned = config && config.workflow === file ? config : null;
     const ignore = config?.lint.ignore ?? {};
     findings.push(...lintWorkflow(file, text, planned).filter((f) => !matchesAny(ignore[f.rule], f.file)));

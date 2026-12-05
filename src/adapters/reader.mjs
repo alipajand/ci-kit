@@ -20,7 +20,7 @@
  * repository. Only a path with no link on it, whose file or directory isn't there, is absent.
  */
 
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { listTreeDirs, listTreeFiles, listTreeLinks, readBlobAtCommit } from "../github.mjs";
 
@@ -63,13 +63,52 @@ function walkPath(path, linksIn, dirsIn = null, isDir = false) {
   return true;
 }
 
+// Exact device and inode numbers: a Number can round a large inode on Windows.
+const EXACT = { bigint: true };
+// Without following a final link (ELOOP where the platform has O_NOFOLLOW) and without waiting on
+// a FIFO or a device swapped in after the check: fstat refuses either before a byte is read.
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * The text of the regular file `full`, read through one descriptor: it must be the file `checked`
+ * (its lstat, same device and inode) and hold at most `maxBytes` bytes, however much it grows
+ * after the check. Throws otherwise.
+ */
+function readChecked(full, path, checked, maxBytes) {
+  let fd;
+  try {
+    fd = openSync(full, OPEN_FLAGS);
+  } catch (error) {
+    throw new Error(`can't read ${path} (${error.code ?? "error"})`);
+  }
+  try {
+    const opened = fstatSync(fd, EXACT);
+    if (!opened.isFile() || opened.dev !== checked.dev || opened.ino !== checked.ino) {
+      throw new Error(`${path} was replaced while ci-kit read it`);
+    }
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    for (let got; length < buffer.length && (got = readSync(fd, buffer, length, buffer.length - length, null)) > 0;) {
+      length += got;
+    }
+    if (length > maxBytes) {
+      throw new Error(`${path} is larger than ${maxBytes} bytes`);
+    }
+    return buffer.toString("utf8", 0, length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * A reader over the checkout at `root`. It refuses any path that is, or passes through, a
  * symbolic link when it checks it, so a link in the checkout can't make it read a manifest from
- * outside (git, reading a commit, never follows one either). The read comes after the check, by
- * name: a directory replaced in between isn't caught (#82).
+ * outside (git, reading a commit, never follows one either). A file is then read through one
+ * descriptor, opened without following a final link or waiting on a FIFO, which must be the file
+ * checked (device and inode) and is read to at most `maxBytes`. A directory above it replaced
+ * between the check and the open isn't caught: Node.js has no `openat` (#82).
  */
-export function checkoutReader(root) {
+export function checkoutReader(root, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
   const top = realpathSync(root);
   const resolve = (path) => {
     requirePlain(path);
@@ -105,7 +144,7 @@ export function checkoutReader(root) {
     if (real !== full) {
       throw new Error(`${path} is or passes through a symbolic link`);
     }
-    return lstatSync(real);
+    return lstatSync(real, EXACT);
   };
   const list = (dir, keep) => {
     const stat = resolve(dir);
@@ -126,16 +165,23 @@ export function checkoutReader(root) {
       if (!stat.isFile()) {
         throw new Error(`${path} isn't a regular file`);
       }
-      if (stat.size > MAX_MANIFEST_BYTES) {
-        throw new Error(`${path} is larger than ${MAX_MANIFEST_BYTES} bytes`);
+      if (stat.size > BigInt(maxBytes)) {
+        throw new Error(`${path} is larger than ${maxBytes} bytes`);
       }
-      return readFileSync(join(top, path), "utf8");
+      return readChecked(join(top, path), path, stat, maxBytes);
     },
     listDirs: (dir) => list(dir, (entry) => entry.isDirectory()),
     listFiles: (dir) => list(dir, (entry) => entry.isFile()),
     listLinks: (dir) => list(dir, (entry) => entry.isSymbolicLink()),
   };
 }
+
+/**
+ * The text of the checkout's file at `path` (plain repository-relative segments), or null when
+ * there is no such file, read as `checkoutReader` reads one: a symbolic link anywhere on the path,
+ * a file that isn't regular or one larger than `maxBytes` throws.
+ */
+export const readCheckoutFile = (root, path, options) => checkoutReader(root, options).read(path);
 
 /**
  * A reader over commit `sha`, through git (`--no-replace-objects`, like every git call ci-kit

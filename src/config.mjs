@@ -10,9 +10,8 @@
  * values. Any other version is an error, so a config written for a newer ci-kit fails closed.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { ADAPTER_IDS, parsePattern } from "./adapters/patterns.mjs";
+import { readCheckoutFile } from "./adapters/reader.mjs";
 import { globToRegExp } from "./glob.mjs";
 
 export const DEFAULT_CONFIG_PATH = ".github/ci-kit.json";
@@ -447,15 +446,32 @@ export function parseConfig(text, where = DEFAULT_CONFIG_PATH) {
   return normalizeConfig(raw);
 }
 
-/** Reads and validates the configuration at `path`, relative to `root`. */
-export function loadConfig(root, path = DEFAULT_CONFIG_PATH) {
+/** The largest config file ci-kit reads from a checkout. */
+export const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/**
+ * The text of the config at `path` in the checkout at `root`. The path must be a plain path
+ * inside the repository (`repositoryPath`), and the file is read as the component reader reads a
+ * manifest: a symbolic link anywhere on the path, a file that isn't regular or one larger than
+ * `MAX_CONFIG_BYTES` can't be read, so a pull request can't point its config outside the
+ * checkout, at a device or at a FIFO. Throws when it can't be read or isn't there.
+ */
+export function readConfigText(root, path = DEFAULT_CONFIG_PATH) {
   let text;
   try {
-    text = readFileSync(join(root, path), "utf8");
+    text = readCheckoutFile(root, repositoryPath(path), { maxBytes: MAX_CONFIG_BYTES });
   } catch (error) {
-    fail(`cannot read ${path} (${error.code ?? error.message})`);
+    fail(`cannot read ${path} (${error.code ?? error.message.replace(/^ci-kit config: /, "")})`);
   }
-  return parseConfig(text, path);
+  if (text === null) {
+    fail(`cannot read ${path} (ENOENT)`);
+  }
+  return text;
+}
+
+/** Reads and validates the configuration at `path`, relative to `root`. */
+export function loadConfig(root, path = DEFAULT_CONFIG_PATH) {
+  return parseConfig(readConfigText(root, path), path);
 }
 
 const PATH_SEGMENT = /^[A-Za-z0-9_.-]+$/;

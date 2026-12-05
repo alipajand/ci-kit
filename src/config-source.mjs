@@ -17,9 +17,7 @@
  * throws, so the plan fails (every job runs) and the judge fails.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseConfig, repositoryPath } from "./config.mjs";
+import { parseConfig, readConfigText, repositoryPath } from "./config.mjs";
 import { digestOf } from "./evidence.mjs";
 import { readFileAtCommit, revParse } from "./github.mjs";
 
@@ -62,7 +60,7 @@ export async function resolveConfig({
     }
   }
   if (source === "workspace" || event !== "pull_request") {
-    const text = readCheckoutConfig(root, configPath);
+    const text = readConfigText(root, configPath);
     return {
       origin: "workspace",
       config: parseConfig(text, configPath),
@@ -98,10 +96,11 @@ export async function resolveConfig({
 function changedFromBase(root, path, baseText) {
   let head = null;
   try {
-    head = readFileSync(join(root, path), "utf8");
+    head = readConfigText(root, path);
   } catch {
     // No config in the checkout: the change deletes it, or there is no checkout at all (a result
-    // job that doesn't check out), which has nothing to compare.
+    // job that doesn't check out), which has nothing to compare. A config the checkout holds
+    // through a symbolic link, or one too large to read, compares as missing too.
   }
   return head === null ? revParse(root, "HEAD") !== "" : lf(head) !== lf(baseText);
 }
@@ -149,15 +148,6 @@ async function mergeGroupConfig({ configPath, payload, repository, token, readAt
     changed: changedFromBase(root, path, found.text),
     digest: digestOf(found.text),
   };
-}
-
-/** The checkout's config text, or the same error `loadConfig` gives. */
-function readCheckoutConfig(root, configPath) {
-  try {
-    return readFileSync(join(root, configPath), "utf8");
-  } catch (error) {
-    throw new Error(`ci-kit config: cannot read ${configPath} (${error.code ?? error.message})`);
-  }
 }
 
 /** One line describing where the config came from, for the log and the summary. */
