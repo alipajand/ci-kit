@@ -186,12 +186,14 @@ export function generate() {
 
   const contracts = table(
     ["Command", "`--json` contract", "Schema", "`--dry-run`"],
-    CONVENTION_COMMANDS.map(({ name, writes }) => [
-      code(`ci-kit ${name}`),
-      code(contractOf(name)),
-      `[${code(`schema/${schemaOf(name)}`)}](../schema/${schemaOf(name)})`,
-      writes ? "yes" : "no (writes nothing)",
-    ])
+    CONVENTION_COMMANDS.flatMap(({ name, writes, contracts = [name] }) =>
+      contracts.map((contract) => [
+        code(contract === name ? `ci-kit ${name}` : `ci-kit ${name} <path>`),
+        code(contractOf(contract)),
+        `[${code(`schema/${schemaOf(contract)}`)}](../schema/${schemaOf(contract)})`,
+        writes ? "yes" : "no (writes nothing)",
+      ])
+    )
   );
   const exits = table(
     ["Exit code", "Meaning"],

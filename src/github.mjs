@@ -527,6 +527,39 @@ function listTree(root, sha, dir) {
     .map((match) => ({ mode: match[1], type: match[2], name: match[3] }));
 }
 
+/**
+ * What `path` (repository-relative, "" for the root) is at commit `sha`, and the files it stands
+ * for: `{ kind: "file", files: [path] }` for a file (a symbolic link or a submodule included),
+ * `{ kind: "directory", files }` for a directory, with every path git tracks below it, sorted,
+ * or `{ kind: "absent", files: [] }`. The path is matched literally (`--literal-pathspecs`), never
+ * as a glob. Throws when the clone doesn't hold the commit or git can't list it.
+ */
+export function pathAtCommit(root, sha, path) {
+  requireCommit(root, sha);
+  const literal = (args) => gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", ...args]);
+  let kind = "directory";
+  if (path !== "") {
+    const entry = literal([sha, "--", path]);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't list ${path} at ${sha.slice(0, 9)}`);
+    }
+    const match = entry.stdout.split("\0").find((line) => line.endsWith(`\t${path}`));
+    if (!match) {
+      return { kind: "absent", files: [] };
+    }
+    kind = match.split(" ")[1] === "tree" ? "directory" : "file";
+  }
+  if (kind === "file") {
+    return { kind, files: [path] };
+  }
+  const listed = literal(["-r", "--name-only", sha, ...(path === "" ? [] : ["--", path])]);
+  if (listed.status !== 0) {
+    throw new Error(`git couldn't list ${path || "the root"} at ${sha.slice(0, 9)}`);
+  }
+  const files = listed.stdout.split("\0").filter(Boolean);
+  return { kind, files: files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
+}
+
 /** The text of `path` at commit `sha`, or null when the commit has no such file. */
 export function readBlobAtCommit(root, sha, path) {
   requireCommit(root, sha);

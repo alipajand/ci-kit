@@ -1,0 +1,85 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "compose.yaml",
+  "kind": "file",
+  "ref": "<ref>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "compose.yaml"
+  ],
+  "mode": "full",
+  "reason": "outside any mapped path: compose.yaml",
+  "owners": [],
+  "affected": [
+    {
+      "name": "api",
+      "via": "reads",
+      "file": "compose.yaml",
+      "chain": [
+        "api"
+      ]
+    },
+    {
+      "name": "infra/lambda",
+      "via": "dependency",
+      "on": "api",
+      "edge": {
+        "from": "infra/lambda",
+        "to": "api",
+        "kind": "runtime",
+        "source": "declared",
+        "provenance": {
+          "file": ".github/ci-kit.json"
+        }
+      },
+      "chain": [
+        "api",
+        "infra/lambda"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: compose.yaml"
+    },
+    {
+      "id": "build-image",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: compose.yaml"
+    },
+    {
+      "id": "plan-infra",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: compose.yaml"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: compose.yaml"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [],
+  "unplaced": [
+    "compose.yaml"
+  ],
+  "truncated": false
+}

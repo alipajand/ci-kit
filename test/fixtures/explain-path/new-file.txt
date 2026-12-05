@@ -1,0 +1,8 @@
+explain tools/new.sh (not in that commit: explained as a file added there) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner: none (no workspace or component owns it)
+mode full: outside any mapped path: tools/new.sh
+unplaced tools/new.sh: no workspace, input or job path, so the plan runs every job
+job test-go: runs (the plan is full: outside any mapped path: tools/new.sh)
+job build-image: runs (the plan is full: outside any mapped path: tools/new.sh)
+job plan-infra: runs (the plan is full: outside any mapped path: tools/new.sh)
+job test-web: runs (the plan is full: outside any mapped path: tools/new.sh)

@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.explain-path.v1.json",
+  "title": "ci-kit explain <path> --json, version 1",
+  "description": "What owns one repository path, what depends on it, and which planned jobs a ready pull request that changes only that path selects, and why. The plan is planJobs's and every reason is selectJobs's, over the graph at ref. Additive changes (a new property, a new enum value where the description allows one) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.explain-path/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "error": {
+      "description": "Why there is no explanation (exit 3 or 4).",
+      "type": "string",
+      "minLength": 1
+    },
+    "path": {
+      "description": "The repository-relative path explained, without a leading ./ or a trailing /; \"\" is the repository root.",
+      "type": "string"
+    },
+    "kind": {
+      "description": "file: a file at ref. directory: a directory at ref, standing for every file git tracks below it. absent: not at ref, explained as a file added there.",
+      "enum": ["file", "directory", "absent"]
+    },
+    "ref": {
+      "description": "The commit whose workspace and component graph is read.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "branch": {
+      "description": "The --branch the pull request is planned into, or null for one outside fullBranches.",
+      "type": ["string", "null"]
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "config": {
+      "type": "string",
+      "minLength": 1
+    },
+    "changedFiles": {
+      "description": "The files the path stands for, sorted: the changed files of the planned pull request.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "mode": {
+      "enum": ["draft", "conflict", "remerge", "markdown", "full", "impact"]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "owners": {
+      "description": "The workspaces and components that own a changed file (the longest directory match in each ecosystem), sorted by name, ecosystem and directory.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/owner"
+      }
+    },
+    "affected": {
+      "description": "Every name the change affects, sorted by name.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/affected"
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/job"
+      }
+    },
+    "alwaysRun": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "uncertain": {
+      "description": "Each name a declared edge makes uncertain (its target names nothing in the graph): the planner treats it as affected by every change.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "unknown": {
+      "description": "The components ci-kit can't read that the change reaches; any makes the plan full.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unknown"
+      }
+    },
+    "unplaced": {
+      "description": "Changed files nothing in the config places; any makes the plan full.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "truncated": {
+      "description": "A chain of dependents is longer than the planner follows (1,000 edges); the plan is then full.",
+      "type": "boolean"
+    }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "ok": {
+          "const": true
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "ref",
+        "branch",
+        "labels",
+        "config",
+        "changedFiles",
+        "mode",
+        "reason",
+        "owners",
+        "affected",
+        "jobs",
+        "alwaysRun",
+        "uncertain",
+        "unknown",
+        "unplaced",
+        "truncated"
+      ]
+    },
+    {
+      "properties": {
+        "ok": {
+          "const": false
+        }
+      },
+      "required": ["error"]
+    }
+  ],
+  "$defs": {
+    "owner": {
+      "type": "object",
+      "required": ["name", "ecosystem", "dir", "manifest", "files"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ecosystem": {
+          "description": "The adapter that read it (components), or workspaces (the workspaces key).",
+          "type": "string",
+          "minLength": 1
+        },
+        "dir": {
+          "type": "string"
+        },
+        "manifest": {
+          "description": "The manifest that declares it, or null when none is recorded.",
+          "type": ["string", "null"]
+        },
+        "files": {
+          "description": "How many of changedFiles it owns.",
+          "type": "integer"
+        }
+      }
+    },
+    "affected": {
+      "type": "object",
+      "required": ["name", "via", "chain"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "via": {
+          "description": "file: it owns a changed file. reads: a changed root file is one its component reads (its inputs). input: its workspaceInputs match one. uncertain: a declared edge of its names nothing in the graph, so every change affects it (reason). dependency: it depends on another affected name (on), through edge.",
+          "enum": ["file", "reads", "input", "uncertain", "dependency"]
+        },
+        "file": {
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why an uncertain name is uncertain.",
+          "type": "string",
+          "minLength": 1
+        },
+        "on": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edge": {
+          "$ref": "#/$defs/edge"
+        },
+        "chain": {
+          "description": "The shortest chain of names the planner's closure follows, from a name the change affects directly to this one; each name after the first has its own edge. One name for a name affected directly.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "edge": {
+      "description": "from depends on to: a change that affects to affects from.",
+      "type": "object",
+      "required": ["from", "to", "kind", "source", "provenance"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": ["build", "runtime", "generated", "declared"]
+        },
+        "source": {
+          "description": "manifest: a component's manifest declares it. declared: the config's workspaceDependencies. derived: crossEcosystemEdges, a Docker image that builds another ecosystem's component.",
+          "enum": ["manifest", "declared", "derived"]
+        },
+        "provenance": {
+          "description": "Where the edge comes from: the file, and the line where it is known.",
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["id", "runs", "workspaces", "files", "patterns", "reason"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runs": {
+          "type": "boolean"
+        },
+        "workspaces": {
+          "description": "The affected names that select it. Empty outside impact mode, where the mode alone decides.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "files": {
+          "description": "The changed files its paths match. Empty outside impact mode.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "patterns": {
+          "description": "Its paths globs that match a changed file. Empty outside impact mode.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "required": ["ecosystem", "dir", "manifest", "reason"],
+      "properties": {
+        "ecosystem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dir": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

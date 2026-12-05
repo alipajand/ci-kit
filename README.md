@@ -40,7 +40,7 @@ The plan job reads the change and the config, and decides which jobs the change 
 - **Merge queues and draft profiles.** A `merge_group` run can be planned from its own changes ([merge queues](#merge-queues)), and, from 1.6.0, a draft can run a cheap profile of jobs ([draft profiles](#draft-profiles)).
 - **Workflow rules.** `ci-kit lint` checks the workflows against the rules in [RULES.md](RULES.md), and checks the config against the planned workflow.
 - **A protected verifier.** An optional check that judges each run from the default branch, through the API, outside the pull request's control ([Protected verifier](#protected-verifier)).
-- **Onboarding commands.** `init`, `validate`, `doctor`, `explain`, `migrate`, `upgrade`, `generate` (the planned workflow) and `diff` (how a config change plans differently), with versioned `--json` contracts ([docs/CLI.md](docs/CLI.md)).
+- **Onboarding commands.** `init`, `validate`, `doctor`, `explain` (a change, or from 1.7.0 one path: what owns it, the chain of edges to each dependent and the jobs it selects), `migrate`, `upgrade`, `generate` (the planned workflow) and `diff` (how a config change plans differently), with versioned `--json` contracts ([docs/CLI.md](docs/CLI.md)).
 - **Verifiable releases.** Signed tags, a reproducible tarball, a CycloneDX SBOM, signed build provenance, and `ci-kit release verify` to check them ([docs/INSTALL.md](docs/INSTALL.md)).
 - **No runtime dependencies.** Node.js 22 or later; the actions install nothing.
 
@@ -155,6 +155,7 @@ ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of eve
 | `ci-kit.actions.v1.json` | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
 | `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12). |
 | `ci-kit.<command>.v1.json` | The `--json` document of `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `migrate` and `upgrade` (`ci-kit.<command>/v1`), see [Onboarding commands](docs/CLI.md#onboarding-commands), and of `lint`, `settings`, `release` and `result`, which take `--json` too. |
+| `ci-kit.explain-path.v1.json` | The `--json` document of `ci-kit explain <path>` (`ci-kit.explain-path/v1`, 1.7.0, unreleased): owners, edges with their provenance, chains and the jobs one path selects. |
 
 The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
 

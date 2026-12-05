@@ -26,6 +26,8 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
+ *   ci-kit explain <path> [--ref <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
+ *                  [--config <path>] [--json]                (what owns one path, and what it selects)
  *   ci-kit diff --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *               [--config <path>] [--json]               (the plan with the base's config and the head's)
  *   ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>]

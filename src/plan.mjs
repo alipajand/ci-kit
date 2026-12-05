@@ -259,9 +259,23 @@ const describeUnknown = (item) => printable(`${item.manifest} (${item.reason})`)
  * `crossEcosystemEdges` the edges between ecosystems. A declared dependency on a name the base's
  * graph doesn't have makes its dependent uncertain, and so affected by every change. `truncated`
  * is set when a chain of dependents is too long to follow; the plan is then `full`.
+ *
+ * What `ci-kit explain` reports comes from here too, so it can't drift from the plan: `causes`
+ * maps each name the change affects directly to the first cause found (`{ via: "file", file }`,
+ * `{ via: "reads", file }`, `{ via: "input", file }` or `{ via: "uncertain", reason }`), `via` is
+ * the closure's edge that first reached each other affected name, `edges` the edges followed, and
+ * `selected` gives each job the affected names (`workspaces`) and changed files (`files`) that
+ * select it: a job is selected exactly when either is non-empty.
  */
 export function selectJobs(config, changedFiles, workspaces = [], unknown = []) {
   const owners = new Set();
+  const causes = new Map();
+  const seed = (name, cause) => {
+    owners.add(name);
+    if (!causes.has(name)) {
+      causes.set(name, cause);
+    }
+  };
   const unplaced = [];
   const reached = new Set();
   const inputs = Object.entries(config.workspaceInputs);
@@ -269,14 +283,14 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
   for (const path of changedFiles) {
     let placed = false;
     for (const owner of ownersOf(workspaces, path)) {
-      owners.add(owner.name);
+      seed(owner.name, { via: "file", file: path });
       placed ||= owner.placesFiles !== false;
     }
     // A root file a component reads (its `inputs`) affects it, but places nothing: a file no
     // component owns still plans full unless the config maps it.
     for (const ws of workspaces) {
       if (ws.inputs?.includes(path)) {
-        owners.add(ws.name);
+        seed(ws.name, { via: "reads", file: path });
       }
     }
     for (const item of unknown) {
@@ -286,7 +300,7 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     }
     for (const [name, patterns] of inputs) {
       if (matchesAny(patterns, path)) {
-        owners.add(name);
+        seed(name, { via: "input", file: path });
         placed = true;
       }
     }
@@ -300,7 +314,12 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     }
   }
   const graph = plannedEdges(config, workspaces);
-  const { affected, truncated } = closure(graph.edges, [...owners, ...graph.uncertain.map((item) => item.name)]);
+  for (const { name, reason } of graph.uncertain) {
+    if (!causes.has(name)) {
+      causes.set(name, { via: "uncertain", reason });
+    }
+  }
+  const { affected, via, truncated } = closure(graph.edges, [...owners, ...graph.uncertain.map((item) => item.name)]);
   const touched = new Set(workspaces.filter((ws) => ws.ecosystem && affected.has(ws.name)).map((ws) => ws.ecosystem));
   for (const item of unknown) {
     if (touched.has(item.ecosystem)) {
@@ -308,13 +327,16 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
     }
   }
   const named = new Set(Object.values(config.jobs).flatMap((selector) => selector.workspaces.filter((n) => n !== "*")));
+  const unnamed = [...affected].filter((ws) => !named.has(ws)).sort();
   const jobs = {};
+  const selected = {};
   for (const [job, selector] of Object.entries(config.jobs)) {
-    const byWorkspace = selector.workspaces.some((name) =>
-      name === "*" ? [...affected].some((ws) => !named.has(ws)) : affected.has(name)
-    );
-    const byPath = changedFiles.some((path) => matchesAny(selector.paths, path));
-    jobs[job] = byWorkspace || byPath;
+    const byWorkspace = [
+      ...new Set(selector.workspaces.flatMap((name) => (name === "*" ? unnamed : affected.has(name) ? [name] : []))),
+    ].sort();
+    const byPath = changedFiles.filter((path) => matchesAny(selector.paths, path));
+    selected[job] = { workspaces: byWorkspace, files: byPath };
+    jobs[job] = byWorkspace.length > 0 || byPath.length > 0;
   }
   // A name can come from a config key or a pull request's manifest: printable, so no control
   // character (a line break before `::error::`, say) reaches the log through the reason.
@@ -322,10 +344,15 @@ export function selectJobs(config, changedFiles, workspaces = [], unknown = []) 
   const doubt = graph.uncertain.length > 0 ? `; uncertain: ${list(graph.uncertain.map(describeUncertain))}` : "";
   return {
     jobs,
+    selected,
     unplaced,
     unknown: [...reached],
     truncated,
     uncertain: graph.uncertain,
+    affected,
+    causes,
+    via,
+    edges: graph.edges,
     reason: `${names.length > 0 ? `affects ${names.join(", ")}` : "no workspace affected"}${doubt}`,
   };
 }

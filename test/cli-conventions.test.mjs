@@ -40,6 +40,7 @@ describe("cli conventions", () => {
     const spec = { values: ["root"], flags: ["json"], lists: ["label"] };
     assert.deepEqual(parseArgs(["--root", "a", "--json", "--label", "x", "--label", "y"], spec), {
       options: { root: "a", json: true, label: ["x", "y"] },
+      positionals: [],
     });
     assert.match(parseArgs(["--nope"], spec).error, /unknown argument "--nope"/);
     assert.match(parseArgs(["stray"], spec).error, /unknown argument "stray"/);
@@ -52,14 +53,21 @@ describe("cli conventions", () => {
   });
 
   it("names a contract and a schema for every convention command", () => {
-    for (const { name } of CONVENTION_COMMANDS) {
-      const schema = loadSchema(schemaOf(name));
-      assert.equal(schema.properties.version.const, contractOf(name));
-      assert.equal(schema.$id, `https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/${schemaOf(name)}`);
-      assert.deepEqual(unknownKeywords(schema), [], name);
+    for (const { name, contracts = [name] } of CONVENTION_COMMANDS) {
+      assert.equal(contracts[0], name);
+      for (const contract of contracts) {
+        const schema = loadSchema(schemaOf(contract));
+        assert.equal(schema.properties.version.const, contractOf(contract));
+        assert.equal(
+          schema.$id,
+          `https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/${schemaOf(contract)}`
+        );
+        assert.deepEqual(unknownKeywords(schema), [], contract);
+      }
     }
     assert.deepEqual(loadSchema(schemaOf("doctor")).$defs.check.properties.id.enum, DOCTOR_CHECKS);
     assert.deepEqual(loadSchema(schemaOf("explain")).properties.mode.enum, MODES);
+    assert.deepEqual(loadSchema(schemaOf("explain-path")).properties.mode.enum, MODES);
     assert.deepEqual(Object.values(EXIT), [0, 1, 2, 3, 4]);
   });
 

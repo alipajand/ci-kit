@@ -78,6 +78,7 @@ The convention commands parse their arguments strictly, print one document with 
 | `ci-kit validate` | `ci-kit.validate/v1` | [`schema/ci-kit.validate.v1.json`](../schema/ci-kit.validate.v1.json) | no (writes nothing) |
 | `ci-kit doctor` | `ci-kit.doctor/v1` | [`schema/ci-kit.doctor.v1.json`](../schema/ci-kit.doctor.v1.json) | no (writes nothing) |
 | `ci-kit explain` | `ci-kit.explain/v1` | [`schema/ci-kit.explain.v1.json`](../schema/ci-kit.explain.v1.json) | no (writes nothing) |
+| `ci-kit explain <path>` | `ci-kit.explain-path/v1` | [`schema/ci-kit.explain-path.v1.json`](../schema/ci-kit.explain-path.v1.json) | no (writes nothing) |
 | `ci-kit diff` | `ci-kit.diff/v1` | [`schema/ci-kit.diff.v1.json`](../schema/ci-kit.diff.v1.json) | no (writes nothing) |
 | `ci-kit diagnose` | `ci-kit.diagnose/v1` | [`schema/ci-kit.diagnose.v1.json`](../schema/ci-kit.diagnose.v1.json) | no (writes nothing) |
 | `ci-kit migrate` | `ci-kit.migrate/v1` | [`schema/ci-kit.migrate.v1.json`](../schema/ci-kit.migrate.v1.json) | yes |
