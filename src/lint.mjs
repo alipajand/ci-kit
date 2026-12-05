@@ -9,7 +9,7 @@
  * reason in the same comment.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutReader, MAX_MANIFEST_BYTES } from "./adapters/reader.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
@@ -781,6 +781,11 @@ export function lintRepository(root, configPath = DEFAULT_CONFIG_PATH) {
     }
   }
   const dir = join(root, ".github/workflows");
+  // Before it is listed: a linked .github or .github/workflows would list a directory outside the
+  // checkout, whose file names would then reach lint's output.
+  if (existsSync(dir) && realpathSync(dir) !== join(realpathSync(root), ".github/workflows")) {
+    throw new Error(".github/workflows is or passes through a symbolic link");
+  }
   const files = existsSync(dir)
     ? readdirSync(dir)
         .filter((name) => /\.ya?ml$/.test(name))

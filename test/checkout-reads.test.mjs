@@ -158,6 +158,23 @@ describe("reading the checkout", () => {
         return true;
       }
     );
+    // A linked workflow directory isn't listed: no name from outside the checkout is printed.
+    const away2 = outside();
+    writeFileSync(join(away2, `${SECRET}.yml`), "on: push\n");
+    const linkedDir = checkout();
+    mkdirSync(join(linkedDir, ".github"));
+    symlinkSync(away2, join(linkedDir, ".github/workflows"), "junction");
+    const linkedParent = checkout();
+    symlinkSync(join(linkedDir, ".github"), join(linkedParent, ".github"), "junction");
+    for (const at of [linkedDir, linkedParent]) {
+      assert.throws(
+        () => lintRepository(at),
+        (error) => {
+          assert.equal(error.message, ".github/workflows is or passes through a symbolic link");
+          return true;
+        }
+      );
+    }
     // A linked config becomes a finding that doesn't quote the file either.
     const configured = checkout();
     mkdirSync(join(configured, ".github"));
