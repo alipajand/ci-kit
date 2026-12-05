@@ -56,6 +56,8 @@ v1.4.0 makes the verdict hard to steer from inside a pull request. It doesn't ma
 
 #26 started in 1.6.0: the verifier classifies every config key it recomputes the plan from ([#81](https://github.com/alipajand/ci-kit/pull/81)), and can reconstruct the component graphs through the API ([#84](https://github.com/alipajand/ci-kit/pull/84)). The reconstruction is off: with `components` or `crossEcosystemEdges` set, the verifier still requires every job. #26 stays open.
 
+#24 and #25 are done on `main` for 1.7.0. #24: `ci-kit policy check` ([#87](https://github.com/alipajand/ci-kit/pull/87)) and the `policy` action that runs it ([#98](https://github.com/alipajand/ci-kit/pull/98)). #25: the CI result diagnostics and `ci-kit diagnose` ([#86](https://github.com/alipajand/ci-kit/pull/86)).
+
 ## Phase 5: AI contribution and MCP, as optional extensions (v1.8.0 to v1.9.0)
 
 None of these run in normal CI, and none needs a model to plan or judge.
