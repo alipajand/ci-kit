@@ -248,6 +248,30 @@ describe("reading the checkout", () => {
     assert.throws(() => checkoutReader(root).read("package.json"), /isn't a regular file/);
   });
 
+  // The confirmed availability defect (#103): `package.json → /dev/zero` made the workspace graph
+  // read until the runner killed the process. A config linked the same way is refused too. Each
+  // read must return at once with an error, having read nothing.
+  it(
+    "refuses a manifest or config linked to /dev/zero without reading it",
+    { skip: process.platform === "win32" && "no /dev/zero on Windows" },
+    () => {
+      const root = checkout();
+      mkdirSync(join(root, "apps/a"), { recursive: true });
+      mkdirSync(join(root, ".github"));
+      symlinkSync("/dev/zero", join(root, "apps/a/package.json"), "file");
+      symlinkSync("/dev/zero", join(root, ".github/ci-kit.json"), "file");
+      const started = performance.now();
+      assert.throws(
+        () => readWorkspaces(root, ["apps/*"]),
+        /apps\/a\/package\.json is or passes through a symbolic link/
+      );
+      assert.throws(() => checkoutReader(root).read("apps/a/package.json"), /symbolic link/);
+      assert.throws(() => readConfigText(root), /symbolic link/);
+      assert.throws(() => loadConfig(root), /symbolic link/);
+      assert.ok(performance.now() - started < 5000, "each refusal returns without reading the device");
+    }
+  );
+
   it("a pull request's linked manifest fails the plan without reading the file", () => {
     const away = outside();
     const { root, base, head } = pullRequestCheckout({ "apps/api/src/index.js": "changed\n" });
