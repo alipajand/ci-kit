@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { checkoutReader, MAX_MANIFEST_BYTES, readCheckoutFile } from "../src/adapters/reader.mjs";
 import { loadConfig, MAX_CONFIG_BYTES, readConfigText } from "../src/config.mjs";
+import { resolveConfig } from "../src/config-source.mjs";
 import { lintRepository } from "../src/lint.mjs";
 import { readWorkspaces } from "../src/workspaces.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -111,6 +112,39 @@ describe("reading the checkout", () => {
     assert.equal(loadConfig(root, "./.github/ci-kit.json").workflow, ".github/workflows/ci.yml");
   });
 
+  it("with config-source base, a checkout copy that can't be read is said, not silently a change", async () => {
+    // The plan keeps the base's copy, but once the pull request merges, every read of the
+    // checkout's copy (config-source workspace, lint) fails: the plan warns about it now.
+    const away = outside();
+    const base = '{"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}';
+    const resolve = (root) =>
+      resolveConfig({
+        root,
+        configPath: ".github/ci-kit.json",
+        source: "base",
+        event: "pull_request",
+        payload: { pull_request: { number: 7, base: { ref: "main", sha: "a".repeat(40) } } },
+        readAt: async () => ({ text: base, via: "git" }),
+      });
+    const linked = checkout();
+    mkdirSync(join(linked, ".github"));
+    symlinkSync(join(away, "ci-kit.json"), join(linked, ".github/ci-kit.json"), "file");
+    const fromLink = await resolve(linked);
+    assert.equal(fromLink.origin, "base");
+    assert.match(fromLink.unreadable, /^cannot read \.github\/ci-kit\.json \(.*symbolic link\)$/);
+    assert.doesNotMatch(fromLink.unreadable, new RegExp(SECRET));
+    const large = checkout();
+    mkdirSync(join(large, ".github"));
+    writeFileSync(join(large, ".github/ci-kit.json"), base + " ".repeat(MAX_CONFIG_BYTES));
+    assert.match((await resolve(large)).unreadable, /larger than 1048576 bytes/);
+    // Missing or the same: nothing to say.
+    assert.equal((await resolve(checkout())).unreadable, "");
+    const same = checkout();
+    mkdirSync(join(same, ".github"));
+    writeFileSync(join(same, ".github/ci-kit.json"), base);
+    assert.deepEqual([(await resolve(same)).changed, (await resolve(same)).unreadable], [false, ""]);
+  });
+
   it("lint doesn't read or quote a linked workflow", () => {
     const away = outside();
     const root = checkout();
@@ -149,6 +183,21 @@ describe("reading the checkout", () => {
     const result = run("plan", root, { payload: pr(base, head), env: { GITHUB_EVENT_NAME: "pull_request" } });
     assert.notEqual(result.status, 0);
     assert.match(result.stdout, /apps\/api\/package\.json is or passes through a symbolic link/);
+    assert.doesNotMatch(result.stdout + result.summary + JSON.stringify(result.outputs), new RegExp(SECRET));
+  });
+
+  it("the plan warns when a pull request's config can't be read from a checkout under config-source base", () => {
+    const away = outside();
+    const { root, base, head } = pullRequestCheckout({ "apps/api/src/index.js": "changed\n" });
+    rmSync(join(root, ".github/ci-kit.json"));
+    symlinkSync(join(away, "ci-kit.json"), join(root, ".github/ci-kit.json"), "file");
+    const result = run("plan", root, {
+      payload: pr(base, head),
+      env: { GITHUB_EVENT_NAME: "pull_request" },
+      args: ["--config-source", "base"],
+    });
+    assert.equal(result.status, 0, result.stdout);
+    assert.match(result.stdout, /::warning::The checkout's \.github\/ci-kit\.json can't be read \(.*symbolic link\)\./);
     assert.doesNotMatch(result.stdout + result.summary + JSON.stringify(result.outputs), new RegExp(SECRET));
   });
 });

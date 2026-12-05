@@ -33,9 +33,11 @@ const lf = (text) => text.replace(/\r\n/g, "\n");
  * @param {{ root: string, configPath: string, source?: string, event: string, payload: object,
  *   repository?: string, token?: string, readAt?: typeof readFileAtCommit }} input
  * @returns {Promise<{ origin: "workspace" | "base" | "bootstrap", config: object | null,
- *   path: string, sha: string, via: string, changed: boolean, digest: string }>}
+ *   path: string, sha: string, via: string, changed: boolean, unreadable?: string,
+ *   digest: string }>}
  *   `config` is null only for `bootstrap`; `changed` says the checkout's copy differs from the
- *   base's; `digest` is the `sha256:` digest of the config file's bytes (empty for `bootstrap`),
+ *   base's; `unreadable` (origin `base` only) is why the checkout holds a copy that can't be read
+ *   from a checkout (a symbolic link, too large), or ""; `digest` is the `sha256:` digest of the config file's bytes (empty for `bootstrap`),
  *   which plan evidence binds to.
  */
 export async function resolveConfig({
@@ -87,22 +89,33 @@ export async function resolveConfig({
     path,
     sha,
     via: found.via,
-    changed: changedFromBase(root, path, found.text),
+    ...changedFromBase(root, path, found.text),
     digest: digestOf(found.text),
   };
 }
 
-/** Whether the checkout's config differs from the base's text, a deleted one included. */
+/**
+ * Whether the checkout's config differs from the base's text, a deleted one included, and why
+ * the checkout's copy can't be read when it is there but can't be (`unreadable`, else "").
+ */
 function changedFromBase(root, path, baseText) {
   let head = null;
+  let unreadable = "";
   try {
     head = readConfigText(root, path);
-  } catch {
+  } catch (error) {
     // No config in the checkout: the change deletes it, or there is no checkout at all (a result
-    // job that doesn't check out), which has nothing to compare. A config the checkout holds
-    // through a symbolic link, or one too large to read, compares as missing too.
+    // job that doesn't check out), which has nothing to compare. A copy that is there but can't
+    // be read (a symbolic link, one too large) compares as missing too, and says why: the plan
+    // keeps the base's copy, but a plan, result or lint that reads the checkout fails on it.
+    if (!/\(ENOENT\)$/.test(error.message)) {
+      unreadable = error.message.replace(/^ci-kit config: /, "");
+    }
   }
-  return head === null ? revParse(root, "HEAD") !== "" : lf(head) !== lf(baseText);
+  return {
+    changed: head === null ? revParse(root, "HEAD") !== "" : lf(head) !== lf(baseText),
+    unreadable,
+  };
 }
 
 /**
@@ -145,7 +158,7 @@ async function mergeGroupConfig({ configPath, payload, repository, token, readAt
     path,
     sha,
     via: found.via,
-    changed: changedFromBase(root, path, found.text),
+    ...changedFromBase(root, path, found.text),
     digest: digestOf(found.text),
   };
 }

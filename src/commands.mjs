@@ -288,6 +288,15 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
       )
     );
   }
+  if (source.origin === "base" && source.unreadable) {
+    log(
+      workflowCommand(
+        "warning",
+        `The checkout's ${source.path} ${source.unreadable.replace(/^cannot read \S+ /, "can't be read ")}. ` +
+          "The plan uses the base's copy, but once this merges, a plan, result or lint that reads the checkout fails on it."
+      )
+    );
+  }
   if (config.remerge) {
     // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
     // is accepted and ignored, and every pull request is planned from its own diff.
