@@ -50,9 +50,11 @@ inputs:
     default: ${{ github.token }}
 outputs:
   ok:
-    description: true when every required check was read and passes, else false.
+    description: >-
+      true when every required check was read and passes, else false. The report's verdict, not
+      the step's outcome; unset on a usage error.
   report:
-    description: The ci-kit.policy/v1 report, as JSON text.
+    description: The ci-kit.policy/v1 report, as JSON text. Unset on a usage error.
 runs:
   using: node24
   main: index.mjs
