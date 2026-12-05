@@ -8,7 +8,7 @@
 
 Change-aware CI for GitHub Actions. ci-kit decides which jobs a pull request needs, and checks at the end that every job ran as planned. This makes one required check, **CI result**, safe to lean on: a job skipped by mistake can't pass as "not needed".
 
-It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
+It ships as six JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
 
 | Action | What it does |
 | --- | --- |
@@ -16,6 +16,7 @@ It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies
 | `ci-kit/result` | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check. |
 | `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed. |
 | `ci-kit/lint` | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
+| `ci-kit/policy` | Reports whether the branch rules, CODEOWNERS, the workflows and the config hold what CI result relies on ([Policy check](docs/CLI.md#policy-check)). Read-only; a check it can't read is unknown and fails the step. Unreleased (1.7.0). |
 | `ci-kit/verify` | The protected verifier. Runs after CI from the default branch, judges the run against the base's policy through the API, and posts the `ci-kit verify` check run. Not independently trusted until set up as [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) describes. |
 
 ## How it works

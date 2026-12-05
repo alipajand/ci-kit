@@ -37,6 +37,7 @@
     "lint/",
     "schema/",
     "verify/",
+    "policy/",
     "templates/"
   ],
   "engines": {
