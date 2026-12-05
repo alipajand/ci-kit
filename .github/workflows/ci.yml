@@ -253,9 +253,20 @@ jobs:
           fetch-depth: 0
 
       - name: Check every job against the plan
+        id: result
         uses: $/result
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
           plan-evidence: recompute # the plan's evidence must match this run, and cover the judge's own plan
           plan-authenticity: api # and come from the plan step of this run's plan job, which only checks out and plans
+          run-evidence: write # the verdict as run evidence (ci-kit.evidence/v1): ci-kit verify-evidence checks it offline
+
+      # Kept with the run, pass or fail. Consistent, not signed: docs/TRUST_MODEL.md, "Run evidence".
+      - name: Keep the run evidence
+        if: ${{ always() && steps.result.outputs.run-evidence-path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-kit-evidence
+          path: ${{ steps.result.outputs.run-evidence-path }}
+          retention-days: 30

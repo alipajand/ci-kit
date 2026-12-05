@@ -94,9 +94,29 @@
           "default": "allow",
           "schema": { "enum": ["allow", "require-inventory"] }
         },
-        "sha": { "required": false, "default": "", "schema": { "type": "string" } }
+        "sha": { "required": false, "default": "", "schema": { "type": "string" } },
+        "run-evidence": { "required": false, "default": "off", "schema": { "enum": ["off", "write"] } },
+        "run-evidence-path": { "required": false, "default": "", "schema": { "type": "string" } }
       },
-      "outputs": {}
+      "outputs": {
+        "run-evidence": {
+          "schema": {
+            "description": "Since 1.7.0, with run-evidence write: the run evidence's canonical JSON. Empty otherwise.",
+            "anyOf": [
+              { "const": "" },
+              {
+                "type": "string",
+                "contentMediaType": "application/json",
+                "contentSchema": { "$ref": "ci-kit.evidence.v1.json" }
+              }
+            ]
+          }
+        },
+        "run-evidence-digest": {
+          "schema": { "anyOf": [{ "const": "" }, { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }] }
+        },
+        "run-evidence-path": { "schema": { "type": "string" } }
+      }
     },
     "merge-conflict": {
       "inputs": {

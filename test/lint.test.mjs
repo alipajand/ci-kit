@@ -929,6 +929,41 @@ describe("plan wiring", () => {
     assert.deepEqual(broken("          plan-evidence: recompute", "          plan-evidence: ${{ 'recompute' }}"), []);
   });
 
+  it("requires the plan's evidence as a plan job output for run-evidence write, which reads its config digest (#26)", () => {
+    const output =
+      "      evidence: ${{ steps.plan.outputs.evidence }} # what the plan saw, for CI result's plan-evidence check\n";
+    const runEvidence = (text) =>
+      lintWorkflow(
+        "t.yml",
+        // The step's input (indented), not the comment above it that names it.
+        text.replace(
+          /\n {10}plan-evidence: recompute\n/,
+          "\n          plan-evidence: off\n          run-evidence: write\n"
+        ),
+        TEMPLATE_CONFIG
+      );
+    assert.deepEqual(runEvidence(TEMPLATE), []);
+    const missing = runEvidence(TEMPLATE.replace(output, ""));
+    assert.deepEqual(
+      missing.map((f) => f.rule),
+      ["plan-evidence"]
+    );
+    assert.match(
+      missing[0].message,
+      /The result step checks the plan's evidence \(`run-evidence: write`\), but plan job `changes` doesn't expose/
+    );
+    // run-evidence off asks for nothing.
+    const off = lintWorkflow(
+      "t.yml",
+      TEMPLATE.replace(output, "").replace(
+        /\n {10}plan-evidence: recompute\n/,
+        "\n          plan-evidence: off\n          run-evidence: off\n"
+      ),
+      TEMPLATE_CONFIG
+    );
+    assert.deepEqual(off, []);
+  });
+
   it("lets nothing but actions/checkout run in the plan job before the plan (#15)", () => {
     const plan = "      - name: Plan the jobs\n        id: plan\n";
     assert.match(

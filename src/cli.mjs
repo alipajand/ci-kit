@@ -1,6 +1,6 @@
 /**
  * The conventions the onboarding commands share (#21): `init`, `generate`, `validate`, `doctor`,
- * `explain`, `diff`, `diagnose`, `migrate`, `upgrade` and `policy check`. The commands that came
+ * `explain`, `diff`, `diagnose`, `migrate`, `upgrade`, `policy check` and `verify-evidence`. The commands that came
  * before them (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`,
  * `release`) keep their own arguments, output and exit codes.
  *
@@ -77,6 +77,11 @@ export const CONVENTION_COMMANDS = [
     name: "policy",
     writes: false,
     summary: "check: report the branch rules, CODEOWNERS and workflows CI result relies on",
+  },
+  {
+    name: "verify-evidence",
+    writes: false,
+    summary: "check saved run evidence (ci-kit.evidence/v1) offline against a repository and commit",
   },
 ];
 
