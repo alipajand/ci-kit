@@ -6,7 +6,10 @@ description: >-
 author: alipajand
 inputs:
   repository:
-    description: The repository to check, owner/name. Empty checks the run's own repository.
+    description: >-
+      The repository to check, owner/name. Empty checks the run's own repository. Its report
+      (workflow paths, secret names) goes into this run's log, summary and outputs: name another
+      repository only where everyone who can see this run can read that repository.
     required: false
     default: ""
   branch:
