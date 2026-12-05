@@ -114,12 +114,13 @@ export function trustedNames(config, components) {
 /**
  * Every edge the planner follows for `components` under `config`, and the uncertain names:
  * `{ edges, uncertain }`. The edges are each component's `deps` (kind `build`), the config's
- * declared edges, and with `crossEcosystemEdges` the derived ones. `uncertain` lists
+ * declared edges, and with `crossEcosystemEdges` the derived ones, in that order; each says which
+ * in `source` (`manifest`, `declared` or `derived`), for `ci-kit explain`. `uncertain` lists
  * `{ name, reason }` for each declared edge whose target isn't a trusted name.
  */
 export function plannedEdges(config, components) {
   const edges = components.flatMap((component) =>
-    component.deps.map((dep) => ({ from: component.name, to: dep, kind: "build" }))
+    component.deps.map((dep) => ({ from: component.name, to: dep, kind: "build", source: "manifest" }))
   );
   const declared = declaredEdges(config);
   const known = trustedNames(config, components);
@@ -129,12 +130,15 @@ export function plannedEdges(config, components) {
       uncertain.push({ name: edge.from, reason: unresolved(edge.to) });
     }
   }
-  edges.push(...declared);
+  edges.push(...declared.map((edge) => ({ ...edge, source: "declared" })));
   if (config.crossEcosystemEdges) {
-    edges.push(...crossEcosystemEdges(components));
+    edges.push(...crossEcosystemEdges(components).map((edge) => ({ ...edge, source: "derived" })));
   }
   return { edges, uncertain };
 }
+
+/** The key `readGraph` and `plannedEdges` share for an edge: its ends and its kind. */
+export { edgeKey };
 
 const unresolved = (name) => `workspaceDependencies: ${JSON.stringify(name)} names nothing in the base's graph`;
 

@@ -1,0 +1,7 @@
+explain docs/index.md (a file) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner: none (no workspace or component owns it)
+mode impact: no workspace affected
+job test-go: skipped (nothing it selects changed)
+job build-image: skipped (nothing it selects changed)
+job plan-infra: skipped (nothing it selects changed)
+job test-web: skipped (nothing it selects changed)

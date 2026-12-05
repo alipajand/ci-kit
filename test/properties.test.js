@@ -8,10 +8,11 @@ import { describe, it } from "node:test";
 import fc from "fast-check";
 import { EDGE_KINDS, normalizeConfig } from "../src/config.mjs";
 import { closure, plannedEdges } from "../src/graph.mjs";
+import { explainPath } from "../src/explain.mjs";
 import { withDependents } from "../src/workspaces.mjs";
 import { api } from "../src/github.mjs";
 import { globToRegExp, matchesAny } from "../src/glob.mjs";
-import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs, planProblems } from "../src/plan.mjs";
+import { AGENT_INSTRUCTIONS, MODES, isMarkdownOnly, planJobs, planProblems, selectJobs } from "../src/plan.mjs";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -312,6 +313,54 @@ describe("properties", () => {
             assert.equal(planAfter.jobs[job], true, `${job}: ${planBefore.reason} → ${planAfter.reason}`);
           }
         }),
+        RUNS
+      );
+    });
+
+    it("ci-kit explain <path> selects exactly the plan's jobs, for reasons that select them, along planned edges", () => {
+      fc.assert(
+        fc.property(
+          components,
+          declared,
+          fc.boolean(),
+          changed,
+          fc.constantFrom("", "develop", "main"),
+          (workspaces, dependencies, cross, files, branch) => {
+            const config = configOf(dependencies, cross);
+            const explained = explainPath(config, { changedFiles: files, graph: workspaces, branch });
+            const plan = planJobs(config, { event: "pull_request", baseRef: branch, changedFiles: files, workspaces });
+            assert.deepEqual(explained.plan, plan);
+            // The plan's own call stops at each job's first match; the explanation's collects every one.
+            const quick = selectJobs(config, files, workspaces);
+            const full = selectJobs(config, files, workspaces, [], { explain: true });
+            assert.deepEqual(full.jobs, quick.jobs);
+            assert.equal(quick.selected, undefined);
+            assert.deepEqual(Object.fromEntries(explained.jobs.map((job) => [job.id, job.runs])), plan.jobs);
+            if (plan.mode === "impact") {
+              for (const job of explained.jobs) {
+                assert.equal(job.runs, job.workspaces.length > 0 || job.files.length > 0, job.id);
+              }
+            }
+            // Each chain is a path of edges the planner follows, from a name the change affects directly.
+            const { edges } = plannedEdges(config, workspaces);
+            const follows = new Set(edges.map((edge) => `${edge.from}\0${edge.to}`));
+            const direct = new Set(
+              explained.affected.filter((item) => item.via !== "dependency").map((item) => item.name)
+            );
+            for (const item of explained.affected) {
+              assert.ok(direct.has(item.chain[0]), item.name);
+              assert.equal(new Set(item.chain).size, item.chain.length, "a chain never repeats a name");
+              for (let at = 1; at < item.chain.length; at++) {
+                assert.ok(follows.has(`${item.chain[at]}\0${item.chain[at - 1]}`), item.chain.join(" → "));
+              }
+            }
+            assert.equal(
+              JSON.stringify(explainPath(config, { changedFiles: files, graph: workspaces, branch })),
+              JSON.stringify(explained),
+              "the same input, the same explanation"
+            );
+          }
+        ),
         RUNS
       );
     });

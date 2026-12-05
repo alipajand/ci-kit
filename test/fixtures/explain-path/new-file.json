@@ -1,0 +1,58 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "tools/new.sh",
+  "kind": "absent",
+  "ref": "<ref>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "tools/new.sh"
+  ],
+  "mode": "full",
+  "reason": "outside any mapped path: tools/new.sh",
+  "owners": [],
+  "affected": [],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: tools/new.sh"
+    },
+    {
+      "id": "build-image",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: tools/new.sh"
+    },
+    {
+      "id": "plan-infra",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: tools/new.sh"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: outside any mapped path: tools/new.sh"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [],
+  "unplaced": [
+    "tools/new.sh"
+  ],
+  "truncated": false
+}

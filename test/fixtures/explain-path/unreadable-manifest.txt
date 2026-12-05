@@ -1,0 +1,10 @@
+explain web/client (a directory, 2 file(s)) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner: none (no workspace or component owns it)
+mode full: components ci-kit can't read: web/client/package.json (not valid JSON)
+unknown web/client/package.json: not valid JSON; ci-kit can't read this node component, so the plan runs every job
+unplaced web/client/index.js: no workspace, input or job path, so the plan runs every job
+unplaced web/client/package.json: no workspace, input or job path, so the plan runs every job
+job test-go: runs (the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON))
+job build-image: runs (the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON))
+job plan-infra: runs (the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON))
+job test-web: runs (the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON))
