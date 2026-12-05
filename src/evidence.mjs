@@ -26,6 +26,9 @@
  *   a protected ref, code-owner review of `.github/`, or the protected verifier
  *   (docs/TRUST_MODEL.md).
  *
+ * Run evidence (src/run-evidence.mjs, `ci-kit.evidence/v1`) is the judge's record of its verdict; it
+ * reuses this canonical form and binds the verdict to this evidence's `config.digest`.
+ *
  * Canonical form: JSON with object keys sorted at every level, no insignificant whitespace, no
  * non-finite numbers. The judge rejects evidence that isn't in canonical form, so one plan has one
  * serialization and one digest.

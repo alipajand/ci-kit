@@ -1,0 +1,24 @@
+{
+  "version": "ci-kit.verify-evidence/v1",
+  "ok": false,
+  "evidence": {
+    "digest": "sha256:ef2d49e9b845dac2bab9af0ee51455d6b819bb323567e818bd86e759f1ef9489",
+    "repository": "acme/repo",
+    "commit": "1111111111111111111111111111111111111111",
+    "run": {
+      "id": 1001,
+      "attempt": 2
+    },
+    "verdict": "pass"
+  },
+  "problems": [
+    {
+      "check": "repository",
+      "message": "the repository is \"acme/repo\", not \"acme/other\""
+    },
+    {
+      "check": "run",
+      "message": "the run id is 1001, not 1002"
+    }
+  ]
+}

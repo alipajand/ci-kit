@@ -198,6 +198,14 @@ With `plan-evidence` on, upgrading or rolling back the plan or result action alo
 
 `verify` and `recompute` are consistency checks, and `api` checks provenance inside the run. `verify` checks identity and agreement: it catches a plan made from another config, or from another run or commit. A plan step that was replaced or fed other inputs can still write evidence that is consistent with this run, and `verify` accepts it; `recompute` checks coverage and catches such a plan when it selects less than the judge's own. None of them proves a trusted planner ran: on a pull request the result step, and the choice to check authenticity at all, are part of the same workflow the pull request can edit. [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) covers what has to enforce policy from outside it.
 
+### Run evidence
+
+With `run-evidence: write` (1.7.0, unreleased; default `off`), CI result also records its verdict as run evidence, `ci-kit.evidence/v1` ([schema](schema/ci-kit.evidence.v1.json)): canonical JSON naming the repository (name and numeric id), the run and attempt, the event, the commit and its base, the workflow file (path, ref, commit and git blob id), the config it used (source and SHA-256 digest), the plan as it received it, every job's result and the verdict, with a digest over the whole. It writes the file (`run-evidence-path`, default `ci-kit-evidence.json` in `RUNNER_TEMP`) and the `run-evidence`, `run-evidence-digest` and `run-evidence-path` outputs; identical inputs give identical bytes. A run whose evidence can't be written (a run value missing, the workflow file unreadable) fails.
+
+`run-evidence: write` also binds the verdict to the plan's config: the plan job must forward its `evidence` output (`ci-kit lint` checks, rule `plan-evidence`), and a plan whose config digest isn't the judge's, or that reports none, is unusable, so every planned job must have succeeded. The plan's evidence has carried its config digest since 1.6.0; a plan from an earlier release reports none.
+
+`ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha>` checks a saved file offline ([docs/CLI.md](docs/CLI.md#run-evidence)). That is a consistency check: anyone can write a consistent file. For who wrote it, attest the file with `actions/attest`; ci-kit signs nothing ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#run-evidence)).
+
 ### Merge queues
 
 With a merge queue, GitHub tests each queued pull request merged onto the target branch's tip, together with the pull requests queued ahead of it, in a `merge_group` run. By default ci-kit plans every job there. `mergeQueue: { "plan": "impact" }` plans it from its own changes instead, with the same rules as a ready pull request:
@@ -227,7 +235,7 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 ## What CI result requires
 
-- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, or, with `plan-authenticity: api`, didn't come from the plan step of this run's plan job, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, a skipping mode on any other event except a merge group that the judge's own base config and event let it scope ([merge queues](#merge-queues)), or `remerge`, which is disabled since 1.3.2.
+- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, or, with `plan-authenticity: api`, didn't come from the plan step of this run's plan job, or, with `run-evidence: write`, reports a config digest other than the judge's or none, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, a skipping mode on any other event except a merge group that the judge's own base config and event let it scope ([merge queues](#merge-queues)), or `remerge`, which is disabled since 1.3.2.
 - **Always-run jobs**: success, except on a `markdown` plan or a draft.
 - **Planned jobs**: success when the plan says true. A job the plan didn't need may be skipped or succeed. With no usable plan, all of them are required. If `exactPlan` is enabled, an unusable plan fails the result even if every job succeeded, and a deselected planned job must report `skipped`. This option covers the plan and the `jobs` group.
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.
@@ -235,6 +243,7 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 - A `draft` or `conflict` plan always fails. On a draft with a [draft profile](#draft-profiles), the profile jobs are required when the plan is usable, and a line reports how they went.
 - **No trusted config** (`config-source: base` and the base has none): every job in `needs` must succeed, every job the base's copy of this workflow made this job need must be in `needs`, every job the checkout's config names must be in `needs`, and a draft or a `draft`/`conflict` plan fails. With `bootstrap: require-inventory`, a run with no trusted inventory fails too.
 - With `config-source: base`, a base config that can't be read or parsed fails the result.
+- With `run-evidence: write`, a verdict whose [run evidence](#run-evidence) can't be written fails.
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
@@ -272,6 +281,7 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 | `diagnose` | Unreleased (1.7.0) | Why a run is in the state CI result found, and what to do ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 | `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](docs/CLI.md#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
+| `verify-evidence` | Unreleased (1.7.0) | Check saved run evidence offline against a repository and commit ([Run evidence](docs/CLI.md#run-evidence)) |
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there. [docs/CLI.md](docs/CLI.md) has every command's options, its `--json` contract and its exit codes.
 

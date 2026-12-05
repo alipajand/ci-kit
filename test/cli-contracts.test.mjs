@@ -41,6 +41,7 @@ const COMMANDS = {
   migrate: ["test/fixtures/cli/migrate.json", "test/migrate-upgrade.test.mjs"],
   upgrade: ["test/fixtures/cli/upgrade.json", "test/migrate-upgrade.test.mjs"],
   policy: ["test/fixtures/cli/policy.json", "test/policy.test.mjs"],
+  "verify-evidence": ["test/fixtures/cli/verify-evidence.json", "test/run-evidence.test.mjs"],
 };
 
 /** The commands bin/ci-kit.mjs runs: its switch's cases and the convention commands. */

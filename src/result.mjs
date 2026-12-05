@@ -33,7 +33,9 @@ export const PINNED_SHA = /^[0-9a-f]{40}$/;
  * @param {{ planProblems?: string[] }} [options] `planProblems`: problems found outside the
  *   outputs themselves (the plan evidence, `plan-evidence` in commands.mjs); any makes the plan
  *   unusable, as a malformed output does.
- * @returns {{ ok: boolean, lines: string[] }}
+ * @returns {{ ok: boolean, lines: string[], plan: { usable: boolean, problems: string[] } }} `plan`
+ *   says whether the verdict went by the plan's outputs (`usable`), and if not, why: the run
+ *   evidence (src/run-evidence.mjs) records both.
  */
 export function verifyResults(config, needs, context, { planProblems: extra = [] } = {}) {
   const lines = [];
@@ -44,7 +46,11 @@ export function verifyResults(config, needs, context, { planProblems: extra = []
   const release = pullRequest && config.fullBranches.includes(context.baseRef);
 
   if (!needs || typeof needs !== "object") {
-    return { ok: false, lines: ["FAIL the job results (needs) are missing or not an object."] };
+    return {
+      ok: false,
+      lines: ["FAIL the job results (needs) are missing or not an object."],
+      plan: { usable: false, problems: ["no job results"] },
+    };
   }
 
   if (manual && config.manual.pinnedSha) {
@@ -64,10 +70,13 @@ export function verifyResults(config, needs, context, { planProblems: extra = []
 
   const planJob = needs[config.planJob];
   let planned = null;
+  let unusable = [];
   if (planJob?.result !== "success") {
+    unusable = [`the plan job's result is ${planJob?.result ?? "missing"}`];
     lines.push(`Plan (${config.planJob}): ${planJob?.result ?? "missing"}; every job had to run.`);
   } else {
     const problems = [...planProblems(config, planJob.outputs, context), ...extra];
+    unusable = problems;
     if (problems.length > 0) {
       lines.push(`Plan: unusable (${problems.join("; ")}); every job had to run.`);
     } else {
@@ -147,7 +156,7 @@ export function verifyResults(config, needs, context, { planProblems: extra = []
       lines.push("FAIL draft: normal CI planning resumes once the pull request is marked ready for review.");
     }
   }
-  return { ok, lines };
+  return { ok, lines, plan: { usable: planned !== null, problems: unusable } };
 }
 
 /**
