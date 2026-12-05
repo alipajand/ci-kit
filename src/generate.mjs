@@ -34,9 +34,10 @@
  * `init`, it previews by default and has no flag that replaces a file.
  */
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
+import { MAX_MANIFEST_BYTES } from "./adapters/reader.mjs";
 import { commandTool } from "./adapters/node.mjs";
 import { isPlainDir } from "./adapters/patterns.mjs";
 import {
@@ -51,7 +52,7 @@ import {
   usageText,
   writeTarget,
 } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, parseConfig, repositoryPath } from "./config.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { loadSchema } from "./json-schema.mjs";
 import { lintWorkflow } from "./lint.mjs";
@@ -848,11 +849,37 @@ export function readConfigFile(root, path, { between = () => {} } = {}) {
     if (!opened.isFile() || !same(opened, before) || !same(opened, after)) {
       throw new GenerateError(`${path} changed while generate read it; run it again`, EXIT.environment);
     }
-    return readFileSync(handle, "utf8");
+    // The plan, result and lint read the checkout's config to at most MAX_CONFIG_BYTES: one
+    // larger is refused here too, so a workflow is never generated for a config they refuse.
+    const tooLarge = () => new GenerateError(`${path} is larger than ${MAX_CONFIG_BYTES} bytes`, EXIT.environment);
+    if (opened.size > MAX_CONFIG_BYTES) throw tooLarge();
+    const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+    let length = 0;
+    for (
+      let got;
+      length < buffer.length && (got = readSync(handle, buffer, length, buffer.length - length, null)) > 0;
+    ) {
+      length += got;
+    }
+    if (length > MAX_CONFIG_BYTES) throw tooLarge();
+    return buffer.toString("utf8", 0, length);
   } catch (error) {
     throw unsafe(error);
   } finally {
     closeSync(handle);
+  }
+}
+
+/**
+ * Throws a configuration error (exit 3) when generated `text` is larger than `limit` bytes, the
+ * most the plan, result and lint read from a checkout: a file they'd refuse is never written.
+ */
+export function checkGeneratedSize(text, limit, what, remedy) {
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > limit) {
+    throw configError(
+      `${what} would be ${bytes} bytes, more than the ${limit} ci-kit reads from a checkout: ${remedy}`
+    );
   }
 }
 
@@ -889,6 +916,9 @@ export function generateFiles(root, { configPath = DEFAULT_CONFIG_PATH, pins, di
       throw new GenerateError(`can't read the root directory (${error.code ?? "error"})`, EXIT.environment);
     }
     text = deriveConfig(root, discovery);
+    // The plan, result and lint read the checkout's config to at most MAX_CONFIG_BYTES: a larger
+    // derived one is never written, since every one of them would refuse it.
+    checkGeneratedSize(text, MAX_CONFIG_BYTES, `the config derived from discovery`, `write ${path} by hand`);
     source = "derived";
     files.push({ path, content: text });
     notes.push(`there is no ${path}: generated one from discovery; review its jobs before you commit it`);
@@ -914,6 +944,8 @@ export function generateFiles(root, { configPath = DEFAULT_CONFIG_PATH, pins, di
       EXIT.findings
     );
   }
+  // Lint reads a workflow to at most MAX_MANIFEST_BYTES, as the plan reads a manifest.
+  checkGeneratedSize(workflow.text, MAX_MANIFEST_BYTES, `the generated ${config.workflow}`, "trim the config's jobs");
   files.push({ path: config.workflow, content: workflow.text });
   notes.push(...workflow.notes);
   if (Object.values(table).some((pin) => pin.sha === ZERO_SHA)) {
