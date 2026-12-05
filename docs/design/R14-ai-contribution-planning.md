@@ -114,7 +114,7 @@ The kinds are R15's taxonomy (`ci-kit.agent-taxonomy/v1`). All 13 kinds and thei
 | --- | --- | --- | --- |
 | `code` | Ordinary paths | `plan` | Code owners of every path |
 | `bug-fix` | Ordinary paths | `plan`; the contract names the test that reproduces the bug (an exact path in scope) | As `code` |
-| `refactor` | Ordinary paths | `plan`, never `markdown` | As `code` |
+| `refactor` | Ordinary paths | `plan-not-markdown`: `plan`, and never `markdown` ("Verification") | As `code` |
 | `tests` | The test directories discovery reports for each ecosystem, as directory entries | `plan` | As `code`; deleting or skipping a test needs a code owner of the code it tests |
 | `documentation` | `docs/**`, `**/*.md`, never an agent instruction file (a grantable policy path) | `plan` | Code owners |
 | `security-remediation` | Ordinary paths, dependency manifests and lockfiles | `full` | Code owners; `policy check` passes at the base |
@@ -126,9 +126,9 @@ The kinds are R15's taxonomy (`ci-kit.agent-taxonomy/v1`). All 13 kinds and thei
 | `adr` | The ADR directory the config declares | `plan` | Code owners |
 | `release-preparation` | `CHANGELOG.md`, version metadata in manifests, lockfiles, migration docs and release notes | `full` | Code owners. It never tags or publishes (R15 hard denies) |
 
-`plan` as a floor means "what the planner requires, and no less". Every kind is subject to R15's path classes: always-denied paths are denied for every kind, and grantable policy paths only by exact grant.
+`plan` as a floor means "what the planner requires, and no less". `plan-not-markdown` is `plan`, except that a plan whose mode is `markdown` is replaced by the plan of the same changed paths with `markdownOnly` treated as off. A `markdown` plan can select no jobs at all, and this floor never accepts one. Every kind is subject to R15's path classes: always-denied paths are denied for every kind, and grantable policy paths only by exact grant.
 
-**Declaring a kind.** A kind needs two declarations, validated independently: the contract's `task.kind`, and the pull request's `ci-kit/kind:<kind>` label. Each must be present, each must name a known kind the grant lists, and the two must agree. Neither is trusted by itself. Neither can lower verification below the actual change's requirement.
+**Declaring a kind.** A kind needs a declaration and a matching pull request label, validated independently. On a pull request, R15 defines both: a `ci-kit-kind: <kind>` line in the pull request's body and the `ci-kit/kind:<kind>` label (R15, "`ci-kit agent check`"). Before a pull request exists, the declaration is the contract's `task.kind`. When a contract is attached to a pull request, its `task.kind` must agree with both. Each must be present and name a known kind the grant lists. None is trusted by itself, a label never matches a grant, and none can lower verification below the actual change's requirement.
 
 ## Verification
 
@@ -136,14 +136,16 @@ The kinds are R15's taxonomy (`ci-kit.agent-taxonomy/v1`). All 13 kinds and thei
 
 Before a change exists, ci-kit knows the scope, not the changed files. Conservative planning is used only where its coverage is provable. Otherwise the requirement is full verification.
 
-1. **Exact paths.** An exact-path entry is planned as a changed path: `planJobs`, as a ready pull request into the base branch, with the base's config and graphs, as `explain` plans. The set is finite, so the plan covers every change to those paths.
+The scope's entries form **one changed-path set**, planned once. Entries aren't planned one at a time, and nothing is applied per entry. `markdownOnly` can narrow the plan only when every entry in the scope is an exact path. When any directory or suffix entry is present, it narrows nothing (step 2).
+
+1. **Exact paths.** When every entry is an exact path, the set is planned as the changed paths: `planJobs`, as a ready pull request into the base branch, with the base's config and graphs, as `explain` plans. The set is finite, so the plan covers every change to those paths. When the scope also has directory or suffix entries, the exact paths are planned with `markdownOnly` and `noImpact` treated as off, and the result joins step 2's.
 2. **Directory and suffix entries** (`dir/**`, `dir/**/*.ext`, `**/*.ext`). The set of possible filenames is unbounded, and one synthetic file per directory doesn't bound it. ci-kit uses a sound over-approximation where one exists, and requires every job where it doesn't:
    - A job is required when any of its `paths` globs could match some path in the entry. "Could match" is decided from the glob's literal leading segments and literal suffix against the entry's prefix and extension, and leans toward "yes".
    - A workspace or component is affected when its root and the entry's prefix are nested in either direction. Its dependents follow through the bounded closure.
    - The always-run jobs are required.
    - Config features whose effect ci-kit can't bound over an unbounded set of names never narrow the requirement. These include `markdownOnly`, `noImpact`, an uncertain edge, and a component whose root is unknown.
    - A glob feature the rule doesn't model, or any part ci-kit can't decide, makes the requirement `full`.
-3. **The kind's floor** raises the result (`full` for the kinds that require it).
+3. **The kind's floor** raises the result: `full` for the kinds that require it, and the non-Markdown plan for `plan-not-markdown`.
 
 `verification.required.basis` records `proven` (steps 1 and 2 decided every job) or `full`. The implementation pull request states the soundness argument for step 2 against `src/glob.mjs`, and holds it to the planner with a property test.
 
@@ -154,7 +156,7 @@ Before a change exists, ci-kit knows the scope, not the changed files. Conservat
 The required jobs are the **union** of:
 
 1. the pre-change requirement in the contract;
-2. the floor of the declared kind, raised to the floor of any kind whose envelope-specific paths the change touches (a dependency manifest or lockfile gives `security-remediation`'s floor, an infrastructure root gives `infrastructure`'s);
+2. the floor of the declared kind, raised to the floor of any kind whose envelope-specific paths the change touches (a dependency manifest or lockfile gives `security-remediation`'s floor, an infrastructure root gives `infrastructure`'s). A `plan-not-markdown` floor contributes the plan of the actual changed paths with `markdownOnly` treated as off, so a `refactor` is never satisfied by a `markdown` plan;
 3. the actual diff's plan, as CI result would compute it with the base's config.
 
 Nothing removes a job from that union.
@@ -188,12 +190,25 @@ None of them changes. If a 1.7.0 contract can't carry what this design needs, th
 
 <!-- doctest: skip synopsis: proposed commands, not implemented -->
 ```text
-ci-kit agent plan --issue <n> --kind <kind> --scope <entry>... [--base <rev>] [--root <dir>] [--json]
-ci-kit agent plan --check <contract.json> [--head <rev>] [--evidence <file>]... [--json]
+ci-kit agent plan --issue <n> --kind <kind> --scope <entry>... [--base <rev>] [--repository <owner/name>] [--root <dir>] [--json]
+ci-kit agent plan --check <contract.json> [--head <rev>] [--pull-request <n>] [--run-id <id>] [--repository <owner/name>] [--evidence <file>]... [--json]
 ci-kit agent findings import --tool <ark|context-doctor|pr-reviewer> --file <json> --contract <contract.json> [--json]
 ```
 
-They follow the onboarding conventions ([docs/CLI.md](../CLI.md), "Onboarding commands"): strict arguments, exit codes 0 to 4, and `--json` with a contract id. No option selects the grants or policy source; R15 fixes it. `agent plan` reads git (and the API only for a pinned policy repository, through `src/github.mjs`), writes nothing and prints the contract. `--check` exits 1 on any difference in a derived field, a scope violation, a denied capability, a kind label that disagrees, or evidence below the level the caller requires.
+They follow the onboarding conventions ([docs/CLI.md](../CLI.md), "Onboarding commands"): strict arguments, exit codes 0 to 4, and `--json` with a contract id. No option selects the grants or policy source; R15 fixes it. Both commands read git, write nothing and print a document.
+
+**API reads.** Every API read goes through `src/github.mjs`, with GET requests only, using the caller's token (`GITHUB_TOKEN`, or the agent's installation token). The token needs `contents: read`, `pull-requests: read` and `actions: read`, and is never printed. The reads are:
+
+| Read | Request | Used for |
+| --- | --- | --- |
+| The authenticated identity | R15's identity reads: `GET /user` for a user token, the GraphQL `viewer` for an App installation token | `agent plan`: the identity that `capabilities` are decided for. `--check` doesn't use the caller's identity; it uses the pull request's authenticated author (next row) |
+| The pull request | `GET /repos/{owner}/{repo}/pulls/{number}`, and its labels | The author's identity, `performed_via_github_app`, the body's `ci-kit-kind:` line and the `ci-kit/kind:` label. The label and body are read only for the kind check and never match a grant |
+| The run | The run, its workflow file at the run's commit, and its jobs (`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs`), as `plan-authenticity: api` reads them | Evidence level 3 |
+| A pinned policy repository | The grants or policy file at the pinned commit | `policies` |
+
+Without network access, or when a read fails or is incomplete, the results that depend on it are reported as `unknown` and never as established. `--check` exits 1 when a result it requires is unknown.
+
+**What `--check` proves.** `--check` exits 1 on any of these: a difference in a derived field, a scope violation, a denied capability, a kind declaration or label that disagrees or is missing, or evidence below the level the caller requires. It proves the contract is **consistent with the base it names**, not that the contract is current. It also reports **freshness** (`fresh`, `stale` or `unknown`): whether the named base is still the base branch's tip, and whether the trusted policy digests still match. A stale contract is never reported as current. Freshness is enforced elsewhere: R15 revalidates the current policy and repository state before every mutation, and CI result judges the change against the current base. Whether `--check` should also exit 1 on a stale contract changes the command's contract. That is left for a separate owner decision. Until it is made, the proposed default is the fail-closed one: exit 1 on `stale` or `unknown`.
 
 ## Integrations
 
@@ -215,7 +230,8 @@ The actors are those of [docs/ASSURANCE_CASE.md](../ASSURANCE_CASE.md), plus the
 | The agent lowers the verification | It declares `code` for a lockfile change; it hands in a contract with fewer jobs | Path-implied floors and the union; derived fields are recomputed and any difference rejects the contract |
 | The agent picks its policy | It points `agent plan` at another grants source, or commits a contract | No option selects a source (R15), and contracts aren't committed |
 | Forged evidence | A `ci-kit.evidence/v1` file written by the agent, or by a step of the pull request's workflow | Evidence carries a level, and no level is assumed. API plan provenance doesn't authenticate the final verdict's fields |
-| A forged or replayed contract | A contract from another base, another ci-kit or another repository | `--check` recomputes against the base it names, requires the same ci-kit commit, and compares the repository's numeric id |
+| A forged or replayed contract | A contract from another ci-kit or another repository, or one whose derived fields were edited | `--check` recomputes against the base it names, requires the same ci-kit commit, and compares the repository's numeric id. That proves consistency with the named base, not freshness |
+| A stale contract | A contract computed before a grant was revoked or a required job was added | `--check` reports it `stale`, never current. Freshness is enforced by R15's revalidation before every mutation and by CI result against the current base, not by the contract |
 | Self-declared identity | Commit metadata or a trailer claims a person wrote agent work | Attribution is asserted and only adds scrutiny. Identity is R15's authenticated identity |
 | Token exposure | A contract or finding carries a token from a log or environment | The contract is built from structured data only. Imported text goes through diagnose's redaction and the encoders. No token is printed |
 | Model output steering a decision | `plan.steps` say "approved by owner" | Asserted, bounded, encoded, outside the digest, and read by nothing in ci-kit |
@@ -235,11 +251,13 @@ These are tests to be written. Each maps to an acceptance requirement in [the de
 | Golden contracts, one per kind, on `test/fixtures/monorepo/` and the mixed-ecosystem fixture, byte for byte on Linux, macOS and Windows | Contracts are deterministic |
 | A scope outside the grant or the kind's envelope, an ambiguous scope entry, or a change with a path (old or new) outside the scope is rejected | Scope widening is rejected |
 | Property: for any scope and any change inside it, the required jobs cover CI result's plan of that change and the kind's floor; declaring another kind never lowers them below the changed paths' floor | Untrusted input never reduces verification |
-| Property: the pre-change over-approximation for directory and suffix entries selects every job the planner selects for random filenames in the entry; a feature the rule doesn't model gives `full` | Conservative planning only where provable |
+| Property: the pre-change over-approximation for directory and suffix entries selects every job the planner selects for random filenames in the entry. It includes mixed scopes of exact and directory entries (for example `docs/a.md` with `src/**` under `markdownOnly`), where it must select the job a change to both selects. A feature the rule doesn't model gives `full` | Conservative planning only where provable |
+| A `refactor` contract whose only change is a Markdown file, with `markdownOnly` on, requires the non-Markdown plan | Untrusted input never reduces verification |
+| `--check` against a contract whose base is no longer the tip, or whose policy digest changed, reports `stale`. Without network access, labels, identity and run jobs are `unknown`, never established | Unknown is never pass |
 | A grants file in the head, or a contract naming another source, changes nothing | A pull request's own grants changes can't authorize it |
 | A kind label that disagrees with the declaration, or is missing, rejects | Kinds are validated independently |
 | Evidence at each of the five levels is recorded as that level; level 3 never marks the final verdict's fields as authenticated | Evidence levels |
-| The contract and its checks run with no model and no network (local base) | No model is needed for deterministic decisions |
+| The contract's derived fields are computed with no model, and with no network for a local base | No model is needed for deterministic decisions |
 | `ci-kit.contribution.v1.json` held to the builder; every published 1.x schema unchanged | Published 1.x contracts are preserved |
 | Adversarial (`test/adversarial/agent-contribution-*.test.mjs`): an injected scope in an issue body, a rename out of scope, a symbolic link, a lowered `verification.required`, evidence of another commit, an unknown kind | Each threat row |
 

@@ -114,7 +114,7 @@ No command takes a flag, environment variable or pull request field that picks a
   "agents": [
     {
       "id": "docs-bot",
-      "identity": { "type": "app", "appId": 987654 },
+      "identity": { "type": "app", "appId": 987654, "botUserId": 123456789 },
       "capabilities": ["read", "artifact.write", "draft.local", "branch.push-draft", "pr.open-draft", "comment"],
       "kinds": ["documentation", "tests"],
       "local": { "allow": ["docs/**", "test/**"], "deny": ["docs/evidence/**"] },
@@ -133,7 +133,7 @@ No command takes a flag, environment variable or pull request field that picks a
 }
 ```
 
-- **`identity`** is a numeric id: a GitHub App's `appId`, or an account's `userId`. Logins are never matched, because they can be renamed and reused.
+- **`identity`** is a numeric id: a GitHub App's `appId`, or an account's `userId`. An App entry may also name its bot account's `botUserId`. A local command running with the App's installation token is matched by it, because that token authenticates as the bot account. An App entry without `botUserId` can't be matched locally (`no-grant`). Logins are never matched, because they can be renamed and reused.
 - **`capabilities`** come from the taxonomy. A hard-denied or unknown name makes the file invalid.
 - **`kinds`** come from the taxonomy. An agent may only claim these kinds.
 - **`local` and `remote`** are separate scopes in the restricted scope language. A path must be inside an `allow` entry and outside every `deny` entry. Remote mutation needs the `remote` scope; a `local` grant never implies it.
@@ -163,7 +163,7 @@ Two things are kept apart, and never mixed:
 
 | | Source | Used for |
 | --- | --- | --- |
-| **Authenticated identity** | Numeric ids GitHub authenticates: the pull request's `user.id` and `user.type`, `performed_via_github_app.id`, a timeline event's `actor.id`, and for a local command, the identity of the token in use (`GET /user` or the App's installation) | Matching a grant. The only input that can allow anything |
+| **Authenticated identity** | Numeric ids GitHub authenticates: the pull request's `user.id` and `user.type`, `performed_via_github_app.id`, a timeline event's `actor.id`, a push's `actor.id` in the repository activity API, and for a local command, the identity of the token in use: `GET /user` for a user token, the GraphQL `viewer` (the App's bot account, matched by `botUserId`) for an installation token. A read that fails is `unknown`, and nothing is allowed | Matching a grant. The only input that can allow anything |
 | **Self-declared attribution** | Commit author and committer metadata, `Co-authored-by:` and similar trailers, labels, the contract's own statements, an agent's assertions | Extra scrutiny only. A trailer or label that names an agent marks the pull request `attribution: agent-claimed`, which runs the check as for an agent. Attribution never authenticates, never matches a grant, and never removes scrutiny |
 
 When attribution can't be established (the API doesn't link a commit to an account, or a listing is capped), the report says `unknown`, never "not an agent" or "verified".
@@ -173,24 +173,35 @@ When attribution can't be established (the API doesn't link a commit to an accou
 <!-- doctest: skip synopsis: a proposed function signature, not implemented -->
 ```text
 authorize(policy, context, request) -> ci-kit.authorization/v1
-  policy:  { grants, source: { repository, ref, path }, digest, taxonomy: { version, digest } }   (a load error is a policy too)
-  context: { repository: { id }, actor: { type, id }, target: { type: local | branch | pull-request | issue,
+  policy:  { grants, source: { repository, ref, path }, digest, taxonomy: { version, digest },
+             basePolicyPaths: { patterns: [string], workflows: [{ path, blob }] } | unknown }   (a load error is a policy too)
+  context: { repository: { id }, actor: { type, id }, target: { type: local | artifact | branch | pull-request | issue,
              branch, protected: true | false | unknown, number, draft: true | false | unknown,
-             author: { type, id } | unknown }, configPath }
-  request: { action, kind, paths: [{ old, new, mode, type }] }
+             author: { type, id } | unknown, outsideWorktree: true | false | unknown }, configPath }
+  request: { action, kind, objects: [{ old, new, mode, type,
+             content: { ignoreLines: none | added | unknown, lintKey: unchanged | changed | unknown } }] }
 ```
 
-`authorize` is pure: no I/O, no clock, no environment and no randomness. The command collects the context through the API and validates it first. Every fact is typed, and a missing or `unknown` fact that the action needs is a deny. Checks run in this order, and the first deny wins:
+`authorize` is pure: no I/O, no clock, no environment and no randomness. The command collects the context through the API and validates it first.
+
+The command derives two kinds of input from trusted data before calling it:
+
+- **`policy.basePolicyPaths`.** The grantable-policy patterns from the base: `policyPatterns` (`src/verify.mjs`) over every workflow file at the base's commit, plus the config path and `AGENT_INSTRUCTIONS`. These include each local `uses:` the base's workflows name. They come from the same trusted base as the grants and are bound into the record by each workflow's blob id. A workflow ci-kit can't read or parse makes them `unknown`.
+- **`request.objects[].content`.** Typed content facts for each changed object, derived from the same diff that gives its paths:
+  - `ignoreLines` is `added` when an added line contains `ci-kit-ignore`, compared without regard to case.
+  - `lintKey` is `changed` when the object is the config and its `lint` value differs, in any direction.
+  - Binary content, an unreadable blob or a diff that can't be read makes a fact `unknown`.
+  - The facts are read again during revalidation before every mutation. Every fact is typed, and a missing or `unknown` fact that the action needs is a deny. Checks run in this order, and the first deny wins:
 
 1. **Policy.** A load error, an invalid file, or a taxonomy version ci-kit doesn't know: deny, `policy-invalid`.
 2. **Action known.** Not in the taxonomy: deny, `unknown-action`.
 3. **Hard deny.** A hard-denied capability: deny, `never-grantable`. This runs before any grant is read, so no grants file changes the answer.
-4. **Context complete.** Every fact the action needs is present and known. Examples: the target's protected status for `branch.push-draft`, draft state and author for `pr.update-draft`, the config path for path classes. Otherwise deny, `context-unknown`, naming the fact.
+4. **Context complete.** Every fact the action needs is present and known. Examples: the target's protected status for `branch.push-draft`; draft state and author for `pr.update-draft`; `outsideWorktree` for `artifact.write`; and, for any action that mutates the repository, the config path, `basePolicyPaths`, and both content facts of every object. Otherwise deny, `context-unknown`, naming the fact. A content-based exception that can't be evaluated is therefore a deny, never an allow.
 5. **Actor.** It resolves to exactly one entry by type and numeric id. Otherwise deny, `no-grant`. An unlisted actor gets nothing.
 6. **Capability.** The entry lists the action. Otherwise deny, `capability-not-granted`.
-7. **Kind.** Known, listed in the entry, and the kind's envelope contains every path. Otherwise deny, `unknown-kind`, `kind-not-granted` or `outside-kind-envelope`.
-8. **Changed objects.** Each changed object's old and new paths, mode and type are validated. Every path must be relative and normalized. A symbolic link, a submodule (gitlink) or a type change is denied unless the taxonomy says otherwise for the kind, which it doesn't in v1. A mode change counts as a change to the path. Otherwise deny, `object-denied`.
-9. **Path class.** Every old and new path is classed. An always-denied path, or an exception change found by content, gives `always-denied-path` or the hard-denied capability. A grantable policy path gives `policy-remote-not-accepted` for remote actions, and needs an exact `policyPaths` entry for `draft.local`.
+7. **Kind.** Known and listed in the entry. For an action that mutates the repository, the kind's envelope must also contain every path. Otherwise deny, `unknown-kind`, `kind-not-granted` or `outside-kind-envelope`.
+8. **Changed objects.** For `artifact.write`, the target must be outside the working tree (`outsideWorktree: true`, resolved without following a link into it). Otherwise deny, `artifact-in-worktree`. An artifact's objects skip steps 9 and 10's repository rules: it mutates nothing, and ci-kit never applies it. Otherwise, each changed object's old and new paths, mode and type are validated. Every path must be relative and normalized. A symbolic link, a submodule (gitlink) or a type change is denied unless the taxonomy says otherwise for the kind, which it doesn't in v1. A mode change counts as a change to the path. Otherwise deny, `object-denied`.
+9. **Path class**, for every action that mutates the repository (`draft.local`, `branch.push-draft`, `pr.open-draft`, `pr.update-draft`). Every old and new path is classed against the taxonomy's patterns and `basePolicyPaths`, before the scope check, so no `local` or `remote` grant can reach around it. An always-denied path gives `always-denied-path`. A content fact of `added` or `changed` gives the hard-denied capability it amounts to (`checks.suppress` or `security.exception`). A grantable policy path gives `policy-remote-not-accepted` for a remote action, whatever the grant says, and needs an exact `policyPaths` entry for `draft.local`.
 10. **Scope.** Every old and new path is inside the matching `local` or `remote` allow scope, and outside its deny. Otherwise deny, `path-not-granted`, naming the first paths in sorted order. An empty path list for a path-scoped action is a deny (`empty-scope`).
 11. **Target.** `branch.push-draft` must target a branch that starts with the prefix and isn't protected. A protected branch is any branch a ruleset or branch protection covers, not only the default branch. Unknown is a deny. `pr.update-draft` needs the target to be a draft opened by this actor. Otherwise deny, `target-denied`.
 12. Otherwise **allow**, naming the entry and rule.
@@ -202,7 +213,7 @@ Each decision is written as `ci-kit.authorization/v1` (`schema/ci-kit.authorizat
 - the repository's numeric id and the actor's identity;
 - the action and kind;
 - the policy's source and SHA-256 digest, and the taxonomy's version and digest;
-- a digest of the canonical scope (the paths with their modes and types) and of the context;
+- a digest of the canonical scope (the objects with their paths, modes, types and content facts), of the context, and of `basePolicyPaths`;
 - the ci-kit commit that decided.
 
 A record is a log, not a credential. Nothing accepts a record in place of a decision.
@@ -221,11 +232,18 @@ ci-kit agent check [--pull-request <n>] [--repository <owner/name>] [--json]
 1. **Classifies the pull request.** It is agent-authored when an authenticated identity (the author, `performed_via_github_app`, or a commit's linked account) is in the grants file or is an account of type `Bot`. It is `agent-claimed` when self-declared attribution names an agent; that runs the same checks. Otherwise it is `not-applicable`, or `unknown` when attribution couldn't be established. Unknown is reported, never passed silently.
 2. **Reads the grants** from the trusted source above. There is no option to choose another.
 3. **Reads every changed object** with old and new paths, modes and types, from the comparison of the head with the base (`git diff -z --raw` locally, or the API's comparison and trees). A list that may be incomplete, such as a truncated tree or an API cap, is `unknown`.
-4. **Reads the kind** from two places, validated independently (R14): the contract's declaration, when one is attached, and the `ci-kit/kind:<kind>` label. Both must be present and must agree; otherwise it denies.
-5. **Authorizes** `pr.open-draft` (or `pr.update-draft`) for that scope, kind and context, for each authenticated agent identity on the pull request.
-6. **Checks ready transitions** from the timeline. A human marking an agent's pull request ready is expected and passes. A `ready_for_review` event whose actor is an agent identity is a deny (`pr.mark-ready`). The result is `unknown`, never a pass, in three cases: the pull request isn't a draft and the timeline has no `ready_for_review` event, the timeline can't be read, or the timeline is capped. An agent pull request opened as non-draft is a deny.
+4. **Reads the kind** from two places that R15 defines, validated independently. One is a `ci-kit-kind: <kind>` line in the pull request's body; the other is the `ci-kit/kind:<kind>` label. Both must be present, name a known kind the grant lists, and agree. Otherwise it denies. This needs nothing from R14. When R14's contract is attached, its `task.kind` must agree too. Neither the line nor the label matches a grant.
+5. **Reconstructs the draft history** from the timeline. It starts from the pull request's state when it was opened, and replays its `ready_for_review` and `convert_to_draft` events in order, with each event's actor. The opening state is derived by undoing those events from the current state. An incomplete timeline (unreadable or capped) makes the history `unknown`.
+6. **Audits each agent push to the head branch.** The pushes come from the repository activity API (`GET /repos/{owner}/{repo}/activity`, filtered to the head ref: pushes, force pushes and the branch's creation), each with its `actor.id`, before and after commits, and time. For every push by an agent identity:
+   - **`branch.push-draft`.** The branch must start with the entry's prefix and must not be protected. Its objects are the push's own changes (`compare` from before to after).
+   - **`pr.open-draft`.** A push made before the pull request was opened. The pull request must have been opened as a draft, by the agent.
+   - **`pr.update-draft`.** A push made after the pull request was opened. It is evaluated with the draft state **at the time of the push**, from the reconstructed history, never with today's. An agent push while the pull request was a draft passes, even if a person later marked it ready. An agent push after it became ready is a deny.
 
-It writes `ci-kit.agent-check/v1` (`--json`) and one summary line per decision, through `src/encode.mjs`. Exit codes: 0 when allowed or not applicable; 1 when denied or unknown; 2 for a usage error; 3 for an invalid grants file; 4 for one that couldn't be read. It needs `contents: read` and `pull-requests: read`, prints no token, never runs on `pull_request_target`, and runs no pull request code.
+   The result is `unknown`, never a pass, in four cases: a push whose time can't be ordered against a transition, a comparison that can't be read (for example, a force push's old commit is gone), an activity listing that is capped or past its retention, or a head branch in a fork, whose pushes this repository's API doesn't list. `agent check` observes only the pull request's head branch. Pushes to other branches are limited by the token and the rulesets, and `agent check` doesn't claim to see them.
+7. **Authorizes the cumulative change** (base to head) as `pr.update-draft` (or `pr.open-draft` if no push followed the opening). This uses the scope, kind and content facts of the whole change, the draft state at the last agent push, and each authenticated agent identity on the pull request. Every decision uses the grants at the current base, so a grant revoked since a push denies it.
+8. **Checks ready transitions** from the timeline. A human marking an agent's pull request ready is expected and passes. A `ready_for_review` event whose actor is an agent identity is a deny (`pr.mark-ready`). The result is `unknown`, never a pass, in three cases: the pull request isn't a draft and the timeline has no `ready_for_review` event, the timeline can't be read, or the timeline is capped. An agent pull request opened as non-draft is a deny.
+
+It writes `ci-kit.agent-check/v1` (`--json`) and one summary line per decision, through `src/encode.mjs`. Exit codes: 0 when allowed or not applicable; 1 when denied or unknown; 2 for a usage error; 3 for an invalid grants file; 4 for one that couldn't be read. It needs `contents: read` (which covers the activity listing) and `pull-requests: read`, prints no token, never runs on `pull_request_target`, and runs no pull request code.
 
 ## Governance checks
 
@@ -258,6 +276,8 @@ Whether these checks are `required` or `recommended` when a grants file exists i
 | Agent using a person's credentials | An agent runs with a maintainer's token | Undetectable by ci-kit: GitHub sees the person. The documentation recommends one App per agent, and claims no detection |
 | Two agents colluding | One agent opens a pull request, another approves it | `pr.approve` is hard-denied for every agent identity. R14's independent review excludes every known agent |
 | Revoked grant or stale state | An earlier `allow` record is replayed after the grant was removed, or after the branch became protected | Records aren't credentials. Every mutation revalidates against the current policy and state |
+| Out-of-grant push | An agent pushes allowed paths to a branch outside its prefix, or pushes after a person marked the pull request ready | `agent check` audits every agent push to the head branch as `branch.push-draft`, and as `pr.update-draft` with the draft state at that push. A push it can't place is `unknown` |
+| Changing code the base's workflows run | A `remote` grant of `scripts/**` covers a local action a base workflow uses | `basePolicyPaths` classes it as grantable policy before the scope check, so remote mutation is denied |
 | Token exposure | A summary prints a token; a grants file holds a secret | Read-only token, nothing printed, output encoded, and the schema has no free-form secret-shaped values. `policy check`'s `fork-secrets` already reports `pull_request_target` workflows that read secrets |
 | Forged evidence or decisions | An agent attaches an `allow` record, or evidence of a run that didn't happen | Records are recomputed by whoever relies on them. Evidence has the five levels R14 defines; a record is self-reported |
 
@@ -293,7 +313,10 @@ These are tests to be written. Each maps to an acceptance requirement in [the de
 | Import boundary over every existing action | Existing actions are independent of agent functionality |
 | `policy check` fixtures without a grants file give the same `ci-kit.policy/v1` verdict as 1.7.0 | Published 1.x contracts are preserved |
 | Recorded API fixtures for `agent check`: allowed, denied, not applicable, attribution unknown, timeline unreadable or capped, grants unreadable | Unknown is reported, never passed |
-| Adversarial (`test/adversarial/agent-*.test.mjs`): renamed login, trailer-only attribution, two agents, `# ci-kit-ignore` added, `SECURITY.md` changed, a protected non-default branch, a symbolic link or submodule added, a rename out of scope | Each threat row |
+| Adversarial (`test/adversarial/agent-*.test.mjs`): renamed login, trailer-only attribution, two agents, `# ci-kit-ignore` added, the config's `lint` changed, content facts `unknown`, `SECURITY.md` changed, a remote grant covering a local action a base workflow uses, a protected non-default branch, a push outside the branch prefix, a push after a person marked the pull request ready, a symbolic link or submodule added, a rename out of scope | Each threat row |
+| `artifact.write` for a patch to `SECURITY.md` outside the working tree is allowed; the same artifact inside the working tree, and `draft.local` of that path, are denied | Always-denied paths get only standalone artifacts |
+| An agent pull request with a matching body line and label, and no R14 contract, is checked in full | `agent check` stands alone |
+| An agent push while the pull request was a draft, followed by a person marking it ready, passes; a timeline or activity listing that is capped gives `unknown` | Unknown is reported, never passed |
 | Schema tests for `ci-kit.agent-taxonomy.v1.json`, `ci-kit.agent-grants.v1.json`, `ci-kit.authorization.v1.json` and `ci-kit.agent-check.v1.json` | The contracts can't drift |
 
 ## Decisions recorded
