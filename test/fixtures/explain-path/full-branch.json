@@ -1,0 +1,74 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "web/app",
+  "kind": "directory",
+  "ref": "<ref>",
+  "branch": "main",
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "web/app/index.js",
+    "web/app/package.json"
+  ],
+  "mode": "full",
+  "reason": "pull request into main",
+  "owners": [
+    {
+      "name": "@mixed/app",
+      "ecosystem": "node",
+      "dir": "web/app",
+      "manifest": "web/app/package.json",
+      "files": 2
+    }
+  ],
+  "affected": [
+    {
+      "name": "@mixed/app",
+      "via": "file",
+      "file": "web/app/index.js",
+      "chain": [
+        "@mixed/app"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: pull request into main"
+    },
+    {
+      "id": "build-image",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: pull request into main"
+    },
+    {
+      "id": "plan-infra",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: pull request into main"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: pull request into main"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [],
+  "unplaced": [],
+  "truncated": false
+}

@@ -16,7 +16,7 @@
 
 import { resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, parseConfig, repositoryPath } from "./config.mjs";
 import { REVISION, changeGraph } from "./explain.mjs";
 import { changedFilesBetween, isPlainBranch, readBlobAtCommit, revParse } from "./github.mjs";
 import { planJobs } from "./plan.mjs";
@@ -153,6 +153,16 @@ export function runDiff({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
   for (const side of ["base", "head"]) {
     if (texts[side] === null) {
       statuses[side] = { status: "missing" };
+      continue;
+    }
+    // The head's copy is the one every checkout read takes once it merges (config-source
+    // workspace, lint), and they read at most MAX_CONFIG_BYTES: git reads more, so a larger head
+    // config would plan here and fail there. The base's is read through git in CI, as here.
+    if (side === "head" && Buffer.byteLength(texts.head, "utf8") > MAX_CONFIG_BYTES) {
+      statuses.head = {
+        status: "invalid",
+        error: `the head's config is larger than ${MAX_CONFIG_BYTES} bytes, more than ci-kit reads from a checkout`,
+      };
       continue;
     }
     try {

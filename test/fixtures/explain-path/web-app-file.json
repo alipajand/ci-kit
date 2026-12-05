@@ -1,0 +1,75 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "web/app/index.js",
+  "kind": "file",
+  "ref": "<ref>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "web/app/index.js"
+  ],
+  "mode": "impact",
+  "reason": "affects @mixed/app",
+  "owners": [
+    {
+      "name": "@mixed/app",
+      "ecosystem": "node",
+      "dir": "web/app",
+      "manifest": "web/app/package.json",
+      "files": 1
+    }
+  ],
+  "affected": [
+    {
+      "name": "@mixed/app",
+      "via": "file",
+      "file": "web/app/index.js",
+      "chain": [
+        "@mixed/app"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "build-image",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "plan-infra",
+      "runs": false,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "nothing it selects changed"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [
+        "@mixed/app"
+      ],
+      "files": [],
+      "patterns": [],
+      "reason": "affected workspace(s) @mixed/app"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [],
+  "unplaced": [],
+  "truncated": false
+}

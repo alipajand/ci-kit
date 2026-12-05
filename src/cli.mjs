@@ -1,6 +1,6 @@
 /**
  * The conventions the onboarding commands share (#21): `init`, `generate`, `validate`, `doctor`,
- * `explain`, `diff`, `diagnose`, `migrate`, `upgrade` and `policy check`. The commands that came
+ * `explain`, `diff`, `diagnose`, `migrate`, `upgrade`, `policy check` and `verify-evidence`. The commands that came
  * before them (`lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`,
  * `release`) keep their own arguments, output and exit codes.
  *
@@ -68,7 +68,13 @@ export const CONVENTION_COMMANDS = [
   { name: "generate", writes: true, summary: "write the planned workflow from discovery and the config" },
   { name: "validate", writes: false, summary: "check the config against its schema and the validator" },
   { name: "doctor", writes: false, summary: "check the environment, the wiring and the pins" },
-  { name: "explain", writes: false, summary: "say why each planned job runs or is skipped for a change" },
+  {
+    name: "explain",
+    writes: false,
+    summary: "say why each planned job runs or is skipped for a change, or for a change to one path",
+    // `explain <path>` prints its own document (#19).
+    contracts: ["explain", "explain-path"],
+  },
   { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "diagnose", writes: false, summary: "say why a run failed, and what to do, from its needs or the jobs API" },
   { name: "migrate", writes: true, summary: "rewrite the config as a newer config version" },
@@ -78,20 +84,32 @@ export const CONVENTION_COMMANDS = [
     writes: false,
     summary: "check: report the branch rules, CODEOWNERS and workflows CI result relies on",
   },
+  {
+    name: "verify-evidence",
+    writes: false,
+    summary: "check saved run evidence (ci-kit.evidence/v1) offline against a repository and commit",
+  },
 ];
 
 /**
- * Parses `argv` against `spec` ({ values, flags, lists }): `{ options }` or `{ error }`. A value
- * option takes the next argument, which must not start with `--`; a flag takes none; a list option
- * may repeat and collects its values. Anything else is an error.
+ * Parses `argv` against `spec` ({ values, flags, lists, positionals }): `{ options, positionals }`
+ * or `{ error }`. A value option takes the next argument, which must not start with `--`; a flag
+ * takes none; a list option may repeat and collects its values. An argument that doesn't start
+ * with `--` is positional, up to `positionals` of them (none by default: `explain <path>` takes
+ * one). Anything else is an error.
  */
-export function parseArgs(argv, { values = [], flags = [], lists = [] } = {}) {
+export function parseArgs(argv, { values = [], flags = [], lists = [], positionals: most = 0 } = {}) {
   const options = {};
+  const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const name = typeof argv[i] === "string" && argv[i].startsWith("--") ? argv[i].slice(2) : undefined;
     if (name !== undefined && flags.includes(name)) {
       if (Object.hasOwn(options, name)) return { error: `--${name} given twice` };
       options[name] = true;
+      continue;
+    }
+    if (name === undefined && typeof argv[i] === "string" && positionals.length < most) {
+      positionals.push(argv[i]);
       continue;
     }
     if (name === undefined || !(values.includes(name) || lists.includes(name))) {
@@ -107,7 +125,7 @@ export function parseArgs(argv, { values = [], flags = [], lists = [] } = {}) {
     }
     i++;
   }
-  return { options };
+  return { options, positionals };
 }
 
 /**

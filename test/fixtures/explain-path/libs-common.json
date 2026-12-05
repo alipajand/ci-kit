@@ -1,0 +1,176 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "libs/common",
+  "kind": "directory",
+  "ref": "<ref>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "libs/common/common.go",
+    "libs/common/go.mod"
+  ],
+  "mode": "impact",
+  "reason": "affects @mixed/app, @mixed/client, api, example.com/mixed/api, example.com/mixed/common, infra/lambda",
+  "owners": [
+    {
+      "name": "api",
+      "ecosystem": "docker",
+      "dir": "libs/common",
+      "manifest": "compose.yaml",
+      "files": 2
+    },
+    {
+      "name": "example.com/mixed/common",
+      "ecosystem": "go",
+      "dir": "libs/common",
+      "manifest": "libs/common/go.mod",
+      "files": 2
+    }
+  ],
+  "affected": [
+    {
+      "name": "@mixed/app",
+      "via": "dependency",
+      "on": "@mixed/client",
+      "edge": {
+        "from": "@mixed/app",
+        "to": "@mixed/client",
+        "kind": "build",
+        "source": "manifest",
+        "provenance": {
+          "file": "web/app/package.json",
+          "line": 5
+        }
+      },
+      "chain": [
+        "example.com/mixed/common",
+        "example.com/mixed/api",
+        "@mixed/client",
+        "@mixed/app"
+      ]
+    },
+    {
+      "name": "@mixed/client",
+      "via": "dependency",
+      "on": "example.com/mixed/api",
+      "edge": {
+        "from": "@mixed/client",
+        "to": "example.com/mixed/api",
+        "kind": "generated",
+        "source": "declared",
+        "provenance": {
+          "file": ".github/ci-kit.json"
+        }
+      },
+      "chain": [
+        "example.com/mixed/common",
+        "example.com/mixed/api",
+        "@mixed/client"
+      ]
+    },
+    {
+      "name": "api",
+      "via": "file",
+      "file": "libs/common/common.go",
+      "chain": [
+        "api"
+      ]
+    },
+    {
+      "name": "example.com/mixed/api",
+      "via": "dependency",
+      "on": "example.com/mixed/common",
+      "edge": {
+        "from": "example.com/mixed/api",
+        "to": "example.com/mixed/common",
+        "kind": "build",
+        "source": "manifest",
+        "provenance": {
+          "file": "services/api/go.mod",
+          "line": 5
+        }
+      },
+      "chain": [
+        "example.com/mixed/common",
+        "example.com/mixed/api"
+      ]
+    },
+    {
+      "name": "example.com/mixed/common",
+      "via": "file",
+      "file": "libs/common/common.go",
+      "chain": [
+        "example.com/mixed/common"
+      ]
+    },
+    {
+      "name": "infra/lambda",
+      "via": "dependency",
+      "on": "api",
+      "edge": {
+        "from": "infra/lambda",
+        "to": "api",
+        "kind": "runtime",
+        "source": "declared",
+        "provenance": {
+          "file": ".github/ci-kit.json"
+        }
+      },
+      "chain": [
+        "api",
+        "infra/lambda"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": true,
+      "workspaces": [
+        "example.com/mixed/api",
+        "example.com/mixed/common"
+      ],
+      "files": [],
+      "patterns": [],
+      "reason": "affected workspace(s) example.com/mixed/api, example.com/mixed/common"
+    },
+    {
+      "id": "build-image",
+      "runs": true,
+      "workspaces": [
+        "api"
+      ],
+      "files": [],
+      "patterns": [],
+      "reason": "affected workspace(s) api"
+    },
+    {
+      "id": "plan-infra",
+      "runs": true,
+      "workspaces": [
+        "infra/lambda"
+      ],
+      "files": [],
+      "patterns": [],
+      "reason": "affected workspace(s) infra/lambda"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [
+        "@mixed/app",
+        "@mixed/client"
+      ],
+      "files": [],
+      "patterns": [],
+      "reason": "affected workspace(s) @mixed/app, @mixed/client"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [],
+  "unplaced": [],
+  "truncated": false
+}

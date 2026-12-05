@@ -1,0 +1,14 @@
+explain libs/common (a directory, 2 file(s)) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner api: docker component at libs/common (compose.yaml), 2 of its file(s)
+owner example.com/mixed/common: go component at libs/common (libs/common/go.mod), 2 of its file(s)
+mode impact: affects @mixed/app, @mixed/client, api, example.com/mixed/api, example.com/mixed/common, infra/lambda
+affected @mixed/app: depends on @mixed/client (build, manifest edge, web/app/package.json:5); chain example.com/mixed/common → example.com/mixed/api → @mixed/client → @mixed/app
+affected @mixed/client: depends on example.com/mixed/api (generated, declared edge, .github/ci-kit.json); chain example.com/mixed/common → example.com/mixed/api → @mixed/client
+affected api: owns libs/common/common.go
+affected example.com/mixed/api: depends on example.com/mixed/common (build, manifest edge, services/api/go.mod:5); chain example.com/mixed/common → example.com/mixed/api
+affected example.com/mixed/common: owns libs/common/common.go
+affected infra/lambda: depends on api (runtime, declared edge, .github/ci-kit.json); chain api → infra/lambda
+job test-go: runs (affected workspace(s) example.com/mixed/api, example.com/mixed/common)
+job build-image: runs (affected workspace(s) api)
+job plan-infra: runs (affected workspace(s) infra/lambda)
+job test-web: runs (affected workspace(s) @mixed/app, @mixed/client)

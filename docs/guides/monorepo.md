@@ -132,6 +132,32 @@ A file outside every workspace, path and `noImpact` glob runs everything:
 
 On a pull request the plan action reads the workspace graph from the pull request's checkout and from its base commit, and uses the owners and dependents from both. A pull request's own manifests can add impact but never remove it. The samples above read one graph, the checkout's.
 
+## Why a path selects what it does
+
+`ci-kit explain <path>` answers the same question for one path, from your clone: which workspaces own it, the chain of dependencies from them to each dependent, with the file and line each edge comes from, and the jobs a pull request that changes only that path selects, and why. It simulates that change at one commit, `HEAD` (`--ref` picks another), with the plan's own planner. A real pull request's plan can select more: it also reads the base's graph, so one that removes `api`'s dependency on `money` while changing `money` still runs `test-api`, and it plans every file the pull request changes. A directory stands for every file git tracks below it. The sample first commits the example repository, since `explain` reads the graph from git; `tail` drops the first line, which names the commit:
+
+<!-- doctest: run -->
+```bash
+git init -q && git add -A && git -c user.name=me -c user.email=me@example.com -c commit.gpgsign=false commit -q --no-verify -m init
+ci-kit explain packages/money | tail -n +2
+```
+
+<!-- doctest: output -->
+```text
+owner money: workspace at packages/money (packages/money/package.json), 1 of its file(s)
+mode impact: affects api, money, web
+affected api: depends on money (build, manifest edge, apps/api/package.json:4); chain money → api
+affected money: owns packages/money/package.json
+affected web: depends on money (build, manifest edge, apps/web/package.json:5); chain money → web
+job test-api: runs (affected workspace(s) api)
+job test-web: runs (affected workspace(s) web)
+job test-packages: runs (affected workspace(s) money (through "*"))
+job migrations: skipped (nothing it selects changed)
+always-run build: not selected by the plan (the README's Modes says when it runs)
+```
+
+`--json` prints the same explanation as a `ci-kit.explain-path/v1` document ([CLI reference](../CLI.md#onboarding-commands)).
+
 ## Wiring
 
 Each workspace job is wired like any planned job: an output on the plan job, and an `if:` that runs it unless the plan succeeded and said `false`. See [adopting](adopting.md) for a complete workflow, and the [template](../../templates/.github/workflows/ci.yml), which uses this same layout.

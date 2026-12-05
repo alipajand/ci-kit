@@ -1,18 +1,18 @@
 # Architecture
 
-ci-kit is a set of JavaScript (Node 22+) modules with no runtime dependencies. Five thin GitHub Actions and one CLI run the same commands.
+ci-kit is a set of JavaScript (Node 22+) modules with no runtime dependencies. Six thin GitHub Actions and one CLI run the same commands.
 
 ## Components
 
 <!-- doctest: skip diagram: the source layout -->
 ```
-plan/ result/ merge-conflict/ lint/ verify/
+plan/ result/ merge-conflict/ lint/ verify/ policy/
                                        action.yml + index.mjs: runAction("<command>")
 bin/ci-kit.mjs                         the CLI: the same commands from argv and the environment
         │
 src/action.mjs                         reads action inputs, runs a command, sets the exit code
 src/commands.mjs                       runPlan, runResult, runMergeConflict, runLint, runSettings,
-                                       runRelease, runVerify, runDiscover:
+                                       runRelease, runVerify, runPolicyStep, runDiscover:
                                        I/O to logic;
                                        computePlan, shared by the plan and the recomputing judge
 src/cli.mjs                            the onboarding commands' conventions: strict arguments,

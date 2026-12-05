@@ -1,0 +1,9 @@
+explain web/app/index.js (a file) at <ref>, as a pull request into a branch outside fullBranches that changes only it
+owner @mixed/app: node component at web/app (web/app/package.json)
+mode impact: affects @mixed/app, infra/lambda; uncertain: infra/lambda (workspaceDependencies: "ghost" names nothing in the base's graph)
+affected @mixed/app: owns web/app/index.js
+affected infra/lambda: uncertain: workspaceDependencies: "ghost" names nothing in the base's graph; the planner treats it as affected by every change
+job test-go: skipped (nothing it selects changed)
+job build-image: skipped (nothing it selects changed)
+job plan-infra: runs (affected workspace(s) infra/lambda)
+job test-web: runs (affected workspace(s) @mixed/app)

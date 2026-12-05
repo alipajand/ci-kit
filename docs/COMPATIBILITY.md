@@ -14,6 +14,7 @@ What ci-kit runs on, what it does on each event, and the interfaces it keeps sta
 | The `merge-conflict` action | the runner's `node24` | `runs.using` in merge-conflict/action.yml |
 | The `lint` action | the runner's `node24` | `runs.using` in lint/action.yml |
 | The `verify` action | the runner's `node24` | `runs.using` in verify/action.yml |
+| The `policy` action | the runner's `node24` | `runs.using` in policy/action.yml |
 | Tested in `.github/workflows/ci.yml` | Node.js `22`, `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Tested in `.github/workflows/release.yml` | Node.js `24` on `ubuntu-24.04` | `node-version` and `runs-on` |
 | Runtime dependencies | none | `dependencies` in package.json |
@@ -44,15 +45,16 @@ How `plan` answers each situation, with a config whose `fullBranches` is `["main
 
 ## Interfaces
 
-The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `discover`, `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `diagnose`, `migrate`, `upgrade`, `policy`, `release`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
+The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `verify-evidence`, `discover`, `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `diagnose`, `migrate`, `upgrade`, `policy`, `release`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
 
 | Action | Inputs (required in bold) | Outputs |
 | --- | --- | --- |
 | `alipajand/ci-kit/plan@<sha>` | `config`, `config-source`, `token` | `mode`, `reason`, `jobs`, `evidence`, `evidence-digest` |
-| `alipajand/ci-kit/result@<sha>` | **`needs`**, `config`, `config-source`, `token`, `plan-evidence`, `plan-authenticity`, `bootstrap`, `sha` | none |
+| `alipajand/ci-kit/result@<sha>` | **`needs`**, `config`, `config-source`, `token`, `plan-evidence`, `plan-authenticity`, `bootstrap`, `sha`, `run-evidence`, `run-evidence-path` | `run-evidence`, `run-evidence-digest`, `run-evidence-path` |
 | `alipajand/ci-kit/merge-conflict@<sha>` | `fail`, `token` | `conflict` |
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
 | `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |
+| `alipajand/ci-kit/policy@<sha>` | `repository`, `branch`, `config`, `check`, `policy`, `policy-repository`, `policy-ref`, `token` | `ok`, `report` |
 
 ## Plan evidence across releases
 
@@ -78,11 +80,13 @@ The convention commands parse their arguments strictly, print one document with 
 | `ci-kit validate` | `ci-kit.validate/v1` | [`schema/ci-kit.validate.v1.json`](../schema/ci-kit.validate.v1.json) | no (writes nothing) |
 | `ci-kit doctor` | `ci-kit.doctor/v1` | [`schema/ci-kit.doctor.v1.json`](../schema/ci-kit.doctor.v1.json) | no (writes nothing) |
 | `ci-kit explain` | `ci-kit.explain/v1` | [`schema/ci-kit.explain.v1.json`](../schema/ci-kit.explain.v1.json) | no (writes nothing) |
+| `ci-kit explain <path>` | `ci-kit.explain-path/v1` | [`schema/ci-kit.explain-path.v1.json`](../schema/ci-kit.explain-path.v1.json) | no (writes nothing) |
 | `ci-kit diff` | `ci-kit.diff/v1` | [`schema/ci-kit.diff.v1.json`](../schema/ci-kit.diff.v1.json) | no (writes nothing) |
 | `ci-kit diagnose` | `ci-kit.diagnose/v1` | [`schema/ci-kit.diagnose.v1.json`](../schema/ci-kit.diagnose.v1.json) | no (writes nothing) |
 | `ci-kit migrate` | `ci-kit.migrate/v1` | [`schema/ci-kit.migrate.v1.json`](../schema/ci-kit.migrate.v1.json) | yes |
 | `ci-kit upgrade` | `ci-kit.upgrade/v1` | [`schema/ci-kit.upgrade.v1.json`](../schema/ci-kit.upgrade.v1.json) | yes |
 | `ci-kit policy` | `ci-kit.policy/v1` | [`schema/ci-kit.policy.v1.json`](../schema/ci-kit.policy.v1.json) | no (writes nothing) |
+| `ci-kit verify-evidence` | `ci-kit.verify-evidence/v1` | [`schema/ci-kit.verify-evidence.v1.json`](../schema/ci-kit.verify-evidence.v1.json) | no (writes nothing) |
 
 | Exit code | Meaning |
 | --- | --- |

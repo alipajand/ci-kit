@@ -1,0 +1,67 @@
+{
+  "version": "ci-kit.explain-path/v1",
+  "ok": true,
+  "path": "web/client",
+  "kind": "directory",
+  "ref": "<ref>",
+  "branch": null,
+  "labels": [],
+  "config": ".github/ci-kit.json",
+  "changedFiles": [
+    "web/client/index.js",
+    "web/client/package.json"
+  ],
+  "mode": "full",
+  "reason": "components ci-kit can't read: web/client/package.json (not valid JSON)",
+  "owners": [],
+  "affected": [],
+  "jobs": [
+    {
+      "id": "test-go",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON)"
+    },
+    {
+      "id": "build-image",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON)"
+    },
+    {
+      "id": "plan-infra",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON)"
+    },
+    {
+      "id": "test-web",
+      "runs": true,
+      "workspaces": [],
+      "files": [],
+      "patterns": [],
+      "reason": "the plan is full: components ci-kit can't read: web/client/package.json (not valid JSON)"
+    }
+  ],
+  "alwaysRun": [],
+  "uncertain": [],
+  "unknown": [
+    {
+      "ecosystem": "node",
+      "dir": "web/client",
+      "manifest": "web/client/package.json",
+      "reason": "not valid JSON"
+    }
+  ],
+  "unplaced": [
+    "web/client/index.js",
+    "web/client/package.json"
+  ],
+  "truncated": false
+}

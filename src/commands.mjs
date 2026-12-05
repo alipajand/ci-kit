@@ -1,12 +1,12 @@
 /**
- * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`)
- * and the `ci-kit` CLI (which also has `settings`, `discover` and `release`). Each returns an exit code; any
+ * The commands, shared by the actions (`plan/`, `result/`, `merge-conflict/`, `lint/`, `verify/`,
+ * `policy/`) and the `ci-kit` CLI (which also has `settings`, `discover` and `release`). Each returns an exit code; any
  * thrown error fails the step, which is always the safe direction (a failed plan makes the judge
  * require every job).
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
@@ -57,6 +57,17 @@ import {
 } from "./release.mjs";
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 import { verifyAllSucceeded, verifyResults } from "./result.mjs";
+import { policyLines, runPolicy } from "./policy.mjs";
+import {
+  EVIDENCE_FILE,
+  RUN_EVIDENCE,
+  buildRunEvidence,
+  configBindingProblems,
+  gitBlobId,
+  runOf,
+  sealEvidence,
+  writeEvidenceFile,
+} from "./run-evidence.mjs";
 import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
 import { verifierImplementation } from "./implementation.mjs";
@@ -278,6 +289,15 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
       )
     );
   }
+  if (source.origin === "base" && source.unreadable) {
+    log(
+      workflowCommand(
+        "warning",
+        `The checkout's ${source.path} ${source.unreadable.replace(/^cannot read \S+ /, "can't be read ")}. ` +
+          "The plan uses the base's copy, but once this merges, a plan, result or lint that reads the checkout fails on it."
+      )
+    );
+  }
   if (config.remerge) {
     // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
     // is accepted and ignored, and every pull request is planned from its own diff.
@@ -449,6 +469,70 @@ export async function planEvidenceProblems({
   return { problems: covered, lines };
 }
 
+/**
+ * Writes the run evidence (`ci-kit.evidence/v1`, src/run-evidence.mjs) for a verdict: the file,
+ * and the `run-evidence`, `run-evidence-digest` and `run-evidence-path` outputs. Returns `{ digest, path }`,
+ * or `{ problem }` when the run can't be named or its workflow file can't be read; nothing is
+ * written then.
+ */
+async function writeRunEvidence({
+  root,
+  env,
+  context,
+  payload,
+  source,
+  needs,
+  verdict,
+  path: wanted,
+  readAt,
+  token,
+  json,
+}) {
+  const identity = runOf(env);
+  if (identity.problem) {
+    return { problem: identity.problem };
+  }
+  const path = workflowPathOf(env.GITHUB_WORKFLOW_REF ?? "", identity.repository.name);
+  if (!path) {
+    return { problem: "the run doesn't name its workflow file (GITHUB_WORKFLOW_REF)" };
+  }
+  const commit = env.GITHUB_WORKFLOW_SHA;
+  let found;
+  try {
+    found = await readAt({ root, sha: commit, path, repository: identity.repository.name, token });
+  } catch (error) {
+    return { problem: `the workflow file can't be read (${printable(error?.message ?? String(error), 120)})` };
+  }
+  if (!found || typeof found.text !== "string") {
+    return { problem: `${path} isn't at ${commit.slice(0, 9)}` };
+  }
+  const blob = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(found.blob ?? "") ? found.blob : gitBlobId(found.text, commit);
+  const body = buildRunEvidence({
+    identity,
+    context,
+    payload,
+    env,
+    workflow: { path, ref: env.GITHUB_WORKFLOW_REF, commit, blob },
+    source,
+    config: source.config,
+    needs,
+    verdict,
+  });
+  const { text, digest } = sealEvidence(body);
+  const fallback = env.RUNNER_TEMP ? join(env.RUNNER_TEMP, EVIDENCE_FILE) : join(root, EVIDENCE_FILE);
+  const file = wanted ? (isAbsolute(wanted) ? wanted : resolve(root, wanted)) : fallback;
+  try {
+    writeEvidenceFile(file, text);
+  } catch (error) {
+    return { problem: `the evidence file can't be written (${error?.code ?? "error"})` };
+  }
+  // Outside Actions setOutputs prints the outputs; with --json, stdout holds the verdict document alone.
+  if (process.env.GITHUB_OUTPUT || !json) {
+    setOutputs({ "run-evidence": text, "run-evidence-digest": digest, "run-evidence-path": file });
+  }
+  return { digest, path: file };
+}
+
 export async function runResult({
   diagnose = diagnoseRun,
   root,
@@ -461,11 +545,16 @@ export async function runResult({
   planEvidence = "off",
   planAuthenticity = "off",
   bootstrap = "allow",
+  runEvidence = "off",
+  runEvidencePath = "",
   json = false,
   env = process.env,
   readAt = readFileAtCommit,
   readJobs = readRunJobs,
 }) {
+  if (!RUN_EVIDENCE.includes(runEvidence)) {
+    throw new Error(`ci-kit: run-evidence must be ${RUN_EVIDENCE.join(" or ")}`);
+  }
   if (!PLAN_EVIDENCE.includes(planEvidence)) {
     throw new Error(`ci-kit: plan-evidence must be ${PLAN_EVIDENCE.join(", ")}`);
   }
@@ -523,6 +612,12 @@ export async function runResult({
       readJobs,
     });
   }
+  if (source.config && runEvidence === "write" && planEvidence === "off") {
+    // Run evidence binds the verdict to the config the plan used: with plan-evidence on, its own
+    // checks already compare the digests; with it off, this does, and absent or other digests make
+    // the plan unusable, so every planned job must have succeeded.
+    checked = { ...checked, problems: [...checked.problems, ...configBindingProblems(needs, source.config, source)] };
+  }
   let verdict;
   let inventory = {};
   if (source.config) {
@@ -548,7 +643,29 @@ export async function runResult({
   }
   const result = source.config
     ? { ...verdict, lines: [describeSource(source), ...checked.lines, ...verdict.lines] }
-    : verdict;
+    : { ...verdict };
+  if (runEvidence === "write") {
+    const written = await writeRunEvidence({
+      root,
+      env,
+      context,
+      payload,
+      source,
+      needs,
+      verdict,
+      path: runEvidencePath,
+      json,
+      readAt,
+      token,
+    });
+    if (written.problem) {
+      // No evidence, no pass: a verdict that can't be recorded fails.
+      result.ok = false;
+      result.lines = [...result.lines, `FAIL evidence: ${written.problem}; none was written.`];
+    } else {
+      result.lines = [...result.lines, `Evidence: ${written.digest} (${written.path}).`];
+    }
+  }
   // Diagnostics come after the verdict and never change it: an error in them is a note.
   let diagnostics;
   try {
@@ -783,6 +900,70 @@ export async function runSettings({
     ].join("\n")
   );
   return report.compliant ? 0 : 1;
+}
+
+/**
+ * The `policy` action (#24): `ci-kit policy check` (src/policy.mjs) with the action's inputs and
+ * the run's token. The report goes to the log, the job summary and the `ok` and `report` outputs,
+ * and the step fails unless every required check was read and passes: a check the token couldn't
+ * read is unknown, never pass. It reads through GET requests only and changes no setting. An empty
+ * `branch` is the event's repository's default branch, then `main`.
+ */
+export async function runPolicyStep({
+  token,
+  repository = "",
+  branch = "",
+  configPath = DEFAULT_CONFIG_PATH,
+  check = "",
+  policyPath = "",
+  policyRepository = "",
+  policyRef = "",
+  payload = {},
+  env = process.env,
+  get,
+  out = log,
+}) {
+  const defaultBranch = payload?.repository?.default_branch;
+  const argv = ["check", "--json"];
+  for (const [name, value] of [
+    ["repository", repository],
+    ["branch", branch || (typeof defaultBranch === "string" ? defaultBranch : "")],
+    ["config", configPath],
+    ["check", check],
+    ["policy", policyPath],
+    ["policy-repository", policyRepository],
+    ["policy-ref", policyRef],
+  ]) {
+    if (value) argv.push(`--${name}`, value);
+  }
+  const printed = [];
+  const problems = [];
+  const code = await runPolicy({
+    argv,
+    env: { GITHUB_REPOSITORY: env.GITHUB_REPOSITORY ?? "", GITHUB_TOKEN: token ?? "" },
+    out: (text) => printed.push(text),
+    err: (text) => problems.push(text),
+    ...(get ? { get } : {}),
+  });
+  if (printed.length === 0) {
+    // A usage error: runPolicy wrote the message, then the usage line.
+    out(workflowCommand("error", problems[0] ?? "ci-kit policy: no report"));
+    return code === 0 ? 1 : code;
+  }
+  const report = JSON.parse(printed.join("\n"));
+  setOutputs({ ok: String(report.ok === true), report: jsonText(report, 0) });
+  if (report.error !== undefined) {
+    out(workflowCommand("error", `ci-kit policy: ${report.error}`));
+    summary(`### ci-kit policy: not shown compliant\n\n${markdownText(report.error)}`);
+    return code === 0 ? 1 : code;
+  }
+  const lines = policyLines(report);
+  for (const line of lines) out(line);
+  if (!report.ok) out(workflowCommand("error", lines.at(-1)));
+  summary(
+    [`### ci-kit policy: ${report.ok ? "compliant" : "not shown compliant"}`, "", ...codeBlock(lines)].join("\n")
+  );
+  return code;
 }
 
 /**

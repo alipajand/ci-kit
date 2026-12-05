@@ -41,7 +41,7 @@ Available in 1.6.0 ([#19](https://github.com/alipajand/ci-kit/issues/19)). The p
 - **Uncertain, never guessed.** A declared edge resolves only to a name in the base's graph or a `workspaceInputs` name. One that names anything else, including a name only the pull request's manifests declare, makes its dependent uncertain: every change it plans affects it, and so its dependents. The reason ends with `uncertain: <name> (<why>)`. A pull request therefore can't clear an uncertainty, and with it a job, by declaring a component.
 - **A bounded closure.** The plan follows each name once, so a cycle ends, and at most 1,000 edges deep. A longer chain of dependents plans `full`.
 - **Only more, never less.** Adding an edge of any kind never removes a selected job (`test/properties.test.js`). With neither key, the closure is the one 1.5.0 followed.
-- **Explained.** `ci-kit explain` follows the same edges: each affected name says what affected it, a declared or derived dependency with its kind and an uncertain name with its reason ([README](CLI.md#onboarding-commands)).
+- **Explained.** `ci-kit explain` follows the same edges: each affected name says what affected it, a declared or derived dependency with its kind and an uncertain name with its reason. `ci-kit explain <path>` (1.7.0) starts from one path: the components that own it, the chain of edges to each dependent with each edge's kind, source (`manifest`, `declared` or `derived`) and file and line, and the jobs a change to it selects, from the same planner ([CLI reference](CLI.md#onboarding-commands)).
 
 A spec that a client is generated from, with a workspace that depends on the client:
 

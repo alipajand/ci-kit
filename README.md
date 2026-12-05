@@ -8,7 +8,7 @@
 
 Change-aware CI for GitHub Actions. ci-kit decides which jobs a pull request needs, and checks at the end that every job ran as planned. This makes one required check, **CI result**, safe to lean on: a job skipped by mistake can't pass as "not needed".
 
-It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
+It ships as six JavaScript actions and a CLI (Node 22+, no runtime dependencies), configured by one file, `.github/ci-kit.json`. A playbook, [RULES.md](RULES.md), covers the workflow rules the linter checks and the ones it can't.
 
 | Action | What it does |
 | --- | --- |
@@ -16,6 +16,7 @@ It ships as five JavaScript actions and a CLI (Node 22+, no runtime dependencies
 | `ci-kit/result` | Judges `toJSON(needs)` against the plan and fails unless every job ran as required. This is the one required check. |
 | `ci-kit/merge-conflict` | Asks GitHub whether the pull request conflicts with its base, polling while `mergeable` is still being computed. |
 | `ci-kit/lint` | Checks the repository's workflows against the rules in RULES.md, and checks the config against the planned workflow. |
+| `ci-kit/policy` | Reports whether the branch rules, CODEOWNERS, the workflows and the config hold what CI result relies on ([Policy check](docs/CLI.md#policy-check)). Read-only; a check it can't read is unknown and fails the step. From 1.7.0. |
 | `ci-kit/verify` | The protected verifier. Runs after CI from the default branch, judges the run against the base's policy through the API, and posts the `ci-kit verify` check run. Not independently trusted until set up as [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) describes. |
 
 ## How it works
@@ -39,8 +40,10 @@ The plan job reads the change and the config, and decides which jobs the change 
 - **Trusted policy.** With `config-source: base`, a pull request is planned and judged by its base branch's config, and [plan evidence](#plan-evidence) lets the judge check, or recompute, the plan it was given.
 - **Merge queues and draft profiles.** A `merge_group` run can be planned from its own changes ([merge queues](#merge-queues)), and, from 1.6.0, a draft can run a cheap profile of jobs ([draft profiles](#draft-profiles)).
 - **Workflow rules.** `ci-kit lint` checks the workflows against the rules in [RULES.md](RULES.md), and checks the config against the planned workflow.
+- **Governance and diagnostics.** From 1.7.0, `ci-kit policy check` and the `policy` action report whether the branch rules, CODEOWNERS, the workflows and the config hold what CI result relies on, and CI result's summary says why a run is in the state it found and what to do, as `ci-kit diagnose` does locally.
+- **Run evidence.** From 1.7.0, CI result can record its verdict as canonical JSON (`ci-kit.evidence/v1`), and `ci-kit verify-evidence` checks a saved file offline for consistency. It is not a signature: [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#run-evidence) says what it proves and what it doesn't.
 - **A protected verifier.** An optional check that judges each run from the default branch, through the API, outside the pull request's control ([Protected verifier](#protected-verifier)).
-- **Onboarding commands.** `init`, `validate`, `doctor`, `explain`, `migrate`, `upgrade`, `generate` (the planned workflow) and `diff` (how a config change plans differently), with versioned `--json` contracts ([docs/CLI.md](docs/CLI.md)).
+- **Onboarding commands.** `init`, `validate`, `doctor`, `explain` (a change, or from 1.7.0 one path: what owns it, the chain of edges to each dependent and the jobs it selects), `migrate`, `upgrade`, `generate` (the planned workflow) and `diff` (how a config change plans differently), with versioned `--json` contracts ([docs/CLI.md](docs/CLI.md)).
 - **Verifiable releases.** Signed tags, a reproducible tarball, a CycloneDX SBOM, signed build provenance, and `ci-kit release verify` to check them ([docs/INSTALL.md](docs/INSTALL.md)).
 - **No runtime dependencies.** Node.js 22 or later; the actions install nothing.
 
@@ -54,7 +57,7 @@ A reusable workflow renames every check to `caller / job`, which breaks required
 This is the quick start: six steps from nothing to one required check, and a seventh that makes the verdict independent of the pull request's own workflow. The [guides](docs/guides/README.md) work through adoption, monorepos, release jobs, trusted config and merge queues with examples that ci-kit's CI executes, and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists the runtimes, the mode for each event and the action interfaces, generated from the source.
 
 1. Copy [templates/.github/ci-kit.json](templates/.github/ci-kit.json) and [templates/.github/workflows/ci.yml](templates/.github/workflows/ci.yml) into the repository, then rename the jobs and steps to match it.
-2. Pin every `alipajand/ci-kit/*@…` reference to the same release commit SHA, keeping the tag as a comment (`@<sha> # v1.6.0`). The template needs 1.4.0 or later, the first release with `config-source`. Dependabot's `github-actions` ecosystem then proposes upgrades; check each bump with `release verify-upgrade` ([Versions](#versions)).
+2. Pin every `alipajand/ci-kit/*@…` reference to the same release commit SHA, keeping the tag as a comment (`@<sha> # v1.7.0`). The template needs 1.4.0 or later, the first release with `config-source`. Dependabot's `github-actions` ecosystem then proposes upgrades; check each bump with `release verify-upgrade` ([Versions](#versions)).
 3. Wire each planned job the way the template does, and let `ci-kit lint` confirm the wiring:
    - the plan job exposes `mode` and one output per planned job: `<job>: ${{ fromJSON(steps.plan.outputs.jobs)['<job>'] }}`;
    - a planned job `needs` the plan job and runs `if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.<job> != 'false') }}`. This is fail-open: a failed or skipped plan runs the job;
@@ -70,7 +73,7 @@ This is the quick start: six steps from nothing to one required check, and a sev
 
 ### Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.6.0`, with `<sha>` the commit that the signed `v1.6.0` tag points to. Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable, every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades, and `ci-kit release verify-upgrade` checks one before you merge it.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.7.0`, with `<sha>` the commit that the signed `v1.7.0` tag points to. Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable, every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades, and `ci-kit release verify-upgrade` checks one before you merge it.
 
 [docs/INSTALL.md](docs/INSTALL.md) shows how to resolve a tag to its commit, verify a release (its signature, checksums, SBOM and provenance attestations) and rebuild it byte for byte, and covers each way to get ci-kit: the actions, the CLI from GitHub, the release tarball, and npm, which is prepared but not yet published.
 
@@ -126,7 +129,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 | `resultJob` | `result` | The job that runs `ci-kit/result`. |
 | `fullBranches` | `["main"]` | Base branches whose pull requests and pushes run every job. |
 | `fullLabels` | `[]` | Available in 1.3.2. Pull request labels (at most 50 characters each) that force a `full` plan on a ready pull request. CI result rejects a skipping plan while one is on. Add `labeled` and `unlabeled` to the workflow's `pull_request` types. |
-| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
+| `workspaces` | `[]` | Workspace directories: `apps/api` or `apps/*`. Each directory needs a `package.json`, a regular file of at most 1 MiB with no symbolic link on its path: the plan fails on one that isn't, and every job runs. A dependency on another workspace makes the dependent affected too, transitively. On a pull request the plan also reads the graph at the base commit and uses the owners and dependents from both, so the pull request's own manifests can only add impact. |
 | `components` | `[]` | Available in 1.4.0; `"docker"` and `"terraform"` in 1.5.0. Ecosystem adapters that read components and their dependencies from the repository's manifests: `"node"`, `"python"`, `"go"`, `"rust"`, `"jvm"` (Maven and Gradle), `"dotnet"` (MSBuild projects and solutions), `"ruby"` (Bundler and gemspecs), `"docker"` (Compose services and Dockerfiles), `"terraform"` (Terraform and OpenTofu modules), or `{ "adapter": "<id>", "include": [dirs] }`. Jobs select components by name in `workspaces`. The plan reads the graph at the base commit and in the checkout, a component only the pull request declares places no file, and a manifest an adapter can't read plans `full` for the changes it reaches. A root file a component reads, such as one a root-context `COPY` copies, runs its jobs without placing the file. See [docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md) for the compatibility matrix. The protected verifier doesn't read the component graphs yet: with `components` set it requires every job (1.4.1). |
 | `jobs` | required | Planned job id → `{ "workspaces": [names], "paths": [globs] }`. A job runs when an affected workspace or component is in its list, or when a changed file matches its paths. One job may claim `"*"`: every affected workspace or component no other job names. |
 | `workspaceInputs` | `{}` | Workspace name → globs outside its directory that also affect it, such as `db/**`. |
@@ -155,6 +158,7 @@ ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of eve
 | `ci-kit.actions.v1.json` | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
 | `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12). |
 | `ci-kit.<command>.v1.json` | The `--json` document of `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `migrate` and `upgrade` (`ci-kit.<command>/v1`), see [Onboarding commands](docs/CLI.md#onboarding-commands), and of `lint`, `settings`, `release` and `result`, which take `--json` too. |
+| `ci-kit.explain-path.v1.json` | The `--json` document of `ci-kit explain <path>` (`ci-kit.explain-path/v1`, 1.7.0): owners, edges with their provenance, chains and the jobs one path selects. |
 
 The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
 
@@ -185,7 +189,7 @@ The plan step also writes `evidence`: canonical JSON of what it saw and decided 
 
 A plan that fails a check is unusable: every planned job must have succeeded, and with `exactPlan` CI result fails. `ci-kit lint` fails (`plan-evidence`) when the result step checks evidence the plan job doesn't forward. The template uses `recompute`; the default stays `off` in 1.x.
 
-`plan-authenticity: api` (1.7.0, unreleased; with `verify` or `recompute`, and `actions: read` on the result job, plus `contents: read` when its checkout doesn't hold the run's commit) also checks where the evidence came from. The judge reads the workflow file this run executed (`GITHUB_WORKFLOW_REF` at `GITHUB_WORKFLOW_SHA`) and the run's jobs from the API, and requires:
+`plan-authenticity: api` (1.7.0; with `verify` or `recompute`, and `actions: read` on the result job, plus `contents: read` when its checkout doesn't hold the run's commit) also checks where the evidence came from. The judge reads the workflow file this run executed (`GITHUB_WORKFLOW_REF` at `GITHUB_WORKFLOW_SHA`) and the run's jobs from the API, and requires:
 
 - a plan job that does nothing but check out and plan ([RULES.md](RULES.md) rule 29; no `# ci-kit-ignore` counts here), whose `evidence` output is the plan step's own, and a result step that takes `needs: ${{ toJSON(needs) }}` and runs the same ci-kit as the plan step: the same `<owner>/ci-kit/<name>@<ref>`, or `$/<name>` in both, never `./<name>`, which runs whatever the job's checkout holds. The result step must be the ci-kit result action itself: the Marketplace wrapper fails on `api`, and `ci-kit result` in a `run:` step isn't found;
 - evidence whose `producer` names that job, that step and that action. Evidence without one (from a plan before 1.7.0) is unusable here: `api` never falls back to `off`;
@@ -196,6 +200,14 @@ Anything it can't read or match, an API error or a job listing shorter than the 
 With `plan-evidence` on, upgrading or rolling back the plan or result action alone isn't supported. Upgrade or roll back both together, preferably pinned to the same immutable commit SHA. The judge requires the evidence's ci-kit version to exactly match its own (since 1.6.0, when evidence began), so a plan and a result of different releases make the plan unusable and every job is required: never fewer. `producer` adds nothing to that: with `plan-authenticity` off, evidence without it is read as before, and only `api` requires it. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#plan-evidence-across-releases) lists each pair.
 
 `verify` and `recompute` are consistency checks, and `api` checks provenance inside the run. `verify` checks identity and agreement: it catches a plan made from another config, or from another run or commit. A plan step that was replaced or fed other inputs can still write evidence that is consistent with this run, and `verify` accepts it; `recompute` checks coverage and catches such a plan when it selects less than the judge's own. None of them proves a trusted planner ran: on a pull request the result step, and the choice to check authenticity at all, are part of the same workflow the pull request can edit. [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) covers what has to enforce policy from outside it.
+
+### Run evidence
+
+With `run-evidence: write` (1.7.0; default `off`), CI result also records its verdict as run evidence, `ci-kit.evidence/v1` ([schema](schema/ci-kit.evidence.v1.json)): canonical JSON naming the repository (name and numeric id), the run and attempt, the event, the commit and its base, the workflow file (path, ref, commit and git blob id), the config it used (source and SHA-256 digest), the plan as it received it, every job's result and the verdict, with a digest over the whole. It writes the file (`run-evidence-path`, default `ci-kit-evidence.json` in `RUNNER_TEMP`) and the `run-evidence`, `run-evidence-digest` and `run-evidence-path` outputs; identical inputs give identical bytes. A run whose evidence can't be written (a run value missing, the workflow file unreadable) fails.
+
+`run-evidence: write` also binds the verdict to the plan's config: the plan job must forward its `evidence` output (`ci-kit lint` checks, rule `plan-evidence`), and a plan whose config digest isn't the judge's, or that reports none, is unusable, so every planned job must have succeeded. The plan's evidence has carried its config digest since 1.6.0; a plan from an earlier release reports none.
+
+`ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha>` checks a saved file offline ([docs/CLI.md](docs/CLI.md#run-evidence)). That is a consistency check: anyone can write a consistent file. For who wrote it, attest the file with `actions/attest`; ci-kit signs nothing ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#run-evidence)).
 
 ### Merge queues
 
@@ -226,7 +238,7 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 
 ## What CI result requires
 
-- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, or, with `plan-authenticity: api`, didn't come from the plan step of this run's plan job, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, a skipping mode on any other event except a merge group that the judge's own base config and event let it scope ([merge queues](#merge-queues)), or `remerge`, which is disabled since 1.3.2.
+- **Plan job**: if it didn't succeed, or its outputs don't fit the event, or, with `plan-evidence` on, its evidence doesn't match the run or doesn't cover the judge's own plan, or, with `plan-authenticity: api`, didn't come from the plan step of this run's plan job, or, with `run-evidence: write`, reports a config digest other than the judge's or none, there is no usable plan and every planned job is required. A plan doesn't fit when it uses a skipping mode on a full branch, a skipping mode on a pull request with a `fullLabels` label, a skipping mode on any other event except a merge group that the judge's own base config and event let it scope ([merge queues](#merge-queues)), or `remerge`, which is disabled since 1.3.2.
 - **Always-run jobs**: success, except on a `markdown` plan or a draft.
 - **Planned jobs**: success when the plan says true. A job the plan didn't need may be skipped or succeed. With no usable plan, all of them are required. If `exactPlan` is enabled, an unusable plan fails the result even if every job succeeded, and a deselected planned job must report `skipped`. This option covers the plan and the `jobs` group.
 - **Release jobs**: success on a ready pull request into a full branch; elsewhere skipped or success. On a manual run, `manual.jobs` must succeed and the other release jobs must be skipped.
@@ -234,10 +246,11 @@ Globs are anchored at the repository root: `*` stays within one path segment, `*
 - A `draft` or `conflict` plan always fails. On a draft with a [draft profile](#draft-profiles), the profile jobs are required when the plan is usable, and a line reports how they went.
 - **No trusted config** (`config-source: base` and the base has none): every job in `needs` must succeed, every job the base's copy of this workflow made this job need must be in `needs`, every job the checkout's config names must be in `needs`, and a draft or a `draft`/`conflict` plan fails. With `bootstrap: require-inventory`, a run with no trusted inventory fails too.
 - With `config-source: base`, a base config that can't be read or parsed fails the result.
+- With `run-evidence: write`, a verdict whose [run evidence](#run-evidence) can't be written fails.
 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
-Since 1.7.0 (unreleased) the summary also has a **Diagnostics** section when something needs attention: each item names a class, the job, what happened and one "What to do" line. The classes are `unusable-plan` (each problem that discarded the plan is listed), `wiring` (a job missing from the result job's `needs`, a planned job whose guard skipped it when the plan job didn't succeed, a job that ran although `exactPlan` deselected it, a release job a manual run ran outside `manual.jobs`, the manual run's `sha` input), `failure`, `cancellation`, `timeout`, `required-skipped` (a usable plan required the job and something skipped it, or the plan job succeeded but CI result rejected its plan), `conflict` and `draft`. The diagnostics are worked out after the verdict, from the same `needs`, plan and config, and never change it: an error in them leaves the verdict, the log and the exit code as they were and adds a note. In the action a timeout reads as a `failure`, because `needs` reports it so; `ci-kit diagnose --run-id` tells them apart through the jobs API. No log is read.
+Since 1.7.0 the summary also has a **Diagnostics** section when something needs attention: each item names a class, the job, what happened and one "What to do" line. The classes are `unusable-plan` (each problem that discarded the plan is listed), `wiring` (a job missing from the result job's `needs`, a planned job whose guard skipped it when the plan job didn't succeed, a job that ran although `exactPlan` deselected it, a release job a manual run ran outside `manual.jobs`, the manual run's `sha` input), `failure`, `cancellation`, `timeout`, `required-skipped` (a usable plan required the job and something skipped it, or the plan job succeeded but CI result rejected its plan), `conflict` and `draft`. The diagnostics are worked out after the verdict, from the same `needs`, plan and config, and never change it: an error in them leaves the verdict, the log and the exit code as they were and adds a note. In the action a timeout reads as a `failure`, because `needs` reports it so; `ci-kit diagnose --run-id` tells them apart through the jobs API. No log is read.
 
 ## Protected verifier
 
@@ -268,9 +281,10 @@ npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint [--root .] [--confi
 | `generate` | 1.6.0 | The planned workflow from the config and the manifests ([Workflow generation](docs/CLI.md#workflow-generation)) |
 | `init`, `validate`, `doctor`, `explain` | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
 | `diff` | 1.6.0 | How the head's config plans a change differently from the base's ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
-| `diagnose` | Unreleased (1.7.0) | Why a run is in the state CI result found, and what to do ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
-| `policy check` | Unreleased (1.7.0) | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](docs/CLI.md#policy-check)) |
+| `diagnose` | 1.7.0 | Why a run is in the state CI result found, and what to do ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
+| `policy check` | 1.7.0 | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](docs/CLI.md#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](docs/CLI.md#onboarding-commands)) |
+| `verify-evidence` | 1.7.0 | Check saved run evidence offline against a repository and commit ([Run evidence](docs/CLI.md#run-evidence)) |
 
 npm 12 refuses git-hosted packages unless `--allow-git=all` is passed, which is why the flag is there. [docs/CLI.md](docs/CLI.md) has every command's options, its `--json` contract and its exit codes.
 
@@ -304,7 +318,7 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 
 ## Project status
 
-The latest release is 1.6.0: the dependency graph across ecosystems (`workspaceDependencies`, `crossEcosystemEdges`), `ci-kit generate` and `diff`, and draft profiles. [CHANGELOG.md](CHANGELOG.md) lists its known limitations, and `main`'s work toward the next release under "Unreleased". The protected verifier doesn't yet reconstruct the component graphs in production ([#26](https://github.com/alipajand/ci-kit/issues/26)): with `components` or `crossEcosystemEdges` set it requires every job. The npm package and the Marketplace listing are prepared but not published, and the protected verifier works only once set up with its own GitHub App; ci-kit's own repository doesn't require it yet.
+The latest release is 1.7.0: repository governance (`ci-kit policy check` and the `policy` action), CI failure diagnostics (`ci-kit diagnose`), plan evidence authenticity (`plan-authenticity: api`), run evidence (`ci-kit.evidence/v1` and `ci-kit verify-evidence`), `ci-kit explain <path>`, and checkout readers that refuse symbolic links and unbounded reads. [CHANGELOG.md](CHANGELOG.md) lists its known limitations, and `main`'s work toward the next release under "Unreleased". The protected verifier doesn't yet reconstruct the component graphs in production ([#26](https://github.com/alipajand/ci-kit/issues/26)): with `components` or `crossEcosystemEdges` set it requires every job, and what activating it still needs is tracked in [#99](https://github.com/alipajand/ci-kit/issues/99). The npm package and the Marketplace listing are prepared but not published, and the protected verifier works only once set up with its own GitHub App; ci-kit's own repository doesn't require it yet.
 
 ## Developing
 

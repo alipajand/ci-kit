@@ -8,7 +8,7 @@
  *                                                           (reads the Actions environment)
  *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
  *                 [--plan-evidence off|verify|recompute] [--plan-authenticity off|api]
- *                 [--bootstrap allow|require-inventory] [--json]
+ *                 [--bootstrap allow|require-inventory] [--run-evidence off|write] [--run-evidence-path <file>] [--json]
  *                                                           (NEEDS='${{ toJSON(needs) }}')
  *   ci-kit merge-conflict [--fail]                           (GITHUB_TOKEN, the event payload)
  *   ci-kit settings [--root <dir>] [--config <path>] [--repository <owner/name>] [--branch <name>]
@@ -26,6 +26,8 @@
  *   ci-kit doctor [--root <dir>] [--config <path>] [--json]
  *   ci-kit explain --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *                  [--config <path>] [--json]
+ *   ci-kit explain <path> [--ref <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
+ *                  [--config <path>] [--json]                (what owns one path, and what it selects)
  *   ci-kit diff --base <rev> [--head <rev>] [--branch <name>] [--label <name>]... [--root <dir>]
  *               [--config <path>] [--json]               (the plan with the base's config and the head's)
  *   ci-kit diagnose [--needs <file>] [--run-id <id> [--attempt <n>]] [--repository <owner/name>] [--event <name>]
@@ -40,6 +42,9 @@
  *                                                       (GITHUB_TOKEN optional; read-only GET requests)
  *          (the convention commands, src/cli.mjs: strict arguments, a contract id on --json,
  *           exit 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O)
+ *   ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha> [--base <sha>] [--workflow <path>]
+ *                          [--workflow-blob <sha>] [--config-digest <sha256:hex>] [--run-id <id>] [--attempt <n>] [--json]
+ *                                     (offline: reads the file only; `ci-kit verify <evidence.json> ...` is the same)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
@@ -70,9 +75,10 @@ import { runPolicy } from "../src/policy.mjs";
 import { isReleaseTag } from "../src/release.mjs";
 import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
+import { runVerifyEvidence } from "../src/verify-evidence.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -103,6 +109,7 @@ const CONVENTION_COMMANDS = {
   migrate: runMigrate,
   upgrade: runUpgrade,
   policy: runPolicy,
+  "verify-evidence": runVerifyEvidence,
 };
 
 /** The config path a validate or migrate run names, for its failure document: the default when it's not plain. */
@@ -142,6 +149,7 @@ const FAILURE_DOCUMENT = {
   diagnose: (_args, message) => ({ error: message }),
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
+  "verify-evidence": (_args, message) => ({ evidence: null, problems: [{ check: "read", message }] }),
   upgrade: (args, message) => ({
     dryRun: args.includes("--dry-run"),
     // upgrade checks --to before anything that can throw; the fallback only keeps the shape.
@@ -179,6 +187,11 @@ async function main(argv) {
   if (Object.hasOwn(CONVENTION_COMMANDS, command)) {
     return runConvention(command, args);
   }
+  if (command === "verify" && args.length > 0 && !args[0].startsWith("--")) {
+    // `ci-kit verify <evidence.json> --repo <owner/name> --sha <sha>` (#26): a file argument is
+    // saved run evidence. The protected verifier takes options only, so it never sees one.
+    return runConvention("verify-evidence", args);
+  }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
   const configSource = arg(args, "config-source", "workspace");
@@ -199,6 +212,8 @@ async function main(argv) {
         planEvidence: arg(args, "plan-evidence", "off"),
         planAuthenticity: arg(args, "plan-authenticity", "off"),
         bootstrap: arg(args, "bootstrap", "allow"),
+        runEvidence: arg(args, "run-evidence", "off"),
+        runEvidencePath: arg(args, "run-evidence-path", ""),
         json: args.includes("--json"),
         payload: eventPayload(),
       });

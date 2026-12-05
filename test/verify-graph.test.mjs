@@ -1178,7 +1178,7 @@ describe("component graph reconstruction: shared budget, deadline and retry (#26
     assert.equal(CACHE_LIMITS.bytes, 64 * 1024 * 1024);
     assert.equal(CACHE_LIMITS.entries, 20_000);
     assert.equal(VERIFIER_LIMITS.requests, 500);
-    assert.ok(VERIFIER_LIMITS.reserve > 0);
+    assert.equal(VERIFIER_LIMITS.reserve, 100);
     assert.equal(VERIFIER_LIMITS.quotaFloor, 1000);
     assert.equal(VERIFIER_LIMITS.quotaShare, 0.2);
     assert.equal(VERIFIER_LIMITS.attempts, 2);

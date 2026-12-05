@@ -527,6 +527,39 @@ function listTree(root, sha, dir) {
     .map((match) => ({ mode: match[1], type: match[2], name: match[3] }));
 }
 
+/**
+ * What `path` (repository-relative, "" for the root) is at commit `sha`, and the files it stands
+ * for: `{ kind: "file", files: [path] }` for a file (a symbolic link or a submodule included),
+ * `{ kind: "directory", files }` for a directory, with every path git tracks below it, sorted,
+ * or `{ kind: "absent", files: [] }`. The path is matched literally (`--literal-pathspecs`), never
+ * as a glob. Throws when the clone doesn't hold the commit or git can't list it.
+ */
+export function pathAtCommit(root, sha, path) {
+  requireCommit(root, sha);
+  const literal = (args) => gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", ...args]);
+  let kind = "directory";
+  if (path !== "") {
+    const entry = literal([sha, "--", path]);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't list ${path} at ${sha.slice(0, 9)}`);
+    }
+    const match = entry.stdout.split("\0").find((line) => line.endsWith(`\t${path}`));
+    if (!match) {
+      return { kind: "absent", files: [] };
+    }
+    kind = match.split(" ")[1] === "tree" ? "directory" : "file";
+  }
+  if (kind === "file") {
+    return { kind, files: [path] };
+  }
+  const listed = literal(["-r", "--name-only", sha, ...(path === "" ? [] : ["--", path])]);
+  if (listed.status !== 0) {
+    throw new Error(`git couldn't list ${path || "the root"} at ${sha.slice(0, 9)}`);
+  }
+  const files = listed.stdout.split("\0").filter(Boolean);
+  return { kind, files: files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
+}
+
 /** The text of `path` at commit `sha`, or null when the commit has no such file. */
 export function readBlobAtCommit(root, sha, path) {
   requireCommit(root, sha);
@@ -542,7 +575,8 @@ export function readBlobAtCommit(root, sha, path) {
 }
 
 /**
- * The text of `path` at commit `sha`, or null when the commit has no such file. Reads from git
+ * The text of `path` at commit `sha` (`{ text, via, blob }`, `blob` the git blob id of the file
+ * when the reader reports one), or null when the commit has no such file. Reads from git
  * when the commit is in the clone (a full plan checkout), otherwise from the contents API with
  * the run's token (a shallow result job). Anything that isn't a clear answer throws, so a caller
  * can't mistake an error for "no file". `sha` must be a full commit SHA and `path` a plain
@@ -574,7 +608,7 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
     if (blob.status !== 0) {
       throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
     }
-    return { text: blob.stdout, via: "git" };
+    return { text: blob.stdout, via: "git", blob: oid };
   }
   if (!repository) {
     throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone, and there is no repository to ask the API`);
@@ -619,7 +653,8 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
   }
-  return { text: Buffer.from(body.content, "base64").toString("utf8"), via: "api" };
+  const blob = typeof body.sha === "string" && /^[0-9a-f]{40,64}$/.test(body.sha) ? body.sha : "";
+  return { text: Buffer.from(body.content, "base64").toString("utf8"), via: "api", blob };
 }
 
 const BRANCH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
@@ -958,8 +993,10 @@ export const VERIFIER_LIMITS = Object.freeze({
    * Of those, the requests only the mandatory checks may use: the run's jobs and its attempt,
    * and the verifier's own check run. What only narrows the plan (the workspace and component
    * graphs) stops short of them, and then every job is required.
+   * 100, the reserve the acceptance decision approved: an inferred count of the mandatory
+   * checks (32 attempts) was never measured or accepted, so it doesn't replace it (#26).
    */
-  reserve: 32,
+  reserve: 100,
   /** The primary rate limit's remaining quota below which the component graphs aren't read. */
   quotaFloor: 1000,
   /** The same, as a share of the limit: the larger of the two applies. */
