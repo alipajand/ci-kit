@@ -352,6 +352,13 @@ export function internalProblems(document) {
     if (plan.result !== "success" || plan.problems.length > 0) {
       add("consistency", "a usable plan has problems, or its job didn't succeed");
     }
+    // Writing run evidence reads the plan's evidence: a usable plan had one, and so a digest.
+    if (plan.evidenceDigest === "") {
+      add("consistency", "a usable plan names no plan evidence digest");
+    }
+  }
+  if (plan && plan.result !== (results[plan.job] ?? "missing")) {
+    add("consistency", `the plan job's result is ${plan.result}, but its recorded result isn't`);
   }
   if (plan && !plan.usable && plan.problems.length === 0) {
     add("consistency", "an unusable plan names no problem");

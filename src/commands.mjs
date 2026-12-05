@@ -465,7 +465,19 @@ export async function planEvidenceProblems({
  * or `{ problem }` when the run can't be named or its workflow file can't be read; nothing is
  * written then.
  */
-async function writeRunEvidence({ root, env, context, payload, source, needs, verdict, path: wanted, readAt, token }) {
+async function writeRunEvidence({
+  root,
+  env,
+  context,
+  payload,
+  source,
+  needs,
+  verdict,
+  path: wanted,
+  readAt,
+  token,
+  json,
+}) {
   const identity = runOf(env);
   if (identity.problem) {
     return { problem: identity.problem };
@@ -504,7 +516,10 @@ async function writeRunEvidence({ root, env, context, payload, source, needs, ve
   } catch (error) {
     return { problem: `the evidence file can't be written (${error?.code ?? "error"})` };
   }
-  setOutputs({ "run-evidence": text, "run-evidence-digest": digest, "run-evidence-path": file });
+  // Outside Actions setOutputs prints the outputs; with --json, stdout holds the verdict document alone.
+  if (process.env.GITHUB_OUTPUT || !json) {
+    setOutputs({ "run-evidence": text, "run-evidence-digest": digest, "run-evidence-path": file });
+  }
   return { digest, path: file };
 }
 
@@ -629,6 +644,7 @@ export async function runResult({
       needs,
       verdict,
       path: runEvidencePath,
+      json,
       readAt,
       token,
     });

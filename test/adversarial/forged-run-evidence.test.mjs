@@ -160,6 +160,12 @@ describe("adversarial: forged run evidence", () => {
     assert.ok(checks(silent.text).includes("consistency"), "an unusable plan names its problem");
     const empty = sealEvidence({ ...body(), plan: { ...body().plan, problems: ["x"] } });
     assert.ok(checks(empty.text).includes("consistency"), "a usable plan has no problem");
+    const undigested = sealEvidence({ ...body(), plan: { ...body().plan, evidenceDigest: "" } });
+    assert.deepEqual(checks(undigested.text), ["consistency"], "a usable plan read the plan's evidence");
+    const contradicted = sealEvidence({ ...body(), results: { ...body().results, changes: "skipped" } });
+    assert.deepEqual(checks(contradicted.text), ["consistency"], "the plan job's result twice, differently");
+    const unrecorded = sealEvidence({ ...body(), results: { "test-api": "success", "test-web": "skipped" } });
+    assert.deepEqual(checks(unrecorded.text), ["consistency"], "the plan job's result missing from the results");
     const pushed = sealEvidence({ ...body(), event: "push" });
     assert.deepEqual(checks(pushed.text), ["consistency"], "a pull request on a push run");
     const bootstrap = sealEvidence({ ...body(), config: { ...body().config, source: "bootstrap" } });
@@ -167,7 +173,7 @@ describe("adversarial: forged run evidence", () => {
     const nobase = sealEvidence({ ...body(), config: { ...body().config, commit: "" } });
     assert.deepEqual(checks(nobase.text), ["consistency"]);
     const none = sealEvidence({ ...body(), results: {}, plan: { ...body().plan, jobs: {} } });
-    assert.deepEqual(checks(none.text), ["verdict"]);
+    assert.deepEqual(checks(none.text), ["consistency", "verdict"], "no results, the plan job's included");
   });
 
   it("rejects replay from another repository, commit, run, attempt or pull request", () => {

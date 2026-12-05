@@ -183,6 +183,28 @@ describe("run evidence: CI result --run-evidence write", () => {
     });
   });
 
+  it("keeps --json stdout to the verdict document outside Actions (no GITHUB_OUTPUT)", () => {
+    const s = scenario();
+    const file = join(mkdtempSync(join(tmpdir(), "ci-kit-evidence-")), "evidence.json");
+    const judged = run("result", s.root, {
+      payload: s.payload,
+      env: { ...s.env, GITHUB_OUTPUT: "", NEEDS: JSON.stringify(needsFor(planOf(s).outputs)) },
+      args: ["--config-source", "base", "--run-evidence", "write", "--run-evidence-path", file, "--json"],
+    });
+    assert.equal(judged.status, 0, judged.stdout);
+    const document = JSON.parse(judged.stdout);
+    assert.equal(document.version, "ci-kit.result/v1");
+    assert.ok(document.lines.some((line) => line.startsWith("Evidence: sha256:")));
+    assert.ok(existsSync(file));
+    // Without --json, outside Actions, the outputs are printed as before.
+    const text = run("result", s.root, {
+      payload: s.payload,
+      env: { ...s.env, GITHUB_OUTPUT: "", NEEDS: JSON.stringify(needsFor(planOf(s).outputs)) },
+      args: ["--config-source", "base", "--run-evidence", "write", "--run-evidence-path", file],
+    });
+    assert.match(text.stdout, /run-evidence-digest/);
+  });
+
   it("writes the same bytes for the same run, whatever the file", () => {
     const s = scenario();
     const needs = needsFor(planOf(s).outputs);
@@ -434,7 +456,7 @@ describe("ci-kit verify-evidence: arguments", () => {
     const { text } = sealEvidence({
       ...body,
       ciKit: "1.7.0",
-      plan: { ...body.plan, configDigest: `sha256:${"4".repeat(64)}` },
+      plan: { ...body.plan, configDigest: `sha256:${"4".repeat(64)}`, evidenceDigest: `sha256:${"5".repeat(64)}` },
     });
     const file = join(mkdtempSync(join(tmpdir(), "ci-kit-evidence-")), "evidence.json");
     writeFileSync(file, `${text}\n`);

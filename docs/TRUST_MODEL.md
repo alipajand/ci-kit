@@ -65,7 +65,8 @@ and check both, the attestation first:
 
 <!-- doctest: skip network: gh reads the attestation from GitHub; REPOSITORY and SHA are yours -->
 ```bash
-gh attestation verify evidence.json --repo "$REPOSITORY" --signer-workflow "$REPOSITORY/.github/workflows/ci.yml"
+gh attestation verify evidence.json --repo "$REPOSITORY" --signer-workflow "$REPOSITORY/.github/workflows/ci.yml" \
+  --predicate-type https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.evidence.v1.json
 ci-kit verify-evidence evidence.json --repo "$REPOSITORY" --sha "$SHA"
 ```
 

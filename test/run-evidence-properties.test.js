@@ -61,7 +61,7 @@ const evidenceBody = fc
       reason,
       jobs: Object.fromEntries(jobs.map((job) => [job, true])),
       configDigest: `sha256:${"3".repeat(64)}`,
-      evidenceDigest: "",
+      evidenceDigest: `sha256:${"4".repeat(64)}`,
       usable: true,
       problems: [],
     },

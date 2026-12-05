@@ -2,7 +2,7 @@
   "version": "ci-kit.verify-evidence/v1",
   "ok": false,
   "evidence": {
-    "digest": "sha256:8821d44c1d011912d547cb398b22346c3281978550dfcb0bf0dc45696f00b1c7",
+    "digest": "sha256:ef2d49e9b845dac2bab9af0ee51455d6b819bb323567e818bd86e759f1ef9489",
     "repository": "acme/repo",
     "commit": "1111111111111111111111111111111111111111",
     "run": {
