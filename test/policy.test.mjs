@@ -1087,7 +1087,10 @@ describe("the policy action (policy/action.yml)", () => {
       ...options,
     });
     const log = lines.join("\n");
-    const outputs = outputsOf(readFileSync(process.env.GITHUB_OUTPUT, "utf8"));
+    // A Windows runner ends each line of the file at CR LF, and reads it that way.
+    const outputs = outputsOf(readFileSync(process.env.GITHUB_OUTPUT, "utf8"), {
+      windows: process.platform === "win32",
+    });
     const summary = readFileSync(process.env.GITHUB_STEP_SUMMARY, "utf8");
     for (const text of [log, summary, JSON.stringify(outputs)]) {
       assert.ok(!text.includes("t0ken"), "the token is never printed");
