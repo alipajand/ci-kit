@@ -462,6 +462,7 @@ describe("release check with injected git and npm", () => {
       if (key.startsWith("show-ref --verify --quiet refs/heads/")) return { status: 0, stdout: "" };
       if (key.startsWith("show-ref --verify --quiet refs/tags/")) return { status: 1, stdout: "" };
       if (args[0] === "merge-base") return { status: 0, stdout: "" };
+      if (args[0] === "rev-list" && args[1] === "--first-parent") return { status: 0, stdout: `${"b".repeat(40)}\n` };
       if (key === "ls-files -z") return { status: 0, stdout: "README.md\0CHANGELOG.md\0" };
       if (key === "config --get gpg.format") return { status: 1, stdout: "" };
       if (key === "config --get user.signingkey") return { status: 0, stdout: `${KEY_ID}\n` };
@@ -889,8 +890,47 @@ describe("release check with injected git and npm", () => {
       0
     );
     assert.match(log.text(), /Ready: all 12 check\(s\) passed\./);
-    assert.match(log.text(), /Tagging is yours: git tag -s v1\.0\.0/);
+    // The tag names the commit it targets: never whatever HEAD is wherever it runs (#110).
+    assert.match(log.text(), new RegExp(`Tagging is yours: git tag -s v1\\.0\\.0 -m v1\\.0\\.0 ${"b".repeat(40)},`));
+    assert.match(log.text(), /rerun with --commit <sha>/);
     assert.ok(!log.text().includes("::error"));
+
+    const accepted = capture();
+    const argv = ["check", "--commit", "b".repeat(40)];
+    assert.equal(
+      await runRelease({ argv, root, env: {}, out: accepted.out, writeSummary: () => {}, checks: deps() }),
+      0
+    );
+    assert.ok(!accepted.text().includes("rerun with --commit"));
+  });
+
+  it("fails a HEAD that is in main only through a merge's second parent, or isn't the accepted commit", () => {
+    const head = "b".repeat(40);
+    const merge = "c".repeat(40);
+    const secondParent = byId(
+      releaseCheck({
+        root,
+        only: ["branch"],
+        ...deps({ "rev-list --first-parent refs/heads/main": { status: 0, stdout: `${merge}\n` } }),
+      })
+    );
+    assert.equal(secondParent.branch.status, "fail");
+    assert.match(secondParent.branch.detail, /only through a merge/);
+    const unlisted = byId(
+      releaseCheck({
+        root,
+        only: ["branch"],
+        ...deps({ "rev-list --first-parent refs/heads/main": { status: 128, stdout: "" } }),
+      })
+    );
+    assert.match(unlisted.branch.detail, /couldn't list/);
+    const other = byId(releaseCheck({ root, only: ["branch"], commit: merge, ...deps() }));
+    assert.equal(other.branch.status, "fail");
+    assert.match(other.branch.detail, new RegExp(`isn't the accepted commit ${merge.slice(0, 12)}`));
+    const same = byId(releaseCheck({ root, only: ["branch"], commit: head, ...deps() }));
+    assert.equal(same.branch.status, "pass", same.branch.detail);
+    assert.match(same.branch.detail, /the accepted commit/);
+    assert.match(parseReleaseArgs(["check", "--commit", "abc"]).error, /full 40-character/);
   });
 });
 
@@ -1054,12 +1094,16 @@ describe("the release workflow's tag check", () => {
     ["a tag that names another version", {}, "v1.0.1", false],
     ["a malformed tag", {}, "vnext", false],
     ["a commit that isn't on main", { offMain: true }, "v1.0.0", false],
+    // #110: v1.7.0 tagged the release pull request's head, which main has only as a merge's second parent.
+    // The old shell step passed it (contained in main); the first-parent check fails it.
+    ["a release pull request's head instead of its merge commit", { prHead: true, oldPasses: true }, "v1.0.0", false],
+    ["the release pull request's merge commit", { prMerge: true }, "v1.0.0", true],
     ["no CHANGELOG section", { changelog: "# Changelog\n\n## 0.9.0 (2026-01-01)\n" }, "v1.0.0", false],
     // Only the dated-heading and Unreleased checks, which the workflow doesn't run, catch these.
     ["an undated section", { changelog: "## 1.0.0 soon\n" }, "v1.0.0", true],
     ["leftover Unreleased entries", { changelog: "## Unreleased\n- x\n\n## 1.0.0 (2026-11-28)\n" }, "v1.0.0", true],
   ];
-  for (const [name, { offMain, changelog }, tag, passes] of cases) {
+  for (const [name, { offMain, prHead, prMerge, oldPasses, changelog }, tag, passes] of cases) {
     it(`decides ${name} as the shell step did`, () => {
       const repo = releasableRepo({ changelog });
       repos.push(repo);
@@ -1069,6 +1113,21 @@ describe("the release workflow's tag check", () => {
         writeFileSync(join(repo.root, "lib", "extra.js"), "export default 2;\n");
         repo.git("add", ".");
         repo.git("commit", "-qm", "off main");
+      }
+      if (prHead || prMerge) {
+        // A release pull request: a branch off main, merged with a merge commit as the ruleset does.
+        repo.git("checkout", "-q", "-b", "release");
+        writeFileSync(join(repo.root, "lib", "extra.js"), "export default 2;\n");
+        repo.git("add", ".");
+        repo.git("commit", "-qm", "release");
+        repo.git("checkout", "-q", "main");
+        writeFileSync(join(repo.root, "lib", "other.js"), "export default 3;\n");
+        repo.git("add", ".");
+        repo.git("commit", "-qm", "meanwhile on main");
+        repo.git("merge", "-q", "--no-ff", "--no-edit", "release");
+        repo.git("push", "-q", "origin", "main");
+        repo.git("fetch", "-q", "origin");
+        repo.git("checkout", "-q", prHead ? "release" : "main");
       }
       repo.git("checkout", "-q", "--detach");
       const sha = repo.git("rev-parse", "HEAD").trim();
@@ -1083,9 +1142,10 @@ describe("the release workflow's tag check", () => {
         ...env,
         GITHUB_ACTIONS: "true",
       });
-      assert.equal(old.status === 0, passes, old.stdout);
+      assert.equal(old.status === 0, oldPasses ?? passes, old.stdout);
       assert.equal(now.status === 0, passes, now.stdout);
       if (!passes) assert.match(now.stdout, /^::error title=ci-kit release check::/m);
+      if (prHead) assert.match(now.stdout, /only through a merge/);
       assert.deepEqual(snapshot(repo), before);
     });
   }

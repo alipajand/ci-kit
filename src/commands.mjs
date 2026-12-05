@@ -1005,6 +1005,7 @@ export async function runRelease({
       root,
       tag: options.tag,
       branch: options.branch,
+      commit: options.commit,
       only,
       signersFile: options.signers,
       sbomFile: options.sbom,
@@ -1014,10 +1015,15 @@ export async function runRelease({
     });
     report = renderReleaseCheck(checked, { skipped: CHECKS.length - checked.results.length });
     report.results = checked.results;
-    if (report.failed === 0 && options.only === undefined && checked.tag) {
+    if (report.failed === 0 && options.only === undefined && checked.tag && checked.head) {
+      // The tag names its commit: a tag made from whatever HEAD is wherever it runs is how v1.7.0
+      // came to tag a pull request's head (#110).
       report.lines.push(
-        `Tagging is yours: git tag -s ${checked.tag} -m ${checked.tag}, then git push origin ${checked.tag}.`
+        `Tagging is yours: git tag -s ${checked.tag} -m ${checked.tag} ${checked.head}, then git push origin ${checked.tag}.`
       );
+      if (options.commit === undefined) {
+        report.lines.push(`Tag only the commit you accepted: rerun with --commit <sha> to check HEAD is that commit.`);
+      }
     }
   } else {
     let pkg;
