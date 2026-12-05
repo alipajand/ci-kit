@@ -9,7 +9,7 @@
  * reason in the same comment.
  */
 
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutReader, MAX_MANIFEST_BYTES } from "./adapters/reader.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
@@ -773,17 +773,31 @@ export function planConfigSource(text, planJob) {
 export function lintRepository(root, configPath = DEFAULT_CONFIG_PATH) {
   const findings = [];
   let config = null;
-  if (existsSync(join(root, configPath))) {
-    try {
-      config = loadConfig(root, configPath);
-    } catch (error) {
+  try {
+    config = loadConfig(root, configPath);
+  } catch (error) {
+    // Only a path with no link on it, whose file isn't there, is absent: no config. Anything
+    // else, a linked config included (a dangling link too), is a finding.
+    if (!/\(ENOENT\)$/.test(error.message)) {
       findings.push(finding("config", configPath, null, error.message));
     }
   }
   const dir = join(root, ".github/workflows");
-  // Before it is listed: a linked .github or .github/workflows would list a directory outside the
-  // checkout, whose file names would then reach lint's output.
-  if (existsSync(dir) && realpathSync(dir) !== join(realpathSync(root), ".github/workflows")) {
+  // Before it is listed: a linked .github or .github/workflows, dangling or not, would list a
+  // directory outside the checkout (or read as no workflows), and the names in it would reach
+  // lint's output.
+  const isLink = (path) => {
+    try {
+      return lstatSync(join(root, path)).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
+  if (
+    isLink(".github") ||
+    isLink(".github/workflows") ||
+    (existsSync(dir) && realpathSync(dir) !== join(realpathSync(root), ".github/workflows"))
+  ) {
     throw new Error(".github/workflows is or passes through a symbolic link");
   }
   const files = existsSync(dir)

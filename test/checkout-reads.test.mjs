@@ -18,6 +18,7 @@ import { describe, it } from "node:test";
 import { checkoutReader, MAX_MANIFEST_BYTES, readCheckoutFile } from "../src/adapters/reader.mjs";
 import { loadConfig, MAX_CONFIG_BYTES, readConfigText } from "../src/config.mjs";
 import { resolveConfig } from "../src/config-source.mjs";
+import { readConfigFile } from "../src/generate.mjs";
 import { lintRepository } from "../src/lint.mjs";
 import { readWorkspaces } from "../src/workspaces.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
@@ -175,6 +176,11 @@ describe("reading the checkout", () => {
         }
       );
     }
+    // A dangling link is no less a link: refused, never read as "no workflows".
+    const dangling = checkout();
+    mkdirSync(join(dangling, ".github"));
+    symlinkSync(join(away2, "nothing-here"), join(dangling, ".github/workflows"), "junction");
+    assert.throws(() => lintRepository(dangling), /^Error: \.github\/workflows is or passes through a symbolic link$/);
     // A linked config becomes a finding that doesn't quote the file either.
     const configured = checkout();
     mkdirSync(join(configured, ".github"));
@@ -183,6 +189,33 @@ describe("reading the checkout", () => {
     assert.equal(findings[0].rule, "config");
     assert.match(findings[0].message, /symbolic link/);
     assert.doesNotMatch(JSON.stringify(findings), new RegExp(SECRET));
+    // A dangling config link is a finding too, not "no config".
+    const danglingConfig = checkout();
+    mkdirSync(join(danglingConfig, ".github"));
+    symlinkSync(join(away, "missing.json"), join(danglingConfig, ".github/ci-kit.json"), "file");
+    const fromDangling = lintRepository(danglingConfig);
+    assert.equal(fromDangling.length, 1);
+    assert.equal(fromDangling[0].rule, "config");
+    assert.match(fromDangling[0].message, /symbolic link/);
+    // No config at all is still no finding.
+    assert.deepEqual(lintRepository(checkout()), []);
+  });
+
+  it("generate refuses a config larger than the plan reads", () => {
+    const root = checkout();
+    mkdirSync(join(root, ".github"));
+    const text = '{"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}';
+    writeFileSync(join(root, ".github/ci-kit.json"), text + " ".repeat(MAX_CONFIG_BYTES - text.length));
+    assert.equal(readConfigFile(root, ".github/ci-kit.json").length, MAX_CONFIG_BYTES);
+    writeFileSync(join(root, ".github/ci-kit.json"), text + " ".repeat(MAX_CONFIG_BYTES + 1 - text.length));
+    assert.throws(
+      () => readConfigFile(root, ".github/ci-kit.json"),
+      (error) => {
+        assert.match(error.message, /\.github\/ci-kit\.json is larger than 1048576 bytes/);
+        assert.equal(error.exit, 4);
+        return true;
+      }
+    );
   });
 
   it("refuses a FIFO without waiting on it", { skip: process.platform === "win32" && "no FIFOs on Windows" }, () => {

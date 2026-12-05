@@ -34,7 +34,7 @@
  * `init`, it previews by default and has no flag that replaces a file.
  */
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ADAPTER_IDS, checkoutReader, scanAdapter } from "./adapters/index.mjs";
 import { commandTool } from "./adapters/node.mjs";
@@ -51,7 +51,7 @@ import {
   usageText,
   writeTarget,
 } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, parseConfig, repositoryPath } from "./config.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { loadSchema } from "./json-schema.mjs";
 import { lintWorkflow } from "./lint.mjs";
@@ -848,7 +848,20 @@ export function readConfigFile(root, path, { between = () => {} } = {}) {
     if (!opened.isFile() || !same(opened, before) || !same(opened, after)) {
       throw new GenerateError(`${path} changed while generate read it; run it again`, EXIT.environment);
     }
-    return readFileSync(handle, "utf8");
+    // The plan, result and lint read the checkout's config to at most MAX_CONFIG_BYTES: one
+    // larger is refused here too, so a workflow is never generated for a config they refuse.
+    const tooLarge = () => new GenerateError(`${path} is larger than ${MAX_CONFIG_BYTES} bytes`, EXIT.environment);
+    if (opened.size > MAX_CONFIG_BYTES) throw tooLarge();
+    const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+    let length = 0;
+    for (
+      let got;
+      length < buffer.length && (got = readSync(handle, buffer, length, buffer.length - length, null)) > 0;
+    ) {
+      length += got;
+    }
+    if (length > MAX_CONFIG_BYTES) throw tooLarge();
+    return buffer.toString("utf8", 0, length);
   } catch (error) {
     throw unsafe(error);
   } finally {
