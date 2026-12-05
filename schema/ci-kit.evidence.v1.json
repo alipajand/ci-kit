@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.evidence.v1.json",
+  "title": "ci-kit run evidence, version 1",
+  "description": "A portable record of one CI result verdict: what was judged (repository, run, event, commit, base, workflow, config), the plan as the judge saw it, every job's result, and the verdict. The result action writes it with run-evidence: write; ci-kit verify-evidence checks it offline. The text is canonical JSON (object keys sorted by UTF-16 code unit, no insignificant whitespace, strings as JSON.stringify writes them, numbers only as safe integers) followed by one line feed, so identical inputs give identical bytes. digest is the SHA-256 of the canonical body, every field but digest: an integrity check against corruption and editing, not a signature, since anyone can recompute it. Consistency is all this document gives on its own: authentication needs an attestation over the file (actions/attest), and recomputation needs plan-evidence recompute or the protected verifier (docs/TRUST_MODEL.md, \"Run evidence\"). Closed: every object rejects a property it doesn't list, so a verifier never accepts a field it can't check; a new field needs ci-kit.evidence/v2.",
+  "type": "object",
+  "required": [
+    "contract",
+    "ciKit",
+    "producer",
+    "repository",
+    "run",
+    "event",
+    "commit",
+    "base",
+    "pullRequest",
+    "workflow",
+    "config",
+    "plan",
+    "results",
+    "verdict",
+    "digest"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contract": {
+      "const": "ci-kit.evidence/v1"
+    },
+    "ciKit": {
+      "description": "The judge's ci-kit version.",
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+    },
+    "producer": {
+      "description": "The action that wrote the evidence, as the runner names it (GITHUB_ACTION_REPOSITORY, GITHUB_ACTION_REF); both empty for a local action or the CLI. A claim, like every field.",
+      "type": "object",
+      "required": ["action", "ref"],
+      "additionalProperties": false,
+      "properties": {
+        "action": { "type": "string" },
+        "ref": { "type": "string" }
+      }
+    },
+    "repository": {
+      "description": "GITHUB_REPOSITORY and GITHUB_REPOSITORY_ID. The id survives a rename or transfer; the name doesn't.",
+      "type": "object",
+      "required": ["name", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+        "id": { "type": "integer" }
+      }
+    },
+    "run": {
+      "description": "GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and the judge's job id (GITHUB_JOB).",
+      "type": "object",
+      "required": ["id", "attempt", "job"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer" },
+        "attempt": { "type": "integer" },
+        "job": { "type": "string", "minLength": 1 }
+      }
+    },
+    "event": {
+      "description": "GITHUB_EVENT_NAME.",
+      "type": "string",
+      "minLength": 1
+    },
+    "commit": {
+      "description": "GITHUB_SHA: the commit the run's checks are reported on. On a pull_request run, GitHub's merge commit of the head into the base; pullRequest.head is the head itself.",
+      "$ref": "#/$defs/sha"
+    },
+    "base": {
+      "description": "What the commit is compared with: a pull request's base commit and branch, a push's previous tip, a merge group's base commit and branch. sha is empty when there is none (a manual run, a new branch).",
+      "type": "object",
+      "required": ["ref", "sha"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "type": "string" },
+        "sha": { "anyOf": [{ "$ref": "#/$defs/sha" }, { "const": "" }] }
+      }
+    },
+    "pullRequest": {
+      "description": "On a pull_request run, its number (null when the event doesn't give one) and head commit; null on any other event.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["number", "head"],
+          "additionalProperties": false,
+          "properties": {
+            "number": { "type": ["integer", "null"] },
+            "head": { "anyOf": [{ "$ref": "#/$defs/sha" }, { "const": "" }] }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "workflow": {
+      "description": "The workflow file the run executed: its path, GITHUB_WORKFLOW_REF, GITHUB_WORKFLOW_SHA (the commit it was read from) and the file's git blob id there (git rev-parse <commit>:<path>).",
+      "type": "object",
+      "required": ["path", "ref", "commit", "blob"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$" },
+        "ref": { "type": "string", "minLength": 1 },
+        "commit": { "$ref": "#/$defs/sha" },
+        "blob": { "$ref": "#/$defs/sha" }
+      }
+    },
+    "config": {
+      "description": "The config the judge used: source is config-source's outcome (workspace, base, or bootstrap when the base has none yet), path its repository path, commit the base commit it was read from (empty for workspace), digest the SHA-256 of its bytes (empty for bootstrap).",
+      "type": "object",
+      "required": ["source", "path", "commit", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "enum": ["workspace", "base", "bootstrap"] },
+        "path": { "type": "string", "minLength": 1 },
+        "commit": { "anyOf": [{ "$ref": "#/$defs/sha" }, { "const": "" }] },
+        "digest": { "anyOf": [{ "$ref": "#/$defs/digest" }, { "const": "" }] }
+      }
+    },
+    "plan": {
+      "description": "The plan as the judge received it; null for a bootstrap verdict, which has no trusted config. configDigest is the config digest the plan's evidence reports (empty when there was none to read) and evidenceDigest that evidence's digest. usable says whether the verdict went by the plan; when it didn't, problems says why, and every planned job had to succeed. A usable plan's configDigest is config.digest.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "job",
+            "result",
+            "mode",
+            "reason",
+            "jobs",
+            "configDigest",
+            "evidenceDigest",
+            "usable",
+            "problems"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "job": { "type": "string", "minLength": 1 },
+            "result": { "type": "string", "minLength": 1 },
+            "mode": { "type": "string" },
+            "reason": { "type": "string" },
+            "jobs": {
+              "description": "Each planned job id: true (selected), false (deselected), or null when the plan's output for it wasn't true or false.",
+              "type": "object",
+              "additionalProperties": { "type": ["boolean", "null"] }
+            },
+            "configDigest": { "anyOf": [{ "$ref": "#/$defs/digest" }, { "const": "" }] },
+            "evidenceDigest": { "anyOf": [{ "$ref": "#/$defs/digest" }, { "const": "" }] },
+            "usable": { "type": "boolean" },
+            "problems": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "results": {
+      "description": "Every job in the judge's needs, with its result as the runner reported it (success, failure, cancelled, skipped), or missing.",
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "verdict": {
+      "description": "CI result's verdict.",
+      "enum": ["pass", "fail"]
+    },
+    "digest": {
+      "description": "sha256 of the canonical JSON of every other field.",
+      "$ref": "#/$defs/digest"
+    }
+  },
+  "$defs": {
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

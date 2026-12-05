@@ -52,6 +52,14 @@ inputs:
     description: (result) A manual run's pinned commit input, when manual.pinnedSha is on.
     required: false
     default: ""
+  run-evidence:
+    description: (result) off or write. write records the verdict as run evidence (ci-kit.evidence/v1).
+    required: false
+    default: "off"
+  run-evidence-path:
+    description: (result) Where run-evidence write puts the file; empty is ci-kit-evidence.json in RUNNER_TEMP.
+    required: false
+    default: ""
   fail:
     description: (merge-conflict) Fail the step on a conflict (true) or only set the output (false).
     required: false
@@ -74,6 +82,15 @@ outputs:
   evidence-digest:
     description: (plan) The sha256 digest of the evidence.
     value: ${{ steps.plan.outputs.evidence-digest }}
+  run-evidence:
+    description: (result) With run-evidence write, the run evidence as canonical JSON.
+    value: ${{ steps.result.outputs.run-evidence }}
+  run-evidence-digest:
+    description: (result) The run evidence's digest field.
+    value: ${{ steps.result.outputs.run-evidence-digest }}
+  run-evidence-path:
+    description: (result) The run evidence file's absolute path.
+    value: ${{ steps.result.outputs.run-evidence-path }}
   conflict:
     description: (merge-conflict) true when the pull request has a merge conflict.
     value: ${{ steps.merge-conflict.outputs.conflict }}
@@ -122,6 +139,8 @@ runs:
         plan-authenticity: ${{ inputs.plan-authenticity }}
         bootstrap: ${{ inputs.bootstrap }}
         sha: ${{ inputs.sha }}
+        run-evidence: ${{ inputs.run-evidence }}
+        run-evidence-path: ${{ inputs.run-evidence-path }}
 
     - name: ci-kit merge conflict
       id: merge-conflict

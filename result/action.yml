@@ -60,6 +60,32 @@ inputs:
     description: A manual run's pinned commit input, when manual.pinnedSha is on.
     required: false
     default: ""
+  run-evidence:
+    description: >-
+      Whether the judge records its verdict as run evidence (ci-kit.evidence/v1). off (the
+      default) doesn't. write also requires the plan's evidence output (its config digest) and
+      makes a plan made from another config, or with no digest, unusable, so every planned job
+      must have succeeded. It writes the canonical evidence to run-evidence-path and to the
+      run-evidence output; a run whose evidence can't be written fails. ci-kit verify-evidence checks the file
+      offline. The evidence is consistent, not authenticated: attest the file (actions/attest) to
+      sign it (docs/TRUST_MODEL.md).
+    required: false
+    default: "off"
+  run-evidence-path:
+    description: >-
+      Where run-evidence write puts the file. Empty (the default) is ci-kit-evidence.json in
+      RUNNER_TEMP. A relative path is from the workspace. A symbolic link there is refused.
+    required: false
+    default: ""
+outputs:
+  run-evidence:
+    description: >-
+      With run-evidence write, the run evidence as canonical JSON (schema/ci-kit.evidence.v1.json);
+      empty otherwise.
+  run-evidence-digest:
+    description: The run evidence's digest field, sha256 of its canonical body; empty without run-evidence write.
+  run-evidence-path:
+    description: The run evidence file's absolute path; empty without run-evidence write.
 runs:
   using: node24
   main: index.mjs

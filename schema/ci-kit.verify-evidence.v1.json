@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.verify-evidence.v1.json",
+  "title": "ci-kit verify-evidence --json, version 1",
+  "description": "The offline check of saved run evidence (schema/ci-kit.evidence.v1.json). ok is true exactly when the file is the canonical encoding of a ci-kit.evidence/v1 document whose digest is its body's, whose fields agree with each other and with every expectation given (--repo, --sha and the optional ones), and whose verdict is pass (exit 0). ok means consistent, not authenticated: anyone can write a consistent document, and only an attestation over the file says who wrote it. Additive changes (a new property, a new check value) stay in version 1, so a reader ignores properties it doesn't know; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "evidence", "problems"],
+  "properties": {
+    "version": {
+      "const": "ci-kit.verify-evidence/v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "evidence": {
+      "description": "What the evidence names, when it has the contract's shape; null when it can't be read, isn't canonical, or doesn't have the shape.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["digest", "repository", "commit", "run", "verdict"],
+          "properties": {
+            "digest": { "type": "string" },
+            "repository": { "type": "string" },
+            "commit": { "type": "string" },
+            "run": {
+              "type": "object",
+              "required": ["id", "attempt"],
+              "properties": {
+                "id": { "type": "integer" },
+                "attempt": { "type": "integer" }
+              }
+            },
+            "verdict": { "enum": ["pass", "fail"] }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "problems": {
+      "description": "Every problem found; empty when ok. check names what failed: read (the file), encoding (UTF-8, JSON, canonical form), contract (the contract id), digest (the body's SHA-256), shape (the schema), consistency (fields that disagree with each other), config (a verdict by a plan made from another config), verdict (a failed verdict, or a passing one its results contradict), and repository, commit, base, event, workflow, run, pull-request for an expectation the evidence doesn't meet.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["check", "message"],
+        "properties": {
+          "check": {
+            "enum": [
+              "read",
+              "encoding",
+              "contract",
+              "digest",
+              "shape",
+              "consistency",
+              "config",
+              "verdict",
+              "repository",
+              "commit",
+              "base",
+              "event",
+              "workflow",
+              "run",
+              "pull-request"
+            ]
+          },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}
