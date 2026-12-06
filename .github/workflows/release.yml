@@ -89,7 +89,8 @@ jobs:
 
       # The same code as `ci-kit release check` before tagging (src/release.mjs), limited to the
       # checks that hold for a pushed tag: the tag names the package.json version, the tagged commit
-      # is on main, and CHANGELOG.md has a "## <version> " section. Built-ins only, so it runs
+      # is on main's first-parent history (a pull request's head, which main holds only as a merge's
+      # second parent, fails: #110), and CHANGELOG.md has a "## <version> " section. Built-ins only, so it runs
       # before npm ci.
       - name: Check the tag
         env:

@@ -31,7 +31,7 @@ export const CHECKS = [
   ["unreleased", "nothing is left under ## Unreleased"],
   ["doc-refs", "the docs' action refs name the version"],
   ["clean-tree", "the working tree is clean"],
-  ["branch", "HEAD is on the release branch"],
+  ["branch", "HEAD is on the release branch's first-parent history"],
   ["tag-absent", "the tag doesn't exist locally yet"],
   ["signing-key", "git signs with an expected release key"],
   ["pack-reproducible", "two packs give the same tarball"],
@@ -44,7 +44,7 @@ const CHECK_IDS = CHECKS.map(([id]) => id);
 export const SIGNERS_PATH = ".github/release-signers";
 
 export const RELEASE_USAGE = [
-  "usage: ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--only <check,...>]",
+  "usage: ci-kit release check [--root <dir>] [--tag vX.Y.Z] [--branch <name>] [--commit <sha>] [--only <check,...>]",
   "                            [--signers <file>] [--sbom <file>] [--tarball <file>] [--no-runtime-deps] [--json]",
   "       ci-kit release verify [--root <dir>] [--tag vX.Y.Z] [--repository <owner/name>] [--branch <name>]",
   "                             [--signers <file>] [--json]",
@@ -66,7 +66,7 @@ export const isReleaseTag = (tag) =>
 
 const SUBCOMMANDS = {
   check: {
-    values: ["root", "tag", "branch", "only", "signers", "sbom", "tarball"],
+    values: ["root", "tag", "branch", "commit", "only", "signers", "sbom", "tarball"],
     flags: ["no-runtime-deps", "json"],
   },
   verify: { values: ["root", "tag", "repository", "branch", "signers"], flags: ["json"] },
@@ -103,6 +103,9 @@ export function parseReleaseArgs(argv) {
   }
   if (options.repository !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(options.repository)) {
     return { error: "--repository isn't owner/name" };
+  }
+  if (options.commit !== undefined && !SHA.test(options.commit)) {
+    return { error: "--commit must be a full 40-character commit SHA" };
   }
   if (command === "verify-upgrade" && !(SHA.test(options.from ?? "") && SHA.test(options.to ?? ""))) {
     return { error: "--from and --to must both be full 40-character commit SHAs" };
@@ -382,7 +385,16 @@ export function renderReport({ heading, results, skipped = 0 }) {
  * Optional locks are off, so `git status` doesn't even refresh the index; replace refs are ignored;
  * and a partial clone never fetches a missing object.
  */
-export const READ_ONLY_GIT = ["status", "rev-parse", "show-ref", "merge-base", "ls-files", "cat-file", "config"];
+export const READ_ONLY_GIT = [
+  "status",
+  "rev-parse",
+  "show-ref",
+  "merge-base",
+  "rev-list",
+  "ls-files",
+  "cat-file",
+  "config",
+];
 
 export function readOnlyGit(root, { run = spawnSync } = {}) {
   return (args) => {
@@ -415,19 +427,49 @@ function branchRef(git, branch) {
   return candidates.find((ref) => git(["show-ref", "--verify", "--quiet", ref]).status === 0);
 }
 
-function checkBranch(git, branch) {
+/**
+ * HEAD must be a commit the branch itself pointed to: on its first-parent history, not only
+ * contained in it. A pull request's head is contained in `main` once it merges (the merge's second
+ * parent), but the commit `main` accepted is the merge; v1.7.0 was tagged on the head (#110). With
+ * `commit`, HEAD must also be that commit, the one the owner accepted.
+ */
+function checkBranch(git, branch, commit) {
   const head = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (head.status !== 0) return { ok: false, detail: "HEAD isn't a commit" };
-  const commit = head.stdout.trim();
-  if (!/^[0-9a-f]{40,64}$/.test(commit)) return { ok: false, detail: "HEAD isn't a commit" };
-  const sha = commit.slice(0, 12);
+  const sha = head.stdout.trim();
+  if (!/^[0-9a-f]{40,64}$/.test(sha)) return { ok: false, detail: "HEAD isn't a commit" };
+  const short = sha.slice(0, 12);
+  if (commit !== undefined && sha !== commit) {
+    return { ok: false, detail: `HEAD ${short} isn't the accepted commit ${commit.slice(0, 12)}` };
+  }
   const ref = branchRef(git, branch);
   if (!ref) return { ok: false, detail: `there is no local branch ${branch}` };
   // The commit just read, not HEAD again: the row names the commit it tested.
-  const contained = git(["merge-base", "--is-ancestor", commit, ref]);
-  if (contained.status === 0) return { ok: true, detail: `HEAD ${sha} is contained in ${branch}` };
-  if (contained.status === 1) return { ok: false, detail: `HEAD ${sha} isn't contained in ${branch}` };
-  return { ok: false, detail: `git couldn't tell whether HEAD is contained in ${branch}` };
+  const contained = git(["merge-base", "--is-ancestor", sha, ref]);
+  if (contained.status === 1) return { ok: false, detail: `HEAD ${short} isn't contained in ${branch}` };
+  if (contained.status !== 0) {
+    return { ok: false, detail: `git couldn't tell whether HEAD is contained in ${branch}` };
+  }
+  // Bounded, whatever the branch's length: count the first-parent commits from the tip that HEAD
+  // doesn't reach, then step back that many first parents. HEAD is on the first-parent history
+  // exactly when that lands on it; a merge's second parent lands on an older first parent.
+  const after = git(["rev-list", "--first-parent", "--count", `^${sha}`, ref]);
+  const count = after.stdout.trim();
+  if (after.status !== 0 || !/^\d{1,9}$/.test(count)) {
+    return { ok: false, detail: `git couldn't list ${branch}'s first-parent history` };
+  }
+  const landed = git(["rev-parse", "--verify", "--quiet", `${ref}~${count}^{commit}`]);
+  if (landed.status !== 0 || landed.stdout.trim() !== sha) {
+    return {
+      ok: false,
+      detail: `HEAD ${short} is in ${branch} only through a merge (a pull request's head, say), not on its first-parent history: check out the merge commit ${branch} accepted`,
+    };
+  }
+  return {
+    ok: true,
+    sha,
+    detail: `HEAD ${short} is on ${branch}'s first-parent history${commit === undefined ? "" : ", the accepted commit"}`,
+  };
 }
 
 function checkCleanTree(git) {
@@ -489,6 +531,7 @@ export function releaseCheck({
   root,
   tag: givenTag,
   branch = "main",
+  commit,
   only = CHECK_IDS,
   signersFile,
   sbomFile,
@@ -510,6 +553,7 @@ export function releaseCheck({
   };
 
   let changelog;
+  let tested;
   const changelogResults = () => (changelog ??= checkChangelog(readText(join(root, "CHANGELOG.md")), version));
   let packed;
   const packedOnce = () => (packed ??= pack(root));
@@ -547,7 +591,12 @@ export function releaseCheck({
       return checkDocRefs({ repository: repositoryOf(needPackage()), version, files, tagCommit });
     },
     "clean-tree": () => checkCleanTree(git),
-    branch: () => checkBranch(git, branch),
+    branch() {
+      const checked = checkBranch(git, branch, commit);
+      // The commit this check tested, not HEAD read again later: the printed tag command names it.
+      tested = checked.ok ? checked.sha : undefined;
+      return checked;
+    },
     "tag-absent": () =>
       validTag === undefined ? { ok: false, detail: "no valid tag to look for" } : checkTagAbsent(git, validTag),
     "signing-key"() {
@@ -591,7 +640,9 @@ export function releaseCheck({
       return { id, title, status: "fail", detail: `couldn't check: ${oneLine(String(error?.message ?? error))}` };
     }
   });
-  return { tag: validTag, results };
+  // `head` is the commit the branch check passed: undefined when it didn't run or failed, so no
+  // tag command is printed for a commit nothing checked.
+  return { tag: validTag, head: tested, results };
 }
 
 /** The local-readiness report lines. */
