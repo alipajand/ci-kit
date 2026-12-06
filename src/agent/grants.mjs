@@ -460,7 +460,10 @@ export async function loadGrants({ repository, trust, reader }) {
     let via = "default-branch";
     if (trust.kind === "pull-request") {
       const pull = await reader.pullRequest(repo.name, trust.number);
-      if (!isPlainBranch(pull?.baseRef) || !COMMIT.test(pull?.baseSha ?? "")) {
+      // The base's name is only compared with the default branch, which is plain: a base that
+      // isn't the default branch never reaches a URL, so any name GitHub allows is judged by the
+      // default branch's grants (CodeRabbit, #115).
+      if (typeof pull?.baseRef !== "string" || pull.baseRef === "" || !COMMIT.test(pull?.baseSha ?? "")) {
         throw Object.assign(new Error("an unexpected pull request answer"), { unverifiable: true });
       }
       if (pull.baseRef === repo.defaultBranch) {

@@ -419,6 +419,23 @@ describe("agent grants: the trusted loader", () => {
     assert.ok(!reads.some(([kind, , commit]) => kind === "file" && commit === SHA("e")));
   });
 
+  it("judges a base whose name the API paths can't carry by the default branch's grants (CodeRabbit)", async () => {
+    const pulls = {
+      [`${REPO}#9`]: { baseRef: "release/v1+build", baseSha: SHA("e") },
+      [`${REPO}#10`]: { baseRef: "", baseSha: SHA("e") },
+      [`${REPO}#11`]: { baseRef: 5, baseSha: SHA("e") },
+    };
+    const { reader, reads } = fakeReader(world({ pulls }));
+    const other = await loadGrants({ repository: REPO, trust: { kind: "pull-request", number: 9 }, reader });
+    assert.equal(other.status, "loaded");
+    assert.deepEqual([other.source.commit, other.source.via], [BASE, "default-branch"]);
+    assert.ok(!reads.some(([, , commit]) => commit === SHA("e")));
+    for (const number of [10, 11]) {
+      const loaded = await loadGrants({ repository: REPO, trust: { kind: "pull-request", number }, reader });
+      assert.equal(loaded.status, "unreadable", String(number));
+    }
+  });
+
   it("never reads the pull request's own grants: a head that widens them changes nothing", async () => {
     // The head's file would grant pr.open-draft on everything; the base has no grants at all.
     const head = clone(GRANTS);
