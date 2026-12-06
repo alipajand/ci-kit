@@ -462,7 +462,13 @@ describe("release check with injected git and npm", () => {
       if (key.startsWith("show-ref --verify --quiet refs/heads/")) return { status: 0, stdout: "" };
       if (key.startsWith("show-ref --verify --quiet refs/tags/")) return { status: 1, stdout: "" };
       if (args[0] === "merge-base") return { status: 0, stdout: "" };
-      if (args[0] === "rev-list" && args[1] === "--first-parent") return { status: 0, stdout: `${"b".repeat(40)}\n` };
+      // HEAD (b…) is the branch's tip: no first-parent commit after it, and the tip~0 is HEAD.
+      if (key.startsWith(`rev-list --first-parent --count ^${"b".repeat(40)} refs/`)) {
+        return { status: 0, stdout: "0\n" };
+      }
+      if (/^rev-parse --verify --quiet refs\/\S+~0\^\{commit\}$/.test(key)) {
+        return { status: 0, stdout: `${"b".repeat(40)}\n` };
+      }
       if (key === "ls-files -z") return { status: 0, stdout: "README.md\0CHANGELOG.md\0" };
       if (key === "config --get gpg.format") return { status: 1, stdout: "" };
       if (key === "config --get user.signingkey") return { status: 0, stdout: `${KEY_ID}\n` };
@@ -930,7 +936,10 @@ describe("release check with injected git and npm", () => {
       releaseCheck({
         root,
         only: ["branch"],
-        ...deps({ "rev-list --first-parent refs/heads/main": { status: 0, stdout: `${merge}\n` } }),
+        ...deps({
+          [`rev-list --first-parent --count ^${head} refs/heads/main`]: { status: 0, stdout: "1\n" },
+          "rev-parse --verify --quiet refs/heads/main~1^{commit}": { status: 0, stdout: `${merge}\n` },
+        }),
       })
     );
     assert.equal(secondParent.branch.status, "fail");
@@ -939,10 +948,25 @@ describe("release check with injected git and npm", () => {
       releaseCheck({
         root,
         only: ["branch"],
-        ...deps({ "rev-list --first-parent refs/heads/main": { status: 128, stdout: "" } }),
+        ...deps({ [`rev-list --first-parent --count ^${head} refs/heads/main`]: { status: 128, stdout: "" } }),
       })
     );
     assert.match(unlisted.branch.detail, /couldn't list/);
+    // A count git didn't give, and a walk past the root: never a pass.
+    for (const over of [
+      { [`rev-list --first-parent --count ^${head} refs/heads/main`]: { status: 0, stdout: "x\n" } },
+      { "rev-parse --verify --quiet refs/heads/main~0^{commit}": { status: 1, stdout: "" } },
+    ]) {
+      assert.equal(byId(releaseCheck({ root, only: ["branch"], ...deps(over) })).branch.status, "fail");
+    }
+    // The history is never listed whole: the bounded query only (#111's review).
+    const calls = [];
+    const git = deps().git;
+    releaseCheck({ root, only: ["branch"], ...deps(), git: (args) => (calls.push(args.join(" ")), git(args)) });
+    assert.ok(
+      calls.every((call) => !call.startsWith("rev-list") || call.includes("--count")),
+      calls.join("\n")
+    );
     const other = byId(releaseCheck({ root, only: ["branch"], commit: merge, ...deps() }));
     assert.equal(other.branch.status, "fail");
     assert.match(other.branch.detail, new RegExp(`isn't the accepted commit ${merge.slice(0, 12)}`));
@@ -1117,12 +1141,13 @@ describe("the release workflow's tag check", () => {
     // The old shell step passed it (contained in main); the first-parent check fails it.
     ["a release pull request's head instead of its merge commit", { prHead: true, oldPasses: true }, "v1.0.0", false],
     ["the release pull request's merge commit", { prMerge: true }, "v1.0.0", true],
+    ["the merge commit, accepted before main moved on", { prMerge: true, later: true }, "v1.0.0", true],
     ["no CHANGELOG section", { changelog: "# Changelog\n\n## 0.9.0 (2026-01-01)\n" }, "v1.0.0", false],
     // Only the dated-heading and Unreleased checks, which the workflow doesn't run, catch these.
     ["an undated section", { changelog: "## 1.0.0 soon\n" }, "v1.0.0", true],
     ["leftover Unreleased entries", { changelog: "## Unreleased\n- x\n\n## 1.0.0 (2026-11-28)\n" }, "v1.0.0", true],
   ];
-  for (const [name, { offMain, prHead, prMerge, oldPasses, changelog }, tag, passes] of cases) {
+  for (const [name, { offMain, prHead, prMerge, later, oldPasses, changelog }, tag, passes] of cases) {
     it(`decides ${name} as the shell step did`, () => {
       const repo = releasableRepo({ changelog });
       repos.push(repo);
@@ -1147,6 +1172,15 @@ describe("the release workflow's tag check", () => {
         repo.git("push", "-q", "origin", "main");
         repo.git("fetch", "-q", "origin");
         repo.git("checkout", "-q", prHead ? "release" : "main");
+        if (later) {
+          // main moves on after the merge the owner accepted; the tag still names that merge.
+          writeFileSync(join(repo.root, "lib", "later.js"), "export default 4;\n");
+          repo.git("add", ".");
+          repo.git("commit", "-qm", "after the release");
+          repo.git("push", "-q", "origin", "main");
+          repo.git("fetch", "-q", "origin");
+          repo.git("checkout", "-q", "HEAD~1");
+        }
       }
       repo.git("checkout", "-q", "--detach");
       const sha = repo.git("rev-parse", "HEAD").trim();

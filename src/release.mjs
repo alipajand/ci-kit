@@ -450,11 +450,16 @@ function checkBranch(git, branch, commit) {
   if (contained.status !== 0) {
     return { ok: false, detail: `git couldn't tell whether HEAD is contained in ${branch}` };
   }
-  const firstParents = git(["rev-list", "--first-parent", ref]);
-  if (firstParents.status !== 0) {
+  // Bounded, whatever the branch's length: count the first-parent commits from the tip that HEAD
+  // doesn't reach, then step back that many first parents. HEAD is on the first-parent history
+  // exactly when that lands on it; a merge's second parent lands on an older first parent.
+  const after = git(["rev-list", "--first-parent", "--count", `^${sha}`, ref]);
+  const count = after.stdout.trim();
+  if (after.status !== 0 || !/^\d{1,9}$/.test(count)) {
     return { ok: false, detail: `git couldn't list ${branch}'s first-parent history` };
   }
-  if (!firstParents.stdout.split("\n").includes(sha)) {
+  const landed = git(["rev-parse", "--verify", "--quiet", `${ref}~${count}^{commit}`]);
+  if (landed.status !== 0 || landed.stdout.trim() !== sha) {
     return {
       ok: false,
       detail: `HEAD ${short} is in ${branch} only through a merge (a pull request's head, say), not on its first-parent history: check out the merge commit ${branch} accepted`,
