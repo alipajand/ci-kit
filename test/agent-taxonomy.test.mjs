@@ -25,6 +25,7 @@ import {
   isKnownKind,
   kindOf,
   pathClass,
+  pathClassifier,
   pathClassOf,
   pathKey,
   taxonomyDocument,
@@ -240,6 +241,24 @@ describe("agent taxonomy: capabilities", () => {
 
 describe("agent taxonomy: path classes", () => {
   const classOf = (path, context) => pathClass(path, context).class;
+
+  it("read each base workflow on its own in pathClassifier, and agree with pathClass for one", () => {
+    // Prevents: one workflow ending inside a quoted scalar hiding the next one's local actions.
+    const open = 'jobs:\n  a:\n    steps:\n      - run: "echo\n';
+    const uses = "jobs:\n  b:\n    steps:\n      - uses: ./tools/setup\n";
+    const classify = pathClassifier({ workflowTexts: [open, uses] });
+    assert.equal(classify("tools/setup/run.sh").class, "grantable-policy");
+    assert.equal(classify("tools/other.sh").class, "ordinary");
+    for (const path of ["tools/setup/run.sh", "SECURITY.md", ".github/ci-kit.json", "src/a.mjs", "a/../b"]) {
+      assert.deepEqual(pathClassifier({ workflowTexts: [uses] })(path), pathClass(path, { workflowText: uses }), path);
+    }
+    // One file whose local actions can't be known makes the whole base unknown.
+    const opaque = "jobs:\n  a:\n    steps:\n      - uses: ${{ x }}\n";
+    assert.equal(pathClassifier({ workflowTexts: [uses, opaque] })("src/a.mjs").reason, "base-policy-unknown");
+    assert.throws(() => pathClassifier({ workflowTexts: "x" }), TypeError);
+    assert.throws(() => pathClassifier({ workflowTexts: [1] }), TypeError);
+    assert.throws(() => pathClassifier()(7), TypeError);
+  });
 
   it("are three, strictest first, and only ordinary paths are remotely mutable", () => {
     assert.deepEqual(PATH_CLASSES, [

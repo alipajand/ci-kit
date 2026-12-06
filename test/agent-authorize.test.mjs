@@ -148,6 +148,17 @@ describe("agent authorize: the checks, in order", () => {
     const emptied = { ...policyOf(), grants: { agents: [], alwaysDenied: [] } };
     denied(authorize(emptied, local(), ok), "policy-invalid", 1);
     denied(authorize({ ...policyOf(), digest: null }, local(), ok), "policy-invalid", 1);
+    // The source must name the grants file and, once loaded, the blob read.
+    denied(
+      authorize({ ...policyOf(), source: { ...policyOf().source, path: "grants.json" } }, local(), ok),
+      "policy-invalid",
+      1
+    );
+    denied(
+      authorize({ ...policyOf(), source: { ...policyOf().source, blob: null } }, local(), ok),
+      "policy-invalid",
+      1
+    );
     denied(
       authorize({ ...policyOf(), source: { ...policyOf().source, commit: "main" } }, local(), ok),
       "policy-invalid",
@@ -517,6 +528,21 @@ describe("agent authorize: the checks, in order", () => {
       "object-denied",
       8
     );
+    // A path deleted and written, or deleted twice: the result depends on the order applied.
+    denied(
+      authorize(policyOf(), local(), draft([deleted("src/a.mjs"), added("src/a.mjs")], "code")),
+      "object-denied",
+      8
+    );
+    denied(
+      authorize(
+        policyOf(),
+        local(),
+        draft([deleted("src/a.mjs"), { ...deleted("src/a.mjs"), mode: { old: "100755", new: null } }], "code")
+      ),
+      "object-denied",
+      8
+    );
     // A copy reads its source and writes its target: allowed when both are in scope.
     allowed(
       authorize(policyOf(), local(), draft([change("src/b.mjs", { old: "src/a.mjs" }), change("src/a.mjs")], "code"))
@@ -664,6 +690,42 @@ describe("agent authorize: the checks, in order", () => {
       "always-denied-path",
       9
     );
+  });
+
+  it("9. reads each base workflow on its own, so one can't hide another's local actions", () => {
+    // Prevents (independent review of 93a105d): the workflows joined into one text, where a file
+    // ending inside a quoted scalar or an open flow collection swallowed the next file's
+    // `uses: ./scripts/setup`, making the local action ordinary and pushable.
+    const open = (workflows) =>
+      authorize(
+        policyOf(GRANTS, {}, workflows),
+        ...remote("branch.push-draft", [change("scripts/setup/run.sh")], "code")
+      );
+    for (const text of ['jobs:\n  a:\n    steps:\n      - run: "echo\n', "jobs:\n  a:\n    with: {a: 1\n"]) {
+      denied(open([workflowFile(text, ".github/workflows/a.yml"), workflowFile()]), "policy-remote-not-accepted", 9);
+    }
+    // Only .yml and .yaml files are workflows; anything else in the list makes the base unknown.
+    const readme = workflowFile("# Workflows\n- 'ci.yml: runs tests\n", ".github/workflows/README.md");
+    assert.equal(denied(open([readme, workflowFile()]), "context-unknown", 4).fact, "basePolicyPaths");
+    allowed(
+      authorize(
+        policyOf(GRANTS, {}, [workflowFile(WORKFLOW, ".github/workflows/ci.yaml")]),
+        ...remote("branch.push-draft", [change("scripts/other.sh")], "code")
+      )
+    );
+  });
+
+  it("9. names the grants file's always-denied additions as such, whatever the kind", () => {
+    // Prevents (independent review): step 7 reporting a kind rule for a path no grant can reach.
+    const record = denied(authorize(policyOf(), local(), draft([change("infra/prod/x.tf")])), "always-denied-path", 9);
+    assert.deepEqual(record.paths, ["infra/prod/x.tf"]);
+  });
+
+  it("classes a large change against a long base workflow in one pass", () => {
+    // Prevents (independent review): the base's workflows re-read for every path.
+    const long = [WORKFLOW, ...Array.from({ length: 2000 }, (_, i) => `# line ${i}`)].join("\n");
+    const objects = Array.from({ length: 5000 }, (_, i) => change(`docs/f${i}.md`));
+    allowed(authorize(policyOf(GRANTS, {}, [workflowFile(long)]), local(), draft(objects)));
   });
 
   it("10. denies an empty scope and any path outside the grant, by sorted name, as written", () => {

@@ -475,44 +475,70 @@ export function pathClass(path, { configPath = DEFAULT_CONFIG, workflowText = ""
   if (typeof workflowText !== "string") {
     throw new TypeError("workflowText must be a string");
   }
+  return pathClassifier({ configPath, workflowTexts: [workflowText], grantsPaths })(path);
+}
+
+/**
+ * `pathClass` for many paths against one trusted base: the base's context is validated and read
+ * once, and the function it returns classes one path. `workflowTexts` holds each of the base's
+ * workflow files on its own. Each file is read separately, so a file that ends inside a quoted
+ * scalar or an open flow collection can't swallow the next file's `uses:` lines, and the local
+ * actions are the union of every file's. If any one file's local actions can't be known, every
+ * path is `base-policy-unknown`, as in `pathClass`.
+ */
+export function pathClassifier({ configPath = DEFAULT_CONFIG, workflowTexts = [], grantsPaths = [] } = {}) {
+  if (!Array.isArray(workflowTexts) || workflowTexts.some((text) => typeof text !== "string")) {
+    throw new TypeError("workflowTexts must be a list of strings");
+  }
   if (!Array.isArray(grantsPaths) || grantsPaths.some((entry) => typeof entry !== "string" || ambiguous(entry))) {
     throw new TypeError("grantsPaths must be a list of plain repository paths");
   }
   const config = configPattern(configPath);
-  if (ambiguous(path)) {
-    return { class: "always-denied", reason: "ambiguous-path", capability: null };
-  }
-  if (!localActionsKnown(workflowText)) {
-    return { class: "always-denied", reason: "base-policy-unknown", capability: null };
-  }
-  const key = fold(path);
-  // Exact paths only: an extra grants location is compared as a string, never read as a glob.
-  if (grantsPaths.some((entry) => fold(entry) === key)) {
-    return { class: "always-denied", reason: "grants", capability: "permissions.grant" };
-  }
-  for (const rule of ALWAYS_DENIED_RULES) {
-    if (matchesAny(rule.patterns, key)) {
-      return { class: "always-denied", reason: rule.reason, capability: rule.capability };
-    }
-  }
-  const policy = (reason) => ({ class: "grantable-policy", reason, capability: null });
-  if (matchesAny([".github/workflows/"], key)) {
-    return policy("workflow");
-  }
+  const known = workflowTexts.every(localActionsKnown);
+  const grantsKeys = grantsPaths.map(fold);
   const configs = lower([config, DEFAULT_CONFIG]);
-  if (configs.includes(key)) {
-    return policy("config");
-  }
-  if (matchesAny(lower(policyPatterns(config, workflowText)), key)) {
-    return policy("local-action");
-  }
-  if (matchesAny(AGENT_INSTRUCTION_PATTERNS, key)) {
-    return policy("agent-instruction");
-  }
-  if (matchesAny(REVIEWER_CONFIG_PATTERNS, key)) {
-    return policy("reviewer-config");
-  }
-  return { class: "ordinary", reason: "ordinary", capability: null };
+  // Every file's local actions, as `policyPatterns` reads each one alone.
+  const localActions = lower([
+    ...new Set([policyPatterns(config, ""), ...workflowTexts.map((text) => policyPatterns(config, text))].flat()),
+  ]);
+  const policy = (reason) => ({ class: "grantable-policy", reason, capability: null });
+  return (path) => {
+    if (typeof path !== "string") {
+      throw new TypeError(`path must be a string, got ${typeof path}`);
+    }
+    if (ambiguous(path)) {
+      return { class: "always-denied", reason: "ambiguous-path", capability: null };
+    }
+    if (!known) {
+      return { class: "always-denied", reason: "base-policy-unknown", capability: null };
+    }
+    const key = fold(path);
+    // Exact paths only: an extra grants location is compared as a string, never read as a glob.
+    if (grantsKeys.includes(key)) {
+      return { class: "always-denied", reason: "grants", capability: "permissions.grant" };
+    }
+    for (const rule of ALWAYS_DENIED_RULES) {
+      if (matchesAny(rule.patterns, key)) {
+        return { class: "always-denied", reason: rule.reason, capability: rule.capability };
+      }
+    }
+    if (matchesAny([".github/workflows/"], key)) {
+      return policy("workflow");
+    }
+    if (configs.includes(key)) {
+      return policy("config");
+    }
+    if (matchesAny(localActions, key)) {
+      return policy("local-action");
+    }
+    if (matchesAny(AGENT_INSTRUCTION_PATTERNS, key)) {
+      return policy("agent-instruction");
+    }
+    if (matchesAny(REVIEWER_CONFIG_PATTERNS, key)) {
+      return policy("reviewer-config");
+    }
+    return { class: "ordinary", reason: "ordinary", capability: null };
+  };
 }
 
 /** The taxonomy as the JSON document schema/ci-kit.agent-taxonomy.v1.json describes. */

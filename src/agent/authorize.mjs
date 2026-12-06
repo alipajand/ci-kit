@@ -43,7 +43,16 @@
 import { types } from "node:util";
 import { canonicalJson, canonicalPolicy, gitBlobId, NO_GRANTS, sha256, taxonomyBinding } from "./grants.mjs";
 import { denies, inScope, isScopePath, parseScope } from "./scope.mjs";
-import { capabilityOf, capabilityStatus, EFFECTS, ENVELOPE_SOURCES, kindOf, pathClass, pathKey } from "./taxonomy.mjs";
+import {
+  capabilityOf,
+  capabilityStatus,
+  EFFECTS,
+  ENVELOPE_SOURCES,
+  GRANTS_PATH,
+  kindOf,
+  pathClassifier,
+  pathKey,
+} from "./taxonomy.mjs";
 
 export const AUTHORIZATION_CONTRACT = "ci-kit.authorization/v1";
 export const AUTHORIZATION_SCHEMA = "ci-kit.authorization.v1.json";
@@ -147,7 +156,9 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH = /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}$/;
 const APP_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/;
-const WORKFLOW_PATH = /^\.github\/workflows\/[^/]+$/;
+// A workflow GitHub runs: a `.yml` or `.yaml` file directly in `.github/workflows/`. The command
+// passes only those; anything else in the list makes the base policy paths unknown.
+const WORKFLOW_PATH = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 
 // What the snapshot puts where it can't take a value: never a string, number, boolean, null,
 // array or plain object, so every typed check below reads it as unknown.
@@ -700,8 +711,13 @@ function decide(policyRead, contextRead, requestRead, options) {
     });
   }
   const governed = governedRepository(source);
-  if (!positiveId(governed) || source.commit === null) {
-    return deny("policy-invalid", { detail: "the grants aren't bound to a repository and commit" });
+  if (
+    !positiveId(governed) ||
+    source.commit === null ||
+    source.path !== GRANTS_PATH ||
+    (status === "loaded" && source.blob === null)
+  ) {
+    return deny("policy-invalid", { detail: "the grants aren't bound to a repository, commit and grants file" });
   }
   if (positiveId(repositoryId) && repositoryId !== governed) {
     return deny("policy-invalid", { detail: "the grants govern another repository" });
@@ -784,23 +800,23 @@ function decide(policyRead, contextRead, requestRead, options) {
   // Paths every later step reads: each object's old and new paths, sorted and unique. A path
   // this can't place is classed always denied; step 8 names it first.
   const allPaths = sortedUnique(objects.flatMap((object) => [object.old, object.new]).filter((p) => p !== null));
-  const workflowText = (workflows ?? []).map((workflow) => workflow.text).join("\n");
-  // The policy repository's grants file is an effective grants location when this is that repository.
-  const grantsPaths =
-    source.redirectedFrom && source.repository.id === repositoryId && source.path !== null ? [source.path] : [];
+  // Each base workflow is read on its own, so one that ends inside a quoted scalar can't hide
+  // the next one's local actions; the base is read once per decision, not once per path. Only
+  // a mutation classes paths, and a mutation's config path is known (step 4).
+  let classify = null;
   const classes = new Map();
   const placeable = (path) => path.length <= INPUT_LIMITS.path && isScopePath(path);
   const classOf = (path) => {
     if (!classes.has(path)) {
+      classify ??= pathClassifier({ configPath, workflowTexts: workflows.map((workflow) => workflow.text) });
       classes.set(
         path,
-        placeable(path)
-          ? pathClass(path, { configPath, workflowText, grantsPaths })
-          : { class: "always-denied", reason: "ambiguous-path", capability: null }
+        placeable(path) ? classify(path) : { class: "always-denied", reason: "ambiguous-path", capability: null }
       );
     }
     return classes.get(path);
   };
+  const alwaysDeniedPath = (path) => classOf(path).class === "always-denied" || denies(grants.alwaysDenied, path);
 
   // 7. The kind: known, granted, and, for a mutation, an envelope that holds every path.
   const kindChecked = capability.checks.includes("kind");
@@ -822,7 +838,7 @@ function decide(policyRead, contextRead, requestRead, options) {
       // is left to step 9, so the reason names the rule that can't be granted.
       const settledLater = (path) => {
         const placed = classOf(path);
-        return placed.class === "always-denied" || (remote && placed.class === "grantable-policy");
+        return alwaysDeniedPath(path) || (remote && placed.class === "grantable-policy");
       };
       const inEnvelope = (path) => {
         if (settledLater(path)) return true;
@@ -879,12 +895,16 @@ function decide(policyRead, contextRead, requestRead, options) {
     // One change can't write a path twice, or two paths a case-insensitive checkout reads as one:
     // which content lands there would depend on the order it is applied in.
     const written = new Map();
+    const removed = new Map();
     const keys = new Map();
     const repeated = [];
     objects.forEach((object, index) => {
       if (object.new !== null) {
         if (written.has(object.new)) repeated.push(written.get(object.new), index);
         written.set(object.new, index);
+      } else {
+        if (removed.has(object.old)) repeated.push(removed.get(object.old), index);
+        removed.set(object.old, index);
       }
       for (const path of [object.old, object.new]) {
         if (path === null) continue;
@@ -893,19 +913,22 @@ function decide(policyRead, contextRead, requestRead, options) {
         if (!keys.has(key)) keys.set(key, { path, index });
       }
     });
+    // A path both deleted and written: which one lands depends on the order.
+    for (const [path, index] of removed) {
+      if (written.has(path)) repeated.push(written.get(path), index);
+    }
     if (repeated.length > 0) {
       return deny("object-denied", {
         objects: ascending(repeated),
-        detail: "the change writes one path twice, or two paths that differ only by case or Unicode form",
+        detail:
+          "the change writes or deletes one path twice, deletes a path it writes, or names two paths that differ only by case or Unicode form",
       });
     }
   }
 
   // 9. Path classes and content, for a mutation, before any scope is read.
   if (mutation) {
-    const alwaysDenied = allPaths.filter(
-      (path) => classOf(path).class === "always-denied" || denies(grants.alwaysDenied, path)
-    );
+    const alwaysDenied = allPaths.filter(alwaysDeniedPath);
     if (alwaysDenied.length > 0) {
       const first = classOf(alwaysDenied[0]);
       return deny("always-denied-path", {

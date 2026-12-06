@@ -63,7 +63,7 @@
       ]
     },
     "step": {
-      "description": "The check that decided: 1 to 11 for a deny, 12 for `allow`. Each reason has one step.",
+      "description": "The check that decided: 1 to 11 for a deny, 12 for `allow`. `never-grantable` is step 3 for a requested hard-denied capability and step 9 for a change whose content amounts to one; every other reason has one step.",
       "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     },
     "fact": {
