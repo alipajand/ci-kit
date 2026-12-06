@@ -61,12 +61,14 @@ v1.4.0 makes the verdict hard to steer from inside a pull request. It doesn't ma
 
 None of these run in normal CI, and none needs a model to plan or judge.
 
-| Issue                                                | Item                                           | Priority | Depends on              |
-| ---------------------------------------------------- | ---------------------------------------------- | -------- | ----------------------- |
-| [#27](https://github.com/alipajand/ci-kit/issues/27) | R14: AI contribution planning                  | P3       | #17, #19, #24, #26      |
-| [#28](https://github.com/alipajand/ci-kit/issues/28) | R15: Agent capability and authorization engine | P3       | #24                     |
-| [#29](https://github.com/alipajand/ci-kit/issues/29) | R16: Draft contribution generation             | P3       | #27, #28                |
-| [#30](https://github.com/alipajand/ci-kit/issues/30) | R17: Provider-independent MCP server           | P3       | #17, #24, #26, #27, #28 |
+| Issue                                                | Item                                           | Priority | Depends on              | Status                                                                     |
+| ---------------------------------------------------- | ---------------------------------------------- | -------- | ----------------------- | -------------------------------------------------------------------------- |
+| [#27](https://github.com/alipajand/ci-kit/issues/27) | R14: AI contribution planning                  | P3       | #17, #19, #24, #26, #28 | Design: [R14-ai-contribution-planning.md](docs/design/R14-ai-contribution-planning.md) |
+| [#28](https://github.com/alipajand/ci-kit/issues/28) | R15: Agent capability and authorization engine | P3       | #24                     | Design: [R15-agent-capability-engine.md](docs/design/R15-agent-capability-engine.md)   |
+| [#29](https://github.com/alipajand/ci-kit/issues/29) | R16: Draft contribution generation             | P3       | #27, #28                | —                                                                          |
+| [#30](https://github.com/alipajand/ci-kit/issues/30) | R17: Provider-independent MCP server           | P3       | #17, #24, #26, #27, #28 | —                                                                          |
+
+The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner's decisions and the implementation sequence. R15 owns the shared taxonomy (contribution kinds, capabilities, path classes) and doesn't depend on R14; R14 depends on R15's taxonomy and `authorize`. Nothing in them is implemented yet.
 
 ## Continuous
 
