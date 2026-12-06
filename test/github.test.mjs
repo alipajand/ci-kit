@@ -44,7 +44,7 @@ async function withFetch(respond, body) {
   const realFetch = globalThis.fetch;
   const requests = [];
   globalThis.fetch = async (url, init) => {
-    requests.push({ url: String(url), headers: init?.headers ?? {} });
+    requests.push({ url: String(url), method: init?.method ?? "GET", headers: init?.headers ?? {} });
     return respond(String(url));
   };
   try {
@@ -331,6 +331,10 @@ describe("github", () => {
         assert.deepEqual(
           requests.map(({ url }) => new URL(url).pathname),
           ["/user", "/apps/docs-bot", "/users/docs-bot%5Bbot%5D"]
+        );
+        assert.deepEqual(
+          requests.map(({ method }) => method),
+          ["GET", "GET", "GET"]
         );
       }
     );

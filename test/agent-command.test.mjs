@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   linkSync,
   mkdirSync,
   readFileSync,
@@ -15,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { describe, it } from "node:test";
 import { authorizationJson } from "../src/agent/authorize.mjs";
 import { runAgent } from "../src/agent/command.mjs";
@@ -150,9 +151,13 @@ function contextReader({
 }
 
 const ENV = { GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: "t" };
+// Fixture git never sees the caller's GIT_* variables: a GIT_DIR there would point it at another
+// repository whatever `cwd` says.
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
 const git = (root, ...args) =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], {
     cwd: root,
+    env: GIT_ENV,
     encoding: "utf8",
   });
 
@@ -649,12 +654,15 @@ describe("ci-kit agent authorize", () => {
   it("is unknown for a tree git would refuse: a dot name, bytes that aren't UTF-8, a name twice", () => {
     const root = clone({ "docs/a.md": "b\n" });
     const base = git(root, "rev-parse", "HEAD~1").trim();
-    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "x\n" }).toString().trim();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, env: GIT_ENV, input: "x\n" })
+      .toString()
+      .trim();
     const entry = (name) =>
       Buffer.concat([Buffer.from("100644 "), Buffer.from(name), Buffer.from([0]), Buffer.from(blob, "hex")]);
     for (const names of [[".."], [Buffer.from([0x61, 0xff])], ["a", "a"]]) {
       const tree = execFileSync("git", ["hash-object", "-w", "-t", "tree", "--literally", "--stdin"], {
         cwd: root,
+        env: GIT_ENV,
         input: Buffer.concat(names.map(entry)),
       })
         .toString()
@@ -663,6 +671,39 @@ describe("ci-kit agent authorize", () => {
       assert.match(changesBetween(root, base, commit).unknown, /tree couldn't be read/, String(names));
     }
     assert.match(changesBetween(root, base, blob).unknown, /commit couldn't be read/);
+    // A name's leading U+FEFF is kept, so the path classifier sees it.
+    const bom = execFileSync("git", ["hash-object", "-w", "-t", "tree", "--literally", "--stdin"], {
+      cwd: root,
+      env: GIT_ENV,
+      input: entry("\ufeffSECURITY.md"),
+    })
+      .toString()
+      .trim();
+    const named = changesBetween(root, base, git(root, "commit-tree", bom, "-m", "bom").trim());
+    assert.ok(
+      named.changes.some((change) => change.path === "\ufeffSECURITY.md"),
+      JSON.stringify(named)
+    );
+  });
+
+  it("bounds the directories it compares when many paths share one tree", () => {
+    // Prevents: a head whose every tree names one shared tree twice, which doubles the paths to
+    // compare at each level while adding one tree to read.
+    const root = clone({ "docs/a.md": "b\n" });
+    const base = git(root, "rev-parse", "HEAD~1").trim();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, env: GIT_ENV, input: "x\n" })
+      .toString()
+      .trim();
+    const write = (input) =>
+      execFileSync("git", ["hash-object", "-w", "-t", "tree", "--stdin"], { cwd: root, env: GIT_ENV, input })
+        .toString()
+        .trim();
+    const entry = (mode, name, id) =>
+      Buffer.concat([Buffer.from(`${mode} ${name}`), Buffer.from([0]), Buffer.from(id, "hex")]);
+    let tree = write(entry("100644", "f", blob));
+    for (let i = 0; i < 18; i++) tree = write(Buffer.concat([entry("40000", "a", tree), entry("40000", "b", tree)]));
+    const head = git(root, "commit-tree", tree, "-m", "wide").trim();
+    assert.match(changesBetween(root, base, head).unknown, /more than 20000 directories to compare/);
   });
 
   it("sees a submodule a .gitmodules hides, and no GIT_ variable of the caller's moves git", async () => {
@@ -723,6 +764,15 @@ describe("ci-kit agent authorize", () => {
       `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: null\n`,
       `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: *path\n`,
       `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: a.json\n          Config: b.json\n`,
+      // `with :` is a key stepFields skips; a flow list of steps is one jobSteps doesn't read.
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with :\n          config: ci/c.json\n`,
+      `      - *plan\n`,
+    ]) {
+      assert.ok(paths(steps(given)).unknown, given);
+    }
+    for (const given of [
+      `on: pull_request\njobs:\n  plan:\n    runs-on: x\n    steps: [{ uses: "acme/ci-kit/plan@${SHA("f")}", with: { config: ci/c.json } }]\n`,
+      `on: pull_request\nx: &steps\n  - uses: acme/checks/plan@${SHA("f")}\n    with: { config: ci/c.json }\njobs:\n  plan:\n    runs-on: x\n    steps: *steps\n`,
     ]) {
       assert.ok(paths(steps(given)).unknown, given);
     }
@@ -754,6 +804,14 @@ describe("ci-kit agent authorize", () => {
     const added = await at({ ".github/workflows/ci.yml": step("ci/ci-kit.json") }, ".github/ci-kit.json");
     assert.equal(added.configPath, null);
     assert.match(added.configUnknown, /more than one config path/);
+    // With no ci-kit step, the default applies, and `--config` still only adds to it.
+    const none = await at({ ".github/workflows/ci.yml": WORKFLOW }, "ci/other.json");
+    assert.equal(none.configPath, null);
+    assert.match(none.configUnknown, /more than one config path/);
+    assert.equal(
+      (await at({ ".github/workflows/ci.yml": WORKFLOW }, ".github/ci-kit.json")).configPath,
+      ".github/ci-kit.json"
+    );
     // End to end: that config is a policy path, which the code kind's envelope doesn't hold; read
     // only by the default path, the same change was an ordinary file, and allowed.
     const grants = {
@@ -800,8 +858,9 @@ describe("ci-kit agent authorize", () => {
     const flipped = real.replace(/[a-z]/g, (c) => c.toUpperCase());
     // Another spelling of the clone is never outside: on a case-insensitive file system it is the
     // clone (false); on a case-sensitive one the folder doesn't exist, so it can't be placed.
-    assert.notEqual(outsideWorktree(root, join(flipped, "x.diff")), true);
-    assert.notEqual(outsideWorktree(root, join(flipped, "docs", "x.md")), true);
+    const spelled = existsSync(flipped) ? false : "unknown";
+    assert.equal(outsideWorktree(root, join(flipped, "x.diff")), spelled);
+    assert.equal(outsideWorktree(root, join(flipped, "docs", "x.md")), spelled);
     assert.equal(outsideWorktree(root, join(real, ".git", "hooks", "pre-commit")), false);
     const outside = temp();
     linkSync(join(root, "docs/a.md"), join(outside, "hard.md"));
@@ -823,6 +882,26 @@ describe("ci-kit agent authorize", () => {
     assert.equal(outsideWorktree(root, join(hooks, "post-checkout")), false);
     assert.equal(outsideWorktree(root, included), false);
     assert.equal(outsideWorktree(root, join(store, "pack.idx")), false);
+    // An alternate's own alternates are object stores too, as git follows them.
+    const deeper = temp();
+    mkdirSync(join(store, "info"), { recursive: true });
+    writeFileSync(join(store, "info", "alternates"), `${deeper}\n`);
+    assert.equal(outsideWorktree(root, join(deeper, "pack.idx")), false);
+    // A chain past git's own depth can't be placed.
+    let link = deeper;
+    for (let i = 0; i < 6; i++) {
+      const next = temp();
+      mkdirSync(join(link, "info"), { recursive: true });
+      writeFileSync(join(link, "info", "alternates"), `${next}\n`);
+      link = next;
+    }
+    assert.equal(outsideWorktree(root, join(temp(), "x.diff")), "unknown");
+    writeFileSync(join(store, "info", "alternates"), "");
+    if (sep === "/") {
+      // A folder in the clone whose name starts `..\` is still in the clone on POSIX.
+      mkdirSync(join(root, "..\\x"));
+      assert.equal(outsideWorktree(root, join(root, "..\\x", "y.diff")), false);
+    }
     assert.equal(outsideWorktree(root, join(temp(), "x.diff")), true);
   });
 

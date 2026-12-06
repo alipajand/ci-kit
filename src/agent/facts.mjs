@@ -60,6 +60,9 @@ function textOf(bytes) {
 
 const lines = (text) => text.split(/\r\n|\r|\n/);
 
+/** The most lines the ignore regions of one file may take in all, overlaps counted each time. */
+export const IGNORE_SPAN = 200_000;
+
 /** `added` when the new text holds a `ci-kit-ignore` line the old one doesn't, else `none`. */
 export function ignoreLinesFact(oldBytes, newBytes) {
   const before = textOf(oldBytes);
@@ -72,20 +75,33 @@ export function ignoreLinesFact(oldBytes, newBytes) {
   // from the mapping below it.
   const indent = (line) => line.length - line.trimStart().length;
   const blank = (line) => line.trim() === "";
+  // Regions can overlap, so the lines they take in all are counted: past IGNORE_SPAN, the
+  // regions weren't all compared, and the fact is unknown.
   const marked = (text) => {
     const all = lines(text);
-    return all.flatMap((line, i) => {
-      if (!/ci-kit-ignore/i.test(line)) return [];
+    const keys = [];
+    let spanned = 0;
+    for (let i = 0; i < all.length; i++) {
+      const line = all[i];
+      if (!/ci-kit-ignore/i.test(line)) continue;
       const next = all[i + 1];
       const floor = next === undefined || blank(next) ? indent(line) : Math.min(indent(line), indent(next));
       let end = Math.min(i + 2, all.length);
       while (end < all.length && (blank(all[end]) || indent(all[end]) > floor)) end++;
-      return [JSON.stringify(all.slice(i, end).concat(next === undefined ? [null] : []))];
-    });
+      spanned += end - i;
+      if (spanned > IGNORE_SPAN) return null;
+      keys.push(JSON.stringify(all.slice(i, end).concat(next === undefined ? [null] : [])));
+    }
+    return keys;
   };
+  const was = marked(before);
+  const now = marked(after);
+  if (was === null || now === null) {
+    return UNKNOWN;
+  }
   const counts = new Map();
-  for (const line of marked(before)) counts.set(line, (counts.get(line) ?? 0) + 1);
-  for (const line of marked(after)) {
+  for (const line of was) counts.set(line, (counts.get(line) ?? 0) + 1);
+  for (const line of now) {
     const left = counts.get(line) ?? 0;
     if (left === 0) {
       return "added";
@@ -120,7 +136,12 @@ export function lintKeyFact(oldBytes, newBytes) {
   if (before === null || after === null) {
     return UNKNOWN;
   }
-  return canonicalJson(before.value) === canonicalJson(after.value) ? "unchanged" : "changed";
+  // A value nested deeper than the stack can compare is unknown, not an error.
+  try {
+    return canonicalJson(before.value) === canonicalJson(after.value) ? "unchanged" : "changed";
+  } catch {
+    return UNKNOWN;
+  }
 }
 
 /**

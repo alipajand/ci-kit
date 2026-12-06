@@ -74,6 +74,9 @@ describe("agent facts: ci-kit-ignore lines", () => {
     const step = "steps:\n  # ci-kit-ignore: pin\n  - uses: a@b\n    with:\n      x: 1\n  - run: y\n";
     assert.equal(ignoreLinesFact(bytes(step), bytes(step.replace("x: 1", "x: 2"))), "added");
     assert.equal(ignoreLinesFact(bytes(step), bytes(step.replace("run: y", "run: z"))), "none");
+    // Regions that overlap past IGNORE_SPAN lines in all weren't all compared: unknown, not none.
+    const stair = Array.from({ length: 700 }, (_, i) => `${" ".repeat(i)}k${i}: # ci-kit-ignore: x`).join("\n");
+    assert.equal(ignoreLinesFact(bytes(stair), bytes(stair)), "unknown");
     // CRLF and lone CR split as LF does, so a CR can't hide a line.
     assert.equal(ignoreLinesFact(bytes("a\r\nb"), bytes("a\rci-kit-ignore\rb")), "added");
   });
@@ -93,6 +96,9 @@ describe("agent facts: the config's lint key", () => {
     assert.equal(lintKeyFact(config(undefined), bytes("{ not json")), "unknown");
     assert.equal(lintKeyFact(config(undefined), bytes("[]")), "unknown");
     assert.equal(lintKeyFact(BAD_UTF8, config(undefined)), "unknown");
+    // Nested deeper than the comparison can go: unknown, not a crash.
+    const deep = bytes(`{"lint":${"[".repeat(200_000)}${"]".repeat(200_000)}}`);
+    assert.equal(lintKeyFact(deep, deep), "unknown");
   });
 });
 

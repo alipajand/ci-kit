@@ -29,7 +29,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   api,
   apiApp,
@@ -49,6 +49,7 @@ import {
   readWorkflow,
   scalarOf,
   scalarValue,
+  stepKeysReadable,
   unreadableJob,
   unreadableStructure,
 } from "../workflow.mjs";
@@ -66,6 +67,7 @@ export const CONTEXT_LIMITS = Object.freeze({
   blobBytes: 16 * 1024 * 1024,
   listing: 1000,
   trees: 10000,
+  expansions: 20000,
 });
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -264,7 +266,9 @@ export function configPathsOf(workflows) {
   const paths = new Set();
   for (const { path, bytes } of workflows) {
     const text = new TextDecoder("utf-8").decode(bytes);
-    const mentions = /ci-kit|uses:\s*["']?[$.]\//i.test(text) || /^\s*["']?config["']?\s*:/im.test(text);
+    // Anything that could hand a config on: ci-kit by name, a local action, or a `config` key in any
+    // form (a flow mapping included).
+    const mentions = /ci-kit|config|uses:\s*["']?[$.]\//i.test(text);
     let wf;
     try {
       wf = readWorkflow(text);
@@ -285,10 +289,16 @@ export function configPathsOf(workflows) {
       if (job.keys.has("uses") || job.keys.has("with")) {
         callers.push({ uses: scalarOf(job.keys.get("uses")), with: job.keys.get("with") });
       }
+      // Steps are read only from a block list: a flow list (`steps: [ … ]`) or an alias holds steps
+      // ci-kit wouldn't see.
+      const steps = job.keys.get("steps");
+      if (steps !== undefined && steps.inline !== "") {
+        return unknownBecause(`${path} lists steps ci-kit can't read with certainty`);
+      }
       for (const step of jobSteps(wf, job)) {
-        if (step.fields === null) {
-          if (mentions) return unknownBecause(`${path} names ci-kit in a step that can't be read`);
-          continue;
+        // A key stepFields skips (`with :`) could be the inputs.
+        if (step.fields === null || !stepKeysReadable(wf.lines, step.line)) {
+          return unknownBecause(`${path} has a step ci-kit can't read with certainty`);
         }
         if (step.fields.has("uses") || step.fields.has("with")) {
           callers.push({ uses: step.uses, with: step.fields.get("with") });
@@ -360,9 +370,9 @@ export async function baseOf(reader, repository, commit, requested) {
     if (given.unknown) {
       return { workflows, configPath: null, config: null, configUnknown: given.unknown };
     }
-    const paths = new Set(given.paths);
+    // The default applies when the base gives no path; `--config` only adds to what applies.
+    const paths = new Set(given.paths.size > 0 ? given.paths : [DEFAULT_CONFIG_PATH]);
     if (requested !== undefined) paths.add(requested);
-    if (paths.size === 0) paths.add(DEFAULT_CONFIG_PATH);
     if (paths.size > 1) {
       const shown = [...paths].sort().slice(0, 5).join(", ");
       return { workflows, configPath: null, config: null, configUnknown: `more than one config path: ${shown}` };
@@ -391,7 +401,12 @@ export function resultJobOf(config) {
 function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined) {
   // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
   // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  // A partial clone never fetches a missing object either: that object is unknown, not read.
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name))),
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_TERMINAL_PROMPT: "0",
+  };
   try {
     return execFileSync("git", [...GIT, "-c", "diff.ignoreSubmodules=none", "-C", root, ...args], {
       env,
@@ -458,7 +473,8 @@ function treeEntries(bytes, length) {
     const mode = bytes.subarray(at, space).toString("latin1");
     let name;
     try {
-      name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(space + 1, nul));
+      // `ignoreBOM` keeps a leading U+FEFF, which the path classifier refuses, in the name.
+      name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(space + 1, nul));
     } catch {
       return null;
     }
@@ -493,6 +509,7 @@ export function changesBetween(root, base, head) {
   if (roots.includes(null)) return unknownBecause("a commit couldn't be read and checked against its id");
   const changes = [];
   let trees = 0;
+  let expansions = 0;
   let pending = [{ path: "", old: roots[0], now: roots[1] }];
   while (pending.length > 0) {
     const ids = [...new Set(pending.flatMap(({ old, now }) => [old, now]).filter((id) => id !== null))];
@@ -500,13 +517,22 @@ export function changesBetween(root, base, head) {
     if (trees > CONTEXT_LIMITS.trees) return unknownBecause(`more than ${CONTEXT_LIMITS.trees} trees to read`);
     const read = readObjects(root, ids);
     if (read === null) return unknownBecause("git couldn't read the trees");
+    // Each tree is parsed once; a tree many paths share is still walked once per path, so the
+    // paths walked are counted too.
+    const parsed = new Map();
     const entriesOf = (id) => {
       if (id === null) return new Map();
-      const tree = read.get(id);
-      return tree?.type === "tree" ? treeEntries(tree.bytes, base.length) : null;
+      if (!parsed.has(id)) {
+        const tree = read.get(id);
+        parsed.set(id, tree?.type === "tree" ? treeEntries(tree.bytes, base.length) : null);
+      }
+      return parsed.get(id);
     };
     const next = [];
     for (const { path, old, now } of pending) {
+      if (++expansions > CONTEXT_LIMITS.expansions) {
+        return unknownBecause(`more than ${CONTEXT_LIMITS.expansions} directories to compare`);
+      }
       const before = entriesOf(old);
       const after = entriesOf(now);
       if (before === null || after === null)
@@ -639,14 +665,30 @@ export function outsideWorktree(root, file) {
     }
   }
   try {
-    let alternates = [];
-    try {
-      alternates = readFileSync(join(objects, "info", "alternates"), "utf8")
-        .split("\n")
-        .filter((line) => line.trim() !== "" && !line.startsWith("#"))
-        .map((line) => resolve(objects, line.trim()));
-    } catch (error) {
-      if (error?.code !== "ENOENT") return "unknown";
+    // Every object store git reads, through alternates of alternates, as git follows them (at most
+    // five deep); a deeper chain can't be placed.
+    const alternates = [];
+    let level = [objects];
+    for (let depth = 0; level.length > 0; depth++) {
+      const found = [];
+      for (const store of level) {
+        let text;
+        try {
+          text = readFileSync(join(store, "info", "alternates"), "utf8");
+        } catch (error) {
+          if (error?.code === "ENOENT") continue;
+          return "unknown";
+        }
+        for (const line of text.split("\n")) {
+          if (line.trim() === "" || line.startsWith("#")) continue;
+          const next = resolve(store, line.trim());
+          if (next === objects || alternates.includes(next)) continue;
+          alternates.push(next);
+          found.push(next);
+        }
+      }
+      if (found.length > 0 && depth >= 5) return "unknown";
+      level = found;
     }
     const canonical = (path) => {
       try {
@@ -666,7 +708,7 @@ export function outsideWorktree(root, file) {
     }
     const within = (place) => {
       const way = relative(fold(canonical(place)), parent);
-      return !(way === ".." || way.startsWith("../") || way.startsWith("..\\") || isAbsolute(way));
+      return !(way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way));
     };
     const name = fold(join(parent, basename(target)));
     if (configFiles.some((path) => fold(canonical(path)) === name)) return false;
