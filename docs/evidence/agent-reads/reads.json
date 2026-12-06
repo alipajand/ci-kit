@@ -1,0 +1,271 @@
+{
+  "recorded": "2026-12-06",
+  "repository": "alipajand/ci-kit",
+  "tokenKind": "a user token (gh auth token)",
+  "grants": {
+    "status": "absent",
+    "via": "default-branch"
+  },
+  "identity": {
+    "accepted": true,
+    "actorType": "user",
+    "user": {
+      "status": 200,
+      "fields": [
+        "avatar_url",
+        "bio",
+        "blog",
+        "company",
+        "created_at",
+        "email",
+        "events_url",
+        "followers",
+        "followers_url",
+        "following",
+        "following_url",
+        "gists_url",
+        "gravatar_id",
+        "hireable",
+        "html_url",
+        "id",
+        "location",
+        "login",
+        "name",
+        "node_id",
+        "notification_email",
+        "organizations_url",
+        "public_gists",
+        "public_repos",
+        "received_events_url",
+        "repos_url",
+        "site_admin",
+        "starred_url",
+        "subscriptions_url",
+        "twitter_username",
+        "type",
+        "updated_at",
+        "url",
+        "user_view_type"
+      ],
+      "id": {
+        "type": "number",
+        "safeInteger": true,
+        "positive": true
+      },
+      "type": "User"
+    }
+  },
+  "base": {
+    "workflows": 5,
+    "configPath": ".github/ci-kit.json",
+    "configUnknown": null,
+    "config": true
+  },
+  "ancestry": {
+    "tip": true,
+    "parent": true,
+    "descendant": false
+  },
+  "protection": {
+    "main": true,
+    "newBranch": "unknown"
+  },
+  "appMapping": {
+    "slug": "github-actions",
+    "app": {
+      "status": 200,
+      "fields": [
+        "client_id",
+        "created_at",
+        "description",
+        "events",
+        "external_url",
+        "html_url",
+        "id",
+        "name",
+        "node_id",
+        "owner",
+        "permissions",
+        "slug",
+        "updated_at"
+      ],
+      "id": {
+        "type": "number",
+        "safeInteger": true,
+        "positive": true
+      }
+    },
+    "botUser": {
+      "status": 200,
+      "fields": [
+        "avatar_url",
+        "bio",
+        "blog",
+        "company",
+        "created_at",
+        "email",
+        "events_url",
+        "followers",
+        "followers_url",
+        "following",
+        "following_url",
+        "gists_url",
+        "gravatar_id",
+        "hireable",
+        "html_url",
+        "id",
+        "location",
+        "login",
+        "name",
+        "node_id",
+        "organizations_url",
+        "public_gists",
+        "public_repos",
+        "received_events_url",
+        "repos_url",
+        "site_admin",
+        "starred_url",
+        "subscriptions_url",
+        "twitter_username",
+        "type",
+        "updated_at",
+        "url",
+        "user_view_type"
+      ],
+      "id": {
+        "type": "number",
+        "safeInteger": true,
+        "positive": true
+      },
+      "type": "Bot"
+    },
+    "consistent": true
+  },
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/ci-kit-agents.json?ref=<commit>",
+      "status": 404
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/commits/<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/user",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/workflows?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/workflows/ci.yml?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/workflows/codeql.yml?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/workflows/properties.yml?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/workflows/release.yml?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/workflows/scorecard.yml?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/contents/.github/ci-kit.json?ref=<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/commits/<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/compare/<commit>...<commit>?per_page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/compare/<commit>...<commit>?per_page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/compare/<commit>...<commit>?per_page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/branches/main",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/rules/branches/main?per_page=100&page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/branches/agent/evidence/never-created",
+      "status": 404
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/rules/branches/agent/evidence/never-created?per_page=100&page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/apps/github-actions",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/users/github-actions[bot]",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/users/github-actions[bot]",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/apps/github-actions",
+      "status": 200
+    }
+  ]
+}

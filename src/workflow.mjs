@@ -406,6 +406,24 @@ export function stepFields(lines, index) {
   return keys;
 }
 
+/**
+ * Whether every key of the step at `index` is one ci-kit reads (unreadableKeyLines): stepFields
+ * skips a key like `with :`, so a reader that looks for one there can't say it's absent.
+ */
+export function stepKeysReadable(lines, index) {
+  let start = index;
+  while (start > 0 && !lines[start].trimStart().startsWith("- ")) {
+    start--;
+  }
+  const lead = lines[start].match(/^\s*-\s+/)?.[0].length;
+  if (lead === undefined) {
+    return false;
+  }
+  const own = lines.slice();
+  own[start] = " ".repeat(lead) + lines[start].slice(lead);
+  return unreadableKeyLines(own, start, start + stepAround(lines, start).length, lead).length === 0;
+}
+
 /** The keys under a step field (its `with:` inputs, say), read the same way; empty when none. */
 export function fieldKeys(lines, entry) {
   if (!entry) {

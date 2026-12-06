@@ -1,0 +1,64 @@
+{
+  "version": "ci-kit.agent/v1",
+  "ok": true,
+  "command": "authorize",
+  "authorization": {
+    "contract": "ci-kit.authorization/v1",
+    "decision": "allow",
+    "reason": null,
+    "step": 12,
+    "fact": null,
+    "capability": null,
+    "paths": [],
+    "objects": [],
+    "detail": "every check passed",
+    "rule": {
+      "agent": "docs-agent",
+      "capability": "draft.local",
+      "kind": "documentation",
+      "scope": "local",
+      "policyPaths": []
+    },
+    "action": "draft.local",
+    "kind": "documentation",
+    "repository": {
+      "id": 42
+    },
+    "actor": {
+      "type": "user",
+      "id": 1234567,
+      "via": "user-token"
+    },
+    "target": {
+      "type": "local"
+    },
+    "policy": {
+      "status": "loaded",
+      "source": {
+        "repository": {
+          "name": "acme/app",
+          "id": 42
+        },
+        "ref": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "path": ".github/ci-kit-agents.json",
+        "via": "default-branch",
+        "blob": "41d45572603cf6dee57bb212f3411aee6223d584",
+        "redirectedFrom": null
+      },
+      "digest": "sha256:11ae8a6e09bf4534d5b76044b88730c0a8789cd487f5a0a06449feedea9057eb",
+      "canonicalDigest": "sha256:7fb735ff143e302835375c96d498b1667fc0af4998c259bf8c6e3509cbeaaa6b"
+    },
+    "taxonomy": {
+      "version": "ci-kit.agent-taxonomy/v1",
+      "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+    },
+    "digests": {
+      "scope": "sha256:d462b7b16c9332531610697b9eaabf140a736e20ba22461871c74fbb7e9b0945",
+      "context": "sha256:253595d6fc924f77fd63afc7dbe3bf77d6a213d3f8239eae6360b69d29ebf522",
+      "basePolicyPaths": "sha256:542f0a992bc15e390eaed61bc0a722b880f0116b97d0ff056ab31ddea3920c98"
+    },
+    "implementation": null
+  },
+  "notes": []
+}

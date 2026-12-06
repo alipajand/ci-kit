@@ -45,12 +45,17 @@
  *   ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha> [--base <sha>] [--workflow <path>]
  *                          [--workflow-blob <sha>] [--config-digest <sha256:hex>] [--run-id <id>] [--attempt <n>] [--json]
  *                                     (offline: reads the file only; `ci-kit verify <evidence.json> ...` is the same)
+ *   ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>]
+ *                          [--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>]
+ *                          [--issue <n>] [--artifact <file>] [--config <path>] [--root <dir>] [--json]
+ *                                     (GITHUB_TOKEN; read-only: decides, never writes; R15)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
 import { resolve } from "node:path";
+import { runAgent } from "../src/agent/command.mjs";
 import {
   runDiscover,
   runLint,
@@ -78,7 +83,7 @@ import { runValidate } from "../src/validate.mjs";
 import { runVerifyEvidence } from "../src/verify-evidence.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -110,6 +115,7 @@ const CONVENTION_COMMANDS = {
   upgrade: runUpgrade,
   policy: runPolicy,
   "verify-evidence": runVerifyEvidence,
+  agent: runAgent,
 };
 
 /** The config path a validate or migrate run names, for its failure document: the default when it's not plain. */
@@ -150,6 +156,7 @@ const FAILURE_DOCUMENT = {
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
   "verify-evidence": (_args, message) => ({ evidence: null, problems: [{ check: "read", message }] }),
+  agent: (_args, message) => ({ command: "authorize", authorization: null, notes: [], error: message }),
   upgrade: (args, message) => ({
     dryRun: args.includes("--dry-run"),
     // upgrade checks --to before anything that can throw; the fallback only keeps the shape.
