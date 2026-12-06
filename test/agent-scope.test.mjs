@@ -135,9 +135,23 @@ describe("agent scope: membership", () => {
     }
     assert.ok(!denies(deny, "docs/evidences/a.json"));
     // A path the language can't place is denied by every list, an empty one too.
-    for (const path of ["", "docs/../x", ".git/config", "a\u0000b", 7]) {
+    // A decomposed accent isn't NFC, so the language can't place it either (CodeRabbit).
+    for (const path of ["", "docs/../x", ".git/config", "a\u0000b", 7, "docs/cafe\u0301.md"]) {
       assert.ok(denies([], path), JSON.stringify(path));
     }
+  });
+
+  it("folds the Greek final sigma by one key, so a deny suffix can't miss it (CodeRabbit)", () => {
+    for (const suffix of ["Σ", "σ", "ς"]) {
+      const deny = list(`**/*.${suffix}`);
+      for (const path of ["docs/a.Σ", "docs/a.σ", "docs/a.ς"]) {
+        assert.ok(denies(deny, path), `${suffix} ${path}`);
+        assert.ok(!inScope({ allow: list("docs/**"), deny }, path), `${suffix} ${path}`);
+        assert.equal(scopeWithin(list(path), { allow: list("docs/**"), deny }).within, false, `${suffix} ${path}`);
+      }
+    }
+    assert.equal(pathKey("a.Σ"), pathKey("a.σ"));
+    assert.equal(pathKey("aΣ"), pathKey("aσ"));
   });
 
   it("puts deny before allow, and grants nothing from an empty allow list", () => {

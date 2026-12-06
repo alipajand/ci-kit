@@ -158,6 +158,12 @@ export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth 
     }
     const literal = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(at, at + 400));
     if (!literal) fail("an unexpected character");
+    // Every number in a grants file is an id: a plain integer that converts exactly. A fraction,
+    // an exponent or a value past 2^53 - 1 could round to another account's id.
+    const number = /^-?\d/.test(literal[0]);
+    if (number && (!/^-?(?:0|[1-9]\d*)$/.test(literal[0]) || !Number.isSafeInteger(Number(literal[0])))) {
+      fail("a number that isn't an exact integer");
+    }
     at += literal[0].length;
   };
   try {
@@ -580,7 +586,26 @@ export function apiGrantsReader({ token, get = api } = {}) {
     },
     async file(name, commit, path) {
       const read = await readFileViaApi({ sha: commit, path, repository: name, token, get });
-      return read === null ? null : { bytes: read.bytes, blob: read.blob };
+      if (read === null) {
+        return null;
+      }
+      // The contents API follows a symbolic link to a file in the same repository and answers with
+      // the target's bytes. The directory listing says what the entry itself is: it must be a
+      // regular file whose blob is the one read.
+      const slash = path.lastIndexOf("/");
+      const dir = slash === -1 ? "" : path.slice(0, slash);
+      const base = path.slice(slash + 1);
+      const listing = await get(
+        `/repos/${segments(name)}/contents${dir ? `/${segments(dir)}` : ""}?ref=${commit}`,
+        token
+      );
+      const entry = Array.isArray(listing) ? listing.find((item) => item?.name === base) : undefined;
+      if (entry?.type !== "file" || entry.sha !== read.blob) {
+        throw Object.assign(new Error(`${path} isn't a regular file in its directory's listing`), {
+          unverifiable: true,
+        });
+      }
+      return { bytes: read.bytes, blob: read.blob };
     },
   };
 }

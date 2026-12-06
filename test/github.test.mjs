@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   api,
+  apiPatch,
+  apiPost,
   changedFilesBetween,
   codeBlock,
   downloadAsset,
@@ -308,6 +310,9 @@ describe("github", () => {
         assert.match(requests[0].url, /\/repos\/a\/b$/);
       }
     );
+    // Read only: no write method reaches the repository's own route (CodeRabbit).
+    await assert.rejects(apiPatch("/repos/a/b", { private: false }, "t"), /unexpected API path/);
+    await assert.rejects(apiPost("/repos/a/b?x=1", {}, "t"), /unexpected API path/);
     for (const bad of ["/repos/a", "/repos/a/", "/repos", "/repos/a/b/", "/user", "/users/a"]) {
       await assert.rejects(api(bad, "t"), /unexpected API path/, bad);
     }

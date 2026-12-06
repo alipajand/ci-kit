@@ -117,6 +117,7 @@ export function summary(markdown) {
 // branch) is one of them.
 const API_PATH =
   /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?(\?(?:[A-Za-z0-9_=&.-]|%[0-9A-F]{2})*)?$/;
+const REPOSITORY_ROOT = /^\/repos\/[^/]+\/[^/]+$/;
 
 /**
  * One request to the REST API with the run's token. Only `/repos/<owner>/<name>` and
@@ -132,7 +133,13 @@ const API_PATH =
 async function request(method, path, token, body, { observe, signal } = {}) {
   // A `.` or `..` segment is refused, in the path or as a query value. `..` inside a segment is
   // plain text: a file name (`ci..json`), a check name, or a compare of two commits (`a...b`).
-  if (!API_PATH.test(path) || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
+  // The bare repository path is read only: no method but GET reaches it.
+  const bare = REPOSITORY_ROOT.test(path.split("?")[0]);
+  if (
+    !API_PATH.test(path) ||
+    (bare && method !== "GET") ||
+    path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")
+  ) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");

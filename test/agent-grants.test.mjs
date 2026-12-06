@@ -154,6 +154,16 @@ describe("agent grants: parsing", () => {
     invalid(bytes(`${"[".repeat(GRANTS_LIMITS.depth + 2)}${"]".repeat(GRANTS_LIMITS.depth + 2)}`));
   });
 
+  it("refuses nesting past the depth limit in the scanner itself, and accepts it at the limit (CodeRabbit)", () => {
+    const nested = (n) => `${"[".repeat(n)}${"]".repeat(n)}`;
+    // The innermost value of n nested arrays sits at depth n - 1.
+    assert.equal(strictJsonProblem(nested(GRANTS_LIMITS.depth + 1)), null);
+    assert.match(strictJsonProblem(nested(GRANTS_LIMITS.depth + 2)), /nesting too deep/);
+    const objects = (n) => `${'{"a":'.repeat(n)}1${"}".repeat(n)}`;
+    assert.equal(strictJsonProblem(objects(GRANTS_LIMITS.depth)), null);
+    assert.match(strictJsonProblem(objects(GRANTS_LIMITS.depth + 1)), /nesting too deep/);
+  });
+
   it("refuses a key repeated in any object, which JSON.parse would silently resolve", () => {
     assert.match(parseGrants(bytes('{"version":1,"version":1,"agents":[]}')).problems[0].message, /"version" twice/);
     const nested = JSON.stringify(GRANTS).replace(
@@ -642,6 +652,10 @@ describe("agent grants: the API reader", () => {
   it("reads four fixed, read-only endpoints, and the contents API at the full commit only", async () => {
     const content = bytes(GRANTS);
     const { get, asked } = routes({
+      [`/repos/${REPO}/contents/.github?ref=${BASE}`]: [
+        { name: "workflows", type: "dir", sha: "d".repeat(40) },
+        { name: "ci-kit-agents.json", type: "file", sha: gitBlobId(content) },
+      ],
       [`/repos/${REPO}`]: { id: 42, full_name: REPO, default_branch: "main" },
       [`/repos/${REPO}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: BASE } },
       [`/repos/${REPO}/pulls/7`]: { base: { ref: "main", sha: OLD } },
@@ -660,8 +674,46 @@ describe("agent grants: the API reader", () => {
       `/repos/${REPO}`,
       `/repos/${REPO}/git/ref/heads/main`,
       `/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`,
+      `/repos/${REPO}/contents/.github?ref=${BASE}`,
       `/repos/${REPO}/pulls/7`,
     ]);
+  });
+
+  it("refuses a grants path that is a symbolic link, whose target the contents API returns (CodeRabbit)", async () => {
+    const content = bytes(GRANTS);
+    const answers = (entry) =>
+      routes({
+        [`/repos/${REPO}`]: { id: 42, full_name: REPO, default_branch: "main" },
+        [`/repos/${REPO}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: BASE } },
+        [`/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`]: {
+          type: "file",
+          encoding: "base64",
+          content: Buffer.from(content).toString("base64"),
+          sha: gitBlobId(content),
+        },
+        [`/repos/${REPO}/contents/.github?ref=${BASE}`]: entry ? [entry] : [],
+      }).get;
+    for (const entry of [
+      { name: "ci-kit-agents.json", type: "symlink", sha: "e".repeat(40) },
+      { name: "ci-kit-agents.json", type: "file", sha: "e".repeat(40) },
+      null,
+    ]) {
+      const loaded = await loadGrants({
+        repository: REPO,
+        trust: { kind: "default-branch" },
+        reader: apiGrantsReader({ get: answers(entry) }),
+      });
+      assert.equal(loaded.status, "unreadable", JSON.stringify(entry));
+    }
+  });
+
+  it("refuses a number that isn't an exact integer, which could round to another id (CodeRabbit)", () => {
+    for (const literal of ["7.00000000000000001", "7.0", "7e0", "70e-1", "9007199254740993", "-0.5"]) {
+      assert.match(strictJsonProblem(`{"userId": ${literal}}`), /isn't an exact integer/, literal);
+    }
+    for (const literal of ["7", "0", "-1", "9007199254740991"]) {
+      assert.equal(strictJsonProblem(`{"userId": ${literal}}`), null, literal);
+    }
   });
 
   it("confirms an absent file by reading the commit, and refuses a ref that isn't a commit", async () => {

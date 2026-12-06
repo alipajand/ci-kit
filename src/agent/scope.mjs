@@ -142,7 +142,7 @@ export function allows(entries, path) {
  * language can't place is denied by every list, an empty one included.
  */
 export function denies(entries, path) {
-  if (typeof path !== "string" || isAmbiguousPath(path)) {
+  if (!isScopePath(path)) {
     return true;
   }
   const key = pathKey(path);

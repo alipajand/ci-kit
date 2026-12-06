@@ -342,6 +342,9 @@ function ambiguous(path) {
  * case isn't ASCII though their upper case is (`ſ` to `s`, `ı` to `i`, the Kelvin sign to `k`), so
  * `ſecurity.md` can't pass for an ordinary file on a checkout that opens it as `SECURITY.md`.
  *
+ * Lower-casing Σ depends on its context (ς at the end of a word, σ elsewhere), so ς is mapped to
+ * σ: `a.Σ`, `a.σ` and `a.ς` share one key, and a deny suffix `.Σ` folded alone matches them all.
+ *
  * One round isn't always stable (`ẞ` folds to `ß`, which folds to `ss`), so the fold repeats until
  * nothing changes. That makes it idempotent, and gives a name the same key whether or not
  * something lower-cased it first, as `policyPatterns` does with the base's local actions. Every
@@ -351,7 +354,9 @@ function ambiguous(path) {
 function fold(text) {
   let key = text.normalize("NFC");
   for (let round = 0; round < 8; round++) {
-    const next = key.toUpperCase().toLowerCase().normalize("NFC");
+    // `toLowerCase` turns a Σ after a letter into the final ς, and alone into σ: map ς to σ, so a
+    // name's key doesn't depend on what comes before the letter.
+    const next = key.toUpperCase().toLowerCase().replace(/ς/gu, "σ").normalize("NFC");
     if (next === key) {
       break;
     }
