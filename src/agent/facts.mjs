@@ -77,8 +77,6 @@ export function ignoreLinesFact(oldBytes, newBytes) {
   // Each ignore line as one key with what it can govern: the line after it, and every line nested
   // under either (more indented, blank lines between), since a finding on a key's line can come
   // from the mapping below it.
-  const indent = (line) => line.length - line.trimStart().length;
-  const blank = (line) => line.trim() === "";
   // Regions can overlap, so the lines they take in all are counted: past IGNORE_SPAN, the
   // regions weren't all compared, and the fact is unknown.
   const marked = (text) => {
@@ -87,6 +85,9 @@ export function ignoreLinesFact(oldBytes, newBytes) {
     const before = new Array(all.length + 1);
     before[0] = 0;
     for (let i = 0; i < all.length; i++) before[i + 1] = before[i] + all[i].length;
+    // Each line's indent and blankness, once: a long line that ends many regions is read once.
+    const indent = all.map((line) => line.length - line.trimStart().length);
+    const blank = all.map((line, i) => indent[i] === line.length);
     const keys = [];
     let spanned = 0;
     let chars = 0;
@@ -94,9 +95,13 @@ export function ignoreLinesFact(oldBytes, newBytes) {
       const line = all[i];
       if (!/ci-kit-ignore/i.test(line)) continue;
       const next = all[i + 1];
-      const floor = next === undefined || blank(next) ? indent(line) : Math.min(indent(line), indent(next));
+      const floor = next === undefined || blank[i + 1] ? indent[i] : Math.min(indent[i], indent[i + 1]);
       let end = Math.min(i + 2, all.length);
-      while (end < all.length && (blank(all[end]) || indent(all[end]) > floor)) end++;
+      // The budget is checked as the region grows, so no region is walked past it.
+      while (end < all.length && (blank[end] || indent[end] > floor)) {
+        end++;
+        if (spanned + (end - i) > IGNORE_SPAN) return null;
+      }
       spanned += end - i;
       chars += before[end] - before[i];
       if (spanned > IGNORE_SPAN || chars > IGNORE_CHARS) return null;

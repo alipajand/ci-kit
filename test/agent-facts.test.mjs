@@ -84,6 +84,11 @@ describe("agent facts: ci-kit-ignore lines", () => {
     // The same regions over short lines are compared.
     const short = long.replace(/v+/, "v");
     assert.equal(ignoreLinesFact(bytes(short), bytes(short)), "none");
+    // A long line that ends every region is read once, not once per region.
+    const edge = `${Array.from({ length: 300 }, (_, i) => `${" ".repeat(i)}k${i}: # ci-kit-ignore: x`).join("\n")}\nx${" ".repeat(15 * 1024 * 1024)}\n`;
+    const started = performance.now();
+    assert.equal(ignoreLinesFact(bytes(edge), bytes(edge)), "none");
+    assert.ok(performance.now() - started < 2000, "a boundary line read once per region");
     // CRLF and lone CR split as LF does, so a CR can't hide a line.
     assert.equal(ignoreLinesFact(bytes("a\r\nb"), bytes("a\rci-kit-ignore\rb")), "added");
   });

@@ -947,6 +947,11 @@ describe("ci-kit agent authorize", () => {
     // A C-quoted path, which git decodes, can't be placed.
     writeFileSync(join(store, "info", "alternates"), `"${deeper}"\n`);
     assert.equal(outsideWorktree(root, join(temp(), "x.diff")), "unknown");
+    // Git keeps a path's trailing space (or CR); one ci-kit would have to guess at is unknown.
+    for (const line of [`${deeper} `, `${deeper}\r`, ` ${deeper}`]) {
+      writeFileSync(join(store, "info", "alternates"), `${line}\n`);
+      assert.equal(outsideWorktree(root, join(temp(), "x.diff")), "unknown", JSON.stringify(line));
+    }
     writeFileSync(join(store, "info", "alternates"), "");
     if (sep === "/") {
       // A folder in the clone whose name starts `..\` is still in the clone on POSIX.
