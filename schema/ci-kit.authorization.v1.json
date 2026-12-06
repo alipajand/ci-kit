@@ -25,6 +25,297 @@
     "digests",
     "implementation"
   ],
+  "anyOf": [
+    {
+      "description": "allow: every check passed, at step 12, naming the rule that allowed it.",
+      "properties": {
+        "decision": {
+          "const": "allow"
+        },
+        "reason": {
+          "type": "null"
+        },
+        "step": {
+          "const": 12
+        },
+        "rule": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "policy-invalid"
+        },
+        "step": {
+          "const": 1
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "unknown-action"
+        },
+        "step": {
+          "const": 2
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "never-grantable"
+        },
+        "step": {
+          "enum": [3, 9]
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "context-unknown"
+        },
+        "step": {
+          "const": 4
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "no-grant"
+        },
+        "step": {
+          "const": 5
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "capability-not-granted"
+        },
+        "step": {
+          "const": 6
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "unknown-kind"
+        },
+        "step": {
+          "const": 7
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "kind-not-granted"
+        },
+        "step": {
+          "const": 7
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "outside-kind-envelope"
+        },
+        "step": {
+          "const": 7
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "artifact-in-worktree"
+        },
+        "step": {
+          "const": 8
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "object-denied"
+        },
+        "step": {
+          "const": 8
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "always-denied-path"
+        },
+        "step": {
+          "const": 9
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "binary-policy-path"
+        },
+        "step": {
+          "const": 9
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "policy-remote-not-accepted"
+        },
+        "step": {
+          "const": 9
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "empty-scope"
+        },
+        "step": {
+          "const": 10
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "path-not-granted"
+        },
+        "step": {
+          "const": 10
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "decision": {
+          "const": "deny"
+        },
+        "reason": {
+          "const": "target-denied"
+        },
+        "step": {
+          "const": 11
+        },
+        "rule": {
+          "type": "null"
+        }
+      }
+    }
+  ],
   "additionalProperties": false,
   "properties": {
     "contract": {

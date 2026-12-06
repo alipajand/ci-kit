@@ -175,6 +175,8 @@ const CONTEXT_SOURCES = new Set(ENVELOPE_SOURCES.filter((name) => !name.startsWi
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const own = (value, key) => (isObject(value) && Object.hasOwn(value, key) ? value[key] : undefined);
 const positiveId = (value) => Number.isSafeInteger(value) && value > 0;
+// A string the pattern matches: `RegExp.test` would read an array, such as `["…"]`, as its text.
+const textMatches = (pattern, value) => typeof value === "string" && pattern.test(value);
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const sortedUnique = (list) => [...new Set(list)].sort(byText);
 const ascending = (list) => [...new Set(list)].sort((a, b) => a - b);
@@ -226,6 +228,11 @@ function snapshot(root) {
     if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
       return UNUSABLE;
     }
+    // An array longer than the nodes left is too large before any of it is read: its length is an
+    // own data property of a real array, so reading it runs nothing of the caller's.
+    if (array && value.length > INPUT_LIMITS.nodes - nodes) {
+      return UNUSABLE;
+    }
     const descriptors = Object.getOwnPropertyDescriptors(value);
     ancestors.add(value);
     try {
@@ -238,6 +245,7 @@ function snapshot(root) {
             return UNUSABLE;
           }
           out.push(copy(descriptor.value, depth + 1));
+          if (nodes > INPUT_LIMITS.nodes) return UNUSABLE;
         }
         return out;
       }
@@ -251,6 +259,8 @@ function snapshot(root) {
           return UNUSABLE;
         }
         out[key] = copy(descriptor.value, depth + 1);
+        // Out of budget: stop here, rather than build the rest of a copy that is denied anyway.
+        if (nodes > INPUT_LIMITS.nodes) return UNUSABLE;
       }
       // No prototype: a key such as `__proto__` stays an own data property, and nothing inherited
       // reaches a check.
@@ -305,14 +315,14 @@ function bindingOf(value) {
   const repository = own(value, "repository");
   return {
     repository: {
-      name: REPOSITORY.test(own(repository, "name") ?? "") ? repository.name : null,
+      name: textMatches(REPOSITORY, own(repository, "name")) ? repository.name : null,
       id: positiveId(own(repository, "id")) ? repository.id : null,
     },
     ref: plainBranch(own(value, "ref")) ? value.ref : null,
-    commit: HEX.test(own(value, "commit") ?? "") ? value.commit : null,
+    commit: textMatches(HEX, own(value, "commit")) ? value.commit : null,
     path: isScopePath(own(value, "path")) ? value.path : null,
     via: shownName(own(value, "via")),
-    blob: HEX.test(own(value, "blob") ?? "") ? value.blob : null,
+    blob: textMatches(HEX, own(value, "blob")) ? value.blob : null,
   };
 }
 
@@ -398,7 +408,7 @@ function identityOf(identity) {
     type === "app" &&
     positiveId(own(identity, "appId")) &&
     positiveId(own(identity, "botUserId")) &&
-    APP_SLUG.test(own(identity, "appSlug") ?? "")
+    textMatches(APP_SLUG, own(identity, "appSlug"))
   ) {
     return { type, appId: identity.appId, appSlug: identity.appSlug, botUserId: identity.botUserId };
   }
@@ -421,7 +431,7 @@ function workflowsOf(base) {
       !isScopePath(path) ||
       !WORKFLOW_PATH.test(path) ||
       seen.has(pathKey(path)) ||
-      !HEX.test(blob ?? "") ||
+      !textMatches(HEX, blob) ||
       !(bytes instanceof Uint8Array) ||
       gitBlobId(bytes, blob.length) !== blob
     ) {
@@ -459,7 +469,7 @@ function actorOf(actor) {
     type === "app" &&
     positiveId(own(actor, "appId")) &&
     positiveId(own(actor, "botUserId")) &&
-    APP_SLUG.test(own(actor, "appSlug") ?? "") &&
+    textMatches(APP_SLUG, own(actor, "appSlug")) &&
     own(actor, "mapping") === "verified" &&
     via !== "user-token"
   ) {
@@ -536,9 +546,13 @@ function objectOf(raw) {
   const effects = own(content, "workflowEffects");
   const fact = (value, allowed) => (allowed.has(value) ? value : value === undefined ? "missing" : "unknown");
   const type = own(raw, "type");
+  const copy = own(raw, "copy");
   return {
     old: side(own(raw, "old")),
     new: side(own(raw, "new")),
+    // An object that moves a path is a rename, which removes its old path, unless it says it is a
+    // copy, which keeps it: a caller that can't tell gets the reading that denies more.
+    copy: copy === undefined || copy === false ? false : copy === true ? true : "invalid",
     mode: pair(own(raw, "mode"), modeSide),
     // `type` is optional: the mode says what the object is, and a type, when given, must agree.
     type: type === undefined ? null : isObject(type) ? pair(type, typeSide) : { old: "invalid", new: "invalid" },
@@ -556,7 +570,8 @@ function objectOf(raw) {
   };
 }
 
-const objectKey = (object) => canonicalJson([object.old, object.new, object.mode, object.type, object.content]);
+const objectKey = (object) =>
+  canonicalJson([object.old, object.new, object.copy, object.mode, object.type, object.content]);
 
 /** A digest of a JSON value's canonical form. */
 const digestOf = (value) => sha256(canonicalJson(value));
@@ -621,7 +636,7 @@ function decide(policyRead, contextRead, requestRead, options) {
   const configPath =
     typeof configPathRaw === "string" && isScopePath(configPathRaw.replace(/^\.\//, ""))
       ? configPathRaw.replace(/^\.\//, "")
-      : "unknown";
+      : null;
   const envelopeRaw = own(context, "envelopeSources");
   const workflows = workflowsOf(own(policy, "basePolicyPaths"));
   const source = sourceOf(own(policy, "source"));
@@ -650,8 +665,8 @@ function decide(policyRead, contextRead, requestRead, options) {
     policy: {
       status: ["loaded", "absent", "invalid", "unreadable"].includes(status) ? status : null,
       source,
-      digest: DIGEST.test(own(policy, "digest") ?? "") ? policy.digest : null,
-      canonicalDigest: DIGEST.test(own(policy, "canonicalDigest") ?? "") ? policy.canonicalDigest : null,
+      digest: textMatches(DIGEST, own(policy, "digest")) ? policy.digest : null,
+      canonicalDigest: textMatches(DIGEST, own(policy, "canonicalDigest")) ? policy.canonicalDigest : null,
     },
     taxonomy,
     digests: {
@@ -667,7 +682,7 @@ function decide(policyRead, contextRead, requestRead, options) {
         workflows === null ? null : digestOf({ workflows: workflows.map(({ path, blob }) => ({ path, blob })) }),
     },
     implementation:
-      REPOSITORY.test(own(implementation, "repository") ?? "") && HEX.test(own(implementation, "commit") ?? "")
+      textMatches(REPOSITORY, own(implementation, "repository")) && textMatches(HEX, own(implementation, "commit"))
         ? { repository: implementation.repository.toLowerCase(), commit: implementation.commit }
         : null,
   };
@@ -711,12 +726,12 @@ function decide(policyRead, contextRead, requestRead, options) {
     });
   }
   const governed = governedRepository(source);
-  if (
-    !positiveId(governed) ||
-    source.commit === null ||
-    source.path !== GRANTS_PATH ||
-    (status === "loaded" && source.blob === null)
-  ) {
+  // Each leg of the binding: the file read, and for a redirect the default branch's file that
+  // named it, at a commit, at the grants file's path and, where it was read, with its blob id.
+  const bound = (leg, read) =>
+    positiveId(leg.repository.id) && leg.commit !== null && leg.path === GRANTS_PATH && (!read || leg.blob !== null);
+  const origin = source?.redirectedFrom ?? null;
+  if (!positiveId(governed) || !bound(source, status === "loaded") || (origin !== null && !bound(origin, true))) {
     return deny("policy-invalid", { detail: "the grants aren't bound to a repository, commit and grants file" });
   }
   if (positiveId(repositoryId) && repositoryId !== governed) {
@@ -760,7 +775,7 @@ function decide(policyRead, contextRead, requestRead, options) {
   }
   if (action === "comment" && !positiveId(target.number)) return unknown("target.number");
   if (mutation) {
-    if (configPath === "unknown") return unknown("configPath");
+    if (configPath === null) return unknown("configPath");
     if (workflows === null) return unknown("basePolicyPaths");
     if (envelopeRaw !== undefined && !isObject(envelopeRaw)) return unknown("envelopeSources");
     for (const [name, value] of Object.entries(envelopeRaw ?? {}).sort(([a], [b]) => byText(a, b))) {
@@ -881,7 +896,12 @@ function decide(policyRead, contextRead, requestRead, options) {
       const ok =
         sides.length > 0 &&
         sides.every((side) => placeable(object[side])) &&
-        (!mutation || sides.every((side) => FILE_MODES.has(object.mode[side]))) &&
+        // A mutation names the mode of every side; a read may leave it out, but a mode it gives
+        // must be a regular file's, so a read can't reach a link, a submodule or a tree.
+        sides.every((side) => FILE_MODES.has(object.mode[side]) || (!mutation && object.mode[side] === null)) &&
+        // A copy has a source and a target, and they differ.
+        (object.copy === false ||
+          (object.copy === true && object.old !== null && object.new !== null && object.old !== object.new)) &&
         (!mutation || ["old", "new"].every((side) => (object[side] === null) === (object.mode[side] === null))) &&
         ["old", "new"].every(typed);
       if (!ok) denied.push(index);
@@ -898,13 +918,18 @@ function decide(policyRead, contextRead, requestRead, options) {
     const removed = new Map();
     const keys = new Map();
     const repeated = [];
+    const remove = (path, index) => {
+      if (removed.has(path)) repeated.push(removed.get(path), index);
+      removed.set(path, index);
+    };
     objects.forEach((object, index) => {
       if (object.new !== null) {
         if (written.has(object.new)) repeated.push(written.get(object.new), index);
         written.set(object.new, index);
+        // A rename removes its old path, so another object can't write it.
+        if (object.old !== null && object.old !== object.new && !object.copy) remove(object.old, index);
       } else {
-        if (removed.has(object.old)) repeated.push(removed.get(object.old), index);
-        removed.set(object.old, index);
+        remove(object.old, index);
       }
       for (const path of [object.old, object.new]) {
         if (path === null) continue;
@@ -921,7 +946,7 @@ function decide(policyRead, contextRead, requestRead, options) {
       return deny("object-denied", {
         objects: ascending(repeated),
         detail:
-          "the change writes or deletes one path twice, deletes a path it writes, or names two paths that differ only by case or Unicode form",
+          "the change writes or removes one path twice, removes a path it writes, or names two paths that differ only by case or Unicode form",
       });
     }
   }

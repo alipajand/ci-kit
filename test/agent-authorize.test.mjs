@@ -89,6 +89,41 @@ describe("agent authorize: schema", () => {
       "reasons are listed in the order their checks run"
     );
     assert.deepEqual(SCHEMA.properties.actor.anyOf[1].properties.via.enum, AUTHENTICATED_SOURCES);
+    // One branch for allow, then one for each reason at its steps.
+    const [allow, ...denies] = SCHEMA.anyOf;
+    assert.equal(allow.properties.decision.const, "allow");
+    assert.deepEqual(
+      Object.fromEntries(
+        denies.map(({ properties: { reason, step } }) => [
+          reason.const,
+          step.const === undefined ? step.enum : [step.const],
+        ])
+      ),
+      Object.fromEntries(Object.entries(REASON_STEPS).map(([reason, steps]) => [reason, [...steps]]))
+    );
+  });
+
+  it("rejects a record whose decision, reason, step and rule disagree", () => {
+    // Prevents: a consumer reading an allow from a record the evaluator couldn't have written.
+    const allowJson = JSON.parse(authorizationJson(authorize(policyOf(), local(), draft([change("docs/a.md")]))));
+    const denyJson = JSON.parse(authorizationJson(authorize(policyOf(), local(), { action: "pr.merge" })));
+    assert.deepEqual(validate(allowJson, SCHEMA), []);
+    assert.deepEqual(validate(denyJson, SCHEMA), []);
+    for (const edit of [{ step: 1 }, { step: 11 }, { rule: null }, { reason: "no-grant" }, { decision: "deny" }]) {
+      assert.notDeepEqual(validate({ ...allowJson, ...edit }, SCHEMA), [], JSON.stringify(edit));
+    }
+    for (const edit of [
+      { step: 12 },
+      { step: 4 },
+      { decision: "allow" },
+      { reason: null },
+      { rule: allowJson.rule },
+      { reason: "no-grant" },
+    ]) {
+      assert.notDeepEqual(validate({ ...denyJson, ...edit }, SCHEMA), [], JSON.stringify(edit));
+    }
+    // never-grantable is at step 3 or step 9, and at no other.
+    assert.deepEqual(validate({ ...denyJson, step: 9 }, SCHEMA), []);
   });
 
   it("binds an allow to the repository, actor, policy, taxonomy, scope and implementation", () => {
@@ -173,6 +208,35 @@ describe("agent authorize: the checks, in order", () => {
     };
     allowed(authorize(redirected, local(), ok));
     denied(authorize(redirected, local({ repository: { id: 77 } }), ok), "policy-invalid", 1);
+    // The file that named the policy repository is bound as the file read is: a commit, the grants
+    // file's path and its blob.
+    for (const leg of [{ commit: null }, { commit: "main" }, { path: "grants.json" }, { blob: null }]) {
+      const broken = { ...redirected, source: { ...redirected.source } };
+      broken.source.redirectedFrom = { ...redirected.source.redirectedFrom, ...leg };
+      denied(authorize(broken, local(), ok), "policy-invalid", 1);
+    }
+    const unbound = { ...redirected, source: { ...redirected.source, repository: { name: "acme/policy", id: 0 } } };
+    denied(authorize(unbound, local(), ok), "policy-invalid", 1);
+  });
+
+  it("1. reads a commit, blob or digest only as a string, never an array's text", () => {
+    // Prevents: `["<sha>"]` passing a pattern test as its text, and an allow carrying an array
+    // where the record has a hex string.
+    const ok = draft([change("docs/a.md")]);
+    const base = policyOf();
+    for (const field of ["commit", "blob"]) {
+      const policy = { ...base, source: { ...base.source, [field]: [base.source[field]] } };
+      denied(authorize(policy, local(), ok), "policy-invalid", 1);
+    }
+    denied(authorize({ ...base, digest: [base.digest] }, local(), ok), "policy-invalid", 1);
+    denied(authorize({ ...base, canonicalDigest: [base.canonicalDigest] }, local(), ok), "policy-invalid", 1);
+    const nameArray = { ...base, source: { ...base.source, repository: { name: ["acme/app"], id: REPO_ID } } };
+    assert.equal(check(authorize(nameArray, local(), ok)).policy.source.repository.name, null);
+    const implementation = { repository: ["alipajand/ci-kit"], commit: [SHA("c")] };
+    assert.equal(allowed(authorize(base, local(), ok, { implementation })).implementation, null);
+    const workflow = workflowFile();
+    const arrayBlob = policyFromLoad(loaded(), { workflows: [{ ...workflow, blob: [workflow.blob] }] });
+    denied(authorize(arrayBlob, local(), ok), "context-unknown", 4);
   });
 
   it("2. denies an action the taxonomy doesn't know, and never echoes it unless it is a plain name", () => {
@@ -507,6 +571,71 @@ describe("agent authorize: the checks, in order", () => {
     );
   });
 
+  it("8. denies a read of a link, submodule or tree, and allows a read that names only its path", () => {
+    // Prevents: a read reaching what a regular-file scope never meant to cover.
+    const read = (object) =>
+      authorize(
+        policyOf({ ...GRANTS, agents: [{ ...TRIAGE, local: { allow: ["docs/**"] } }] }),
+        local({ actor: USER }),
+        {
+          action: "read",
+          objects: [object],
+        }
+      );
+    allowed(read({ old: null, new: "docs/a.md" }));
+    allowed(read({ old: null, new: "docs/a.md", mode: { old: null, new: "100644" } }));
+    for (const [mode, type] of [
+      ["120000", "link"],
+      ["160000", "commit"],
+      ["040000", "tree"],
+      ["unknown", undefined],
+      ["100600", undefined],
+    ]) {
+      const object = { old: null, new: "docs/a.md", mode: { old: null, new: mode } };
+      denied(read(type ? { ...object, type: { old: null, new: type } } : object), "object-denied", 8);
+    }
+    // A type without a mode says what the mode would have to.
+    denied(read({ old: null, new: "docs/a.md", type: { old: null, new: "link" } }), "object-denied", 8);
+  });
+
+  it("8. denies a rename whose old path another object writes, and allows a copy's source to change", () => {
+    // Prevents: a rename removing a path another object writes, so what lands depends on the order.
+    const result = (objects) => authorize(policyOf(), local(), draft(objects, "code"));
+    const renamed = denied(result([change("src/b.mjs", { old: "src/a.mjs" }), added("src/a.mjs")]), "object-denied", 8);
+    assert.deepEqual(renamed.objects.length, 2);
+    denied(result([change("src/b.mjs", { old: "src/a.mjs" }), change("src/a.mjs")]), "object-denied", 8);
+    denied(result([change("src/b.mjs", { old: "src/a.mjs" }), deleted("src/a.mjs")]), "object-denied", 8);
+    denied(
+      result([change("src/b.mjs", { old: "src/a.mjs" }), change("src/c.mjs", { old: "src/a.mjs" })]),
+      "object-denied",
+      8
+    );
+    // A copy keeps its source, so the source may change too, and two copies may share one.
+    allowed(result([{ ...change("src/b.mjs", { old: "src/a.mjs" }), copy: true }, added("src/a.mjs")]));
+    allowed(
+      result([
+        { ...change("src/b.mjs", { old: "src/a.mjs" }), copy: true },
+        { ...change("src/c.mjs", { old: "src/a.mjs" }), copy: true },
+      ])
+    );
+    // A copy deleted as well is still a path removed and written.
+    denied(
+      result([{ ...change("src/b.mjs", { old: "src/a.mjs" }), copy: true }, deleted("src/b.mjs")]),
+      "object-denied",
+      8
+    );
+    // `copy` is true or false, and a copy has a distinct source and target.
+    for (const object of [
+      { ...change("src/b.mjs", { old: "src/a.mjs" }), copy: "yes" },
+      { ...change("src/a.mjs"), copy: true },
+      { ...added("src/a.mjs"), copy: true },
+      { ...deleted("src/a.mjs"), copy: true },
+    ]) {
+      denied(result([object]), "object-denied", 8);
+    }
+    allowed(result([{ ...change("src/a.mjs"), copy: false }]));
+  });
+
   it("8. denies a change that writes one path twice, or two paths that differ only by case or form", () => {
     // Prevents: a case-insensitive checkout landing one object's content over another's, so the
     // path judged isn't the path written.
@@ -545,7 +674,11 @@ describe("agent authorize: the checks, in order", () => {
     );
     // A copy reads its source and writes its target: allowed when both are in scope.
     allowed(
-      authorize(policyOf(), local(), draft([change("src/b.mjs", { old: "src/a.mjs" }), change("src/a.mjs")], "code"))
+      authorize(
+        policyOf(),
+        local(),
+        draft([{ ...change("src/b.mjs", { old: "src/a.mjs" }), copy: true }, change("src/a.mjs")], "code")
+      )
     );
   });
 
@@ -1097,6 +1230,32 @@ describe("agent authorize: input safety", () => {
     }
   });
 
+  it("reads a config file named unknown as a path, and a missing config path as unknown", () => {
+    // Prevents: the word standing for an unknown fact being confused with a file of that name.
+    const ok = draft([change("docs/a.md")]);
+    allowed(authorize(policyOf(), local({ configPath: "unknown" }), ok));
+    const config = { ...DOCS_BOT, kinds: ["code"], local: { allow: ["unknown", "src/**"] } };
+    const policy = policyOf({ version: 1, agents: [config] });
+    // The file named unknown is the config, a grantable policy path, so a local grant needs it named.
+    const named = authorize(policy, local({ configPath: "unknown" }), draft([change("unknown")], "code"));
+    assert.equal(check(named).decision, "deny");
+    assert.notEqual(named.reason, "context-unknown");
+    denied(authorize(policyOf(), local({ configPath: undefined }), ok), "context-unknown", 4);
+    denied(authorize(policyOf(), local({ configPath: 7 }), ok), "context-unknown", 4);
+  });
+
+  it("stops reading an array longer than the nodes left, without walking it", () => {
+    // Prevents: an oversized list costing a descriptor and a copy per element before it is denied.
+    const long = new Array(INPUT_LIMITS.nodes + 1).fill(0);
+    const started = process.hrtime.bigint();
+    denied(authorize(policyOf(), local({ extra: long }), draft([change("docs/a.md")])), "context-unknown", 4);
+    denied(authorize(policyOf(), local(), { ...draft([change("docs/a.md")]), extra: long }), "context-unknown", 4);
+    // Many small values that together pass the budget stop the copy too.
+    const wide = Array.from({ length: 1000 }, () => new Array(1000).fill(0));
+    denied(authorize(policyOf(), local({ extra: wide }), draft([change("docs/a.md")])), "context-unknown", 4);
+    assert.ok(process.hrtime.bigint() - started < 30_000_000_000n);
+  });
+
   it("denies, without throwing, an input too deep, too large, cyclic or of an unexpected type", () => {
     let deep = { leaf: true };
     for (let i = 0; i < INPUT_LIMITS.depth + 2; i++) deep = { deep };
@@ -1400,6 +1559,8 @@ describe("agent authorize: properties", () => {
             ...leaves(request).map((path) => ["request", path]),
           ].filter(([, path]) => !unread(request.action, path));
           const [which, path] = facts[pick % facts.length];
+          // A config file named "unknown" is a path like any other, not the fact taken away.
+          fc.pre(!(path[0] === "configPath" && replacement === "unknown"));
           const nextContext = which === "context" ? without(context, path, replacement) : context;
           const nextRequest = which === "request" ? without(request, path, replacement) : request;
           assert.equal(
