@@ -322,7 +322,10 @@ describe("agent grants: parsing", () => {
     for (let i = 1; i <= GRANTS_LIMITS.agents + 1; i++) {
       doc.agents.push({ id: `a${i}`, identity: { type: "user", userId: i }, capabilities: ["read"], kinds: ["issue"] });
     }
-    problemsOf(doc);
+    const many = { pointer: "/agents", message: `holds more than ${GRANTS_LIMITS.agents} agents` };
+    assert.deepEqual(problemsOf(doc), [many]);
+    // Refused before the schema walks the list: a broken entry adds nothing (CodeRabbit).
+    assert.deepEqual(problemsOf({ ...doc, agents: [...doc.agents.slice(1), { id: "Bad Id" }] }), [many]);
     doc.agents.pop();
     assert.equal(parseGrants(bytes(doc)).kind, "grants");
   });
@@ -424,6 +427,48 @@ describe("agent grants: the trusted loader", () => {
         assert.match(loaded.reason, /default branch changed/);
       }
     }
+  });
+
+  it("refuses a redirect whose repository changed its default branch during the pinned read (CodeRabbit)", async () => {
+    const PIN = SHA("f");
+    const redirect = { version: 1, source: { repository: "acme/policy", ref: PIN } };
+    for (const pinned of [GRANTS, null]) {
+      const { reader } = fakeReader(
+        world({ files: { [`${REPO}@${BASE}`]: redirect, [`acme/policy@${PIN}`]: pinned } })
+      );
+      let pinRead = false;
+      const file = async (name, commit, path) => {
+        if (name === "acme/policy") pinRead = true;
+        return reader.file(name, commit, path);
+      };
+      const repository = async (name) =>
+        name === REPO && pinRead ? { id: 42, fullName: REPO, defaultBranch: "trunk" } : reader.repository(name);
+      const loaded = await loadGrants({
+        repository: REPO,
+        trust: { kind: "default-branch" },
+        reader: { ...reader, file, repository },
+      });
+      assert.deepEqual([loaded.status, loaded.policy], ["unreadable", null], String(pinned));
+      assert.match(loaded.reason, /default branch changed/);
+    }
+  });
+
+  it("hashes, digests and parses one copy of the bytes the reader gave", async () => {
+    const { reader } = fakeReader(world());
+    let given;
+    const file = async (...args) => (given = await reader.file(...args));
+    // The reader changes its bytes after the blob id was checked, while the repository is re-read.
+    const repository = async (name) => {
+      if (given) given.bytes.fill(0x20);
+      return reader.repository(name);
+    };
+    const loaded = await loadGrants({
+      repository: REPO,
+      trust: { kind: "default-branch" },
+      reader: { ...reader, file, repository },
+    });
+    assert.equal(loaded.status, "loaded");
+    assert.equal(loaded.digest, sha256(bytes(GRANTS)));
   });
 
   it("reads a pull request's base commit only when that base is the default branch", async () => {
@@ -933,7 +978,8 @@ describe("agent grants: hard denies hold for every file (property)", () => {
             );
           }
         }
-        if (Array.isArray(doc?.agents) && doc.agents.some((a) => a?.capabilities?.some((c) => hardDenied.has(c)))) {
+        const naming = (a) => Array.isArray(a?.capabilities) && a.capabilities.some((c) => hardDenied.has(c));
+        if (Array.isArray(doc?.agents) && doc.agents.some(naming)) {
           assert.equal(parsed.kind, "invalid");
         }
       }),
@@ -952,11 +998,56 @@ describe("agent grants: hard denies hold for every file (property)", () => {
   });
 });
 
+/**
+ * `code` without its comments. String and template literals are kept whole, so a `/*` or `//` inside
+ * one (scope.mjs has `"**\/*"` and `"/**\/*"`) doesn't start a comment that hides the code after it.
+ */
+function withoutComments(code) {
+  let out = "";
+  let at = 0;
+  while (at < code.length) {
+    const char = code[at];
+    if (char === '"' || char === "'" || char === "`") {
+      const start = at++;
+      while (at < code.length && code[at] !== char) at += code[at] === "\\" ? 2 : 1;
+      out += code.slice(start, ++at);
+    } else if (code.startsWith("//", at)) {
+      while (at < code.length && code[at] !== "\n") at++;
+    } else if (code.startsWith("/*", at)) {
+      const end = code.indexOf("*/", at + 2);
+      at = end === -1 ? code.length : end + 2;
+    } else {
+      out += char;
+      at++;
+    }
+  }
+  return out;
+}
+
 describe("agent grants: no other source", () => {
+  const FORBIDDEN = /process\.env|node:fs|node:http|node:https|node:net|fetch\(|node:child_process/;
+
   it("reads no file, environment or network outside the injected reader and src/github.mjs", () => {
     for (const file of ["src/agent/grants.mjs", "src/agent/scope.mjs"]) {
-      const code = readFileSync(join(ROOT, file), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
-      assert.doesNotMatch(code, /process\.env|node:fs|node:http|node:https|node:net|fetch\(|node:child_process/, file);
+      assert.doesNotMatch(withoutComments(readFileSync(join(ROOT, file), "utf8")), FORBIDDEN, file);
     }
+    // The code between scope.mjs's two comment-like literals is still checked (CodeRabbit, #115).
+    const scope = withoutComments(readFileSync(join(ROOT, "src/agent/scope.mjs"), "utf8"));
+    assert.ok(scope.includes('text.startsWith("**/*")') && scope.includes('text.indexOf("/**/*")'));
+  });
+
+  it("strips comments only, never code after a literal that looks like one (CodeRabbit)", () => {
+    const fixture = [
+      'if (text.startsWith("**/*")) fetch(url);',
+      "const nested = text.indexOf('/**/*') + `//${x}`;",
+      "const env = process.env.TOKEN;",
+      "// fetch( in a line comment",
+      "/* process.env in a block comment */",
+    ].join("\n");
+    const code = withoutComments(fixture);
+    assert.ok(code.includes("fetch(url)") && code.includes("process.env.TOKEN"));
+    assert.ok(!code.includes("line comment") && !code.includes("block comment"));
+    assert.throws(() => assert.doesNotMatch(code, FORBIDDEN));
+    assert.doesNotMatch(withoutComments(fixture.split("\n").slice(3).join("\n")), FORBIDDEN);
   });
 });

@@ -226,6 +226,10 @@ const identityOrder = (identity) =>
  * passed the strict JSON check; this applies the schema and every check the schema can't state.
  */
 function grantsPolicy(raw) {
+  // Too many agents is refused before anything walks them.
+  if (Array.isArray(raw?.agents) && raw.agents.length > GRANTS_LIMITS.agents) {
+    return { problems: [{ pointer: "/agents", message: `holds more than ${GRANTS_LIMITS.agents} agents` }] };
+  }
   const problems = [];
   // A hard-denied capability gets its own answer, before the schema's generic one.
   (Array.isArray(raw?.agents) ? raw.agents : []).forEach((agent, index) => {
@@ -241,9 +245,6 @@ function grantsPolicy(raw) {
   problems.push(...validate(raw, loadSchema(GRANTS_SCHEMA)));
   if (problems.length > 0) {
     return { problems };
-  }
-  if (raw.agents.length > GRANTS_LIMITS.agents) {
-    problems.push({ pointer: "/agents", message: `holds more than ${GRANTS_LIMITS.agents} agents` });
   }
   problems.push(...repeats(raw.agents, "/agents", (agent) => agent.id));
   const owners = new Map();
@@ -414,11 +415,12 @@ async function fileAt(reader, repository, commit) {
   if (file === null) {
     return null;
   }
-  const bytes = file?.bytes;
   const blob = file?.blob;
-  if (!(bytes instanceof Uint8Array) || typeof blob !== "string" || !COMMIT.test(blob)) {
+  if (!(file?.bytes instanceof Uint8Array) || typeof blob !== "string" || !COMMIT.test(blob)) {
     throw Object.assign(new Error("the grants file came back without its bytes and blob id"), { unverifiable: true });
   }
+  // A copy the reader can't change: the bytes hashed are the bytes digested and parsed.
+  const bytes = file.bytes.slice();
   if (gitBlobId(bytes, blob.length) !== blob) {
     throw Object.assign(new Error("the grants file's bytes don't hash to the blob id GitHub gave"), {
       unverifiable: true,
@@ -434,7 +436,8 @@ async function fileAt(reader, repository, commit) {
  * - `{ kind: "pull-request", number }`: the pull request's base commit, read from the pull request
  *   through the API, when its base is the default branch; the default branch's tip otherwise.
  * `reader` answers four reads (`apiGrantsReader` in practice; a test passes its own). The
- * repository is read again after the file, and a changed default branch is unreadable.
+ * repository is read again after the file, and after a redirect's target, and a changed default
+ * branch is unreadable. A change undone between two reads can't be seen.
  *
  * Returns `{ contract, status, source, digest, canonicalDigest, taxonomy, policy, problems, reason }`
  * (`status`: `loaded`, `absent`, `invalid` or `unreadable`). Never throws.
@@ -462,8 +465,19 @@ export async function loadGrants({ repository, trust, reader }) {
   }
   let source;
   let file;
+  let repo;
+  // The default branch could change while the grants are read: read the repository again, and
+  // accept what was read only when it still names the same default branch.
+  const unchanged = async () => {
+    const again = await repositoryOf(reader, repository);
+    if (again.id !== repo.id || again.name !== repo.name || again.defaultBranch !== repo.defaultBranch) {
+      throw Object.assign(new Error("the repository's default branch changed while the grants were read"), {
+        unverifiable: true,
+      });
+    }
+  };
   try {
-    const repo = await repositoryOf(reader, repository);
+    repo = await repositoryOf(reader, repository);
     let commit;
     let via = "default-branch";
     if (trust.kind === "pull-request") {
@@ -491,14 +505,7 @@ export async function loadGrants({ repository, trust, reader }) {
       via,
     };
     file = await fileAt(reader, repo.name, commit);
-    // The default branch could have changed between the first read and the tip's: read the
-    // repository again, and accept the file only when it still names the same default branch.
-    const again = await repositoryOf(reader, repository);
-    if (again.id !== repo.id || again.name !== repo.name || again.defaultBranch !== repo.defaultBranch) {
-      throw Object.assign(new Error("the repository's default branch changed while the grants were read"), {
-        unverifiable: true,
-      });
-    }
+    await unchanged();
   } catch (error) {
     return result("unreadable", {
       source: source ?? null,
@@ -527,16 +534,18 @@ export async function loadGrants({ repository, trust, reader }) {
   let pinned;
   let target;
   try {
-    const repo = await repositoryOf(reader, parsed.source.repository, { branch: false });
+    const policyRepo = await repositoryOf(reader, parsed.source.repository, { branch: false });
     pinned = {
-      repository: { name: repo.name, id: repo.id },
+      repository: { name: policyRepo.name, id: policyRepo.id },
       ref: null,
       commit: parsed.source.ref,
       path: GRANTS_PATH,
       via: "policy-repository",
       redirectedFrom,
     };
-    target = await fileAt(reader, repo.name, parsed.source.ref);
+    target = await fileAt(reader, policyRepo.name, parsed.source.ref);
+    // The redirect is this repository's delegation: it must still hold once the target is read.
+    await unchanged();
   } catch (error) {
     return result("unreadable", {
       source: Object.freeze(pinned ?? { redirectedFrom }),
