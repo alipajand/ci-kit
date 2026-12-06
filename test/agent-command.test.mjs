@@ -798,7 +798,10 @@ describe("ci-kit agent authorize", () => {
     const root = clone({ "docs/a.md": "a\n" });
     const real = realpathSync.native(root);
     const flipped = real.replace(/[a-z]/g, (c) => c.toUpperCase());
-    assert.equal(outsideWorktree(root, join(flipped, "x.diff")), false);
+    // Another spelling of the clone is never outside: on a case-insensitive file system it is the
+    // clone (false); on a case-sensitive one the folder doesn't exist, so it can't be placed.
+    assert.notEqual(outsideWorktree(root, join(flipped, "x.diff")), true);
+    assert.notEqual(outsideWorktree(root, join(flipped, "docs", "x.md")), true);
     assert.equal(outsideWorktree(root, join(real, ".git", "hooks", "pre-commit")), false);
     const outside = temp();
     linkSync(join(root, "docs/a.md"), join(outside, "hard.md"));
