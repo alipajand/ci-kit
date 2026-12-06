@@ -670,6 +670,26 @@ function decide(policyRead, contextRead, requestRead, options) {
       ? configPathRaw.replace(/^\.\//, "")
       : null;
   const envelopeRaw = own(context, "envelopeSources");
+  // The envelope sources as facts: each a valid scope list of a source the taxonomy names, or
+  // "unknown". Only these are read and digested, never the raw value (a byte array, say, which
+  // canonical JSON would spell out byte by byte).
+  const envelope = isObject(envelopeRaw)
+    ? Object.fromEntries(
+        Object.entries(envelopeRaw)
+          .sort(([a], [b]) => byText(a, b))
+          .map(([name, value]) => [
+            name,
+            CONTEXT_SOURCES.has(name) &&
+            Array.isArray(value) &&
+            value.every((entry) => typeof entry === "string") &&
+            parseScope(value).problems.length === 0
+              ? value
+              : "unknown",
+          ])
+      )
+    : envelopeRaw === undefined
+      ? null
+      : "unknown";
   const workflows = workflowsOf(own(policy, "basePolicyPaths"));
   const source = sourceOf(own(policy, "source"));
   const status = own(policy, "status");
@@ -708,7 +728,7 @@ function decide(policyRead, contextRead, requestRead, options) {
         actor,
         target,
         configPath,
-        envelopeSources: isObject(envelopeRaw) ? envelopeRaw : envelopeRaw === undefined ? null : "unknown",
+        envelopeSources: envelope,
       }),
       basePolicyPaths:
         workflows === null ? null : digestOf({ workflows: workflows.map(({ path, blob }) => ({ path, blob })) }),
@@ -809,11 +829,9 @@ function decide(policyRead, contextRead, requestRead, options) {
   if (mutation) {
     if (configPath === null) return unknown("configPath");
     if (workflows === null) return unknown("basePolicyPaths");
-    if (envelopeRaw !== undefined && !isObject(envelopeRaw)) return unknown("envelopeSources");
-    for (const [name, value] of Object.entries(envelopeRaw ?? {}).sort(([a], [b]) => byText(a, b))) {
-      if (!CONTEXT_SOURCES.has(name) || !Array.isArray(value) || parseScope(value).problems.length > 0) {
-        return unknown(`envelopeSources.${name}`);
-      }
+    if (envelope === "unknown") return unknown("envelopeSources");
+    for (const [name, value] of Object.entries(envelope ?? {})) {
+      if (value === "unknown") return unknown(`envelopeSources.${name}`);
     }
     for (const [index, object] of objects.entries()) {
       for (const side of ["old", "new"]) {
@@ -879,8 +897,8 @@ function decide(policyRead, contextRead, requestRead, options) {
       const literal = parseScope(kind.envelope.paths).entries;
       // Each source was validated at step 4. One that is absent resolves to nothing, and adds nothing.
       const resolved = kind.envelope.sources
-        .filter((name) => CONTEXT_SOURCES.has(name) && Array.isArray(own(envelopeRaw, name)))
-        .flatMap((name) => parseScope(envelopeRaw[name]).entries);
+        .filter((name) => Array.isArray(own(envelope, name)))
+        .flatMap((name) => parseScope(envelope[name]).entries);
       // A path step 9 denies for every kind (always denied; a policy path in a remote mutation)
       // is left to step 9, so the reason names the rule that can't be granted.
       const settledLater = (path) => {

@@ -1292,6 +1292,24 @@ describe("agent authorize: input safety", () => {
     allowed(authorize(policyOf(), local({ blob: shared }), ok));
   });
 
+  it("digests the envelope sources as facts, never their raw value", () => {
+    // Prevents: a byte array where a scope list belongs being spelled out byte by byte in the
+    // context digest, for a call that may never read it.
+    const read = (envelopeSources) =>
+      authorize(policyOf(), local({ actor: USER, envelopeSources }), { action: "comment" });
+    const asBytes = read({ lockfiles: new Uint8Array(100_000) });
+    const asText = read({ lockfiles: "not a list" });
+    assert.equal(asBytes.digests.context, asText.digests.context);
+    assert.equal(read({ lockfiles: ["src/**"] }).digests.context === asText.digests.context, false);
+    // A mutation denies a source that isn't a scope list, naming it.
+    const mutation = authorize(
+      policyOf(),
+      local({ envelopeSources: { lockfiles: new Uint8Array(8) } }),
+      draft([change("docs/a.md")])
+    );
+    assert.equal(denied(mutation, "context-unknown", 4).fact, "envelopeSources.lockfiles");
+  });
+
   it("denies, without throwing, an input too deep, too large, cyclic or of an unexpected type", () => {
     let deep = { leaf: true };
     for (let i = 0; i < INPUT_LIMITS.depth + 2; i++) deep = { deep };
