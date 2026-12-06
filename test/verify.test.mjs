@@ -635,6 +635,13 @@ describe("protected verifier", () => {
       assert.equal(check?.conclusion, "failure", path);
       assert.equal(posted[0].body.head_sha, HEAD);
     }
+    // The jobs are read after the base's policy loaded: the failure records that base (#112).
+    // The pull request and the run are read before it, so theirs record none.
+    const outcome = async (path) => (await verify({ routes: { [path]: httpError(500) } })).patched[0].body;
+    assert.equal((await outcome(`${R}/actions/runs/${RUN_ID}/jobs`)).external_id, `ci-kit-verify:base=${BASE}`);
+    for (const path of [`${R}/pulls/7`, `${R}/pulls`, `${R}/actions/runs/${RUN_ID}`]) {
+      assert.equal(Object.hasOwn(await outcome(path), "external_id"), false, path);
+    }
   });
 
   it("requires what the head's manifests add to a change's impact (GHSA-22rh-jppg-7h4h)", async () => {

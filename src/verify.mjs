@@ -749,9 +749,11 @@ function runMismatches(run, { runId, eventRun, sha, number, pull, repository, wo
  *   eventRun?: object | null, approval?: { number: number, headSha: string, actor: string } | null,
  *   configPath?: string, conflictAttempts?: number, conflictIntervalMs?: number,
  *   componentGraph?: "full" | "reconstruct", graphLimits?: object,
- *   implementation?: { repository: string, commit: string } | null, progress?: { sha?: string } }} input
+ *   implementation?: { repository: string, commit: string } | null,
+ *   progress?: { sha?: string, base?: string } }} input
  *   `progress.sha` is set as soon as the head commit is known, so a caller can post a failure on
- *   it when a later step throws. `componentGraph` is how a config with `components` (or
+ *   it when a later step throws, and `progress.base` once the base's policy has loaded, so that
+ *   failure still records the base it was judged against (#112). `componentGraph` is how a config with `components` (or
  *   `crossEcosystemEdges`) is planned: "full" (the default, as in 1.4.1) requires every job;
  *   "reconstruct" reads the component graphs at the base and the head through the API
  *   (src/verify-graph.mjs, within `graphLimits`) and plans from them, and requires every job when
@@ -910,6 +912,7 @@ export async function verifyRun({
   }
   lines.push(`Policy: ${path} and ${config.workflow} from ${baseRef} at ${baseSha}.`);
   judgedBase = baseSha;
+  progress.base = baseSha;
 
   // 4. The run, when an approval names only the head: the newest completed run of the workflow.
   if (approval) {

@@ -1323,7 +1323,14 @@ export async function runVerify({
   } catch (error) {
     const why = `couldn't verify the run (${printable(error instanceof Error ? error.message : String(error), 160)})`;
     const head = progress.sha || (approval ? approval.headSha : eventRun?.head_sha);
-    result = { ok: false, lines: [`FAIL ${why}`], sha: /^[0-9a-f]{40,64}$/.test(head ?? "") ? head : "", summary: why };
+    result = {
+      ok: false,
+      lines: [`FAIL ${why}`],
+      sha: /^[0-9a-f]{40,64}$/.test(head ?? "") ? head : "",
+      summary: why,
+      // A step that threw after the base's policy loaded still failed against that base (#112).
+      ...(progress.base ? { base: progress.base } : {}),
+    };
   }
   result = { ...result, lines: result.lines.map((line) => printable(line, 400)) };
   for (const line of result.lines) {
