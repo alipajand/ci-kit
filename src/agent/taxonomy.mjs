@@ -363,6 +363,13 @@ function fold(text) {
 /** The key `pathClass` compares a path by (exported for tests and the scope language). */
 export const pathKey = (path) => fold(path);
 
+/**
+ * Whether `path` can't be placed: absolute, `\`, an empty, `.` or `..` segment, a control,
+ * bidirectional or HFS-ignored character, a `.git` segment or a segment Windows reads as another
+ * name. The scope language rejects such a literal too, so a scope can't name what no class can.
+ */
+export const isAmbiguousPath = (path) => typeof path !== "string" || ambiguous(path);
+
 const lower = (patterns) => patterns.map(fold);
 
 const ALWAYS_DENIED_RULES = frozen([

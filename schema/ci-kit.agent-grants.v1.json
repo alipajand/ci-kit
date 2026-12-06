@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-grants.v1.json",
+  "title": "ci-kit agent grants, version 1",
+  "description": "What each AI agent may do through ci-kit (R15, docs/design/R15-agent-capability-engine.md, \"Grants file\"). Read only from a trusted source the agent can't choose: .github/ci-kit-agents.json at the default branch's commit (or a pull request's base commit when that base is the default branch), or, when that file holds only a `source`, the same path at the full commit SHA it pins in a policy repository. A second redirect isn't followed. An identity with no entry gets nothing; there are no wildcards, no inheritance and no expiry. A hard-denied capability (pr.merge, pr.approve, pr.mark-ready, release.publish, tag.create, deploy.production, protection.modify, permissions.grant, permissions.expand, checks.suppress, security.exception) or an unknown one makes the file invalid. Scope entries are R15's restricted scope language (`a/b/c.ext`, `a/b/**`, `a/b/**/*.ext`, `**/*.ext`); src/agent/scope.mjs rejects any other entry. The checks this schema can't state (positive ids, unique entries and identities, entries the scope language rejects, a policy path that isn't exact or that the taxonomy always denies, a size limit) are made by src/agent/grants.mjs.",
+  "anyOf": [{ "$ref": "#/$defs/grants" }, { "$ref": "#/$defs/redirect" }],
+  "$defs": {
+    "grants": {
+      "type": "object",
+      "required": ["version", "agents"],
+      "additionalProperties": false,
+      "properties": {
+        "$schema": { "type": "string" },
+        "version": { "const": 1 },
+        "agents": {
+          "description": "One entry per agent identity. An empty list grants nothing.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/agent" }
+        },
+        "alwaysDenied": {
+          "description": "Scope entries added to the always-denied class for every agent. It can only add.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/scopeEntry" }
+        }
+      }
+    },
+    "redirect": {
+      "description": "A file that holds only a source: the grants are read from the same path in the policy repository at the pinned commit. That file can't redirect again.",
+      "type": "object",
+      "required": ["version", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "$schema": { "type": "string" },
+        "version": { "const": 1 },
+        "source": {
+          "type": "object",
+          "required": ["repository", "ref"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+            "ref": {
+              "description": "A full commit SHA: a branch or tag name isn't a pin.",
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            }
+          }
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "required": ["id", "identity", "capabilities", "kinds"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "A label for reports. It is never matched: identity is.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "identity": { "anyOf": [{ "$ref": "#/$defs/app" }, { "$ref": "#/$defs/user" }] },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "read",
+              "artifact.write",
+              "draft.local",
+              "branch.push-draft",
+              "pr.open-draft",
+              "pr.update-draft",
+              "comment"
+            ]
+          }
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "code",
+              "bug-fix",
+              "refactor",
+              "tests",
+              "documentation",
+              "security-remediation",
+              "infrastructure",
+              "database-migration",
+              "ci",
+              "issue",
+              "review",
+              "adr",
+              "release-preparation"
+            ]
+          }
+        },
+        "local": { "$ref": "#/$defs/scope" },
+        "remote": { "$ref": "#/$defs/scope" },
+        "policyPaths": {
+          "description": "Grantable policy paths, each named exactly, for draft.local only. A directory or suffix entry never reaches one.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/scopeEntry" }
+        },
+        "branches": {
+          "type": "object",
+          "required": ["prefix"],
+          "additionalProperties": false,
+          "properties": {
+            "prefix": {
+              "description": "The prefix every branch branch.push-draft pushes to must start with. It ends with `/`.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*/$"
+            }
+          }
+        }
+      }
+    },
+    "app": {
+      "description": "A GitHub App: its numeric id, its slug and its bot account's numeric id. ci-kit confirms the mapping through GitHub before it uses the entry.",
+      "type": "object",
+      "required": ["type", "appId", "appSlug", "botUserId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "app" },
+        "appId": { "type": "integer" },
+        "appSlug": { "type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$" },
+        "botUserId": { "type": "integer" }
+      }
+    },
+    "user": {
+      "description": "An account, by its numeric id. A login is never matched.",
+      "type": "object",
+      "required": ["type", "userId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "user" },
+        "userId": { "type": "integer" }
+      }
+    },
+    "scope": {
+      "description": "A path is in the scope when an allow entry holds it, as written, and no deny entry holds it, compared without regard to case. A missing or empty allow list grants nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": { "type": "array", "items": { "$ref": "#/$defs/scopeEntry" } },
+        "deny": { "type": "array", "items": { "$ref": "#/$defs/scopeEntry" } }
+      }
+    },
+    "scopeEntry": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

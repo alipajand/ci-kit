@@ -113,13 +113,15 @@ export function summary(markdown) {
 }
 
 // The query may hold percent-encoded bytes (`%2F`), so a branch name can be a filter value; the
-// path itself stays plain.
-const API_PATH = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+(\?(?:[A-Za-z0-9_=&.-]|%[0-9A-F]{2})*)?$/;
+// path itself stays plain. The repository itself (`/repos/<owner>/<name>`, its id and default
+// branch) is one of them.
+const API_PATH =
+  /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?(\?(?:[A-Za-z0-9_=&.-]|%[0-9A-F]{2})*)?$/;
 
 /**
- * One request to the REST API with the run's token. Only `/repos/<owner>/<name>/…` paths made of
- * plain characters are allowed, so nothing read from the event file can redirect or extend the
- * request.
+ * One request to the REST API with the run's token. Only `/repos/<owner>/<name>` and
+ * `/repos/<owner>/<name>/…` paths made of plain characters are allowed, so nothing read from the
+ * event file can redirect or extend the request.
  *
  * `signal` cancels it (an `AbortSignal`: the request, the body read included, rejects with its
  * reason). `observe`, when given, is called once per request with what it cost (`observation`),
@@ -613,7 +615,8 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
   if (!repository) {
     throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone, and there is no repository to ask the API`);
   }
-  return readFileViaApi({ sha, path, repository, token });
+  const read = await readFileViaApi({ sha, path, repository, token });
+  return read === null ? null : { text: read.text, via: read.via, blob: read.blob };
 }
 
 const PLAIN_PATH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
@@ -623,8 +626,8 @@ export const isPlainPath = (path) =>
   PLAIN_PATH.test(path ?? "") && !path.split("/").some((segment) => /^\.\.?$/.test(segment));
 
 /**
- * The text of `path` at commit `sha`, read through the contents API only, or null when the commit
- * has no such file. Anything else (not a file, too large to be returned inline, an API error)
+ * The text of `path` at commit `sha` (and its `bytes`), read through the contents API only, or null
+ * when the commit has no such file. Anything else (not a file, too large to be returned inline, an API error)
  * throws. `get` is the API call, for tests.
  */
 export async function readFileViaApi({ sha, path, repository, token, get = api }) {
@@ -654,7 +657,9 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
   }
   const blob = typeof body.sha === "string" && /^[0-9a-f]{40,64}$/.test(body.sha) ? body.sha : "";
-  return { text: Buffer.from(body.content, "base64").toString("utf8"), via: "api", blob };
+  // `bytes` too, for a caller that must check the encoding or the blob id itself (R15's grants).
+  const bytes = Buffer.from(body.content, "base64");
+  return { text: bytes.toString("utf8"), via: "api", blob, bytes };
 }
 
 const BRANCH = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
