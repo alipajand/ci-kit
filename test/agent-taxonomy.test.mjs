@@ -431,8 +431,29 @@ describe("agent taxonomy: path classes", () => {
       assert.deepEqual(pathClass("src/index.mjs", { workflowText }), unknown, workflowText);
       assert.deepEqual(pathClass("tools/a/run.sh", { workflowText }), unknown, workflowText);
     }
+    // A quoted key that decodes to `uses`, or that can't be decoded, in a flow or block mapping.
+    for (const workflowText of [
+      '      - { "us\\u0065s": "./tools/a" }\n',
+      '      - { "us\\x65s": "./tools/a" }\n',
+      '      - name: a\n        "us\\u0065s": ./tools/a\n',
+      "      - { 'uses': ./tools/a }\n",
+      '      - { name: a, "\\q": b }\n',
+    ]) {
+      assert.deepEqual(pathClass("README.md", { workflowText }), unknown, workflowText);
+    }
+    // A local reference policyPatterns would cut short at white space.
+    assert.deepEqual(pathClass("tools/my dir/x.sh", { workflowText: '      - uses: "./tools/my dir"\n' }), unknown);
     // A path that can't be placed at all says so first.
     assert.equal(pathClass(".git/config", { workflowText: "      - uses: ./${{ x }}\n" }).reason, "ambiguous-path");
+    // Comments, `run:` scripts and other quoted keys leave it known.
+    for (const workflowText of [
+      "    # Example: { uses: ./tools/a }\n      - uses: ./tools/b\n",
+      '      - run: |\n          echo { "us\\u0065s": 1 }\n',
+      '      - uses: ./tools/b\n        with: { "args": "x", \'mode\': y }\n',
+      "      - uses: ./tools/b@v1 # a version on a local action\n",
+    ]) {
+      assert.equal(classOf("README.md", { workflowText }), "ordinary", workflowText);
+    }
     // Resolved references, local and remote, leave the inventory known.
     const known = "      - uses: ./tools/a\n      - uses: actions/checkout@" + "a".repeat(40) + "\n";
     assert.equal(classOf("src/index.mjs", { workflowText: known }), "ordinary");

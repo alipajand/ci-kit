@@ -28,7 +28,7 @@ import { AGENT_INSTRUCTIONS } from "../plan.mjs";
 import { REVIEWER_CONFIGS } from "../policy.mjs";
 import { CODEOWNERS_PATHS } from "../settings.mjs";
 import { policyPatterns } from "../verify.mjs";
-import { splitLines, usesLines } from "../workflow.mjs";
+import { quotedScalar, splitLines, textLines, usesLines } from "../workflow.mjs";
 
 export const TAXONOMY_ID = "ci-kit.agent-taxonomy/v1";
 
@@ -389,15 +389,49 @@ function configPattern(configPath) {
   return path;
 }
 
+// A quoted key, at the start of a line (after a `- `) or inside a flow mapping.
+const QUOTED_KEY = /(?:^[ \t]*(?:-[ \t]+)?|[{,][ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*')[ \t]*:/g;
+
+// What `policyPatterns` takes of a local reference (`./dir` or `$/dir`): up to an `@` or white space.
+const LOCAL_REFERENCE = /^(?:\.\/|\$\/)([^@\s]*)/;
+
 /**
- * Whether the base's workflow text names its local actions completely: every `uses:` the
- * workflow reader finds is one it reads with certainty, and none holds an expression. An
- * unresolved reference may name a local action whose files are policy, so the inventory is
- * unknown, and `pathClass` then places no path below always denied (R15: `basePolicyPaths`
- * that can't be established deny).
+ * Whether the base's workflow text names its local actions completely, so that `policyPatterns`
+ * reads every one of them:
+ * - every `uses:` the workflow reader finds is one it reads with certainty, and none holds an
+ *   expression (a full-line comment that merely mentions `uses:` doesn't count);
+ * - no quoted key, in a block or a flow mapping, decodes to `uses` (`"us\u0065s"`) or can't be
+ *   decoded, since the reader's flow-mapping check sees only the plain spelling;
+ * - every local reference is one `policyPatterns` takes whole: no white space or `@` in its path,
+ *   where it would stop early and miss the rest of the directory.
+ * Otherwise a local action may go unlisted, so the inventory is unknown, and `pathClass` then
+ * places no path below always denied (R15: `basePolicyPaths` that can't be established deny).
+ * Erring toward unknown only denies more.
  */
 function localActionsKnown(workflowText) {
-  return usesLines(splitLines(workflowText)).every(({ certain, ref }) => certain && !ref.includes("${{"));
+  const lines = splitLines(workflowText);
+  const comment = (index) => /^\s*#/.test(lines[index]);
+  const references = usesLines(lines).filter(({ line }) => !comment(line));
+  const resolved = references.every(({ certain, ref }) => {
+    if (!certain || ref.includes("${{")) {
+      return false;
+    }
+    const local = ref.match(LOCAL_REFERENCE);
+    return local === null || local[0].length === ref.replace(/@.*$/, "").length;
+  });
+  if (!resolved) {
+    return false;
+  }
+  const text = textLines(lines);
+  return lines.every((line, index) => {
+    if (text.has(index) || comment(index)) {
+      return true;
+    }
+    return [...line.matchAll(QUOTED_KEY)].every(([, key]) => {
+      const decoded = quotedScalar(key);
+      return decoded !== null && decoded !== "uses";
+    });
+  });
 }
 
 /**
