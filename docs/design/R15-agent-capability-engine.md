@@ -1,6 +1,6 @@
 # R15: Agent capability and authorization engine (design)
 
-**Status: design for v1.8.0, with the owner's decisions recorded on [#28](https://github.com/alipajand/ci-kit/issues/28).** Implementation is in progress, one stage at a time ([the design index](README.md#implementation-sequence-v180)): the shared taxonomy (`src/agent/taxonomy.mjs`), and the grants file with its trusted loader and the scope language (`src/agent/grants.mjs`, `src/agent/scope.mjs`), exist, and no command uses them yet. The rest is design. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
+**Status: design for v1.8.0, with the owner's decisions recorded on [#28](https://github.com/alipajand/ci-kit/issues/28).** Implementation is in progress, one stage at a time ([the design index](README.md#implementation-sequence-v180)): the shared taxonomy (`src/agent/taxonomy.mjs`), and the grants file with its trusted loader and the scope language (`src/agent/grants.mjs`, `src/agent/scope.mjs`), exist, and so does the evaluator (`src/agent/authorize.mjs`, with its record `schema/ci-kit.authorization.v1.json`). No command uses them yet. The rest is design. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
 
 This design owns the **shared taxonomy**: the contribution kinds, the capabilities, the hard-denied capabilities and the path classes. [R14, AI contribution planning](R14-ai-contribution-planning.md) reads that taxonomy and needs this engine's decisions. This design doesn't depend on R14.
 
@@ -182,18 +182,28 @@ If a token type's identity can't be established through a supported endpoint (th
 
 ## The evaluator
 
-<!-- doctest: skip synopsis: a proposed function signature, not implemented -->
+<!-- doctest: skip synopsis: the evaluator's signature, implemented in src/agent/authorize.mjs -->
 ```text
-authorize(policy, context, request) -> ci-kit.authorization/v1
-  policy:  { grants, source: { repository, ref, path }, digest, taxonomy: { version, digest },
-             basePolicyPaths: { patterns: [string], workflows: [{ path, blob }] } | unknown }   (a load error is a policy too)
-  context: { repository: { id }, actor: { type, id }, target: { type: local | artifact | branch | pull-request | issue,
-             branch, protected: true | false | unknown, number, draft: true | false | unknown,
-             author: { type, id } | unknown, outsideWorktree: true | false | unknown }, configPath }
-  request: { action, kind, objects: [{ old, new, mode, type,
+authorize(policy, context, request, { implementation }?) -> ci-kit.authorization/v1
+  policy:  policyFromLoad(loadGrants(...), basePolicyPaths)
+           = { status: loaded | absent | invalid | unreadable, grants, digest, canonicalDigest,
+               source: { repository: { name, id }, ref, commit, path, via, blob, redirectedFrom: binding | null },
+               taxonomy: { version, digest },
+               basePolicyPaths: { workflows: [{ path, blob, bytes }] } | unknown }
+  context: { repository: { id },
+             actor: { type: user, id, authenticatedBy }
+                  | { type: app, appId, appSlug, botUserId, mapping: verified, authenticatedBy },
+             target: { type: local | artifact | branch | pull-request | issue,
+                       branch, protected: true | false | unknown, number, draft: true | false | unknown,
+                       author: { type: user, id } | { type: app, appId, botUserId } | unknown,
+                       outsideWorktree: true | false | unknown },
+             configPath, envelopeSources }
+  request: { action, kind, objects: [{ old, new, copy?, mode: { old, new }, type?: { old, new },
              content: { encoding: text | binary | unknown, ignoreLines: none | added | unknown,
                         lintKey: unchanged | changed | unknown,
-                        workflowEffects: none | permissions-widened | needs-removed | unknown } }] }
+                        workflowEffects: [permissions-added | permissions-widened | permissions-removed
+                                          | result-needs-removed] | unknown } }] }
+  implementation: { repository, commit }, the deciding ci-kit, recorded and never read for the decision
 ```
 
 `authorize` is pure: no I/O, no clock, no environment and no randomness. The command collects the context through the API and validates it first.
@@ -229,6 +239,19 @@ Every fact is typed, and a missing or `unknown` fact that the action needs is a 
 10. **Scope.** Every old and new path is inside the matching `local` or `remote` allow scope, and outside its deny. Otherwise deny, `path-not-granted`, naming the first paths in sorted order. An empty path list for a path-scoped action is a deny (`empty-scope`).
 11. **Target.** `branch.push-draft` must target a branch that starts with the prefix and isn't protected. A protected branch is any branch a ruleset or branch protection covers, not only the default branch. Unknown is a deny. `pr.update-draft` needs the target to be a draft opened by this actor. Otherwise deny, `target-denied`.
 12. Otherwise **allow**, naming the entry and rule.
+
+**How the implementation reads these inputs** (`src/agent/authorize.mjs`). Where it is more precise than the synopsis above, the implementation governs, and each point only denies more:
+
+- `policy.basePolicyPaths` is `{ workflows: [{ path, blob, bytes }] }`. The evaluator checks each workflow's bytes against its blob id and derives the patterns itself through `pathClassifier` (`src/agent/taxonomy.mjs`), reading each file on its own, so a pattern list can't disagree with the files and one file can't hide another's local actions. A workflow that doesn't match its blob id, isn't UTF-8, isn't a `.yml` or `.yaml` file directly under `.github/workflows/`, or shares a folded name with another makes it `unknown`.
+- The grants must be consistent with the loader's `canonicalDigest`: they are rebuilt from their canonical texts and compared with it. A `loaded` policy without a byte digest, a source commit, the grants file's path or its blob is `policy-invalid`, and so is a redirect whose origin (`redirectedFrom`) lacks a commit, the grants file's path or its blob. A commit, blob or digest counts only as a string. This proves the policy is consistent with itself, not where it came from: the command that builds it (through `loadGrants`) is trusted to read the grants, the complete list of the base's workflows and the config path from the trusted base, and `agent authorize` and revalidation do that reading.
+- `context.actor` carries `authenticatedBy`, where its numeric id was read: `user-token`, `installation-token`, `pull-request-author`, `pull-request-app`, `activity-actor` or `timeline-actor`. Anything else, including commit metadata, trailers and labels, is `unknown` (step 4). An App actor is `{ type: "app", appId, appSlug, botUserId, mapping: "verified" }`, `unknown` until the command has confirmed the mapping through GitHub; a user is `{ type: "user", id }`. An actor that shares any id with an entry it doesn't fully match is ambiguous, and denied `no-grant`.
+- `target.author`, for `pr.update-draft`, is `{ type: "user", id }` or `{ type: "app", appId, botUserId }`; an App's pull request must match both.
+- `workflowEffects` is a list of the taxonomy's effect ids (`permissions-added`, `permissions-widened`, `permissions-removed`, `result-needs-removed`), empty for none, or `unknown`. Each effect is denied as the hard deny the taxonomy gives it (`never-grantable`, step 9).
+- An object's type comes from its git modes: only regular files (`100644`, `100755`) pass step 8. A link, a submodule or a tree is denied (`object-denied`), and a path without a mode is `unknown`. An optional `type` (`blob`, `link`, `commit`, `tree`) must agree with the mode. One change may not write or remove a path twice, remove a path it also writes, or name two paths that fold to one key. An object whose old and new paths differ is a rename, which removes its old path, unless it carries `copy: true`, which keeps it; `copy` is `true` or `false`, and a copy names two distinct paths. A read may give only its path, but a mode it gives must be a regular file's.
+- A kind's envelope sources other than the policy ones come in `context.envelopeSources`, validated at step 4 for a mutation: a source that is absent adds nothing, and one that isn't a valid scope list, or isn't a source the taxonomy names, is `unknown`.
+- Step 7 leaves to step 9 every path that step 9 denies whatever the kind is: an always-denied path (the grants file's `alwaysDenied` additions included), and a policy path in a remote mutation. The reason then names the rule no grant can reach.
+- `configPath` is a repository path, a file named `unknown` included; a missing or malformed one is `unknown` (step 4, for a mutation).
+- Inputs are read once into a private copy of plain data. A proxy, an enumerable accessor, a class instance, a sparse array or a value that isn't JSON-like anywhere in the context or the request is `context-unknown` (`context` or `request`), and in the policy `policy-invalid`. A non-enumerable property is ignored, as JSON ignores it; a byte array, shared memory included, is copied from its internal slots; an input past its budget (a million values, or 64 Mi units of strings, property names and byte arrays together, a UTF-16 code unit or a byte each, counted before any is copied, hashed or decoded) stops the copy there and denies. The command still bounds what it reads from the repository before it builds these inputs. A request that is itself such a value has no action, so it is `unknown-action` (step 2). The deciding ci-kit's repository and full commit come in a fourth argument, `{ implementation }`, so the evaluator reads nothing about itself.
 
 ### Decision record: `ci-kit.authorization/v1`
 
