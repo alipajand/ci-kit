@@ -1,0 +1,658 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.authorization.v1.json",
+  "title": "ci-kit authorization decision, version 1",
+  "description": "One decision of R15's evaluator, authorize(policy, context, request) (src/agent/authorize.mjs; docs/design/R15-agent-capability-engine.md, \"The evaluator\"). Deny by default: `allow` only when every check passed (step 12). `step` and `reason` name the first check that denied. The record is bound to the repository's numeric id, the authenticated actor and where its identity was read, the action and kind, the grants' source and digests, the taxonomy's version and digest, digests of the canonical scope, the context and the base's policy paths, and the ci-kit that decided. It holds no clock time, and the same inputs give the same bytes. A record is evidence, not a credential: nothing accepts one in place of a decision on current trusted state.",
+  "type": "object",
+  "required": [
+    "contract",
+    "decision",
+    "reason",
+    "step",
+    "fact",
+    "capability",
+    "paths",
+    "objects",
+    "detail",
+    "rule",
+    "action",
+    "kind",
+    "repository",
+    "actor",
+    "target",
+    "policy",
+    "taxonomy",
+    "digests",
+    "implementation"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contract": {
+      "const": "ci-kit.authorization/v1"
+    },
+    "decision": {
+      "enum": ["allow", "deny"]
+    },
+    "reason": {
+      "description": "Null for `allow`. A later version may add a reason; a consumer treats one it doesn't know as a deny.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "enum": [
+            "policy-invalid",
+            "unknown-action",
+            "never-grantable",
+            "context-unknown",
+            "no-grant",
+            "capability-not-granted",
+            "unknown-kind",
+            "kind-not-granted",
+            "outside-kind-envelope",
+            "artifact-in-worktree",
+            "object-denied",
+            "always-denied-path",
+            "binary-policy-path",
+            "policy-remote-not-accepted",
+            "empty-scope",
+            "path-not-granted",
+            "target-denied"
+          ]
+        }
+      ]
+    },
+    "step": {
+      "description": "The check that decided: 1 to 11 for a deny, 12 for `allow`. Each reason has one step.",
+      "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    },
+    "fact": {
+      "description": "For `context-unknown`: the fact that was missing or unknown, such as `target.protected` or `objects[2].content.ignoreLines`.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "capability": {
+      "description": "The hard-denied capability the request or the change amounts to (`never-grantable`, `always-denied-path`), or null.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "paths": {
+      "description": "The first paths the reason names, sorted, at most 20.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "objects": {
+      "description": "The indexes, in the canonical order of the request's objects, the reason names, at most 20.",
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "detail": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rule": {
+      "description": "For `allow`: the entry and the scope it used. Null for a deny.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": ["agent", "capability", "kind", "scope", "policyPaths"],
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "capability": {
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "enum": ["local", "remote"]
+                }
+              ]
+            },
+            "policyPaths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "action": {
+      "description": "The requested action, or null when it isn't a printable name.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "repository": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": ["id"],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
+    },
+    "actor": {
+      "description": "The authenticated identity, by numeric id; null when it wasn't established. A login is never read.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": ["type", "id", "via"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "user"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "via": {
+              "description": "Where the identity was read, each a numeric id GitHub authenticates: the token in use (`user-token`: GET /user; `installation-token`: the GraphQL viewer), a pull request's `user.id` (`pull-request-author`) or `performed_via_github_app.id` (`pull-request-app`), or an activity or timeline event's `actor.id`. Self-declared attribution is never one.",
+              "enum": [
+                "user-token",
+                "installation-token",
+                "pull-request-author",
+                "pull-request-app",
+                "activity-actor",
+                "timeline-actor"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "appId", "appSlug", "botUserId", "via"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "app"
+            },
+            "appId": {
+              "type": "integer"
+            },
+            "appSlug": {
+              "type": "string",
+              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$"
+            },
+            "botUserId": {
+              "type": "integer"
+            },
+            "via": {
+              "description": "Where the identity was read, each a numeric id GitHub authenticates: the token in use (`user-token`: GET /user; `installation-token`: the GraphQL viewer), a pull request's `user.id` (`pull-request-author`) or `performed_via_github_app.id` (`pull-request-app`), or an activity or timeline event's `actor.id`. Self-declared attribution is never one.",
+              "enum": [
+                "user-token",
+                "installation-token",
+                "pull-request-author",
+                "pull-request-app",
+                "activity-actor",
+                "timeline-actor"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "target": {
+      "description": "The target facts the decision read. A fact that was given but couldn't be used is `unknown`; one that wasn't given is absent.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protected": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        },
+        "draft": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "const": "unknown"
+            },
+            {
+              "type": "object",
+              "required": ["type", "id"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "user"
+                },
+                "id": {
+                  "type": "integer"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["type", "appId", "botUserId"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "app"
+                },
+                "appId": {
+                  "type": "integer"
+                },
+                "botUserId": {
+                  "type": "integer"
+                }
+              }
+            }
+          ]
+        },
+        "outsideWorktree": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "required": ["status", "source", "digest", "canonicalDigest"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": ["loaded", "absent", "invalid", "unreadable"]
+            }
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": ["repository", "ref", "commit", "path", "via", "blob", "redirectedFrom"],
+              "additionalProperties": false,
+              "properties": {
+                "repository": {
+                  "type": "object",
+                  "required": ["name", "id"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "integer"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "ref": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "commit": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/commit"
+                    }
+                  ]
+                },
+                "path": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "via": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "blob": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/commit"
+                    }
+                  ]
+                },
+                "redirectedFrom": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/binding"
+                    }
+                  ]
+                }
+              },
+              "description": "Where the grants were read, as the loader bound it: the repository by numeric id, the ref, the full commit and the blob. `redirectedFrom` is the repository's own file when it named a pinned policy repository."
+            }
+          ]
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ]
+        },
+        "canonicalDigest": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ]
+        }
+      }
+    },
+    "taxonomy": {
+      "type": "object",
+      "required": ["version", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "ci-kit.agent-taxonomy/v1"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "digests": {
+      "type": "object",
+      "required": ["scope", "context", "basePolicyPaths"],
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ],
+          "description": "SHA-256 of the canonical changed objects (paths, modes, types, content facts), in canonical order."
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ],
+          "description": "SHA-256 of the canonical context the decision read: repository id, actor, target, config path, envelope sources."
+        },
+        "basePolicyPaths": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ],
+          "description": "SHA-256 of the base's workflow paths and blob ids, which decide its local actions."
+        }
+      }
+    },
+    "implementation": {
+      "description": "The ci-kit that decided, by repository and full commit SHA, as the caller passed it. Null when not given.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": ["repository", "commit"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "commit": {
+              "$ref": "#/$defs/commit"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "binding": {
+      "type": "object",
+      "required": ["repository", "ref", "commit", "path", "via", "blob"],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "object",
+          "required": ["name", "id"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            }
+          }
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/commit"
+            }
+          ]
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "via": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "blob": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/commit"
+            }
+          ]
+        }
+      }
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    }
+  }
+}
