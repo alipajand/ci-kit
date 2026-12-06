@@ -28,6 +28,7 @@ import { AGENT_INSTRUCTIONS } from "../plan.mjs";
 import { REVIEWER_CONFIGS } from "../policy.mjs";
 import { CODEOWNERS_PATHS } from "../settings.mjs";
 import { policyPatterns } from "../verify.mjs";
+import { splitLines, usesLines } from "../workflow.mjs";
 
 export const TAXONOMY_ID = "ci-kit.agent-taxonomy/v1";
 
@@ -324,13 +325,14 @@ function ambiguous(path) {
   if (path.length === 0 || UNSAFE_CHARACTER.test(path)) {
     return true;
   }
-  // The name checks run on each segment as written and as folded, so a segment that only folds
-  // to `.git` (`.gıt`, with a dotless i) or to an alias is caught too.
+  // The name checks run on each segment's folded key, so a segment that only folds to `.git`
+  // (`.gıt`, with a dotless i) is caught, and a name and its case variants get one answer.
   return path.split("/").some((segment) => {
     if (segment === "" || segment === "." || segment === "..") {
       return true;
     }
-    return [segment, fold(segment)].some((name) => GIT_DIRECTORY.test(name) || WINDOWS_ALIAS.test(name));
+    const key = fold(segment);
+    return GIT_DIRECTORY.test(key) || WINDOWS_ALIAS.test(key);
   });
 }
 
@@ -388,6 +390,17 @@ function configPattern(configPath) {
 }
 
 /**
+ * Whether the base's workflow text names its local actions completely: every `uses:` the
+ * workflow reader finds is one it reads with certainty, and none holds an expression. An
+ * unresolved reference may name a local action whose files are policy, so the inventory is
+ * unknown, and `pathClass` then places no path below always denied (R15: `basePolicyPaths`
+ * that can't be established deny).
+ */
+function localActionsKnown(workflowText) {
+  return usesLines(splitLines(workflowText)).every(({ certain, ref }) => certain && !ref.includes("${{"));
+}
+
+/**
  * The class of `path`, a repository-relative, `/`-separated path, with the reason it is in that
  * class. The strictest class a path matches wins, and matching ignores case and Unicode
  * normalization form, as `isAgentInstruction` and the verifier's `policyPatterns` do.
@@ -400,7 +413,9 @@ function configPattern(configPath) {
  *
  * A path whose class can't be decided (absolute, `\`, an empty, `.` or `..` segment, a control,
  * bidirectional or HFS-ignored character, a `.git` segment, or a segment Windows reads as another
- * name) is always denied with the reason `ambiguous-path`. Returns
+ * name) is always denied with the reason `ambiguous-path`. So is every path, with the reason
+ * `base-policy-unknown`, when `workflowText` holds a `uses:` the workflow reader can't resolve or
+ * one with an expression: the base's local actions aren't known, so no path is placed lower. Returns
  * `{ class, reason, capability }`, `capability` being the hard deny an always-denied path amounts
  * to (null otherwise).
  */
@@ -417,6 +432,9 @@ export function pathClass(path, { configPath = DEFAULT_CONFIG, workflowText = ""
   const config = configPattern(configPath);
   if (ambiguous(path)) {
     return { class: "always-denied", reason: "ambiguous-path", capability: null };
+  }
+  if (!localActionsKnown(workflowText)) {
+    return { class: "always-denied", reason: "base-policy-unknown", capability: null };
   }
   const key = fold(path);
   // Exact paths only: an extra grants location is compared as a string, never read as a glob.

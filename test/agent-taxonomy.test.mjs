@@ -419,6 +419,36 @@ describe("agent taxonomy: path classes", () => {
     }
   });
 
+  it("deny every path when the base's local actions can't all be resolved", () => {
+    const unknown = { class: "always-denied", reason: "base-policy-unknown", capability: null };
+    for (const workflowText of [
+      "      - uses: ./${{ matrix.action }}\n",
+      "      - uses: ${{ matrix.action }}\n",
+      "      - &step uses: ./tools/a\n",
+      "      - { uses: ./tools/a }\n",
+      '      - "uses" : ./tools/a\n',
+    ]) {
+      assert.deepEqual(pathClass("src/index.mjs", { workflowText }), unknown, workflowText);
+      assert.deepEqual(pathClass("tools/a/run.sh", { workflowText }), unknown, workflowText);
+    }
+    // A path that can't be placed at all says so first.
+    assert.equal(pathClass(".git/config", { workflowText: "      - uses: ./${{ x }}\n" }).reason, "ambiguous-path");
+    // Resolved references, local and remote, leave the inventory known.
+    const known = "      - uses: ./tools/a\n      - uses: actions/checkout@" + "a".repeat(40) + "\n";
+    assert.equal(classOf("src/index.mjs", { workflowText: known }), "ordinary");
+    assert.equal(classOf("tools/a/run.sh", { workflowText: known }), "grantable-policy");
+  });
+
+  it("give a short-name shape one answer across case variants", () => {
+    // `ßßßß~1` folds to `ssssssss~1`, which has no 8.3 shape; its upper case is the same name.
+    for (const name of ["ßßßß~1", "SSSSSSSS~1", "ssssssss~1"]) {
+      assert.equal(classOf(name), "ordinary", name);
+    }
+    for (const name of ["ßßß~1", "SSSSSS~1", "Securi~1.md"]) {
+      assert.equal(classOf(name), "always-denied", name);
+    }
+  });
+
   it("place a path and its case variants in one class (property)", () => {
     fc.assert(
       fc.property(
@@ -502,7 +532,8 @@ describe("agent taxonomy: import boundary", () => {
   it("finds no import an action could reach that the walk can't follow", () => {
     // A computed specifier (`import(name)`, a template literal) or `require` would hide an edge
     // from the walk above, so none may appear in code an action reaches.
-    const HIDDEN = /\bimport\s*\((?!\s*["'])|\brequire\s*\(|\bcreateRequire\b/;
+    // A literal specifier is a whole argument: a quoted string, then the closing parenthesis.
+    const HIDDEN = /\bimport\s*\((?!\s*(?:"[^"\n]*"|'[^'\n]*')\s*\))|\brequire\s*\(|\bcreateRequire\b/;
     for (const action of ACTIONS) {
       for (const file of reachable(join(ROOT, action, "index.mjs"))) {
         const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
@@ -513,6 +544,8 @@ describe("agent taxonomy: import boundary", () => {
     assert.match("const m = await import(`./agent/${x}.mjs`);", HIDDEN);
     assert.match('const t = require("./agent/taxonomy.mjs");', HIDDEN);
     assert.match("const m = await import( name);", HIDDEN);
+    assert.match('const m = await import( "../src/commands.mjs".replace("commands", "agent/taxonomy"));', HIDDEN);
+    assert.match('const m = await import("./a.mjs" + suffix);', HIDDEN);
     assert.doesNotMatch('const m = await import("./agent/taxonomy.mjs");', HIDDEN);
     assert.doesNotMatch('const m = await import( "./agent/taxonomy.mjs");', HIDDEN);
     assert.doesNotMatch('const m = await import(\n  "./agent/taxonomy.mjs"\n);', HIDDEN);
