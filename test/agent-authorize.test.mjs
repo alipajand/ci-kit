@@ -1256,6 +1256,26 @@ describe("agent authorize: input safety", () => {
     assert.ok(process.hrtime.bigint() - started < 30_000_000_000n);
   });
 
+  it("bounds the bytes of strings and byte arrays together, before any is copied or hashed", () => {
+    // Prevents: a few huge values, each one node, costing a copy, a hash or a decode before the deny.
+    const ok = draft([change("docs/a.md")]);
+    const half = INPUT_LIMITS.bytes / 2 + 1;
+    denied(authorize(policyOf(), local({ a: "x".repeat(half), b: "y".repeat(half) }), ok), "context-unknown", 4);
+    const big = new Uint8Array(INPUT_LIMITS.bytes + 1);
+    const workflow = workflowFile();
+    denied(
+      authorize(policyFromLoad(loaded(), { workflows: [{ ...workflow, bytes: big }] }), local(), ok),
+      "policy-invalid",
+      1
+    );
+    // An own `byteLength` on the array is never what is counted.
+    const disguised = new Uint8Array(INPUT_LIMITS.bytes + 1);
+    Object.defineProperty(disguised, "byteLength", { value: 1 });
+    denied(authorize(policyOf(), local({ blob: disguised }), ok), "context-unknown", 4);
+    // Under the budget, the same shapes are read as usual.
+    allowed(authorize(policyOf(), local(), draft([change("docs/a.md")])));
+  });
+
   it("denies, without throwing, an input too deep, too large, cyclic or of an unexpected type", () => {
     let deep = { leaf: true };
     for (let i = 0; i < INPUT_LIMITS.depth + 2; i++) deep = { deep };

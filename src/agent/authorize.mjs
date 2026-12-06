@@ -120,7 +120,19 @@ export const AUTHENTICATED_SOURCES = Object.freeze([
 export const NAMED_LIMIT = 20;
 
 /** Limits on what the snapshot reads; a larger input is unknown. */
-export const INPUT_LIMITS = Object.freeze({ depth: 64, nodes: 1_000_000, objects: 100_000, path: 4096 });
+// `bytes` bounds the input's strings (in UTF-16 code units) and byte arrays together, counted
+// before any of them is copied, hashed or decoded.
+export const INPUT_LIMITS = Object.freeze({
+  depth: 64,
+  nodes: 1_000_000,
+  bytes: 64 * 1024 * 1024,
+  objects: 100_000,
+  path: 4096,
+});
+
+// A typed array's own byte length, from the intrinsic getter: an own `byteLength` property the
+// caller set on the array is never read.
+const byteLengthOf = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "byteLength").get;
 
 const LOCAL_MUTATION = new Set(["draft.local"]);
 const REMOTE_MUTATION = new Set(["branch.push-draft", "pr.open-draft", "pr.update-draft"]);
@@ -187,12 +199,16 @@ const ascending = (list) => [...new Set(list)].sort((a, b) => a - b);
  * copied (symbol keys and non-enumerable properties are dropped, as JSON drops them). A byte array
  * (a `Uint8Array`, a `Buffer`) is copied into a new `Uint8Array` from its internal slots, so a
  * caller that keeps the buffer can't change what was hashed. Anything else (a proxy, an accessor,
- * a sparse array, a class instance, a function, a bigint, a cycle, too deep or too large) becomes
+ * a sparse array, a class instance, a function, a bigint, a cycle, too deep, too many values or
+ * too many bytes of strings and byte arrays together) becomes
  * UNUSABLE, which every check reads as unknown. Returns `{ value, complete }`: `complete` is false
  * when anything, anywhere in the input, was left out, and `decide` then denies the whole input.
  */
 function snapshot(root) {
   let nodes = 0;
+  let size = 0;
+  // Past either budget, nothing more is read: the copy stops, and the input is denied.
+  const exhausted = () => nodes > INPUT_LIMITS.nodes || size > INPUT_LIMITS.bytes;
   let complete = true;
   const ancestors = new Set();
   // Every value read goes through `copy`, which notes whether anything was left out.
@@ -203,10 +219,14 @@ function snapshot(root) {
   };
   const take = (value, depth) => {
     nodes += 1;
-    if (nodes > INPUT_LIMITS.nodes || depth > INPUT_LIMITS.depth) {
+    if (exhausted() || depth > INPUT_LIMITS.depth) {
       return UNUSABLE;
     }
-    if (value === null || typeof value === "string" || typeof value === "boolean" || value === undefined) {
+    if (typeof value === "string") {
+      size += value.length;
+      return exhausted() ? UNUSABLE : value;
+    }
+    if (value === null || typeof value === "boolean" || value === undefined) {
       return value;
     }
     if (typeof value === "number") {
@@ -216,6 +236,8 @@ function snapshot(root) {
       return UNUSABLE;
     }
     if (types.isUint8Array(value)) {
+      size += byteLengthOf.call(value);
+      if (exhausted()) return UNUSABLE;
       try {
         // From the typed array's internal slots: no iterator or getter of the caller's runs.
         return new Uint8Array(value);
@@ -245,7 +267,7 @@ function snapshot(root) {
             return UNUSABLE;
           }
           out.push(copy(descriptor.value, depth + 1));
-          if (nodes > INPUT_LIMITS.nodes) return UNUSABLE;
+          if (exhausted()) return UNUSABLE;
         }
         return out;
       }
@@ -260,7 +282,7 @@ function snapshot(root) {
         }
         out[key] = copy(descriptor.value, depth + 1);
         // Out of budget: stop here, rather than build the rest of a copy that is denied anyway.
-        if (nodes > INPUT_LIMITS.nodes) return UNUSABLE;
+        if (exhausted()) return UNUSABLE;
       }
       // No prototype: a key such as `__proto__` stays an own data property, and nothing inherited
       // reaches a check.
