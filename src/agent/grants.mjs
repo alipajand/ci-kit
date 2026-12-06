@@ -419,8 +419,9 @@ async function fileAt(reader, repository, commit) {
   if (!(file?.bytes instanceof Uint8Array) || typeof blob !== "string" || !COMMIT.test(blob)) {
     throw Object.assign(new Error("the grants file came back without its bytes and blob id"), { unverifiable: true });
   }
-  // A copy the reader can't change: the bytes hashed are the bytes digested and parsed.
-  const bytes = file.bytes.slice();
+  // A copy the reader can't change: the bytes hashed are the bytes digested and parsed. Not
+  // `slice()`, which on a Buffer (what `readFileViaApi` returns) shares the reader's memory.
+  const bytes = Uint8Array.from(file.bytes);
   if (gitBlobId(bytes, blob.length) !== blob) {
     throw Object.assign(new Error("the grants file's bytes don't hash to the blob id GitHub gave"), {
       unverifiable: true,
