@@ -441,8 +441,17 @@ describe("agent taxonomy: path classes", () => {
     ]) {
       assert.deepEqual(pathClass("README.md", { workflowText }), unknown, workflowText);
     }
-    // A local reference policyPatterns would cut short at white space.
+    // A local reference policyPatterns would cut short at white space or `@`: GitHub reads
+    // `./tools/b@v1` as the directory `tools/b@v1`, which policyPatterns would leave unlisted.
     assert.deepEqual(pathClass("tools/my dir/x.sh", { workflowText: '      - uses: "./tools/my dir"\n' }), unknown);
+    for (const workflowText of [
+      "      - uses: ./tools/b@v1 # a version on a local action\n",
+      "      - uses: ./tools/a@b\n",
+      "      - uses: $/tools/a@b\n",
+    ]) {
+      assert.deepEqual(pathClass("tools/a@b/run.sh", { workflowText }), unknown, workflowText);
+      assert.deepEqual(pathClass("README.md", { workflowText }), unknown, workflowText);
+    }
     // A path that can't be placed at all says so first.
     assert.equal(pathClass(".git/config", { workflowText: "      - uses: ./${{ x }}\n" }).reason, "ambiguous-path");
     // Comments, `run:` scripts and other quoted keys leave it known.
@@ -450,7 +459,6 @@ describe("agent taxonomy: path classes", () => {
       "    # Example: { uses: ./tools/a }\n      - uses: ./tools/b\n",
       '      - run: |\n          echo { "us\\u0065s": 1 }\n',
       '      - uses: ./tools/b\n        with: { "args": "x", \'mode\': y }\n',
-      "      - uses: ./tools/b@v1 # a version on a local action\n",
     ]) {
       assert.equal(classOf("README.md", { workflowText }), "ordinary", workflowText);
     }

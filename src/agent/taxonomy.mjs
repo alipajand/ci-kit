@@ -402,8 +402,9 @@ const LOCAL_REFERENCE = /^(?:\.\/|\$\/)([^@\s]*)/;
  *   expression (a full-line comment that merely mentions `uses:` doesn't count);
  * - no quoted key, in a block or a flow mapping, decodes to `uses` (`"us\u0065s"`) or can't be
  *   decoded, since the reader's flow-mapping check sees only the plain spelling;
- * - every local reference is one `policyPatterns` takes whole: no white space or `@` in its path,
- *   where it would stop early and miss the rest of the directory.
+ * - every local reference is one `policyPatterns` takes whole: no white space or `@` anywhere in
+ *   it, where it would stop early and miss the rest of the directory (GitHub takes no version on a
+ *   local action, so `./tools/a@v1` is the directory `tools/a@v1`).
  * Otherwise a local action may go unlisted, so the inventory is unknown, and `pathClass` then
  * places no path below always denied (R15: `basePolicyPaths` that can't be established deny).
  * Erring toward unknown only denies more.
@@ -417,7 +418,9 @@ function localActionsKnown(workflowText) {
       return false;
     }
     const local = ref.match(LOCAL_REFERENCE);
-    return local === null || local[0].length === ref.replace(/@.*$/, "").length;
+    // The whole reference: GitHub reads `./tools/a@b` as the directory `tools/a@b`, which a cut at
+    // `@` would leave unlisted.
+    return local === null || local[0].length === ref.length;
   });
   if (!resolved) {
     return false;
