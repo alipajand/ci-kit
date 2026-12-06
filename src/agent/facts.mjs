@@ -60,8 +60,12 @@ function textOf(bytes) {
 
 const lines = (text) => text.split(/\r\n|\r|\n/);
 
-/** The most lines the ignore regions of one file may take in all, overlaps counted each time. */
+/**
+ * The most lines, and characters, the ignore regions of one file may take in all, overlaps counted
+ * each time: past either, the regions aren't compared.
+ */
 export const IGNORE_SPAN = 200_000;
+export const IGNORE_CHARS = 32 * 1024 * 1024;
 
 /** `added` when the new text holds a `ci-kit-ignore` line the old one doesn't, else `none`. */
 export function ignoreLinesFact(oldBytes, newBytes) {
@@ -79,8 +83,13 @@ export function ignoreLinesFact(oldBytes, newBytes) {
   // regions weren't all compared, and the fact is unknown.
   const marked = (text) => {
     const all = lines(text);
+    // Characters before each line, so a region's size is known before any of it is copied.
+    const before = new Array(all.length + 1);
+    before[0] = 0;
+    for (let i = 0; i < all.length; i++) before[i + 1] = before[i] + all[i].length;
     const keys = [];
     let spanned = 0;
+    let chars = 0;
     for (let i = 0; i < all.length; i++) {
       const line = all[i];
       if (!/ci-kit-ignore/i.test(line)) continue;
@@ -89,7 +98,8 @@ export function ignoreLinesFact(oldBytes, newBytes) {
       let end = Math.min(i + 2, all.length);
       while (end < all.length && (blank(all[end]) || indent(all[end]) > floor)) end++;
       spanned += end - i;
-      if (spanned > IGNORE_SPAN) return null;
+      chars += before[end] - before[i];
+      if (spanned > IGNORE_SPAN || chars > IGNORE_CHARS) return null;
       keys.push(JSON.stringify(all.slice(i, end).concat(next === undefined ? [null] : [])));
     }
     return keys;

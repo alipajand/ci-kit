@@ -911,6 +911,9 @@ describe("ci-kit agent authorize", () => {
       link = next;
     }
     assert.equal(outsideWorktree(root, join(temp(), "x.diff")), "unknown");
+    // A C-quoted path, which git decodes, can't be placed.
+    writeFileSync(join(store, "info", "alternates"), `"${deeper}"\n`);
+    assert.equal(outsideWorktree(root, join(temp(), "x.diff")), "unknown");
     writeFileSync(join(store, "info", "alternates"), "");
     if (sep === "/") {
       // A folder in the clone whose name starts `..\` is still in the clone on POSIX.

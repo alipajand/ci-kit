@@ -686,6 +686,8 @@ export function outsideWorktree(root, file) {
         }
         for (const line of text.split("\n")) {
           if (line.trim() === "" || line.startsWith("#")) continue;
+          // Git reads a line that starts with `"` as a C-quoted path; ci-kit doesn't decode one.
+          if (line.startsWith('"')) return "unknown";
           const next = resolve(store, line.trim());
           if (next === objects || alternates.includes(next)) continue;
           alternates.push(next);

@@ -77,6 +77,13 @@ describe("agent facts: ci-kit-ignore lines", () => {
     // Regions that overlap past IGNORE_SPAN lines in all weren't all compared: unknown, not none.
     const stair = Array.from({ length: 700 }, (_, i) => `${" ".repeat(i)}k${i}: # ci-kit-ignore: x`).join("\n");
     assert.equal(ignoreLinesFact(bytes(stair), bytes(stair)), "unknown");
+    // Few lines but one long one under every region: bounded by characters, before any is copied.
+    const regions = Array.from({ length: 100 }, (_, i) => `${" ".repeat(i)}k${i}: # ci-kit-ignore: x`).join("\n");
+    const long = `${regions}\n${" ".repeat(200)}${"v".repeat(1_000_000)}\n`;
+    assert.equal(ignoreLinesFact(bytes(long), bytes(long)), "unknown");
+    // The same regions over short lines are compared.
+    const short = long.replace(/v+/, "v");
+    assert.equal(ignoreLinesFact(bytes(short), bytes(short)), "none");
     // CRLF and lone CR split as LF does, so a CR can't hide a line.
     assert.equal(ignoreLinesFact(bytes("a\r\nb"), bytes("a\rci-kit-ignore\rb")), "added");
   });
