@@ -6,8 +6,10 @@
  *
  * - `encoding`: `binary` when the first 8,000 bytes hold a NUL byte (git's own test), else `text`.
  * - `ignoreLines`: `added` when the new text has a line containing `ci-kit-ignore` (compared
- *   without regard to case) that the old text doesn't have as often. Widening a line changes it,
- *   so it counts as added.
+ *   without regard to case), together with the line after it, that the old text doesn't have as
+ *   often. Lint honours an ignore on the reported line or the line above it, so an ignore that
+ *   moves, or whose next line changes, may cover something new: it counts as added, and so does a
+ *   widened ignore line.
  * - `lintKey`: for the config only, `changed` when its `lint` value differs in any direction.
  * - `workflowEffects`: for a workflow, the effects the taxonomy models (EFFECTS): a permissions
  *   block added (`permissions-added`) or removed (`permissions-removed`) at the workflow or a job,
@@ -65,7 +67,11 @@ export function ignoreLinesFact(oldBytes, newBytes) {
   if (before === null || after === null) {
     return UNKNOWN;
   }
-  const marked = (text) => lines(text).filter((line) => /ci-kit-ignore/i.test(line));
+  // Each ignore line with the line it can also cover, as one key.
+  const marked = (text) => {
+    const all = lines(text);
+    return all.flatMap((line, i) => (/ci-kit-ignore/i.test(line) ? [JSON.stringify([line, all[i + 1] ?? null])] : []));
+  };
   const counts = new Map();
   for (const line of marked(before)) counts.set(line, (counts.get(line) ?? 0) + 1);
   for (const line of marked(after)) {
@@ -198,11 +204,13 @@ export function workflowEffectsFact(oldBytes, newBytes, { resultJob = "result" }
   if (before === null || after === null) {
     return UNKNOWN;
   }
-  if (newBytes === null) {
-    // A deleted workflow runs nothing; the result job's `needs` lives in a workflow that stays.
-    return [];
-  }
   const old = permissionsModel(before);
+  if (newBytes === null) {
+    // A deleted workflow runs nothing, and grants nothing. If it held the result job, every job
+    // that job needed is gone from what CI result requires.
+    if (old === null) return UNKNOWN;
+    return old.jobs.has(resultJob) ? ["result-needs-removed"] : [];
+  }
   const now = permissionsModel(after);
   if (old === null || now === null) {
     return UNKNOWN;

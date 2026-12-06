@@ -12,7 +12,7 @@
  */
 
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "../cli.mjs";
-import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
+import { repositoryPath } from "../config.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import {
@@ -82,9 +82,10 @@ function parseAgentArgs(argv, env) {
   if (options.branch !== undefined && !isPlainBranch(options.branch)) {
     return { error: "--branch isn't a plain branch name" };
   }
+  // `--config` can only add a config path to the ones the base's workflows give, never replace them.
   let configPath;
   try {
-    configPath = repositoryPath(options.config ?? DEFAULT_CONFIG_PATH);
+    configPath = options.config === undefined ? undefined : repositoryPath(options.config);
   } catch {
     return { error: "--config must be a plain path inside the repository" };
   }
@@ -153,13 +154,12 @@ export async function runAgent({
   const notes = [];
   const note = (text) => notes.push(printable(text));
 
-  const trust =
-    options["pull-request"] !== undefined
-      ? { kind: "pull-request", number: Number(options["pull-request"]) }
-      : { kind: "default-branch" };
+  // The grants and the base are always the default branch's tip: the current policy. A pull
+  // request's base can be any older commit (a closed one's is frozen), so `--pull-request` names
+  // only the target, never where the grants are read.
   const loaded = await loadGrants({
     repository: options.repository,
-    trust,
+    trust: { kind: "default-branch" },
     reader: grantsReader ?? apiGrantsReader({ token }),
   });
   if (loaded.status !== "loaded" && loaded.status !== "absent") {
@@ -170,7 +170,9 @@ export async function runAgent({
   const governed = loaded.source?.redirectedFrom ?? loaded.source;
   const base = await baseOf(reads, options.repository, governed?.commit, options.configPath);
   if (base.unknown) note(`the base's policy paths are unknown: ${base.unknown}`);
-  const resultJob = base.unknown ? null : resultJobOf(base.config);
+  if (base.configUnknown) note(`the config path is unknown: ${base.configUnknown}`);
+  const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
+  const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
   const identity = await actorOf(reads);
   if (identity.unknown) note(`the identity is unknown: ${identity.unknown}`);
 
@@ -178,10 +180,22 @@ export async function runAgent({
   if (options.base !== undefined) {
     const from = commitOf(clone, options.base);
     const to = commitOf(clone, options.head);
-    const diff =
-      from && to
-        ? objectsBetween(clone, from, to, { configPath: options.configPath, resultJob })
-        : { unknown: "--base or --head isn't a commit in the clone" };
+    // The change starts from a commit of the repository the grants govern, not of another clone.
+    let bound = false;
+    if (from) {
+      try {
+        bound = (await reads.commit(options.repository, from)) === true;
+      } catch {
+        bound = false;
+      }
+    }
+    const diff = !(from && to)
+      ? { unknown: "--base or --head isn't a commit in the clone" }
+      : !bound
+        ? { unknown: `--base isn't a commit GitHub has for ${options.repository}` }
+        : configPath === undefined
+          ? { unknown: "the config path is unknown, so its lint key can't be read" }
+          : objectsBetween(clone, from, to, { configPath, resultJob });
     if (diff.unknown) {
       note(`the changed objects are unknown: ${diff.unknown}`);
       objects = "unknown";
@@ -198,7 +212,7 @@ export async function runAgent({
       // Only grants that loaded name an App whose pull request this could be.
       grants: loaded.status === "loaded" ? loaded.policy : null,
     }),
-    configPath: options.configPath,
+    configPath,
   };
   // The ci-kit that decided, when it runs as a pinned action: recorded, never read for the decision.
   const implementation = verifierImplementation(env);

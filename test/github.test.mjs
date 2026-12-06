@@ -339,9 +339,11 @@ describe("github", () => {
       assert.throws(() => apiApp(slug, "t"), /unexpected form/, String(slug));
       assert.throws(() => apiBotUser(slug, "t"), /unexpected form/, String(slug));
     }
-    // `api` itself still reaches nothing outside a repository.
+    // `api` itself still reaches nothing outside a repository, whatever options it is given.
+    const anything = new Proxy({}, { get: (_, key) => (typeof key === "symbol" ? "/user" : undefined) });
     for (const path of ["/user", "/apps/docs-bot", "/users/docs-bot%5Bbot%5D"]) {
       await assert.rejects(api(path, "t"), /unexpected API path/, path);
+      await assert.rejects(api(path, "t", anything), /unexpected API path/, path);
     }
   });
 

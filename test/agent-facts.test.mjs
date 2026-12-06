@@ -50,10 +50,15 @@ describe("agent facts: encoding", () => {
 });
 
 describe("agent facts: ci-kit-ignore lines", () => {
-  it("finds an added or widened line, in any case, and nothing when lines only move or go", () => {
+  it("finds an added, widened or retargeted line, in any case, and nothing when one goes", () => {
     const old = "a\n# ci-kit-ignore: pin reason\nb\n";
     assert.equal(ignoreLinesFact(bytes(old), bytes(old)), "none");
-    assert.equal(ignoreLinesFact(bytes(old), bytes("b\n# ci-kit-ignore: pin reason\na\n")), "none");
+    // Lint honours an ignore on the line it covers too: one that now sits above another line, or
+    // whose next line changed, may suppress something new.
+    assert.equal(ignoreLinesFact(bytes(old), bytes("b\n# ci-kit-ignore: pin reason\na\n")), "added");
+    assert.equal(ignoreLinesFact(bytes(old), bytes("a\n# ci-kit-ignore: pin reason\nc\n")), "added");
+    // Lines elsewhere may change and move; the ignore and the line it covers together stay.
+    assert.equal(ignoreLinesFact(bytes(old), bytes("z\nq\n# ci-kit-ignore: pin reason\nb\n")), "none");
     assert.equal(ignoreLinesFact(bytes(old), bytes("a\nb\n")), "none");
     assert.equal(ignoreLinesFact(bytes(old), bytes(`${old}x # CI-KIT-IGNORE: lint\n`)), "added");
     assert.equal(ignoreLinesFact(bytes(old), bytes("a\n# ci-kit-ignore: pin,lint reason\nb\n")), "added");
@@ -167,7 +172,9 @@ describe("agent facts: workflow effects", () => {
     });
     assert.deepEqual(effects(null, locked), ["permissions-added"]);
     assert.deepEqual(effects(null, workflow()), ["permissions-added", "permissions-widened"]);
-    assert.deepEqual(effects(workflow(), null), []);
+    // A deleted workflow grants nothing; one that held the result job takes its needs with it.
+    const plain = workflow().replace(/ {2}result:[\s\S]*$/, "");
+    assert.deepEqual(effects(plain, null), []);
   });
 
   it("finds a job removed from the result job's needs, or the result job removed", () => {
@@ -175,6 +182,9 @@ describe("agent facts: workflow effects", () => {
     const dropped = base.replace("needs: [test]", "needs: []");
     assert.deepEqual(effects(base, dropped), ["result-needs-removed"]);
     assert.deepEqual(effects(base, base.replace("    needs: [test]\n", "")), ["result-needs-removed"]);
+    // Deleting the workflow that holds the result job removes every job it needed.
+    assert.deepEqual(effects(base, null), ["result-needs-removed"]);
+    assert.equal(effects(base.replace("  test:", "  test: &t"), null), "unknown");
     const renamed = base.replace("  result:", "  verdict:");
     assert.deepEqual(effects(base, renamed), ["permissions-widened", "result-needs-removed"]);
     // Renamed, the job is new: it gains its permissions from nothing.

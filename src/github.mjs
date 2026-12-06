@@ -120,9 +120,8 @@ const API_PATH =
 const REPOSITORY_ROOT = /^\/repos\/[^/]+\/[^/]+$/;
 
 // Paths outside a repository that this module reads itself (R15, "Identity and attribution"),
-// each built here from a literal and an App slug of GitHub's form, and read with GET only. The key
-// is module-private, so no caller of `api` can reach them.
-const FIXED_PATH = Symbol("fixed API path");
+// each built here from a literal and an App slug of GitHub's form, and read with GET only, through
+// `fixedGet`, which no caller of `request` or `api` can reach.
 const APP_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/;
 const FIXED_PATHS = [/^\/user$/, /^\/apps\/[a-z0-9-]+$/, /^\/users\/[a-z0-9-]+%5Bbot%5D$/];
 
@@ -137,19 +136,29 @@ const FIXED_PATHS = [/^\/user$/, /^\/apps\/[a-z0-9-]+$/, /^\/users\/[a-z0-9-]+%5
  * cancellation (DNS, TLS, a reset connection, a body cut off) is marked `network: true`: the
  * failures an idempotent read may retry (`isTransient`).
  */
-async function request(method, path, token, body, { observe, signal, [FIXED_PATH]: fixed } = {}) {
+async function request(method, path, token, body, options = {}) {
   // A `.` or `..` segment is refused, in the path or as a query value. `..` inside a segment is
   // plain text: a file name (`ci..json`), a check name, or a compare of two commits (`a...b`).
-  // The bare repository path is read only: no method but GET reaches it. A fixed path is one this
-  // module built (`apiUser`, `apiApp`, `apiBotUser`), never a caller's text.
+  // The bare repository path is read only: no method but GET reaches it.
   const bare = REPOSITORY_ROOT.test(path.split("?")[0]);
-  const allowed =
-    fixed !== undefined
-      ? fixed === path && method === "GET" && FIXED_PATHS.some((pattern) => pattern.test(path))
-      : API_PATH.test(path) && !(bare && method !== "GET");
-  if (!allowed || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
+  if (!API_PATH.test(path) || (bare && method !== "GET") || dotSegment(path)) {
     throw new Error("refusing an unexpected API path");
   }
+  return send(method, path, token, body, options);
+}
+
+const dotSegment = (path) => path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".");
+
+/** A GET of one of the fixed paths this module builds (`apiUser`, `apiApp`, `apiBotUser`). */
+function fixedGet(path, token) {
+  if (!FIXED_PATHS.some((pattern) => pattern.test(path)) || dotSegment(path)) {
+    throw new Error("refusing an unexpected API path");
+  }
+  return send("GET", path, token, undefined, {});
+}
+
+/** Sends one request to a path a gate above has already allowed. */
+async function send(method, path, token, body, { observe, signal } = {}) {
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
   if (base.protocol !== "https:") {
     throw new Error("GITHUB_API_URL must be https");
@@ -366,9 +375,6 @@ export function ghAttestationVerify({
 /** A GET against the REST API with the run's token (see `request`). */
 export const api = (path, token = process.env.GITHUB_TOKEN, options = {}) =>
   request("GET", path, token, undefined, options);
-
-/** A GET of one of the fixed paths, built here. */
-const fixedGet = (path, token) => request("GET", path, token, undefined, { [FIXED_PATH]: path });
 
 /**
  * `GET /user`: the account a user token belongs to (R15, "Identity and attribution"). An App

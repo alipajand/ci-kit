@@ -38,6 +38,9 @@ import {
   listPages,
   readFileViaApi,
 } from "../github.mjs";
+import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
+import { isCiKit, jobSteps } from "../plan-job.mjs";
+import { fieldKeys, readWorkflow, scalarValue, unreadableJob, unreadableStructure } from "../workflow.mjs";
 import { encodingOf, ignoreLinesFact, lintKeyFact, workflowEffectsFact } from "./facts.mjs";
 import { gitBlobId } from "./grants.mjs";
 import { pathKey } from "./taxonomy.mjs";
@@ -107,6 +110,11 @@ export function apiContextReader({
         draft: body?.draft,
         author: { id: body?.user?.id, type: body?.user?.type },
       };
+    },
+    /** Whether `sha` is a commit of `repository`: `GET /repos/{owner}/{repo}/commits/{sha}`. */
+    async commit(repository, sha) {
+      const body = await get(`/repos/${segments(repository)}/commits/${sha}`, token);
+      return body?.sha === sha;
     },
     async issue(repository, number) {
       const body = await get(`/repos/${segments(repository)}/issues/${number}`, token);
@@ -222,11 +230,64 @@ export async function pullRequestTarget(reader, repository, number, { grants = n
   }
 }
 
+// The ci-kit actions that take a `config:` input.
+const CONFIG_ACTIONS = ["plan", "result", "lint", "merge-conflict", "verify", "policy"];
+
 /**
- * The base's workflows at `commit`, `{ workflows: [{ path, blob, bytes }] }`, and the config
- * there (`{ bytes } | null`), or `{ unknown }`. Each file's bytes are checked against its blob id.
+ * The config paths the base's workflows give ci-kit's actions, `{ paths }`, or `{ unknown }`: a
+ * step's `config:` input, the default when a step leaves it out. A workflow that names ci-kit but
+ * can't be read with certainty, an input ci-kit can't decode, an expression, or a path that isn't
+ * plain is unknown: its config would go unclassed.
  */
-export async function baseOf(reader, repository, commit, configPath) {
+export function configPathsOf(workflows) {
+  const paths = new Set();
+  for (const { path, bytes } of workflows) {
+    const text = new TextDecoder("utf-8").decode(bytes);
+    const mentions = /ci-kit|uses:\s*["']?[$.]\//i.test(text);
+    let wf;
+    try {
+      wf = readWorkflow(text);
+    } catch {
+      wf = null;
+    }
+    if (wf === null || unreadableStructure(wf).length > 0) {
+      if (mentions) return unknownBecause(`${path} names ci-kit but can't be read with certainty`);
+      continue;
+    }
+    for (const job of wf.jobs) {
+      if (unreadableJob(wf, job) !== "" && mentions) {
+        return unknownBecause(`${path} names ci-kit in a job that can't be read with certainty`);
+      }
+      for (const step of jobSteps(wf, job)) {
+        if (step.fields === null) {
+          if (mentions) return unknownBecause(`${path} names ci-kit in a step that can't be read`);
+          continue;
+        }
+        if (!CONFIG_ACTIONS.some((name) => isCiKit(step.uses, name))) continue;
+        const entry = fieldKeys(wf.lines, step.fields.get("with")).get("config");
+        const value = entry ? scalarValue(wf.lines, entry) : "";
+        if (value === null || value.includes("${{")) {
+          return unknownBecause(`${path} gives ci-kit a config path ci-kit can't resolve`);
+        }
+        try {
+          paths.add(value.trim() === "" ? DEFAULT_CONFIG_PATH : repositoryPath(value.trim()));
+        } catch {
+          return unknownBecause(`${path} gives ci-kit a config path that isn't plain`);
+        }
+      }
+    }
+  }
+  return { paths };
+}
+
+/**
+ * The base's workflows at `commit`, `{ workflows: [{ path, blob, bytes }], configPath, config }`,
+ * or `{ unknown }`. Each file's bytes are checked against its blob id. The config path is the one
+ * the base's workflows give ci-kit (the default when none does); `requested`, the caller's
+ * `--config`, can only add to them. More than one, or one that can't be resolved, leaves the config
+ * path null (`configUnknown` says why): one path can't stand for several.
+ */
+export async function baseOf(reader, repository, commit, requested) {
   if (!COMMIT.test(commit ?? "")) {
     return unknownBecause("no trusted commit");
   }
@@ -255,8 +316,20 @@ export async function baseOf(reader, repository, commit, configPath) {
       }
       workflows.push({ path, blob: file.blob, bytes: file.bytes });
     }
-    const config = isPlainPath(configPath) ? await reader.file(repository, commit, configPath) : null;
-    return { workflows, config };
+    const given = configPathsOf(workflows);
+    if (given.unknown) {
+      return { workflows, configPath: null, config: null, configUnknown: given.unknown };
+    }
+    const paths = new Set(given.paths);
+    if (requested !== undefined) paths.add(requested);
+    if (paths.size === 0) paths.add(DEFAULT_CONFIG_PATH);
+    if (paths.size > 1) {
+      const shown = [...paths].sort().slice(0, 5).join(", ");
+      return { workflows, configPath: null, config: null, configUnknown: `more than one config path: ${shown}` };
+    }
+    const [configPath] = paths;
+    const config = await reader.file(repository, commit, configPath);
+    return { workflows, configPath, config };
   } catch (error) {
     return unknownBecause(failure(error));
   }
@@ -276,8 +349,15 @@ export function resultJobOf(config) {
 
 /** Runs read-only git in `root`, giving its stdout as bytes, or null when it fails. */
 function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes) {
+  // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
+  // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
   try {
-    return execFileSync("git", [...GIT, "-C", root, ...args], { maxBuffer, stdio: ["ignore", "pipe", "ignore"] });
+    return execFileSync("git", [...GIT, "-c", "diff.ignoreSubmodules=none", "-C", root, ...args], {
+      env,
+      maxBuffer,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
   } catch {
     return null;
   }
@@ -302,7 +382,7 @@ const MODE = /^[0-7]{6}$/;
 export function objectsBetween(root, base, head, { configPath, resultJob }) {
   const raw = git(
     root,
-    ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--abbrev=64", base, head],
+    ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--abbrev=64", base, head],
     64 * 1024 * 1024
   );
   if (raw === null) {
@@ -367,25 +447,47 @@ export function objectsBetween(root, base, head, { configPath, resultJob }) {
 }
 
 /**
- * Whether `file` would be written outside the working tree of the clone at `root`: its parent
- * directory resolved through every link, and the file itself not a link. `unknown` when either
- * can't be established.
+ * Whether `file` would be written outside every place git keeps this clone: its working tree, its
+ * git directory and the common one, and every linked worktree. Paths are compared through every
+ * link, in their canonical form and folded to lower case, so a case-insensitive file system can't
+ * name a place inside by another spelling. An existing target that is a link, isn't a regular
+ * file, or has another name (a hard link) is `unknown`, and so is anything that can't be
+ * established. The writer checks again when it writes.
  */
 export function outsideWorktree(root, file) {
   if (typeof file !== "string" || file.length === 0) return "unknown";
-  const top = git(root, ["rev-parse", "--show-toplevel"])?.toString("utf8").trim();
-  if (!top) return "unknown";
+  const read = (args) => git(root, args)?.toString("utf8");
+  const top = read(["rev-parse", "--show-toplevel"])?.trim();
+  const gitDir = read(["rev-parse", "--absolute-git-dir"])?.trim();
+  const common = read(["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
+  const listed = read(["worktree", "list", "--porcelain", "-z"]);
+  if (!top || !gitDir || !common || typeof listed !== "string") return "unknown";
+  const worktrees = listed
+    .split("\0")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
   try {
-    const tree = realpathSync(top);
+    const canonical = (path) => {
+      try {
+        return realpathSync.native(path);
+      } catch {
+        return resolve(path);
+      }
+    };
+    const fold = (path) => path.toLowerCase();
     const target = resolve(root, file);
-    const parent = realpathSync(dirname(target));
+    const parent = fold(realpathSync.native(dirname(target)));
     try {
-      if (lstatSync(target).isSymbolicLink()) return "unknown";
+      const stat = lstatSync(target);
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1) return "unknown";
     } catch (error) {
       if (error?.code !== "ENOENT") return "unknown";
     }
-    const way = relative(tree, parent);
-    return way === ".." || way.startsWith(`..${"/"}`) || way.startsWith("..\\") || isAbsolute(way);
+    const within = (place) => {
+      const way = relative(fold(canonical(place)), parent);
+      return !(way === ".." || way.startsWith("../") || way.startsWith("..\\") || isAbsolute(way));
+    };
+    return ![top, gitDir, common, ...worktrees].some(within);
   } catch {
     return "unknown";
   }

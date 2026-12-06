@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { authorizationJson } from "../src/agent/authorize.mjs";
@@ -13,7 +13,9 @@ import {
   apiContextReader,
   appMappingOf,
   baseOf,
+  configPathsOf,
   CONTEXT_LIMITS,
+  objectsBetween,
   outsideWorktree,
   protectionOf,
   pullRequestTarget,
@@ -83,9 +85,14 @@ function contextReader({
   workflows = { ".github/workflows/ci.yml": WORKFLOW },
   listing,
   apps = {},
+  known = () => true,
   reads = [],
 } = {}) {
   return {
+    async commit(repository, sha) {
+      reads.push(["commit", sha]);
+      return known(sha);
+    },
     async app(slug) {
       reads.push(["app", slug]);
       if (!apps[slug]) throw Object.assign(new Error("not found"), { status: 404 });
@@ -252,10 +259,12 @@ describe("ci-kit agent authorize", () => {
     assert.equal(ignore.json.authorization.capability, "checks.suppress");
   });
 
-  it("reads the grants only from the trusted commit: a pull request's base, never its head", async () => {
+  it("reads the grants only at the default branch's tip, whatever pull request is named", async () => {
+    // Prevents: naming a pull request whose base is an old commit (a closed one's is frozen) to
+    // replay a grant revoked since.
     const root = clone({ "docs/a.md": "a\n" });
     const reads = [];
-    const pulls = { 7: { baseRef: "main", baseSha: MAIN } };
+    const pulls = { 7: { baseRef: "main", baseSha: SHA("b") } };
     const result = await run(
       ["authorize", "--action", "pr.update-draft", "--kind", "documentation", "--pull-request", "7", ...diff, "--json"],
       {
@@ -265,9 +274,15 @@ describe("ci-kit agent authorize", () => {
       }
     );
     assert.equal(result.json.authorization.decision, "allow", JSON.stringify(result.json));
-    assert.equal(result.json.authorization.policy.source.via, "pull-request-base");
+    assert.equal(result.json.authorization.policy.source.via, "default-branch");
+    assert.equal(result.json.authorization.policy.source.commit, MAIN);
     const files = reads.filter(([what]) => what === "grants-file");
     assert.deepEqual(files, [["grants-file", REPO, MAIN, ".github/ci-kit-agents.json"]]);
+    // The pull request's base isn't even asked for.
+    assert.deepEqual(
+      reads.filter(([what]) => what === "pullRequest"),
+      []
+    );
     // The same pull request, ready for review: the agent may not update it.
     const ready = await run(
       ["authorize", "--action", "pr.update-draft", "--kind", "documentation", "--pull-request", "7", ...diff, "--json"],
@@ -554,6 +569,135 @@ describe("ci-kit agent authorize", () => {
       (await baseOf(contextReader({ listing: nested }), REPO, MAIN, ".github/ci-kit.json")).unknown,
       /won't read/
     );
+  });
+
+  it("sees a submodule a .gitmodules hides, and no GIT_ variable of the caller's moves git", async () => {
+    // Prevents: `ignore = all` in the change's own .gitmodules hiding a gitlink from step 8.
+    const root = clone(
+      { "docs/a.md": "b\n" },
+      {
+        "docs/a.md": "a\n",
+        ".gitmodules":
+          '[submodule "vendor"]\n\tpath = docs/vendor\n\turl = https://example.com/x.git\n\tignore = all\n',
+      }
+    );
+    git(root, "update-index", "--add", "--cacheinfo", `160000,${SHA("e")},docs/vendor`);
+    git(root, "commit", "-q", "--amend", "--no-edit");
+    const result = await run(["authorize", "--action", "draft.local", "--kind", "documentation", ...diff, "--json"], {
+      root,
+    });
+    assert.equal(result.json.authorization.reason, "object-denied", JSON.stringify(result.json.authorization));
+    const base = git(root, "rev-parse", "HEAD~1").trim();
+    const head = git(root, "rev-parse", "HEAD").trim();
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(temp(), "elsewhere");
+    try {
+      const objects = objectsBetween(root, base, head, { configPath: ".github/ci-kit.json", resultJob: "result" });
+      assert.deepEqual(
+        objects.objects.map((object) => object.new),
+        ["docs/a.md", "docs/vendor"]
+      );
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
+  });
+
+  it("takes the config path from the base's workflows, and --config can only add one", async () => {
+    // Prevents: a config the base's ci-kit steps read, at a path other than the default, being
+    // classed as an ordinary file, its lint key never read.
+    const step = (config) =>
+      `on: pull_request\njobs:\n  plan:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: acme/ci-kit/plan@${SHA("f")}\n${
+        config === undefined ? "" : `        with:\n          config: ${config}\n`
+      }`;
+    const paths = (...texts) =>
+      configPathsOf(texts.map((text, i) => ({ path: `.github/workflows/w${i}.yml`, bytes: bytes(text) })));
+    assert.deepEqual([...paths(step("ci/ci-kit.json")).paths], ["ci/ci-kit.json"]);
+    assert.deepEqual([...paths(step("./ci/ci-kit.json"), step(undefined)).paths].sort(), [
+      ".github/ci-kit.json",
+      "ci/ci-kit.json",
+    ]);
+    assert.deepEqual([...paths(WORKFLOW).paths], []);
+    assert.match(paths(step("${{ inputs.config }}")).unknown, /can't resolve/);
+    assert.match(paths(step("../x.json")).unknown, /isn't plain/);
+    assert.match(paths("on: push\njobs:\n  a: &x\n    uses: acme/ci-kit/plan@v1\n").unknown, /names ci-kit/);
+    const at = (workflows, requested) => baseOf(contextReader({ workflows }), REPO, MAIN, requested);
+    const one = await at({ ".github/workflows/ci.yml": step("ci/ci-kit.json") });
+    assert.equal(one.configPath, "ci/ci-kit.json");
+    assert.equal((await at({ ".github/workflows/ci.yml": WORKFLOW })).configPath, ".github/ci-kit.json");
+    const added = await at({ ".github/workflows/ci.yml": step("ci/ci-kit.json") }, ".github/ci-kit.json");
+    assert.equal(added.configPath, null);
+    assert.match(added.configUnknown, /more than one config path/);
+    // End to end: that config is a policy path, which the code kind's envelope doesn't hold; read
+    // only by the default path, the same change was an ordinary file, and allowed.
+    const grants = {
+      ...GRANTS,
+      agents: [
+        {
+          ...GRANTS.agents[0],
+          kinds: ["code"],
+          local: { allow: ["ci/**"], deny: [] },
+          policyPaths: ["ci/ci-kit.json"],
+        },
+      ],
+    };
+    const root = clone(
+      { "ci/ci-kit.json": '{"version":1,"lint":{"off":["pinned-uses"]}}\n' },
+      {
+        "README.md": "# app\n",
+        "ci/ci-kit.json": '{"version":1}\n',
+      }
+    );
+    const args = ["authorize", "--action", "draft.local", "--kind", "code", ...diff, "--json"];
+    const workflows = { ".github/workflows/ci.yml": step("ci/ci-kit.json") };
+    const narrowed = await run(args, { root, grants: { grants }, context: { workflows } });
+    assert.equal(narrowed.json.authorization.reason, "outside-kind-envelope");
+    assert.deepEqual(narrowed.json.authorization.paths, ["ci/ci-kit.json"]);
+    const unseen = await run(args, {
+      root,
+      grants: { grants },
+      context: { workflows: { ".github/workflows/ci.yml": WORKFLOW } },
+    });
+    assert.equal(unseen.json.authorization.decision, "allow", JSON.stringify(unseen.json.authorization));
+    const ambiguous = await run([...args, "--config", ".github/ci-kit.json"], {
+      root,
+      grants: { grants },
+      context: { workflows },
+    });
+    assert.equal(ambiguous.json.authorization.reason, "context-unknown");
+    assert.match(ambiguous.json.notes.join("\n"), /more than one config path/);
+  });
+
+  it("puts an artifact nowhere git keeps the clone: another case, a hard link, the git dir, a linked worktree", async () => {
+    const root = clone({ "docs/a.md": "a\n" });
+    const real = realpathSync.native(root);
+    const flipped = real.replace(/[a-z]/g, (c) => c.toUpperCase());
+    assert.equal(outsideWorktree(root, join(flipped, "x.diff")), false);
+    assert.equal(outsideWorktree(root, join(real, ".git", "hooks", "pre-commit")), false);
+    const outside = temp();
+    linkSync(join(root, "docs/a.md"), join(outside, "hard.md"));
+    assert.equal(outsideWorktree(root, join(outside, "hard.md")), "unknown");
+    const linked = join(temp(), "linked");
+    git(root, "worktree", "add", "-q", linked);
+    // From the linked worktree, the main checkout and the shared git directory are both inside.
+    assert.equal(outsideWorktree(linked, join(real, "docs", "x.md")), false);
+    assert.equal(outsideWorktree(linked, join(real, ".git", "config")), false);
+    assert.equal(outsideWorktree(linked, join(temp(), "x.diff")), true);
+  });
+
+  it("denies a change whose base isn't a commit of the repository the grants govern", async () => {
+    const root = clone({ "docs/a.md": "a\n" });
+    const result = await run(["authorize", "--action", "draft.local", "--kind", "documentation", ...diff, "--json"], {
+      root,
+      context: { known: () => false },
+    });
+    assert.equal(result.json.authorization.fact, "objects");
+    assert.match(result.json.notes.join("\n"), /isn't a commit GitHub has for acme\/app/);
+    const failing = await run(["authorize", "--action", "draft.local", "--kind", "documentation", ...diff, "--json"], {
+      root,
+      context: { known: () => Promise.reject(new Error("x")) },
+    });
+    assert.equal(failing.json.authorization.fact, "objects");
   });
 
   it("reads the API through fixed paths, and the identity through GET /user only", async () => {
