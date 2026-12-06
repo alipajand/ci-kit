@@ -17,7 +17,9 @@ import {
   policyChanges,
   policyPatterns,
   printable,
+  recomputationOf,
   unreconstructedInput,
+  verifiedBaseId,
   verifyRun,
 } from "../src/verify.mjs";
 import { readWorkflow } from "../src/workflow.mjs";
@@ -225,6 +227,8 @@ describe("protected verifier", () => {
       status: "completed",
       conclusion: "success",
       details_url: "https://github.com/o/r/actions/runs/555",
+      // The base whose policy was judged (#112).
+      external_id: `ci-kit-verify:base=${BASE}`,
     });
     assert.equal(check.status, "completed");
     // Without a pinned App the check says it isn't independently trusted.
@@ -630,6 +634,13 @@ describe("protected verifier", () => {
       assert.match(text, /FAIL couldn't verify the run \(HTTP 500/, path);
       assert.equal(check?.conclusion, "failure", path);
       assert.equal(posted[0].body.head_sha, HEAD);
+    }
+    // The jobs are read after the base's policy loaded: the failure records that base (#112).
+    // The pull request and the run are read before it, so theirs record none.
+    const outcome = async (path) => (await verify({ routes: { [path]: httpError(500) } })).patched[0].body;
+    assert.equal((await outcome(`${R}/actions/runs/${RUN_ID}/jobs`)).external_id, `ci-kit-verify:base=${BASE}`);
+    for (const path of [`${R}/pulls/7`, `${R}/pulls`, `${R}/actions/runs/${RUN_ID}`]) {
+      assert.equal(Object.hasOwn(await outcome(path), "external_id"), false, path);
     }
   });
 
@@ -1454,6 +1465,77 @@ describe("verifier check authenticity", () => {
     const passingNoId = await verify({ routes: { post: "no-id" } });
     assert.equal(passingNoId.code, 1);
     assert.equal(passingNoId.patched.length, 0);
+  });
+});
+
+describe("verifier base record (#112)", () => {
+  it("records the base it judged in the check run's external_id, pass or fail", async () => {
+    const passed = await verify({ appId: VERIFIER_APP }, { appId: String(VERIFIER_APP) });
+    assert.equal(passed.code, 0, passed.text);
+    assert.equal(passed.patched[0].body.external_id, `ci-kit-verify:base=${BASE}`);
+    // Failed after the policy loaded: still the base it judged against.
+    const failed = await verify(
+      { appId: VERIFIER_APP, otherChecks: [checkRun(1, ACTIONS_APP)] },
+      { appId: String(VERIFIER_APP) }
+    );
+    assert.equal(failed.code, 1);
+    assert.equal(failed.patched[0].body.external_id, `ci-kit-verify:base=${BASE}`);
+    // The base moved on: the newer tip is what was judged, and recorded.
+    const moved = await verify({ baseTip: NEWER, compare: { status: "ahead", merge_base_commit: { sha: NEWER } } });
+    assert.equal(moved.patched[0].body.external_id, `ci-kit-verify:base=${NEWER}`);
+  });
+
+  it("records no base for a run that failed before its policy loaded", async () => {
+    const behind = await verify({
+      compare: { status: "diverged", ahead_by: 1, behind_by: 2, merge_base_commit: { sha: "9".repeat(40) } },
+    });
+    assert.equal(behind.code, 1);
+    assert.equal(behind.check.conclusion, "failure");
+    assert.equal(Object.hasOwn(behind.patched[0].body, "external_id"), false);
+  });
+
+  it("binds a recomputation to the contribution's base, and nothing else (R14)", () => {
+    const run = (fields = {}) => ({
+      app: { id: VERIFIER_APP },
+      status: "completed",
+      conclusion: "success",
+      external_id: verifiedBaseId(BASE),
+      ...fields,
+    });
+    const bind = (checkRun, baseSha = BASE) => recomputationOf(checkRun, { baseSha, appId: VERIFIER_APP }).result;
+    // A matching base.
+    assert.equal(bind(run()), "pass");
+    assert.equal(bind(run({ conclusion: "failure" })), "fail");
+    // A mismatched base: the base advanced and the head didn't.
+    assert.equal(bind(run(), NEWER), "unknown");
+    // A missing field, and a run that failed before its policy loaded (which records none).
+    assert.equal(bind(run({ external_id: undefined })), "unknown");
+    assert.equal(bind(run({ external_id: null, conclusion: "failure" })), "unknown");
+    // Malformed fields.
+    for (const bad of [
+      `ci-kit-verify:base=${BASE.slice(1)}`,
+      `ci-kit-verify:base=${BASE} `,
+      `base=${BASE}`,
+      BASE,
+      42,
+    ]) {
+      assert.equal(bind(run({ external_id: bad })), "unknown", String(bad));
+    }
+    // Another App, a check in progress, another conclusion, and nothing to bind to.
+    assert.equal(bind(run({ app: { id: ACTIONS_APP } })), "unknown");
+    assert.equal(bind(run({ status: "in_progress", conclusion: null })), "unknown");
+    assert.equal(bind(run({ conclusion: "neutral" })), "unknown");
+    assert.equal(bind(null), "unknown");
+    assert.equal(recomputationOf(run(), { baseSha: "main", appId: VERIFIER_APP }).result, "unknown");
+    assert.equal(recomputationOf(run(), { baseSha: BASE, appId: 0 }).result, "unknown");
+  });
+
+  it("refuses any other external_id at the API boundary", async () => {
+    const gh = verifierApi({ repository: REPO, token: "t" });
+    assert.throws(
+      () => gh.updateCheck(5, { conclusion: "success", externalId: "anything" }),
+      /unexpected check external id/
+    );
   });
 });
 
