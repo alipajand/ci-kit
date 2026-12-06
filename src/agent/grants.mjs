@@ -554,15 +554,22 @@ export async function loadGrants({ repository, trust, reader }) {
 }
 
 const segments = (name) => name.split("/").map(encodeURIComponent).join("/");
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+// A regular file's tree entry: 100644, or 100755 when executable. 120000 is a symbolic link and
+// 160000 a submodule.
+const REGULAR_MODES = new Set(["100644", "100755"]);
 
 /**
- * The reader `loadGrants` uses: four read-only GETs through src/github.mjs with `token`. `get` is
- * the API call, for tests.
+ * The reader `loadGrants` uses: read-only GETs through src/github.mjs with `token`. `get` is the
+ * API call, for tests.
  * - `repository`: `GET /repos/{owner}/{repo}` (its numeric id, name and default branch).
  * - `branchTip`: `GET /repos/{owner}/{repo}/git/ref/heads/{branch}` (a commit object only).
  * - `pullRequest`: `GET /repos/{owner}/{repo}/pulls/{number}` (its base ref and base commit).
  * - `file`: the contents API at a full commit SHA, via `readFileViaApi` (null only when the commit
- *   is visible and has no such file).
+ *   is visible and has no such file), then `GET /repos/{owner}/{repo}/git/trees/{sha}` from the
+ *   commit down the file's path, one tree at a time: the entry must be a regular file whose blob
+ *   is the one read. A truncated or malformed tree, a missing or duplicate name, a symbolic link
+ *   or a submodule is unverifiable.
  */
 export function apiGrantsReader({ token, get = api } = {}) {
   return {
@@ -590,20 +597,28 @@ export function apiGrantsReader({ token, get = api } = {}) {
         return null;
       }
       // The contents API follows a symbolic link to a file in the same repository and answers with
-      // the target's bytes. The directory listing says what the entry itself is: it must be a
-      // regular file whose blob is the one read.
-      const slash = path.lastIndexOf("/");
-      const dir = slash === -1 ? "" : path.slice(0, slash);
-      const base = path.slice(slash + 1);
-      const listing = await get(
-        `/repos/${segments(name)}/contents${dir ? `/${segments(dir)}` : ""}?ref=${commit}`,
-        token
-      );
-      const entry = Array.isArray(listing) ? listing.find((item) => item?.name === base) : undefined;
-      if (entry?.type !== "file" || entry.sha !== read.blob) {
-        throw Object.assign(new Error(`${path} isn't a regular file in its directory's listing`), {
-          unverifiable: true,
-        });
+      // the target's bytes. The commit's trees say what the entry itself is: walked from the commit
+      // one tree at a time, each directory must be a tree and the file a regular blob whose id is
+      // the one read. A tree read one level at a time isn't capped as the contents listing is.
+      const names = path.split("/");
+      let tree = commit;
+      for (const [index, part] of names.entries()) {
+        const body = await get(`/repos/${segments(name)}/git/trees/${tree}`, token);
+        const matches =
+          body?.truncated === false && Array.isArray(body.tree) ? body.tree.filter((item) => item?.path === part) : [];
+        const entry = matches.length === 1 ? matches[0] : undefined;
+        if (index < names.length - 1) {
+          if (entry?.type !== "tree" || entry.mode !== "040000" || !OBJECT_ID.test(entry.sha ?? "")) {
+            throw Object.assign(new Error(`${path} isn't below a directory in the commit's tree`), {
+              unverifiable: true,
+            });
+          }
+          tree = entry.sha;
+        } else if (entry?.type !== "blob" || !REGULAR_MODES.has(entry.mode) || entry.sha !== read.blob) {
+          throw Object.assign(new Error(`${path} isn't a regular file in the commit's tree`), {
+            unverifiable: true,
+          });
+        }
       }
       return { bytes: read.bytes, blob: read.blob };
     },

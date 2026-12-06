@@ -649,22 +649,48 @@ describe("agent grants: the API reader", () => {
     return { get, asked };
   };
 
-  it("reads four fixed, read-only endpoints, and the contents API at the full commit only", async () => {
+  const GITHUB_TREE = "d".repeat(40);
+  const trees = (content, { root, github } = {}) => ({
+    [`/repos/${REPO}/git/trees/${BASE}`]: root ?? {
+      sha: "c".repeat(40),
+      truncated: false,
+      tree: [
+        { path: "README.md", mode: "100644", type: "blob", sha: "1".repeat(40) },
+        { path: ".github", mode: "040000", type: "tree", sha: GITHUB_TREE },
+      ],
+    },
+    [`/repos/${REPO}/git/trees/${GITHUB_TREE}`]: github ?? {
+      sha: GITHUB_TREE,
+      truncated: false,
+      tree: [
+        { path: "workflows", mode: "040000", type: "tree", sha: "2".repeat(40) },
+        { path: "ci-kit-agents.json", mode: "100644", type: "blob", sha: gitBlobId(content) },
+      ],
+    },
+  });
+  const fileAnswer = (content) => ({
+    [`/repos/${REPO}`]: { id: 42, full_name: REPO, default_branch: "main" },
+    [`/repos/${REPO}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: BASE } },
+    [`/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`]: {
+      type: "file",
+      encoding: "base64",
+      content: Buffer.from(content).toString("base64"),
+      sha: gitBlobId(content),
+    },
+  });
+  const loadWith = (map) =>
+    loadGrants({
+      repository: REPO,
+      trust: { kind: "default-branch" },
+      reader: apiGrantsReader({ get: routes(map).get }),
+    });
+
+  it("reads fixed, read-only endpoints, the contents API and the trees at the full commit only", async () => {
     const content = bytes(GRANTS);
     const { get, asked } = routes({
-      [`/repos/${REPO}/contents/.github?ref=${BASE}`]: [
-        { name: "workflows", type: "dir", sha: "d".repeat(40) },
-        { name: "ci-kit-agents.json", type: "file", sha: gitBlobId(content) },
-      ],
-      [`/repos/${REPO}`]: { id: 42, full_name: REPO, default_branch: "main" },
-      [`/repos/${REPO}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: BASE } },
+      ...fileAnswer(content),
+      ...trees(content),
       [`/repos/${REPO}/pulls/7`]: { base: { ref: "main", sha: OLD } },
-      [`/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`]: {
-        type: "file",
-        encoding: "base64",
-        content: Buffer.from(content).toString("base64"),
-        sha: gitBlobId(content),
-      },
     });
     const reader = apiGrantsReader({ token: "t", get });
     const loaded = await loadGrants({ repository: REPO, trust: { kind: "default-branch" }, reader });
@@ -674,37 +700,77 @@ describe("agent grants: the API reader", () => {
       `/repos/${REPO}`,
       `/repos/${REPO}/git/ref/heads/main`,
       `/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`,
-      `/repos/${REPO}/contents/.github?ref=${BASE}`,
+      `/repos/${REPO}/git/trees/${BASE}`,
+      `/repos/${REPO}/git/trees/${GITHUB_TREE}`,
       `/repos/${REPO}/pulls/7`,
     ]);
   });
 
   it("refuses a grants path that is a symbolic link, whose target the contents API returns (CodeRabbit)", async () => {
     const content = bytes(GRANTS);
-    const answers = (entry) =>
-      routes({
-        [`/repos/${REPO}`]: { id: 42, full_name: REPO, default_branch: "main" },
-        [`/repos/${REPO}/git/ref/heads/main`]: { ref: "refs/heads/main", object: { type: "commit", sha: BASE } },
-        [`/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`]: {
-          type: "file",
-          encoding: "base64",
-          content: Buffer.from(content).toString("base64"),
-          sha: gitBlobId(content),
-        },
-        [`/repos/${REPO}/contents/.github?ref=${BASE}`]: entry ? [entry] : [],
-      }).get;
-    for (const entry of [
-      { name: "ci-kit-agents.json", type: "symlink", sha: "e".repeat(40) },
-      { name: "ci-kit-agents.json", type: "file", sha: "e".repeat(40) },
-      null,
+    const github = (entries) => ({ sha: GITHUB_TREE, truncated: false, tree: entries });
+    const blob = (fields) => ({
+      path: "ci-kit-agents.json",
+      mode: "100644",
+      type: "blob",
+      sha: gitBlobId(content),
+      ...fields,
+    });
+    for (const entries of [
+      [blob({ mode: "120000" })],
+      [blob({ sha: "e".repeat(40) })],
+      [blob({ type: "commit", mode: "160000" })],
+      [blob({}), blob({})],
+      [],
     ]) {
-      const loaded = await loadGrants({
-        repository: REPO,
-        trust: { kind: "default-branch" },
-        reader: apiGrantsReader({ get: answers(entry) }),
-      });
-      assert.equal(loaded.status, "unreadable", JSON.stringify(entry));
+      const loaded = await loadWith({ ...fileAnswer(content), ...trees(content, { github: github(entries) }) });
+      assert.equal(loaded.status, "unreadable", JSON.stringify(entries));
     }
+    assert.equal(
+      (await loadWith({ ...fileAnswer(content), ...trees(content, { github: github([blob({ mode: "100755" })]) }) }))
+        .status,
+      "loaded"
+    );
+  });
+
+  it("refuses a linked or truncated .github, and needs no directory listing (CodeRabbit)", async () => {
+    const content = bytes(GRANTS);
+    const root = (entry, truncated = false) => ({ sha: "c".repeat(40), truncated, tree: entry ? [entry] : [] });
+    const github = { path: ".github", mode: "040000", type: "tree", sha: GITHUB_TREE };
+    for (const answer of [
+      root({ ...github, mode: "120000", type: "blob" }),
+      root(github, true),
+      root({ ...github, sha: "not-an-id" }),
+      root(null),
+      { sha: "c".repeat(40) },
+    ]) {
+      const loaded = await loadWith({ ...fileAnswer(content), ...trees(content, { root: answer }) });
+      assert.equal(loaded.status, "unreadable", JSON.stringify(answer));
+    }
+    const truncated = {
+      sha: GITHUB_TREE,
+      truncated: true,
+      tree: trees(content)[`/repos/${REPO}/git/trees/${GITHUB_TREE}`].tree,
+    };
+    assert.equal(
+      (await loadWith({ ...fileAnswer(content), ...trees(content, { github: truncated }) })).status,
+      "unreadable"
+    );
+    // A .github with more than 1,000 entries, past what the contents listing returns, still loads.
+    const crowded = {
+      sha: GITHUB_TREE,
+      truncated: false,
+      tree: [
+        ...Array.from({ length: 1500 }, (_, i) => ({
+          path: `a${i}.yml`,
+          mode: "100644",
+          type: "blob",
+          sha: "3".repeat(40),
+        })),
+        { path: "ci-kit-agents.json", mode: "100644", type: "blob", sha: gitBlobId(content) },
+      ],
+    };
+    assert.equal((await loadWith({ ...fileAnswer(content), ...trees(content, { github: crowded }) })).status, "loaded");
   });
 
   it("refuses a number that isn't an exact integer, which could round to another id (CodeRabbit)", () => {
