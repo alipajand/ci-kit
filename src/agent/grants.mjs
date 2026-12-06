@@ -392,10 +392,17 @@ function readFailure(error) {
   return `a read failed${status}`;
 }
 
-/** A repository answer the loader can bind to: a positive id and a plain default branch. */
-async function repositoryOf(reader, name) {
+/**
+ * A repository answer the loader can bind to: a positive id, and with `branch`, a plain default
+ * branch. A policy repository is read only at a pinned commit, so its default branch isn't needed.
+ */
+async function repositoryOf(reader, name, { branch = true } = {}) {
   const repo = await reader.repository(name);
-  if (!positiveId(repo?.id) || !isPlainBranch(repo?.defaultBranch) || !REPOSITORY.test(repo?.fullName ?? "")) {
+  if (
+    !positiveId(repo?.id) ||
+    (branch && !isPlainBranch(repo?.defaultBranch)) ||
+    !REPOSITORY.test(repo?.fullName ?? "")
+  ) {
     throw Object.assign(new Error("an unexpected repository answer"), { unverifiable: true });
   }
   return { name: repo.fullName, id: repo.id, defaultBranch: repo.defaultBranch };
@@ -426,7 +433,8 @@ async function fileAt(reader, repository, commit) {
  * - `{ kind: "default-branch" }`: the default branch's tip, for a local command.
  * - `{ kind: "pull-request", number }`: the pull request's base commit, read from the pull request
  *   through the API, when its base is the default branch; the default branch's tip otherwise.
- * `reader` answers four reads (`apiGrantsReader` in practice; a test passes its own).
+ * `reader` answers four reads (`apiGrantsReader` in practice; a test passes its own). The
+ * repository is read again after the file, and a changed default branch is unreadable.
  *
  * Returns `{ contract, status, source, digest, canonicalDigest, taxonomy, policy, problems, reason }`
  * (`status`: `loaded`, `absent`, `invalid` or `unreadable`). Never throws.
@@ -483,6 +491,14 @@ export async function loadGrants({ repository, trust, reader }) {
       via,
     };
     file = await fileAt(reader, repo.name, commit);
+    // The default branch could have changed between the first read and the tip's: read the
+    // repository again, and accept the file only when it still names the same default branch.
+    const again = await repositoryOf(reader, repository);
+    if (again.id !== repo.id || again.name !== repo.name || again.defaultBranch !== repo.defaultBranch) {
+      throw Object.assign(new Error("the repository's default branch changed while the grants were read"), {
+        unverifiable: true,
+      });
+    }
   } catch (error) {
     return result("unreadable", {
       source: source ?? null,
@@ -511,7 +527,7 @@ export async function loadGrants({ repository, trust, reader }) {
   let pinned;
   let target;
   try {
-    const repo = await repositoryOf(reader, parsed.source.repository);
+    const repo = await repositoryOf(reader, parsed.source.repository, { branch: false });
     pinned = {
       repository: { name: repo.name, id: repo.id },
       ref: null,

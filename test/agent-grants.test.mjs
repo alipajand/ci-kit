@@ -405,7 +405,25 @@ describe("agent grants: the trusted loader", () => {
       ["repository", REPO],
       ["branchTip", REPO, "main"],
       ["file", REPO, BASE, GRANTS_PATH],
+      ["repository", REPO],
     ]);
+  });
+
+  it("refuses grants read while the default branch changed (CodeRabbit)", async () => {
+    for (const changed of [
+      { id: 42, fullName: REPO, defaultBranch: "trunk" },
+      { id: 99, fullName: REPO, defaultBranch: "main" },
+      { id: 42, fullName: "acme/renamed", defaultBranch: "main" },
+    ]) {
+      for (const trust of [{ kind: "default-branch" }, { kind: "pull-request", number: 7 }]) {
+        const { reader } = fakeReader(world());
+        let asked = 0;
+        const repository = async (name) => (++asked === 1 ? reader.repository(name) : changed);
+        const loaded = await loadGrants({ repository: REPO, trust, reader: { ...reader, repository } });
+        assert.equal(loaded.status, "unreadable", JSON.stringify([changed, trust]));
+        assert.match(loaded.reason, /default branch changed/);
+      }
+    }
   });
 
   it("reads a pull request's base commit only when that base is the default branch", async () => {
@@ -580,6 +598,21 @@ describe("agent grants: the trusted loader", () => {
     assert.equal(loaded.digest, sha256(bytes(GRANTS)));
     // The pinned commit, never the policy repository's branch.
     assert.ok(!reads.some(([kind, name]) => kind === "branchTip" && name === "acme/policy"));
+    // So the policy repository's default branch needn't be a name ci-kit can read (CodeRabbit).
+    const odd = world({
+      repos: {
+        ...world().repos,
+        "acme/policy": { id: 43, fullName: "acme/policy", defaultBranch: "release/v1+build" },
+      },
+      files: { [`${REPO}@${BASE}`]: redirect, [`acme/policy@${PIN}`]: GRANTS },
+    });
+    const pinned = await loadGrants({
+      repository: REPO,
+      trust: { kind: "default-branch" },
+      reader: fakeReader(odd).reader,
+    });
+    assert.equal(pinned.status, "loaded");
+    assert.equal(pinned.source.commit, PIN);
   });
 
   it("refuses a second redirect, a pin with no grants file, and an unreadable pin", async () => {
@@ -719,6 +752,7 @@ describe("agent grants: the API reader", () => {
       `/repos/${REPO}/contents/.github/ci-kit-agents.json?ref=${BASE}`,
       `/repos/${REPO}/git/trees/${BASE}`,
       `/repos/${REPO}/git/trees/${GITHUB_TREE}`,
+      `/repos/${REPO}`,
       `/repos/${REPO}/pulls/7`,
     ]);
   });
