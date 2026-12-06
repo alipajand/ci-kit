@@ -120,12 +120,13 @@ export const AUTHENTICATED_SOURCES = Object.freeze([
 export const NAMED_LIMIT = 20;
 
 /** Limits on what the snapshot reads; a larger input is unknown. */
-// `bytes` bounds the input's strings (in UTF-16 code units) and byte arrays together, counted
-// before any of them is copied, hashed or decoded.
+// `size` bounds the input's strings, property names and byte arrays together, in units: a UTF-16
+// code unit of a string or name, a byte of a byte array. Each is counted before it is copied,
+// hashed or decoded. A string's UTF-8 form is at most three bytes a unit.
 export const INPUT_LIMITS = Object.freeze({
   depth: 64,
   nodes: 1_000_000,
-  bytes: 64 * 1024 * 1024,
+  size: 64 * 1024 * 1024,
   objects: 100_000,
   path: 4096,
 });
@@ -133,6 +134,8 @@ export const INPUT_LIMITS = Object.freeze({
 // A typed array's own byte length, from the intrinsic getter: an own `byteLength` property the
 // caller set on the array is never read.
 const byteLengthOf = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "byteLength").get;
+// The intrinsic copy into a typed array, from the source's internal slots.
+const setBytes = Object.getPrototypeOf(Uint8Array.prototype).set;
 
 const LOCAL_MUTATION = new Set(["draft.local"]);
 const REMOTE_MUTATION = new Set(["branch.push-draft", "pr.open-draft", "pr.update-draft"]);
@@ -208,7 +211,7 @@ function snapshot(root) {
   let nodes = 0;
   let size = 0;
   // Past either budget, nothing more is read: the copy stops, and the input is denied.
-  const exhausted = () => nodes > INPUT_LIMITS.nodes || size > INPUT_LIMITS.bytes;
+  const exhausted = () => nodes > INPUT_LIMITS.nodes || size > INPUT_LIMITS.size;
   let complete = true;
   const ancestors = new Set();
   // Every value read goes through `copy`, which notes whether anything was left out.
@@ -236,11 +239,15 @@ function snapshot(root) {
       return UNUSABLE;
     }
     if (types.isUint8Array(value)) {
-      size += byteLengthOf.call(value);
+      const measured = byteLengthOf.call(value);
+      size += measured;
       if (exhausted()) return UNUSABLE;
       try {
-        // From the typed array's internal slots: no iterator or getter of the caller's runs.
-        return new Uint8Array(value);
+        // Exactly the bytes counted, from the typed array's internal slots: no iterator or getter
+        // of the caller's runs, and a buffer that grew since it was measured doesn't fit, and throws.
+        const bytes = new Uint8Array(measured);
+        setBytes.call(bytes, value);
+        return byteLengthOf.call(value) === measured ? bytes : UNUSABLE;
       } catch {
         return UNUSABLE;
       }
@@ -280,6 +287,9 @@ function snapshot(root) {
         if (!("value" in descriptor)) {
           return UNUSABLE;
         }
+        // A name is read, hashed and digested like a value, so it is counted like one.
+        size += key.length;
+        if (exhausted()) return UNUSABLE;
         out[key] = copy(descriptor.value, depth + 1);
         // Out of budget: stop here, rather than build the rest of a copy that is denied anyway.
         if (exhausted()) return UNUSABLE;
