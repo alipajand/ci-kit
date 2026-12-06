@@ -704,6 +704,13 @@ describe("ci-kit agent authorize", () => {
     for (let i = 0; i < 18; i++) tree = write(Buffer.concat([entry("40000", "a", tree), entry("40000", "b", tree)]));
     const head = git(root, "commit-tree", tree, "-m", "wide").trim();
     assert.match(changesBetween(root, base, head).unknown, /more than 20000 directories to compare/);
+    // Wide rather than deep: 2,000 directories sharing one tree of 2,000 directories, counted as
+    // they are queued, so the queue never holds the four million pairs.
+    const leaf = write(entry("100644", "f", blob));
+    const names = (id) =>
+      Buffer.concat(Array.from({ length: 2000 }, (_, i) => entry("40000", `d${String(i).padStart(4, "0")}`, id)));
+    const wide = git(root, "commit-tree", write(names(write(names(leaf)))), "-m", "wide").trim();
+    assert.match(changesBetween(root, base, wide).unknown, /more than 20000 directories to compare/);
   });
 
   it("sees a submodule a .gitmodules hides, and no GIT_ variable of the caller's moves git", async () => {
@@ -772,10 +779,18 @@ describe("ci-kit agent authorize", () => {
     }
     for (const given of [
       `on: pull_request\njobs:\n  plan:\n    runs-on: x\n    steps: [{ uses: "acme/ci-kit/plan@${SHA("f")}", with: { config: ci/c.json } }]\n`,
-      `on: pull_request\nx: &steps\n  - uses: acme/checks/plan@${SHA("f")}\n    with: { config: ci/c.json }\njobs:\n  plan:\n    runs-on: x\n    steps: *steps\n`,
+      // A step that opens with a bare `-`, before any other: jobSteps doesn't start one there.
+      `on: pull_request\njobs:\n  plan:\n    runs-on: x\n    steps:\n      -\n        uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: ci/custom.json\n      - run: echo\n`,
+      `on: pull_request\njobs:\n  plan:\n    runs-on: x\n    steps:\n      - # the plan\n        uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: ci/custom.json\n`,
     ]) {
-      assert.ok(paths(steps(given)).unknown, given);
+      assert.match(paths(given).unknown ?? "", /lists steps ci-kit can't read/, given);
     }
+    // An alias of a list is caught as a job ci-kit can't read with certainty.
+    assert.ok(
+      paths(
+        `on: pull_request\nx: &steps\n  - uses: acme/checks/plan@${SHA("f")}\n    with: { config: ci/c.json }\njobs:\n  plan:\n    runs-on: x\n    steps: *steps\n`
+      ).unknown
+    );
     assert.deepEqual(
       [
         ...paths(steps(`      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          Config: ci/c.json\n`))

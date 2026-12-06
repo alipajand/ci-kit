@@ -292,7 +292,9 @@ export function configPathsOf(workflows) {
       // Steps are read only from a block list: a flow list (`steps: [ … ]`) or an alias holds steps
       // ci-kit wouldn't see.
       const steps = job.keys.get("steps");
-      if (steps !== undefined && steps.inline !== "") {
+      // A step that opens with a bare `-` (its keys on the lines below) isn't one jobSteps starts.
+      const bare = (line) => /^-(?:[ \t]*(?:#.*)?$|\t)/.test(line.trimStart());
+      if (steps !== undefined && (steps.inline !== "" || wf.lines.slice(steps.line + 1, steps.end).some(bare))) {
         return unknownBecause(`${path} lists steps ci-kit can't read with certainty`);
       }
       for (const step of jobSteps(wf, job)) {
@@ -509,7 +511,8 @@ export function changesBetween(root, base, head) {
   if (roots.includes(null)) return unknownBecause("a commit couldn't be read and checked against its id");
   const changes = [];
   let trees = 0;
-  let expansions = 0;
+  // Directory pairs are counted as they are queued, so the queue itself stays within the bound.
+  let scheduled = 1;
   let pending = [{ path: "", old: roots[0], now: roots[1] }];
   while (pending.length > 0) {
     const ids = [...new Set(pending.flatMap(({ old, now }) => [old, now]).filter((id) => id !== null))];
@@ -518,7 +521,7 @@ export function changesBetween(root, base, head) {
     const read = readObjects(root, ids);
     if (read === null) return unknownBecause("git couldn't read the trees");
     // Each tree is parsed once; a tree many paths share is still walked once per path, so the
-    // paths walked are counted too.
+    // paths queued are counted too.
     const parsed = new Map();
     const entriesOf = (id) => {
       if (id === null) return new Map();
@@ -530,9 +533,6 @@ export function changesBetween(root, base, head) {
     };
     const next = [];
     for (const { path, old, now } of pending) {
-      if (++expansions > CONTEXT_LIMITS.expansions) {
-        return unknownBecause(`more than ${CONTEXT_LIMITS.expansions} directories to compare`);
-      }
       const before = entriesOf(old);
       const after = entriesOf(now);
       if (before === null || after === null)
@@ -544,7 +544,12 @@ export function changesBetween(root, base, head) {
         const full = path === "" ? name : `${path}/${name}`;
         const aTree = a?.mode === TREE;
         const bTree = b?.mode === TREE;
-        if (aTree || bTree) next.push({ path: full, old: aTree ? a.id : null, now: bTree ? b.id : null });
+        if (aTree || bTree) {
+          if (++scheduled > CONTEXT_LIMITS.expansions) {
+            return unknownBecause(`more than ${CONTEXT_LIMITS.expansions} directories to compare`);
+          }
+          next.push({ path: full, old: aTree ? a.id : null, now: bTree ? b.id : null });
+        }
         const was = a && !aTree ? a : null;
         const is = b && !bTree ? b : null;
         if (was || is) {
