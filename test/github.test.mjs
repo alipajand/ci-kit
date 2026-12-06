@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   api,
+  apiPatch,
+  apiPost,
   changedFilesBetween,
   codeBlock,
   downloadAsset,
@@ -13,6 +15,7 @@ import {
   isTransient,
   meteredApi,
   readFileAtCommit,
+  readFileViaApi,
   runContext,
   setOutputs,
 } from "../src/github.mjs";
@@ -299,6 +302,22 @@ describe("github", () => {
     }
   });
 
+  it("allows the repository itself, and nothing above it (R15's grants loader reads its id)", async () => {
+    await withFetch(
+      () => Response.json({ id: 1, full_name: "a/b", default_branch: "main" }),
+      async (requests) => {
+        assert.equal((await api("/repos/a/b", "t")).id, 1);
+        assert.match(requests[0].url, /\/repos\/a\/b$/);
+      }
+    );
+    // Read only: no write method reaches the repository's own route (CodeRabbit).
+    await assert.rejects(apiPatch("/repos/a/b", { private: false }, "t"), /unexpected API path/);
+    await assert.rejects(apiPost("/repos/a/b?x=1", {}, "t"), /unexpected API path/);
+    for (const bad of ["/repos/a", "/repos/a/", "/repos", "/repos/a/b/", "/user", "/users/a"]) {
+      await assert.rejects(api(bad, "t"), /unexpected API path/, bad);
+    }
+  });
+
   it("allows the three-dot compare of a commit with a branch or another commit", async () => {
     const sha = "c".repeat(40);
     await withFetch(
@@ -342,6 +361,18 @@ describe("github", () => {
       () => Response.json({ type: "file", encoding: "base64", content, sha: "HEAD" }),
       async () => assert.equal((await readFileAtCommit(args)).blob, "")
     );
+  });
+
+  it("gives readFileViaApi's caller the exact bytes, which text decoding can't keep (R15)", async () => {
+    const raw = Buffer.from([0x7b, 0xff, 0x7d]);
+    const read = await readFileViaApi({
+      sha: "b".repeat(40),
+      path: "a.json",
+      repository: "o/r",
+      get: async () => ({ type: "file", encoding: "base64", content: raw.toString("base64"), sha: "e".repeat(40) }),
+    });
+    assert.deepEqual([...read.bytes], [...raw]);
+    assert.equal(read.text, "{\ufffd}");
   });
 
   it("downloads a release asset, following one redirect only to GitHub's asset storage without the token", async () => {

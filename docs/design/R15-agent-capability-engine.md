@@ -1,6 +1,6 @@
 # R15: Agent capability and authorization engine (design)
 
-**Status: design for v1.8.0, with the owner's decisions recorded on [#28](https://github.com/alipajand/ci-kit/issues/28).** Nothing here is implemented. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
+**Status: design for v1.8.0, with the owner's decisions recorded on [#28](https://github.com/alipajand/ci-kit/issues/28).** Implementation is in progress, one stage at a time ([the design index](README.md#implementation-sequence-v180)): the shared taxonomy (`src/agent/taxonomy.mjs`), and the grants file with its trusted loader and the scope language (`src/agent/grants.mjs`, `src/agent/scope.mjs`), exist, and no command uses them yet. The rest is design. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
 
 This design owns the **shared taxonomy**: the contribution kinds, the capabilities, the hard-denied capabilities and the path classes. [R14, AI contribution planning](R14-ai-contribution-planning.md) reads that taxonomy and needs this engine's decisions. This design doesn't depend on R14.
 
