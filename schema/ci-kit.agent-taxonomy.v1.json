@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-taxonomy.v1.json",
+  "title": "ci-kit agent taxonomy, version 1",
+  "description": "The shared taxonomy of R15's agent capability engine and R14's contribution contracts (src/agent/taxonomy.mjs): the contribution kinds with their path envelopes and verification floors, the grantable capabilities, the hard-denied capabilities, the path classes, and the security exceptions and workflow effects the engine recognizes. The enums below are the whole vocabulary: a kind, capability, class or effect not listed is unknown, and unknown is deny. Adding an entry is additive and stays in version 1; a change to an entry's meaning needs version 2.",
+  "type": "object",
+  "required": [
+    "version",
+    "floors",
+    "envelopeSources",
+    "kinds",
+    "capabilities",
+    "hardDenied",
+    "pathClasses",
+    "alwaysDenied",
+    "securityExceptions",
+    "effects"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "ci-kit.agent-taxonomy/v1"
+    },
+    "floors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/floor" }
+    },
+    "envelopeSources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/envelopeSource" }
+    },
+    "kinds": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/kind" }
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/capability" }
+    },
+    "hardDenied": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/hardDenied" }
+    },
+    "pathClasses": {
+      "description": "Strictest first. A path is in the strictest class it matches, ignoring case.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/pathClass" }
+    },
+    "alwaysDenied": {
+      "description": "The paths that place a file in the always-denied class, by reason. A grants file's alwaysDenied entries add to them; nothing removes one.",
+      "type": "object",
+      "required": ["grants", "codeowners", "authorizationPolicy", "securityPolicy", "scannerExceptionFiles"],
+      "additionalProperties": false,
+      "properties": {
+        "grants": { "$ref": "#/$defs/paths" },
+        "codeowners": { "$ref": "#/$defs/paths" },
+        "authorizationPolicy": { "$ref": "#/$defs/paths" },
+        "securityPolicy": { "$ref": "#/$defs/paths" },
+        "scannerExceptionFiles": { "$ref": "#/$defs/paths" }
+      }
+    },
+    "securityExceptions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/securityException" }
+    },
+    "effects": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/effect" }
+    }
+  },
+  "$defs": {
+    "floor": {
+      "description": "plan: what the planner requires, and no less. plan-not-markdown: plan, with a markdown plan replaced by the plan of the same paths with markdownOnly off. full: every job. none: the kind changes no path.",
+      "enum": ["plan", "plan-not-markdown", "full", "none"]
+    },
+    "envelopeSource": {
+      "description": "A source a later stage resolves into scope entries (discovery, the component graph's adapters, a config declaration). One that resolves to nothing adds nothing.",
+      "enum": [
+        "discovery.test-directories",
+        "dependency-manifests",
+        "lockfiles",
+        "manifest-version-metadata",
+        "adapter-roots.docker",
+        "adapter-roots.terraform",
+        "config.migration-directories",
+        "config.adr-directory",
+        "policy.workflows",
+        "policy.local-actions",
+        "migration-docs",
+        "release-notes"
+      ]
+    },
+    "kindId": {
+      "enum": [
+        "code",
+        "bug-fix",
+        "refactor",
+        "tests",
+        "documentation",
+        "security-remediation",
+        "infrastructure",
+        "database-migration",
+        "ci",
+        "issue",
+        "review",
+        "adr",
+        "release-preparation"
+      ]
+    },
+    "capabilityId": {
+      "enum": [
+        "read",
+        "artifact.write",
+        "draft.local",
+        "branch.push-draft",
+        "pr.open-draft",
+        "pr.update-draft",
+        "comment"
+      ]
+    },
+    "hardDeniedId": {
+      "enum": [
+        "pr.merge",
+        "pr.approve",
+        "pr.mark-ready",
+        "release.publish",
+        "tag.create",
+        "deploy.production",
+        "protection.modify",
+        "permissions.grant",
+        "permissions.expand",
+        "checks.suppress",
+        "security.exception"
+      ]
+    },
+    "pathClassId": {
+      "enum": ["always-denied", "grantable-policy", "ordinary"]
+    },
+    "scopeEntry": {
+      "description": "The shape of an entry in R15's restricted scope language: a/b/c.ext, a/b/**, a/b/**/*.ext or **/*.ext. The shape only: the scope language's own validator also rejects a . or .. segment, a control or bidirectional character and a name not in NFC.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:\\*\\*/\\*\\.[^/*?\\[{\\\\]+|[^/*?\\[{\\\\]+(?:/[^/*?\\[{\\\\]+)*(?:/\\*\\*(?:/\\*\\.[^/*?\\[{\\\\]+)?)?)$"
+    },
+    "paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "kind": {
+      "type": "object",
+      "required": ["id", "envelope", "floor", "localOnly", "requires"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/kindId" },
+        "envelope": {
+          "type": "object",
+          "required": ["ordinary", "paths", "sources", "policy"],
+          "additionalProperties": false,
+          "properties": {
+            "ordinary": {
+              "description": "Every ordinary path.",
+              "type": "boolean"
+            },
+            "paths": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/scopeEntry" }
+            },
+            "sources": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/envelopeSource" }
+            },
+            "policy": {
+              "description": "none: no grantable policy path is in the envelope. exact: only policy paths a grant names exactly.",
+              "enum": ["none", "exact"]
+            }
+          }
+        },
+        "floor": { "$ref": "#/$defs/floor" },
+        "localOnly": {
+          "description": "No remote mutation, whatever the grant.",
+          "type": "boolean"
+        },
+        "requires": {
+          "type": "array",
+          "items": { "enum": ["reproducing-test"] }
+        }
+      }
+    },
+    "capability": {
+      "type": "object",
+      "required": ["id", "mutation", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/capabilityId" },
+        "mutation": {
+          "description": "What the capability changes, which decides the path classes it may reach.",
+          "enum": ["none", "outside-tree", "local", "remote"]
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "paths",
+              "outside-working-tree",
+              "kind",
+              "branch-prefix",
+              "not-protected-branch",
+              "opened-as-draft",
+              "opened-by-agent",
+              "is-draft",
+              "target"
+            ]
+          }
+        }
+      }
+    },
+    "hardDenied": {
+      "type": "object",
+      "required": ["id", "covers"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/hardDeniedId" },
+        "covers": { "type": "string", "minLength": 1 }
+      }
+    },
+    "pathClass": {
+      "type": "object",
+      "required": ["id", "local", "remote"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/pathClassId" },
+        "local": {
+          "description": "What draft.local needs: a grant, an exact grant in policyPaths, or nothing can allow it.",
+          "enum": ["grant", "exact-grant", "denied"]
+        },
+        "remote": {
+          "enum": ["grant", "denied"]
+        }
+      }
+    },
+    "securityException": {
+      "type": "object",
+      "required": ["id", "detect", "capability"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "enum": ["ci-kit-ignore", "lint-narrowing", "scanner-exception-file"] },
+        "detect": { "enum": ["path", "content"] },
+        "capability": { "$ref": "#/$defs/hardDeniedId" }
+      }
+    },
+    "effect": {
+      "type": "object",
+      "required": ["id", "capability"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "enum": ["permissions-added", "permissions-widened", "permissions-removed", "result-needs-removed"] },
+        "capability": { "$ref": "#/$defs/hardDeniedId" }
+      }
+    }
+  }
+}
