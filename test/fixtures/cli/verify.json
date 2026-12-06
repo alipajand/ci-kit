@@ -9,6 +9,7 @@
     }
   },
   "completed": {
+    "external_id": "ci-kit-verify:base=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "status": "completed",
     "conclusion": "success",
     "details_url": "https://github.com/o/r/actions/runs/555",
