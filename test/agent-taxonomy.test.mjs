@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
+import fc from "fast-check";
 import {
   CAPABILITIES,
   EFFECTS,
@@ -25,6 +26,7 @@ import {
   kindOf,
   pathClass,
   pathClassOf,
+  pathKey,
   taxonomyDocument,
 } from "../src/agent/taxonomy.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
@@ -357,6 +359,8 @@ describe("agent taxonomy: path classes", () => {
       "sub/.git/config",
       ".git./hooks/post-checkout",
       ".git /config",
+      ".gıt/config",
+      "C:/repo/SECURITY.md",
       "GIT~1/config",
       // Names Windows reads as another file.
       "SECURITY.md.",
@@ -391,8 +395,48 @@ describe("agent taxonomy: path classes", () => {
       classOf("Tools/Ünit/run.sh", { workflowText: "      - uses: ./tools/u\u0308nit\n" }),
       "grantable-policy"
     );
+    // A local action whose name only folds in more than one round (ẞ to ß to ss) still matches,
+    // though policyPatterns lower-cased it before the classifier folded it.
+    assert.equal(classOf("tools/ẞ/run.sh", { workflowText: "      - uses: ./tools/ẞ\n" }), "grantable-policy");
+    assert.equal(classOf("tools/ss/run.sh", { workflowText: "      - uses: ./tools/ẞ\n" }), "grantable-policy");
+    assert.equal(classOf("tools/ẞ/run.sh", { workflowText: "      - uses: ./tools/SS\n" }), "grantable-policy");
     // Other look-alikes are other names on every file system, so they stay ordinary.
     assert.equal(classOf("\uff33ECURITY.md"), "ordinary");
+  });
+
+  it("fold every code point to a key that is stable and blind to case", () => {
+    // pathClass compares folded keys; a fold that changed again, or differed after a lower- or
+    // upper-casing, would split one name a case-insensitive file system treats as one.
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) {
+        continue;
+      }
+      const char = String.fromCodePoint(cp);
+      const key = pathKey(char);
+      assert.equal(pathKey(key), key, `U+${cp.toString(16)} is stable`);
+      assert.equal(pathKey(char.toLowerCase()), key, `U+${cp.toString(16)} lower-cased`);
+      assert.equal(pathKey(char.toUpperCase()), key, `U+${cp.toString(16)} upper-cased`);
+    }
+  });
+
+  it("place a path and its case variants in one class (property)", () => {
+    fc.assert(
+      fc.property(
+        fc.string({ unit: "grapheme", minLength: 1, maxLength: 12 }),
+        fc.constantFrom("", "docs/", ".github/", "sub/"),
+        (name, dir) => {
+          const path = `${dir}${name}`;
+          const placed = pathClass(path, { workflowText: `      - uses: ./${dir}${name}\n` }).class;
+          for (const variant of [path.toLowerCase(), path.toUpperCase(), path.normalize("NFD")]) {
+            assert.equal(
+              pathClass(variant, { workflowText: `      - uses: ./${dir}${name}\n` }).class,
+              placed,
+              JSON.stringify(variant)
+            );
+          }
+        }
+      )
+    );
   });
 
   it("classify ordinary paths as ordinary", () => {
@@ -458,7 +502,7 @@ describe("agent taxonomy: import boundary", () => {
   it("finds no import an action could reach that the walk can't follow", () => {
     // A computed specifier (`import(name)`, a template literal) or `require` would hide an edge
     // from the walk above, so none may appear in code an action reaches.
-    const HIDDEN = /\bimport\s*\(\s*(?!["'])|\brequire\s*\(|\bcreateRequire\b/;
+    const HIDDEN = /\bimport\s*\((?!\s*["'])|\brequire\s*\(|\bcreateRequire\b/;
     for (const action of ACTIONS) {
       for (const file of reachable(join(ROOT, action, "index.mjs"))) {
         const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
@@ -468,7 +512,10 @@ describe("agent taxonomy: import boundary", () => {
     assert.match("const m = await import(name);", HIDDEN);
     assert.match("const m = await import(`./agent/${x}.mjs`);", HIDDEN);
     assert.match('const t = require("./agent/taxonomy.mjs");', HIDDEN);
+    assert.match("const m = await import( name);", HIDDEN);
     assert.doesNotMatch('const m = await import("./agent/taxonomy.mjs");', HIDDEN);
+    assert.doesNotMatch('const m = await import( "./agent/taxonomy.mjs");', HIDDEN);
+    assert.doesNotMatch('const m = await import(\n  "./agent/taxonomy.mjs"\n);', HIDDEN);
   });
 
   it("would see an import of src/agent/ in any form", () => {

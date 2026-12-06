@@ -324,16 +324,14 @@ function ambiguous(path) {
   if (path.length === 0 || UNSAFE_CHARACTER.test(path)) {
     return true;
   }
-  return path
-    .split("/")
-    .some(
-      (segment) =>
-        segment === "" ||
-        segment === "." ||
-        segment === ".." ||
-        GIT_DIRECTORY.test(segment) ||
-        WINDOWS_ALIAS.test(segment)
-    );
+  // The name checks run on each segment as written and as folded, so a segment that only folds
+  // to `.git` (`.gıt`, with a dotless i) or to an alias is caught too.
+  return path.split("/").some((segment) => {
+    if (segment === "" || segment === "." || segment === "..") {
+      return true;
+    }
+    return [segment, fold(segment)].some((name) => GIT_DIRECTORY.test(name) || WINDOWS_ALIAS.test(name));
+  });
 }
 
 /**
@@ -341,8 +339,27 @@ function ambiguous(path) {
  * as one compare as one. Upper-casing before lower-casing also folds the characters whose lower
  * case isn't ASCII though their upper case is (`ſ` to `s`, `ı` to `i`, the Kelvin sign to `k`), so
  * `ſecurity.md` can't pass for an ordinary file on a checkout that opens it as `SECURITY.md`.
+ *
+ * One round isn't always stable (`ẞ` folds to `ß`, which folds to `ss`), so the fold repeats until
+ * nothing changes. That makes it idempotent, and gives a name the same key whether or not
+ * something lower-cased it first, as `policyPatterns` does with the base's local actions. Every
+ * code point settles within two rounds (test/agent-taxonomy.test.mjs checks them all); the bound
+ * only keeps the loop finite.
  */
-const fold = (text) => text.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+function fold(text) {
+  let key = text.normalize("NFC");
+  for (let round = 0; round < 8; round++) {
+    const next = key.toUpperCase().toLowerCase().normalize("NFC");
+    if (next === key) {
+      break;
+    }
+    key = next;
+  }
+  return key;
+}
+
+/** The key `pathClass` compares a path by (exported for tests and the scope language). */
+export const pathKey = (path) => fold(path);
 
 const lower = (patterns) => patterns.map(fold);
 
