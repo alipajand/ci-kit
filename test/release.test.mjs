@@ -904,6 +904,25 @@ describe("release check with injected git and npm", () => {
     assert.ok(!accepted.text().includes("rerun with --commit"));
   });
 
+  it("names in the tag command the commit the branch check tested, and none when it didn't pass", () => {
+    // HEAD moves after the branch check (another checkout step, say): the command still names the
+    // commit that was checked, never one read later that nothing checked.
+    const tested = "b".repeat(40);
+    const git = deps().git;
+    let reads = 0;
+    const moving = (args) => {
+      if (args.join(" ") === "rev-parse --verify --quiet HEAD^{commit}" && reads++ > 0) {
+        return { status: 0, stdout: `${"d".repeat(40)}\n` };
+      }
+      return git(args);
+    };
+    assert.equal(releaseCheck({ root, ...deps(), git: moving }).head, tested);
+    // A failed or unselected branch check names nothing.
+    const off = { [`merge-base --is-ancestor ${tested} refs/heads/main`]: { status: 1, stdout: "" } };
+    assert.equal(releaseCheck({ root, ...deps(off) }).head, undefined);
+    assert.equal(releaseCheck({ root, only: ["version"], ...deps() }).head, undefined);
+  });
+
   it("fails a HEAD that is in main only through a merge's second parent, or isn't the accepted commit", () => {
     const head = "b".repeat(40);
     const merge = "c".repeat(40);

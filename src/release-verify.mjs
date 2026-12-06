@@ -131,7 +131,11 @@ async function tagCommitOn({ get, repo, repository, tag, commit, branch }) {
     if (!bySha.has(first)) break;
     at = first;
   }
-  const accepted = branch === "main" ? ACCEPTED_TAG_DEVIATIONS[repository?.toLowerCase()]?.[tag] : undefined;
+  // Own properties only, so no repository or tag name reaches a prototype's.
+  const deviations = Object.hasOwn(ACCEPTED_TAG_DEVIATIONS, String(repository).toLowerCase())
+    ? ACCEPTED_TAG_DEVIATIONS[String(repository).toLowerCase()]
+    : {};
+  const accepted = branch === "main" && Object.hasOwn(deviations, tag) ? deviations[tag] : undefined;
   if (accepted === commit) {
     return pass(`${short} is on ${branch} only through a merge's second parent: an accepted deviation (#110)`);
   }

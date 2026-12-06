@@ -462,6 +462,7 @@ function checkBranch(git, branch, commit) {
   }
   return {
     ok: true,
+    sha,
     detail: `HEAD ${short} is on ${branch}'s first-parent history${commit === undefined ? "" : ", the accepted commit"}`,
   };
 }
@@ -547,6 +548,7 @@ export function releaseCheck({
   };
 
   let changelog;
+  let tested;
   const changelogResults = () => (changelog ??= checkChangelog(readText(join(root, "CHANGELOG.md")), version));
   let packed;
   const packedOnce = () => (packed ??= pack(root));
@@ -584,7 +586,12 @@ export function releaseCheck({
       return checkDocRefs({ repository: repositoryOf(needPackage()), version, files, tagCommit });
     },
     "clean-tree": () => checkCleanTree(git),
-    branch: () => checkBranch(git, branch, commit),
+    branch() {
+      const checked = checkBranch(git, branch, commit);
+      // The commit this check tested, not HEAD read again later: the printed tag command names it.
+      tested = checked.ok ? checked.sha : undefined;
+      return checked;
+    },
     "tag-absent": () =>
       validTag === undefined ? { ok: false, detail: "no valid tag to look for" } : checkTagAbsent(git, validTag),
     "signing-key"() {
@@ -628,9 +635,9 @@ export function releaseCheck({
       return { id, title, status: "fail", detail: `couldn't check: ${oneLine(String(error?.message ?? error))}` };
     }
   });
-  const head = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-  const headSha = head.status === 0 && /^[0-9a-f]{40,64}$/.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
-  return { tag: validTag, head: headSha, results };
+  // `head` is the commit the branch check passed: undefined when it didn't run or failed, so no
+  // tag command is printed for a commit nothing checked.
+  return { tag: validTag, head: tested, results };
 }
 
 /** The local-readiness report lines. */
