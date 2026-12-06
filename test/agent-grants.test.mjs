@@ -453,6 +453,36 @@ describe("agent grants: the trusted loader", () => {
     }
   });
 
+  it("copies a Buffer's bytes, whose slice() shares memory, directly and through a redirect (CodeRabbit)", async () => {
+    const PIN = SHA("f");
+    const redirect = { version: 1, source: { repository: "acme/policy", ref: PIN } };
+    for (const files of [{}, { [`${REPO}@${BASE}`]: redirect, [`acme/policy@${PIN}`]: GRANTS }]) {
+      const { reader } = fakeReader(world({ files: { ...world().files, ...files } }));
+      const retained = [];
+      // The reader answers with a Buffer, as readFileViaApi does, and keeps it.
+      const file = async (...args) => {
+        const read = await reader.file(...args);
+        if (read === null) return null;
+        const buffer = Buffer.from(read.bytes);
+        retained.push(buffer);
+        return { bytes: buffer, blob: read.blob };
+      };
+      // It overwrites every Buffer it gave while the repository is re-read, after each blob check.
+      const repository = async (name) => {
+        for (const buffer of retained) buffer.fill(0x20);
+        return reader.repository(name);
+      };
+      const loaded = await loadGrants({
+        repository: REPO,
+        trust: { kind: "default-branch" },
+        reader: { ...reader, file, repository },
+      });
+      assert.equal(loaded.status, "loaded", JSON.stringify(Object.keys(files)));
+      assert.equal(loaded.digest, sha256(bytes(GRANTS)));
+      assert.equal(loaded.canonicalDigest, sha256(canonicalJson(canonicalPolicy(parseGrants(bytes(GRANTS)).policy))));
+    }
+  });
+
   it("hashes, digests and parses one copy of the bytes the reader gave", async () => {
     const { reader } = fakeReader(world());
     let given;
