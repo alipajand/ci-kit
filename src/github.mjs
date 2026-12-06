@@ -966,11 +966,16 @@ const BRANCH_NAME = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
 const POSITIVE = (value) => Number.isSafeInteger(value) && value > 0;
 
 /** A check run's body: a completed run with a title, a summary and the details. */
-function checkBody({ conclusion, title, summary, text, detailsUrl }) {
+function checkBody({ conclusion, title, summary, text, detailsUrl, externalId }) {
   if (!CHECK_CONCLUSIONS.includes(conclusion)) {
     throw new Error("refusing an unexpected check conclusion");
   }
+  // Only the verifier's base record (#112, src/verify.mjs `VERIFIED_BASE`).
+  if (externalId !== undefined && !/^ci-kit-verify:base=([0-9a-f]{40}|[0-9a-f]{64})$/.test(externalId)) {
+    throw new Error("refusing an unexpected check external id");
+  }
   return {
+    ...(externalId === undefined ? {} : { external_id: externalId }),
     status: "completed",
     conclusion,
     output: {

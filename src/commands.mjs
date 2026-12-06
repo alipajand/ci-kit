@@ -69,7 +69,7 @@ import {
   writeEvidenceFile,
 } from "./run-evidence.mjs";
 import { assessSettings } from "./settings.mjs";
-import { DEFAULT_CHECK_NAME, printable, verifyRun } from "./verify.mjs";
+import { DEFAULT_CHECK_NAME, printable, verifiedBaseId, verifyRun } from "./verify.mjs";
 import { verifierImplementation } from "./implementation.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
@@ -1198,6 +1198,8 @@ function checkOutput(result, { unpinned, approval, problems = [] }) {
     title,
     summary: notes.join("\n\n"),
     text: codeBlock([...result.lines, ...problems.map((problem) => `FAIL ${problem}`)]).join("\n"),
+    // The base whose policy was judged (#112), when the run got that far.
+    ...(/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(result.base ?? "") ? { externalId: verifiedBaseId(result.base) } : {}),
   };
 }
 

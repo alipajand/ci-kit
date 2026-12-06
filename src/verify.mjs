@@ -779,7 +779,16 @@ export async function verifyRun({
 }) {
   const lines = [];
   let sha = "";
-  const fail = (why) => ({ ok: false, lines: [...lines, `FAIL ${why}`], sha, summary: why });
+  // The base commit whose policy the verdict was judged against, once that policy has loaded
+  // (#112). A run that fails before then records none.
+  let judgedBase = "";
+  const fail = (why) => ({
+    ok: false,
+    lines: [...lines, `FAIL ${why}`],
+    sha,
+    summary: why,
+    ...(judgedBase ? { base: judgedBase } : {}),
+  });
   if (!COMPONENT_GRAPH_MODES.includes(componentGraph)) {
     return fail("componentGraph must be full or reconstruct");
   }
@@ -900,6 +909,7 @@ export async function verifyRun({
     return fail(`${config.workflow} isn't on the base commit ${baseSha.slice(0, 9)}`);
   }
   lines.push(`Policy: ${path} and ${config.workflow} from ${baseRef} at ${baseSha}.`);
+  judgedBase = baseSha;
 
   // 4. The run, when an approval names only the head: the newest completed run of the workflow.
   if (approval) {
@@ -1191,5 +1201,40 @@ export async function verifyRun({
     : `Every job ran as the base's policy requires (${plan.mode})`;
   // The run judged, so the caller can read it again right before it records the verdict.
   const judgedRun = { id: runId, attempt: run.run_attempt, conclusion: run.conclusion, sha };
-  return { ok, lines: [...lines, ...judged], sha, summary: ok ? passed : first.slice(5), run: judgedRun };
+  return {
+    ok,
+    lines: [...lines, ...judged],
+    sha,
+    summary: ok ? passed : first.slice(5),
+    run: judgedRun,
+    base: judgedBase,
+  };
+}
+
+/**
+ * The verifier's check run's `external_id` (#112): the base commit whose policy it judged, in a
+ * fixed form. It is the only place a reader takes that base from; the output text isn't parsed.
+ */
+export const VERIFIED_BASE = /^ci-kit-verify:base=([0-9a-f]{40}|[0-9a-f]{64})$/;
+export const verifiedBaseId = (base) => `ci-kit-verify:base=${base}`;
+
+/**
+ * The protected verifier's result for a contribution's base (R14, "verification.recomputation";
+ * #112): `pass` or `fail` only when `checkRun` is a completed check run of the pinned verifier
+ * App (`appId`) whose `external_id` records exactly `baseSha`. A check run of another App, still
+ * in progress, without the field, with a malformed one, or recording another base is `unknown`.
+ */
+export function recomputationOf(checkRun, { baseSha, appId }) {
+  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(baseSha ?? "") || !Number.isSafeInteger(appId) || appId <= 0) {
+    return { result: "unknown", reason: "no base commit or verifier App to bind to" };
+  }
+  if (checkRun?.app?.id !== appId)
+    return { result: "unknown", reason: "the check run isn't the pinned verifier App's" };
+  if (checkRun.status !== "completed") return { result: "unknown", reason: "the check run hasn't completed" };
+  const recorded = VERIFIED_BASE.exec(typeof checkRun.external_id === "string" ? checkRun.external_id : "")?.[1];
+  if (recorded === undefined) return { result: "unknown", reason: "the check run records no verified base" };
+  if (recorded !== baseSha) return { result: "unknown", reason: "the check run verified another base" };
+  if (checkRun.conclusion === "success") return { result: "pass", reason: null };
+  if (checkRun.conclusion === "failure") return { result: "fail", reason: null };
+  return { result: "unknown", reason: "the check run's conclusion isn't success or failure" };
 }
