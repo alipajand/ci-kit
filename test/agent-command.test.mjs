@@ -819,6 +819,39 @@ describe("ci-kit agent authorize", () => {
     const added = await at({ ".github/workflows/ci.yml": step("ci/ci-kit.json") }, ".github/ci-kit.json");
     assert.equal(added.configPath, null);
     assert.match(added.configUnknown, /more than one config path/);
+    // A `run: |` line that is only `-` is script text, not a step: the ci-kit step after it reads.
+    const scripted = `on: pull_request\njobs:\n  plan:\n    runs-on: x\n    steps:\n      - run: |\n          echo a\n          -\n      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: ci/c.json\n`;
+    assert.deepEqual([...paths(scripted).paths], ["ci/c.json"]);
+    // A local action the base's workflows use is read at the base: one that could run ci-kit with
+    // a config of its own, or one that can't be read, leaves the config unknown.
+    const wrapper = {
+      ".github/workflows/ci.yml": `on: pull_request\njobs:\n  checks:\n    runs-on: x\n    steps:\n      - uses: ./.github/actions/checks\n`,
+    };
+    const listing = [{ type: "file", path: ".github/workflows/ci.yml" }];
+    const local = (action) =>
+      baseOf(
+        contextReader({
+          workflows: { ...wrapper, ...(action === undefined ? {} : { ".github/actions/checks/action.yml": action }) },
+          listing,
+        }),
+        REPO,
+        MAIN
+      );
+    const composite = (step) => `runs:\n  using: composite\n  steps:\n${step}`;
+    assert.match(
+      (await local(composite(`    - uses: acme/ci-kit/plan@${SHA("f")}\n      with:\n        config: ci/c.json\n`)))
+        .configUnknown,
+      /could run ci-kit/
+    );
+    assert.match(
+      (await local(composite(`    - uses: acme/checks/plan@${SHA("f")}\n      with: { config: ci/c.json }\n`)))
+        .configUnknown,
+      /could run ci-kit/
+    );
+    assert.match((await local(composite("    - uses: ./.github/actions/inner\n"))).configUnknown, /could run ci-kit/);
+    assert.match((await local(undefined)).configUnknown, /can't be read/);
+    const plain = await local(composite("    - run: npm test\n      shell: bash\n"));
+    assert.equal(plain.configPath, ".github/ci-kit.json", JSON.stringify(plain));
     // With no ci-kit step, the default applies, and `--config` still only adds to it.
     const none = await at({ ".github/workflows/ci.yml": WORKFLOW }, "ci/other.json");
     assert.equal(none.configPath, null);

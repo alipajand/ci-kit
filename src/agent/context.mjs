@@ -50,6 +50,7 @@ import {
   scalarOf,
   scalarValue,
   stepKeysReadable,
+  textLines,
   unreadableJob,
   unreadableStructure,
 } from "../workflow.mjs";
@@ -68,6 +69,7 @@ export const CONTEXT_LIMITS = Object.freeze({
   listing: 1000,
   trees: 10000,
   expansions: 20000,
+  localActions: 20,
 });
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -264,6 +266,7 @@ const CONFIG_ACTIONS = ["plan", "result", "lint", "merge-conflict", "verify", "p
  */
 export function configPathsOf(workflows) {
   const paths = new Set();
+  const locals = new Set();
   for (const { path, bytes } of workflows) {
     const text = new TextDecoder("utf-8").decode(bytes);
     // Anything that could hand a config on: ci-kit by name, a local action, or a `config` key in any
@@ -279,6 +282,7 @@ export function configPathsOf(workflows) {
       if (mentions) return unknownBecause(`${path} names ci-kit but can't be read with certainty`);
       continue;
     }
+    const scalarText = textLines(wf.lines);
     for (const job of wf.jobs) {
       if (unreadableJob(wf, job) !== "") {
         if (mentions) return unknownBecause(`${path} names ci-kit in a job that can't be read with certainty`);
@@ -293,7 +297,9 @@ export function configPathsOf(workflows) {
       // ci-kit wouldn't see.
       const steps = job.keys.get("steps");
       // A step that opens with a bare `-` (its keys on the lines below) isn't one jobSteps starts.
-      const bare = (line) => /^-(?:[ \t]*(?:#.*)?$|\t)/.test(line.trimStart());
+      // A line of scalar text (a `run: |` script) is never a step start.
+      const bare = (line, k) =>
+        !scalarText.has(steps.line + 1 + k) && /^-(?:[ \t]*(?:#.*)?$|\t)/.test(line.trimStart());
       if (steps !== undefined && (steps.inline !== "" || wf.lines.slice(steps.line + 1, steps.end).some(bare))) {
         return unknownBecause(`${path} lists steps ci-kit can't read with certainty`);
       }
@@ -312,6 +318,11 @@ export function configPathsOf(workflows) {
         }
         const configs = [...fieldKeys(wf.lines, caller.with)].filter(([key]) => /^config$/i.test(key));
         const ciKit = CONFIG_ACTIONS.some((name) => isCiKit(caller.uses.toLowerCase(), name));
+        // A local action other than ci-kit's own may run ci-kit itself: baseOf reads it. A local
+        // reusable workflow is one of the workflows read here already.
+        if (!ciKit && /^\.\//.test(caller.uses) && !/^\.\/\.github\/workflows\//i.test(caller.uses)) {
+          locals.add(caller.uses);
+        }
         if (configs.length > 1) return unknownBecause(`${path} gives one step more than one config input`);
         if (configs.length === 0) {
           if (ciKit) paths.add(DEFAULT_CONFIG_PATH);
@@ -329,7 +340,7 @@ export function configPathsOf(workflows) {
       }
     }
   }
-  return { paths };
+  return { paths, locals };
 }
 
 /**
@@ -372,6 +383,10 @@ export async function baseOf(reader, repository, commit, requested) {
     if (given.unknown) {
       return { workflows, configPath: null, config: null, configUnknown: given.unknown };
     }
+    const wrapped = await localActionsProblem(reader, repository, commit, given.locals);
+    if (wrapped !== null) {
+      return { workflows, configPath: null, config: null, configUnknown: wrapped };
+    }
     // The default applies when the base gives no path; `--config` only adds to what applies.
     const paths = new Set(given.paths.size > 0 ? given.paths : [DEFAULT_CONFIG_PATH]);
     if (requested !== undefined) paths.add(requested);
@@ -385,6 +400,40 @@ export async function baseOf(reader, repository, commit, requested) {
   } catch (error) {
     return unknownBecause(failure(error));
   }
+}
+
+/**
+ * Null when no local action the base's workflows use (`locals`, its `uses:` values) could hand
+ * ci-kit a config of its own, or the reason one could. Each action's `action.yml` (or
+ * `action.yaml`) is read at `commit` and checked against its blob id. One that names ci-kit, gives
+ * a `config` input, or uses another local action could run ci-kit with a config the workflows
+ * don't show; one that can't be read can't be placed. Both are unknown.
+ */
+async function localActionsProblem(reader, repository, commit, locals) {
+  if (locals.size > CONTEXT_LIMITS.localActions) {
+    return `more than ${CONTEXT_LIMITS.localActions} local actions`;
+  }
+  for (const uses of [...locals].sort()) {
+    let dir;
+    try {
+      dir = repositoryPath(uses.slice(2).replace(/\/+$/, ""));
+    } catch {
+      return `the local action ${uses} isn't a plain path`;
+    }
+    let file = null;
+    for (const name of ["action.yml", "action.yaml"]) {
+      file = await reader.file(repository, commit, `${dir}/${name}`);
+      if (file !== null) break;
+    }
+    if (file === null || !COMMIT.test(file.blob ?? "") || gitBlobId(file.bytes, file.blob.length) !== file.blob) {
+      return `the local action ${uses} can't be read and checked against its blob id`;
+    }
+    const text = new TextDecoder("utf-8").decode(file.bytes);
+    if (/ci-kit|\bconfig["']?\s*:|uses:\s*["']?[$.]\//i.test(text)) {
+      return `the local action ${uses} could run ci-kit with a config of its own`;
+    }
+  }
+  return null;
 }
 
 /** The base config's result job, or null when it can't be read. */
