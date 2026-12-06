@@ -348,6 +348,24 @@ describe("agent taxonomy: path classes", () => {
       "docs/\u202eom.md",
       "docs/a\u200b.md",
       "\ufeffREADME.md",
+      // HFS+ ignores these when it compares names (git's is_hfs_dotgit list).
+      ".g\u200cithub/ci-kit-agents.json",
+      "SECURITY\u206a.md",
+      // The repository's git directory, at any case and under its Windows aliases.
+      ".git/hooks/pre-commit",
+      ".GIT/config",
+      "sub/.git/config",
+      ".git./hooks/post-checkout",
+      ".git /config",
+      "GIT~1/config",
+      // Names Windows reads as another file.
+      "SECURITY.md.",
+      "SECURITY.md ",
+      "docs. /a.md",
+      "SECURITY.md::$DATA",
+      "CODEOW~1",
+      ".github/CI-KIT~1.JSO",
+      "SECURI~1.MD",
     ];
     for (const path of ambiguous) {
       assert.deepEqual(
@@ -356,6 +374,25 @@ describe("agent taxonomy: path classes", () => {
         JSON.stringify(path)
       );
     }
+  });
+
+  it("fold case the way a case-insensitive file system does", () => {
+    // Each upper-cases to a protected name though it doesn't lower-case to one.
+    assert.equal(classOf("ſecurity.md"), "always-denied");
+    assert.equal(classOf(".github/ci-kit-agentſ.json"), "always-denied");
+    assert.equal(classOf("CODEOWNERſ"), "always-denied");
+    assert.equal(classOf(".github/workflows/\u212aeep.yml"), "grantable-policy");
+    assert.equal(classOf("AGENTſ.md"), "grantable-policy");
+    // Composed and decomposed forms are one name.
+    assert.equal(classOf("docs/caf\u00e9.md"), "ordinary");
+    assert.equal(pathClass("sub/a\u0301/action.yml").class, pathClass("sub/\u00e1/action.yml").class);
+    // A local action named by the base's workflows in another case or form is still policy.
+    assert.equal(
+      classOf("Tools/Ünit/run.sh", { workflowText: "      - uses: ./tools/u\u0308nit\n" }),
+      "grantable-policy"
+    );
+    // Other look-alikes are other names on every file system, so they stay ordinary.
+    assert.equal(classOf("\uff33ECURITY.md"), "ordinary");
   });
 
   it("classify ordinary paths as ordinary", () => {
@@ -416,6 +453,22 @@ describe("agent taxonomy: import boundary", () => {
         action
       );
     }
+  });
+
+  it("finds no import an action could reach that the walk can't follow", () => {
+    // A computed specifier (`import(name)`, a template literal) or `require` would hide an edge
+    // from the walk above, so none may appear in code an action reaches.
+    const HIDDEN = /\bimport\s*\(\s*(?!["'])|\brequire\s*\(|\bcreateRequire\b/;
+    for (const action of ACTIONS) {
+      for (const file of reachable(join(ROOT, action, "index.mjs"))) {
+        const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+        assert.doesNotMatch(code, HIDDEN, relative(ROOT, file));
+      }
+    }
+    assert.match("const m = await import(name);", HIDDEN);
+    assert.match("const m = await import(`./agent/${x}.mjs`);", HIDDEN);
+    assert.match('const t = require("./agent/taxonomy.mjs");', HIDDEN);
+    assert.doesNotMatch('const m = await import("./agent/taxonomy.mjs");', HIDDEN);
   });
 
   it("would see an import of src/agent/ in any form", () => {

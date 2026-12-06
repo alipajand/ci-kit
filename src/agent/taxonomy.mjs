@@ -304,17 +304,47 @@ export function capabilityStatus(id) {
 export const capabilityOf = (id) => (isGrantableCapability(id) ? CAPABILITY_MAP[id] : undefined);
 
 // Paths a class can't be decided for: absolute, backslash-separated (Windows reads `\` as `/`),
-// an empty, `.` or `..` segment, or a control, bidirectional or zero-width character.
-const UNSAFE_CHARACTER = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁦-⁩﻿\\]/u;
+// an empty, `.` or `..` segment, or a control, bidirectional or zero-width character, or one of
+// the characters HFS+ ignores when it compares names (git's `is_hfs_dotgit` list). Written as
+// escapes so the source shows what it rejects.
+const UNSAFE_CHARACTER = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u206f\ufeff\\]/u;
+
+// A segment that names the repository's own git directory, here or as Windows aliases it: `.git`
+// at any case, `.git` with trailing dots or spaces, and its 8.3 short name `git~1`. No tracked
+// path is inside it, and a write there (hooks, config) runs code, so it is never placed.
+const GIT_DIRECTORY = /^(?:\.git[. ]*|git~1)$/i;
+
+// A segment Windows reads as another name (git's `core.protectNTFS` checks): a trailing dot or
+// space (`SECURITY.md.` opens `SECURITY.md`), a `:` (an alternate data stream,
+// `SECURITY.md::$DATA`), or an 8.3 short-name shape (`SECURI~1.MD`). On a checkout there, the
+// path can reach a protected file under a name the classifier doesn't know, so it is ambiguous.
+const WINDOWS_ALIAS = /[. ]$|:|^[^~]{1,6}~\d+(?:\.|$)/;
 
 function ambiguous(path) {
   if (path.length === 0 || UNSAFE_CHARACTER.test(path)) {
     return true;
   }
-  return path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
+  return path
+    .split("/")
+    .some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        GIT_DIRECTORY.test(segment) ||
+        WINDOWS_ALIAS.test(segment)
+    );
 }
 
-const lower = (patterns) => patterns.map((pattern) => pattern.normalize("NFC").toLowerCase());
+/**
+ * The key paths are compared by: NFC, then folded so names a case-insensitive file system treats
+ * as one compare as one. Upper-casing before lower-casing also folds the characters whose lower
+ * case isn't ASCII though their upper case is (`ſ` to `s`, `ı` to `i`, the Kelvin sign to `k`), so
+ * `ſecurity.md` can't pass for an ordinary file on a checkout that opens it as `SECURITY.md`.
+ */
+const fold = (text) => text.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
+
+const lower = (patterns) => patterns.map(fold);
 
 const ALWAYS_DENIED_RULES = frozen([
   { reason: "grants", capability: "permissions.grant", patterns: lower([GRANTS_PATH]) },
@@ -351,8 +381,9 @@ function configPattern(configPath) {
  * - `grantsPaths`: extra effective grants locations, such as the policy repository's grants file
  *   when the repository being changed is that repository. Exact paths.
  *
- * A path whose class can't be decided (absolute, `\`, an empty, `.` or `..` segment, a control or
- * bidirectional character) is always denied with the reason `ambiguous-path`. Returns
+ * A path whose class can't be decided (absolute, `\`, an empty, `.` or `..` segment, a control,
+ * bidirectional or HFS-ignored character, a `.git` segment, or a segment Windows reads as another
+ * name) is always denied with the reason `ambiguous-path`. Returns
  * `{ class, reason, capability }`, `capability` being the hard deny an always-denied path amounts
  * to (null otherwise).
  */
@@ -370,9 +401,9 @@ export function pathClass(path, { configPath = DEFAULT_CONFIG, workflowText = ""
   if (ambiguous(path)) {
     return { class: "always-denied", reason: "ambiguous-path", capability: null };
   }
-  const key = path.normalize("NFC").toLowerCase();
+  const key = fold(path);
   // Exact paths only: an extra grants location is compared as a string, never read as a glob.
-  if (grantsPaths.some((entry) => entry.normalize("NFC").toLowerCase() === key)) {
+  if (grantsPaths.some((entry) => fold(entry) === key)) {
     return { class: "always-denied", reason: "grants", capability: "permissions.grant" };
   }
   for (const rule of ALWAYS_DENIED_RULES) {
@@ -388,7 +419,7 @@ export function pathClass(path, { configPath = DEFAULT_CONFIG, workflowText = ""
   if (configs.includes(key)) {
     return policy("config");
   }
-  if (matchesAny(policyPatterns(config, workflowText), key)) {
+  if (matchesAny(lower(policyPatterns(config, workflowText)), key)) {
     return policy("local-action");
   }
   if (matchesAny(AGENT_INSTRUCTION_PATTERNS, key)) {
