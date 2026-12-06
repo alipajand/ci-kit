@@ -67,10 +67,21 @@ export function ignoreLinesFact(oldBytes, newBytes) {
   if (before === null || after === null) {
     return UNKNOWN;
   }
-  // Each ignore line with the line it can also cover, as one key.
+  // Each ignore line as one key with what it can govern: the line after it, and every line nested
+  // under either (more indented, blank lines between), since a finding on a key's line can come
+  // from the mapping below it.
+  const indent = (line) => line.length - line.trimStart().length;
+  const blank = (line) => line.trim() === "";
   const marked = (text) => {
     const all = lines(text);
-    return all.flatMap((line, i) => (/ci-kit-ignore/i.test(line) ? [JSON.stringify([line, all[i + 1] ?? null])] : []));
+    return all.flatMap((line, i) => {
+      if (!/ci-kit-ignore/i.test(line)) return [];
+      const next = all[i + 1];
+      const floor = next === undefined || blank(next) ? indent(line) : Math.min(indent(line), indent(next));
+      let end = Math.min(i + 2, all.length);
+      while (end < all.length && (blank(all[end]) || indent(all[end]) > floor)) end++;
+      return [JSON.stringify(all.slice(i, end).concat(next === undefined ? [null] : []))];
+    });
   };
   const counts = new Map();
   for (const line of marked(before)) counts.set(line, (counts.get(line) ?? 0) + 1);
@@ -143,6 +154,12 @@ export function permissionsOf(entry) {
   return { all: LEVELS.none, scopes };
 }
 
+// Job ids are compared without regard to case, as `needs` matches them.
+const foldId = (id) => (typeof id === "string" ? id.toLowerCase() : id);
+
+/** The model's key for its result job, or null when it has none. */
+const resultIn = (model, resultJob) => (model.jobs.has(foldId(resultJob)) ? foldId(resultJob) : null);
+
 const levelOf = (permissions, scope) =>
   permissions.scopes.has(scope) ? permissions.scopes.get(scope) : permissions.all;
 
@@ -184,7 +201,13 @@ function permissionsModel(text) {
     if (permissions === null) {
       return null;
     }
-    jobs.set(job.id, { permissions, needs: needsList(job.keys.get("needs")) });
+    // Job ids are keyed without regard to case, as `needs` matches them; two that fold to one
+    // can't be told apart.
+    const id = foldId(job.id);
+    if (jobs.has(id)) {
+      return null;
+    }
+    jobs.set(id, { permissions, needs: needsList(job.keys.get("needs")).map(foldId) });
   }
   return { workflow, jobs };
 }
@@ -209,7 +232,7 @@ export function workflowEffectsFact(oldBytes, newBytes, { resultJob = "result" }
     // A deleted workflow runs nothing, and grants nothing. If it held the result job, every job
     // that job needed is gone from what CI result requires.
     if (old === null) return UNKNOWN;
-    return old.jobs.has(resultJob) ? ["result-needs-removed"] : [];
+    return resultIn(old, resultJob) === null ? [] : ["result-needs-removed"];
   }
   const now = permissionsModel(after);
   if (old === null || now === null) {
@@ -240,10 +263,11 @@ export function workflowEffectsFact(oldBytes, newBytes, { resultJob = "result" }
       effects.add("permissions-widened");
     }
   }
-  const result = old.jobs.get(resultJob);
-  if (result !== undefined) {
-    const kept = new Set(now.jobs.get(resultJob)?.needs ?? []);
-    if (!now.jobs.has(resultJob) || result.needs.some((id) => !kept.has(id))) {
+  const was = resultIn(old, resultJob);
+  const is = resultIn(now, resultJob);
+  if (was !== null) {
+    const kept = new Set(is === null ? [] : now.jobs.get(is).needs);
+    if (is === null || old.jobs.get(was).needs.some((id) => !kept.has(id))) {
       effects.add("result-needs-removed");
     }
   }

@@ -17,16 +17,19 @@
  * - A pull request: `GET /repos/{owner}/{repo}/pulls/{number}` (draft state, author).
  * - The base: every file in `.github/workflows` at the trusted commit, through the contents API
  *   with its blob id and bytes, and the config there for its `resultJob`.
- * - The changed objects: `git diff --raw -z --no-renames` between two commits of the local clone,
- *   each blob read with `git cat-file` and checked against its id, and the facts from
- *   src/agent/facts.mjs.
+ * - The changed objects: between two commits of the local clone, the base one in the history of
+ *   the default branch's tip (`GET /repos/{owner}/{repo}/compare/{base}...{tip}`). Every commit,
+ *   tree and blob is read with `git cat-file` and checked against its id, so an object store the
+ *   agent can write can't stand one object in for another; the facts are from src/agent/facts.mjs.
  *
  * API reads go through src/github.mjs; git runs with `--no-replace-objects` and reads only.
  */
 
 import { execFileSync } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   api,
   apiApp,
@@ -40,7 +43,15 @@ import {
 } from "../github.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
 import { isCiKit, jobSteps } from "../plan-job.mjs";
-import { fieldKeys, readWorkflow, scalarValue, unreadableJob, unreadableStructure } from "../workflow.mjs";
+import {
+  fieldKeys,
+  readableMapping,
+  readWorkflow,
+  scalarOf,
+  scalarValue,
+  unreadableJob,
+  unreadableStructure,
+} from "../workflow.mjs";
 import { encodingOf, ignoreLinesFact, lintKeyFact, workflowEffectsFact } from "./facts.mjs";
 import { gitBlobId } from "./grants.mjs";
 import { pathKey } from "./taxonomy.mjs";
@@ -54,10 +65,10 @@ export const CONTEXT_LIMITS = Object.freeze({
   objects: 3000,
   blobBytes: 16 * 1024 * 1024,
   listing: 1000,
+  trees: 10000,
 });
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const ZERO = /^0+$/;
 const segments = (name) => name.split("/").map(encodeURIComponent).join("/");
 const unknownBecause = (why) => ({ unknown: why });
 const failure = (error) =>
@@ -111,10 +122,15 @@ export function apiContextReader({
         author: { id: body?.user?.id, type: body?.user?.type },
       };
     },
-    /** Whether `sha` is a commit of `repository`: `GET /repos/{owner}/{repo}/commits/{sha}`. */
-    async commit(repository, sha) {
-      const body = await get(`/repos/${segments(repository)}/commits/${sha}`, token);
-      return body?.sha === sha;
+    /**
+     * Whether commit `sha` is in the history of commit `tip` of `repository`:
+     * `GET /repos/{owner}/{repo}/compare/{sha}...{tip}` is `ahead` or `identical`, from `sha` itself.
+     * A commit GitHub serves only from the fork network, or one off the tip's history, isn't.
+     */
+    async ancestor(repository, sha, tip) {
+      if (!COMMIT.test(sha ?? "") || !COMMIT.test(tip ?? "")) return false;
+      const body = await get(`/repos/${segments(repository)}/compare/${sha}...${tip}?per_page=1`, token);
+      return (body?.status === "ahead" || body?.status === "identical") && body?.merge_base_commit?.sha === sha;
     },
     async issue(repository, number) {
       const body = await get(`/repos/${segments(repository)}/issues/${number}`, token);
@@ -234,16 +250,21 @@ export async function pullRequestTarget(reader, repository, number, { grants = n
 const CONFIG_ACTIONS = ["plan", "result", "lint", "merge-conflict", "verify", "policy"];
 
 /**
- * The config paths the base's workflows give ci-kit's actions, `{ paths }`, or `{ unknown }`: a
- * step's `config:` input, the default when a step leaves it out. A workflow that names ci-kit but
- * can't be read with certainty, an input ci-kit can't decode, an expression, or a path that isn't
- * plain is unknown: its config would go unclassed.
+ * The config paths the base's workflows give ci-kit, `{ paths }`, or `{ unknown }`. A path counts
+ * when any step or reusable-workflow call passes a `config` input (in any case): a fork renamed
+ * away from `ci-kit`, or a local wrapper, passes it on as ci-kit's own step does, and counting a
+ * path that isn't ci-kit's only makes the config ambiguous, which denies. A ci-kit step (its
+ * repository named in any case) that gives none reads the default. Each of these is unknown, since
+ * its config could go unclassed: a workflow that names ci-kit but can't be read with certainty;
+ * inputs (`with:`) that aren't a plain block mapping (a flow mapping, an alias, an expression); a
+ * `config` input given twice, empty of a value ci-kit can decode, an expression, YAML's null, or a
+ * path that isn't plain.
  */
 export function configPathsOf(workflows) {
   const paths = new Set();
   for (const { path, bytes } of workflows) {
     const text = new TextDecoder("utf-8").decode(bytes);
-    const mentions = /ci-kit|uses:\s*["']?[$.]\//i.test(text);
+    const mentions = /ci-kit|uses:\s*["']?[$.]\//i.test(text) || /^\s*["']?config["']?\s*:/im.test(text);
     let wf;
     try {
       wf = readWorkflow(text);
@@ -255,24 +276,43 @@ export function configPathsOf(workflows) {
       continue;
     }
     for (const job of wf.jobs) {
-      if (unreadableJob(wf, job) !== "" && mentions) {
-        return unknownBecause(`${path} names ci-kit in a job that can't be read with certainty`);
+      if (unreadableJob(wf, job) !== "") {
+        if (mentions) return unknownBecause(`${path} names ci-kit in a job that can't be read with certainty`);
+        continue;
+      }
+      // Whatever passes inputs: a job that calls a reusable workflow, and each step that uses one.
+      const callers = [];
+      if (job.keys.has("uses") || job.keys.has("with")) {
+        callers.push({ uses: scalarOf(job.keys.get("uses")), with: job.keys.get("with") });
       }
       for (const step of jobSteps(wf, job)) {
         if (step.fields === null) {
           if (mentions) return unknownBecause(`${path} names ci-kit in a step that can't be read`);
           continue;
         }
-        if (!CONFIG_ACTIONS.some((name) => isCiKit(step.uses, name))) continue;
-        const entry = fieldKeys(wf.lines, step.fields.get("with")).get("config");
-        const value = entry ? scalarValue(wf.lines, entry) : "";
-        if (value === null || value.includes("${{")) {
-          return unknownBecause(`${path} gives ci-kit a config path ci-kit can't resolve`);
+        if (step.fields.has("uses") || step.fields.has("with")) {
+          callers.push({ uses: step.uses, with: step.fields.get("with") });
+        }
+      }
+      for (const caller of callers) {
+        if (!readableMapping(wf.lines, caller.with)) {
+          return unknownBecause(`${path} passes inputs ci-kit can't read with certainty`);
+        }
+        const configs = [...fieldKeys(wf.lines, caller.with)].filter(([key]) => /^config$/i.test(key));
+        const ciKit = CONFIG_ACTIONS.some((name) => isCiKit(caller.uses.toLowerCase(), name));
+        if (configs.length > 1) return unknownBecause(`${path} gives one step more than one config input`);
+        if (configs.length === 0) {
+          if (ciKit) paths.add(DEFAULT_CONFIG_PATH);
+          continue;
+        }
+        const value = scalarValue(wf.lines, configs[0][1]);
+        if (value === null || value.includes("${{") || /^(?:~|null)$|^[*&!{[]/i.test(value.trim())) {
+          return unknownBecause(`${path} gives a config path ci-kit can't resolve`);
         }
         try {
           paths.add(value.trim() === "" ? DEFAULT_CONFIG_PATH : repositoryPath(value.trim()));
         } catch {
-          return unknownBecause(`${path} gives ci-kit a config path that isn't plain`);
+          return unknownBecause(`${path} gives a config path that isn't plain`);
         }
       }
     }
@@ -348,7 +388,7 @@ export function resultJobOf(config) {
 }
 
 /** Runs read-only git in `root`, giving its stdout as bytes, or null when it fails. */
-function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes) {
+function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined) {
   // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
   // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
@@ -356,7 +396,8 @@ function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes) {
     return execFileSync("git", [...GIT, "-c", "diff.ignoreSubmodules=none", "-C", root, ...args], {
       env,
       maxBuffer,
-      stdio: ["ignore", "pipe", "ignore"],
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
     });
   } catch {
     return null;
@@ -371,7 +412,134 @@ export function commitOf(root, rev) {
   return COMMIT.test(sha ?? "") ? sha : null;
 }
 
-const MODE = /^[0-7]{6}$/;
+/** The git object id of `bytes` as an object of `type`, by the hash an id of `length` names. */
+const objectId = (type, bytes, length) =>
+  createHash(length === 64 ? "sha256" : "sha1")
+    .update(`${type} ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+
+/**
+ * The objects `ids` names, read through one `git cat-file --batch`, as a map from id to
+ * `{ type, bytes }`. An object git doesn't have, or whose bytes don't hash to its id, is left out:
+ * git doesn't hash a commit or tree it reads, so a written object store could otherwise stand one
+ * object in for another. Null when git fails.
+ */
+function readObjects(root, ids) {
+  const out = git(root, ["cat-file", "--batch"], 64 * 1024 * 1024, `${ids.join("\n")}\n`);
+  if (out === null) return null;
+  const objects = new Map();
+  let at = 0;
+  for (const id of ids) {
+    const end = out.indexOf(0x0a, at);
+    if (end < 0) return null;
+    const header = out.subarray(at, end).toString("utf8").split(" ");
+    at = end + 1;
+    if (header[0] !== id) return null;
+    if (header[1] === "missing" || header.length !== 3) continue;
+    const size = Number(header[2]);
+    if (!Number.isSafeInteger(size) || at + size + 1 > out.length) return null;
+    const bytes = out.subarray(at, at + size);
+    at += size + 1;
+    if (objectId(header[1], bytes, id.length) === id) objects.set(id, { type: header[1], bytes });
+  }
+  return objects;
+}
+
+/** A tree object's entries, name to `{ mode, id }` with the mode as six digits, or null. */
+function treeEntries(bytes, length) {
+  const entries = new Map();
+  const size = length / 2;
+  let at = 0;
+  while (at < bytes.length) {
+    const space = bytes.indexOf(0x20, at);
+    const nul = bytes.indexOf(0, space + 1);
+    if (space < 0 || nul < 0 || nul + 1 + size > bytes.length) return null;
+    const mode = bytes.subarray(at, space).toString("latin1");
+    let name;
+    try {
+      name = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(space + 1, nul));
+    } catch {
+      return null;
+    }
+    if (!/^[0-7]{5,6}$/.test(mode) || name === "" || name === "." || name === ".." || name.includes("/")) {
+      return null;
+    }
+    if (entries.has(name)) return null;
+    entries.set(name, { mode: mode.padStart(6, "0"), id: bytes.subarray(nul + 1, nul + 1 + size).toString("hex") });
+    at = nul + 1 + size;
+  }
+  return entries;
+}
+
+const TREE = "040000";
+
+/**
+ * Every path whose entry differs between commits `base` and `head`, `{ changes: [{ path, oldMode,
+ * newMode, oldId, newId }] }` (null on the side where it is absent), or `{ unknown }`. It walks
+ * the two trees itself, as `git diff --raw --no-renames` would, and descends only where their ids
+ * differ; each commit and tree it reads is checked against its id. A submodule is an entry like
+ * any other: no setting or `.gitmodules` hides it.
+ */
+export function changesBetween(root, base, head) {
+  const commits = readObjects(root, [base, head]);
+  const treeOf = (id) => {
+    const commit = commits?.get(id);
+    if (commit?.type !== "commit") return null;
+    const tree = /^tree ([0-9a-f]+)\n/.exec(commit.bytes.toString("latin1"))?.[1];
+    return tree?.length === id.length ? tree : null;
+  };
+  const roots = [treeOf(base), treeOf(head)];
+  if (roots.includes(null)) return unknownBecause("a commit couldn't be read and checked against its id");
+  const changes = [];
+  let trees = 0;
+  let pending = [{ path: "", old: roots[0], now: roots[1] }];
+  while (pending.length > 0) {
+    const ids = [...new Set(pending.flatMap(({ old, now }) => [old, now]).filter((id) => id !== null))];
+    trees += ids.length;
+    if (trees > CONTEXT_LIMITS.trees) return unknownBecause(`more than ${CONTEXT_LIMITS.trees} trees to read`);
+    const read = readObjects(root, ids);
+    if (read === null) return unknownBecause("git couldn't read the trees");
+    const entriesOf = (id) => {
+      if (id === null) return new Map();
+      const tree = read.get(id);
+      return tree?.type === "tree" ? treeEntries(tree.bytes, base.length) : null;
+    };
+    const next = [];
+    for (const { path, old, now } of pending) {
+      const before = entriesOf(old);
+      const after = entriesOf(now);
+      if (before === null || after === null)
+        return unknownBecause("a tree couldn't be read and checked against its id");
+      for (const name of new Set([...before.keys(), ...after.keys()])) {
+        const a = before.get(name);
+        const b = after.get(name);
+        if (a && b && a.mode === b.mode && a.id === b.id) continue;
+        const full = path === "" ? name : `${path}/${name}`;
+        const aTree = a?.mode === TREE;
+        const bTree = b?.mode === TREE;
+        if (aTree || bTree) next.push({ path: full, old: aTree ? a.id : null, now: bTree ? b.id : null });
+        const was = a && !aTree ? a : null;
+        const is = b && !bTree ? b : null;
+        if (was || is) {
+          if (changes.length >= CONTEXT_LIMITS.objects) {
+            return unknownBecause(`more than ${CONTEXT_LIMITS.objects} changed objects`);
+          }
+          changes.push({
+            path: full,
+            oldMode: was?.mode ?? null,
+            newMode: is?.mode ?? null,
+            oldId: was?.id ?? null,
+            newId: is?.id ?? null,
+          });
+        }
+      }
+    }
+    pending = next;
+  }
+  changes.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+  return { changes };
+}
 
 /**
  * The objects changed from commit `base` to commit `head` in the clone at `root`, each with its
@@ -380,45 +548,27 @@ const MODE = /^[0-7]{6}$/;
  * config can't be read, which makes every workflow's effects unknown).
  */
 export function objectsBetween(root, base, head, { configPath, resultJob }) {
-  const raw = git(
-    root,
-    ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--abbrev=64", base, head],
-    64 * 1024 * 1024
-  );
-  if (raw === null) {
-    return unknownBecause("git couldn't diff the two commits");
-  }
-  const fields = raw.toString("utf8").split("\0");
-  if (fields.at(-1) === "") fields.pop();
+  const between = changesBetween(root, base, head);
+  if (between.unknown) return between;
   const objects = [];
   const blobOf = (sha) => {
-    if (ZERO.test(sha)) return null;
     const bytes = git(root, ["cat-file", "blob", sha]);
     return bytes !== null && gitBlobId(bytes, sha.length) === sha ? new Uint8Array(bytes) : undefined;
   };
   const configKey = pathKey(configPath);
   const defaultKey = pathKey(".github/ci-kit.json");
-  for (let i = 0; i < fields.length; i += 2) {
-    const meta = fields[i].match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/);
-    const path = fields[i + 1];
-    if (!meta || typeof path !== "string" || !MODE.test(meta[1]) || !MODE.test(meta[2])) {
-      return unknownBecause("git's diff couldn't be read");
-    }
-    if (objects.length >= CONTEXT_LIMITS.objects) {
-      return unknownBecause(`more than ${CONTEXT_LIMITS.objects} changed objects`);
-    }
-    const [, oldMode, newMode, oldSha, newSha, status] = meta;
-    const old = status === "A" ? null : path;
-    const now = status === "D" ? null : path;
-    const mode = { old: old === null ? null : oldMode, new: now === null ? null : newMode };
+  for (const { path, oldMode, newMode, oldId, newId } of between.changes) {
+    const old = oldId === null ? null : path;
+    const now = newId === null ? null : path;
+    const mode = { old: oldMode, new: newMode };
     const regular = (value) => value === null || value === "100644" || value === "100755";
     let content;
     if (!regular(mode.old) || !regular(mode.new)) {
       // A link, submodule or tree is denied by its mode; its content isn't read.
       content = { encoding: "text", ignoreLines: "none", lintKey: "unchanged", workflowEffects: [] };
     } else {
-      const before = old === null ? null : blobOf(oldSha);
-      const after = now === null ? null : blobOf(newSha);
+      const before = old === null ? null : blobOf(oldId);
+      const after = now === null ? null : blobOf(newId);
       if (before === undefined || after === undefined) {
         content = { encoding: "unknown", ignoreLines: "unknown", lintKey: "unknown", workflowEffects: "unknown" };
       } else {
@@ -448,7 +598,9 @@ export function objectsBetween(root, base, head, { configPath, resultJob }) {
 
 /**
  * Whether `file` would be written outside every place git keeps this clone: its working tree, its
- * git directory and the common one, and every linked worktree. Paths are compared through every
+ * git directory and the common one, every linked worktree, its hooks directory (wherever
+ * `core.hooksPath` puts it), its object directories (alternates too), and every config file git
+ * reads for it. Paths are compared through every
  * link, in their canonical form and folded to lower case, so a case-insensitive file system can't
  * name a place inside by another spelling. An existing target that is a link, isn't a regular
  * file, or has another name (a hard link) is `unknown`, and so is anything that can't be
@@ -461,12 +613,41 @@ export function outsideWorktree(root, file) {
   const gitDir = read(["rev-parse", "--absolute-git-dir"])?.trim();
   const common = read(["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
   const listed = read(["worktree", "list", "--porcelain", "-z"]);
-  if (!top || !gitDir || !common || typeof listed !== "string") return "unknown";
+  // Where git runs hooks from and reads objects and config: `core.hooksPath` can name a directory
+  // anywhere, alternates add object directories, and `include.path` adds config files.
+  const hooks = read(["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?.trim();
+  const objects = read(["rev-parse", "--path-format=absolute", "--git-path", "objects"])?.trim();
+  const origins = read(["config", "--list", "--show-origin", "-z"]);
+  if (!top || !gitDir || !common || !hooks || !objects || typeof listed !== "string" || typeof origins !== "string") {
+    return "unknown";
+  }
   const worktrees = listed
     .split("\0")
     .filter((line) => line.startsWith("worktree "))
     .map((line) => line.slice("worktree ".length));
+  // Each config file git read, and each one an `include.path` names (even one that sets nothing).
+  const configFiles = [];
+  const fields = origins.split("\0");
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (!fields[i].startsWith("file:")) continue;
+    const from = resolve(root, fields[i].slice("file:".length));
+    configFiles.push(from);
+    const [key, ...rest] = fields[i + 1].split("\n");
+    if (/^include(?:if\..*)?\.path$/i.test(key)) {
+      const value = rest.join("\n");
+      configFiles.push(value.startsWith("~/") ? join(homedir(), value.slice(2)) : resolve(dirname(from), value));
+    }
+  }
   try {
+    let alternates = [];
+    try {
+      alternates = readFileSync(join(objects, "info", "alternates"), "utf8")
+        .split("\n")
+        .filter((line) => line.trim() !== "" && !line.startsWith("#"))
+        .map((line) => resolve(objects, line.trim()));
+    } catch (error) {
+      if (error?.code !== "ENOENT") return "unknown";
+    }
     const canonical = (path) => {
       try {
         return realpathSync.native(path);
@@ -487,7 +668,9 @@ export function outsideWorktree(root, file) {
       const way = relative(fold(canonical(place)), parent);
       return !(way === ".." || way.startsWith("../") || way.startsWith("..\\") || isAbsolute(way));
     };
-    return ![top, gitDir, common, ...worktrees].some(within);
+    const name = fold(join(parent, basename(target)));
+    if (configFiles.some((path) => fold(canonical(path)) === name)) return false;
+    return ![top, gitDir, common, hooks, objects, ...alternates, ...worktrees].some(within);
   } catch {
     return "unknown";
   }

@@ -180,11 +180,12 @@ export async function runAgent({
   if (options.base !== undefined) {
     const from = commitOf(clone, options.base);
     const to = commitOf(clone, options.head);
-    // The change starts from a commit of the repository the grants govern, not of another clone.
+    // The change starts from a commit in the history of the default branch the grants were read
+    // at: not one of another clone, a fork, or a branch that already carries the agent's work.
     let bound = false;
     if (from) {
       try {
-        bound = (await reads.commit(options.repository, from)) === true;
+        bound = (await reads.ancestor(options.repository, from, governed?.commit)) === true;
       } catch {
         bound = false;
       }
@@ -192,7 +193,7 @@ export async function runAgent({
     const diff = !(from && to)
       ? { unknown: "--base or --head isn't a commit in the clone" }
       : !bound
-        ? { unknown: `--base isn't a commit GitHub has for ${options.repository}` }
+        ? { unknown: `--base isn't in the history of ${options.repository}'s default branch` }
         : configPath === undefined
           ? { unknown: "the config path is unknown, so its lint key can't be read" }
           : objectsBetween(clone, from, to, { configPath, resultJob });

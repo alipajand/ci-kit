@@ -4,7 +4,17 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { authorizationJson } from "../src/agent/authorize.mjs";
@@ -13,6 +23,7 @@ import {
   apiContextReader,
   appMappingOf,
   baseOf,
+  changesBetween,
   configPathsOf,
   CONTEXT_LIMITS,
   objectsBetween,
@@ -89,9 +100,9 @@ function contextReader({
   reads = [],
 } = {}) {
   return {
-    async commit(repository, sha) {
-      reads.push(["commit", sha]);
-      return known(sha);
+    async ancestor(repository, sha, tip) {
+      reads.push(["ancestor", sha, tip]);
+      return known(sha, tip);
     },
     async app(slug) {
       reads.push(["app", slug]);
@@ -387,7 +398,8 @@ describe("ci-kit agent authorize", () => {
     for (const banned of [
       /apiPost|apiPatch|apiPut|apiDelete/,
       /writeFile|appendFile|rmSync|unlink/,
-      /"(?:push|commit|checkout|reset)"/,
+      // A git subcommand that writes, as the first of git's arguments.
+      /\[\s*"(?:push|commit|checkout|reset|stash|update-ref|update-index|gc|prune|fetch)"/,
     ]) {
       assert.doesNotMatch(source, banned);
     }
@@ -571,6 +583,88 @@ describe("ci-kit agent authorize", () => {
     );
   });
 
+  it("walks the two trees as git diff --raw --no-renames does", () => {
+    const root = clone(
+      {
+        "README.md": null,
+        "docs/guide.md": "# Guide, again\n",
+        "docs/deep/new.md": "new\n",
+        "lib/x": null,
+        "lib/x/y.txt": "now a tree\n",
+        "tool.sh": "#!/bin/sh\n",
+        "gone/b.md": null,
+        "gone/c/d.md": null,
+        link: { link: "docs/guide.md" },
+      },
+      {
+        "README.md": "# app\n",
+        "docs/guide.md": "# Guide\n",
+        "lib/x": "a file\n",
+        "tool.sh": "#!/bin/sh\n",
+        "gone/b.md": "b\n",
+        "gone/c/d.md": "d\n",
+      }
+    );
+    git(root, "update-index", "--chmod=+x", "tool.sh");
+    git(root, "commit", "-q", "--amend", "--no-edit");
+    const raw = git(root, "diff", "--raw", "-z", "--no-renames", "--abbrev=64", "HEAD~1", "HEAD").split("\0");
+    const expected = [];
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const [, oldMode, newMode, oldId, newId] = raw[i].match(/^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+)/);
+      const zero = (id) => (/^0+$/.test(id) ? null : id);
+      expected.push({
+        path: raw[i + 1],
+        oldMode: zero(oldId) && oldMode,
+        newMode: zero(newId) && newMode,
+        oldId: zero(oldId),
+        newId: zero(newId),
+      });
+    }
+    const base = git(root, "rev-parse", "HEAD~1").trim();
+    const head = git(root, "rev-parse", "HEAD").trim();
+    assert.deepEqual(changesBetween(root, base, head).changes, expected);
+    assert.ok(expected.length >= 9, JSON.stringify(expected));
+  });
+
+  it("checks every commit and tree it reads against its id, so a written object store can't hide a change", () => {
+    // Prevents: copying the head's root tree over the base's loose object, which git reads
+    // without hashing, so `git diff` sees no change at all.
+    const root = clone({ ".github/CODEOWNERS": "* @acme/owners\n", "docs/a.md": "a\n" });
+    const base = git(root, "rev-parse", "HEAD~1").trim();
+    const head = git(root, "rev-parse", "HEAD").trim();
+    assert.equal(changesBetween(root, base, head).changes.length, 2);
+    const baseTree = git(root, "rev-parse", "HEAD~1^{tree}").trim();
+    const headTree = git(root, "rev-parse", "HEAD^{tree}").trim();
+    const loose = (id) => join(root, ".git", "objects", id.slice(0, 2), id.slice(2));
+    // A fresh commit's trees are loose objects: stand the head's in for the base's.
+    chmodSync(loose(baseTree), 0o644);
+    rmSync(loose(baseTree));
+    copyFileSync(loose(headTree), loose(baseTree));
+    assert.equal(git(root, "--no-replace-objects", "diff", "--raw", base, head), "");
+    assert.match(changesBetween(root, base, head).unknown, /checked against its id/);
+    const objects = objectsBetween(root, base, head, { configPath: ".github/ci-kit.json", resultJob: "result" });
+    assert.ok(objects.unknown);
+  });
+
+  it("is unknown for a tree git would refuse: a dot name, bytes that aren't UTF-8, a name twice", () => {
+    const root = clone({ "docs/a.md": "b\n" });
+    const base = git(root, "rev-parse", "HEAD~1").trim();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "x\n" }).toString().trim();
+    const entry = (name) =>
+      Buffer.concat([Buffer.from("100644 "), Buffer.from(name), Buffer.from([0]), Buffer.from(blob, "hex")]);
+    for (const names of [[".."], [Buffer.from([0x61, 0xff])], ["a", "a"]]) {
+      const tree = execFileSync("git", ["hash-object", "-w", "-t", "tree", "--literally", "--stdin"], {
+        cwd: root,
+        input: Buffer.concat(names.map(entry)),
+      })
+        .toString()
+        .trim();
+      const commit = git(root, "commit-tree", tree, "-m", "odd").trim();
+      assert.match(changesBetween(root, base, commit).unknown, /tree couldn't be read/, String(names));
+    }
+    assert.match(changesBetween(root, base, blob).unknown, /commit couldn't be read/);
+  });
+
   it("sees a submodule a .gitmodules hides, and no GIT_ variable of the caller's moves git", async () => {
     // Prevents: `ignore = all` in the change's own .gitmodules hiding a gitlink from step 8.
     const root = clone(
@@ -620,6 +714,38 @@ describe("ci-kit agent authorize", () => {
     assert.deepEqual([...paths(WORKFLOW).paths], []);
     assert.match(paths(step("${{ inputs.config }}")).unknown, /can't resolve/);
     assert.match(paths(step("../x.json")).unknown, /isn't plain/);
+    // Every way a base workflow hands a config to ci-kit, or to something that passes it on.
+    const steps = (lines) => `on: pull_request\njobs:\n  plan:\n    runs-on: ubuntu-24.04\n    steps:\n${lines}`;
+    for (const given of [
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with: { config: ci/c.json }\n`,
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with: *inputs\n`,
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config : ci/c.json\n`,
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: null\n`,
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: *path\n`,
+      `      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          config: a.json\n          Config: b.json\n`,
+    ]) {
+      assert.ok(paths(steps(given)).unknown, given);
+    }
+    assert.deepEqual(
+      [
+        ...paths(steps(`      - uses: acme/ci-kit/plan@${SHA("f")}\n        with:\n          Config: ci/c.json\n`))
+          .paths,
+      ],
+      ["ci/c.json"]
+    );
+    assert.deepEqual([...paths(steps(`      - uses: acme/CI-Kit/plan@${SHA("f")}\n`)).paths], [".github/ci-kit.json"]);
+    assert.deepEqual(
+      [...paths(steps(`      - uses: ./.github/actions/checks\n        with:\n          config: ci/c.json\n`)).paths],
+      ["ci/c.json"]
+    );
+    assert.deepEqual(
+      [
+        ...paths(
+          `on: pull_request\njobs:\n  checks:\n    uses: acme/shared/.github/workflows/ci.yml@${SHA("f")}\n    with:\n      config: ci/c.json\n`
+        ).paths,
+      ],
+      ["ci/c.json"]
+    );
     assert.match(paths("on: push\njobs:\n  a: &x\n    uses: acme/ci-kit/plan@v1\n").unknown, /names ci-kit/);
     const at = (workflows, requested) => baseOf(contextReader({ workflows }), REPO, MAIN, requested);
     const one = await at({ ".github/workflows/ci.yml": step("ci/ci-kit.json") });
@@ -683,16 +809,57 @@ describe("ci-kit agent authorize", () => {
     assert.equal(outsideWorktree(linked, join(real, "docs", "x.md")), false);
     assert.equal(outsideWorktree(linked, join(real, ".git", "config")), false);
     assert.equal(outsideWorktree(linked, join(temp(), "x.diff")), true);
+    // Where git runs hooks, reads objects and reads config, wherever the config puts them.
+    const hooks = temp();
+    const included = join(temp(), "extra.gitconfig");
+    writeFileSync(included, "[core]\n");
+    const store = temp();
+    git(root, "config", "core.hooksPath", hooks);
+    git(root, "config", "include.path", included);
+    writeFileSync(join(root, ".git", "objects", "info", "alternates"), `${store}\n`);
+    assert.equal(outsideWorktree(root, join(hooks, "post-checkout")), false);
+    assert.equal(outsideWorktree(root, included), false);
+    assert.equal(outsideWorktree(root, join(store, "pack.idx")), false);
+    assert.equal(outsideWorktree(root, join(temp(), "x.diff")), true);
   });
 
-  it("denies a change whose base isn't a commit of the repository the grants govern", async () => {
+  it("denies a change whose base isn't in the history of the default branch the grants were read at", async () => {
+    // Prevents: a base from another clone, a fork, or a branch carrying the agent's own earlier
+    // work, which would leave that work out of the objects.
     const root = clone({ "docs/a.md": "a\n" });
+    const reads = [];
+    const allowed = await run(["authorize", "--action", "draft.local", "--kind", "documentation", ...diff, "--json"], {
+      root,
+      context: { reads, known: (sha, tip) => tip === MAIN },
+    });
+    assert.equal(allowed.json.authorization.decision, "allow");
+    assert.deepEqual(
+      reads.filter(([name]) => name === "ancestor"),
+      [["ancestor", git(root, "rev-parse", "HEAD~1").trim(), MAIN]]
+    );
+    const compared = [];
+    const reader = apiContextReader({
+      token: "t",
+      get: async (path) => {
+        compared.push(path);
+        const [, from] = path.match(/compare\/([0-9a-f]+)\.\.\./);
+        const status = from === SHA("1") || from === SHA("4") ? "ahead" : from === SHA("2") ? "identical" : "diverged";
+        return { status, merge_base_commit: { sha: from === SHA("4") ? SHA("5") : from } };
+      },
+    });
+    assert.equal(await reader.ancestor(REPO, SHA("1"), MAIN), true);
+    assert.equal(await reader.ancestor(REPO, SHA("2"), MAIN), true);
+    assert.equal(await reader.ancestor(REPO, SHA("3"), MAIN), false);
+    // `ahead` from another merge base: GitHub compared something other than the commit named.
+    assert.equal(await reader.ancestor(REPO, SHA("4"), MAIN), false);
+    assert.equal(await reader.ancestor(REPO, "main", MAIN), false);
+    assert.deepEqual(compared[0], `/repos/acme/app/compare/${SHA("1")}...${MAIN}?per_page=1`);
     const result = await run(["authorize", "--action", "draft.local", "--kind", "documentation", ...diff, "--json"], {
       root,
       context: { known: () => false },
     });
     assert.equal(result.json.authorization.fact, "objects");
-    assert.match(result.json.notes.join("\n"), /isn't a commit GitHub has for acme\/app/);
+    assert.match(result.json.notes.join("\n"), /isn't in the history of acme\/app's default branch/);
     const failing = await run(["authorize", "--action", "draft.local", "--kind", "documentation", ...diff, "--json"], {
       root,
       context: { known: () => Promise.reject(new Error("x")) },

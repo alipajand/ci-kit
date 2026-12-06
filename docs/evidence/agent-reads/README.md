@@ -12,7 +12,8 @@ R15's design (docs/design/R15-agent-capability-engine.md, "Identity and attribut
 | `GET /repos/{owner}/{repo}` | 200 | The repository's numeric id and default branch, which the grants and the decision are bound to |
 | `GET /repos/{owner}/{repo}/git/ref/heads/{branch}` | 200 | The default branch's tip: the trusted commit |
 | `GET …/contents/.github/ci-kit-agents.json?ref=<commit>` | 404, then `GET …/commits/<commit>` 200 | A 404 means "no grants file" only once the commit itself is visible: the grants are `absent`, and every action denies `no-grant` |
-| `GET …/contents/.github/workflows?ref=<commit>` and each file | 200 | The base's workflows, each checked against its blob id |
+| `GET …/contents/.github/workflows?ref=<commit>` and each file | 200 | The base's workflows, each checked against its blob id. On this repository they give ci-kit `.github/ci-kit.json`, and no config path is unknown |
+| `GET …/compare/<base>...<tip>?per_page=1` | 200 each: the tip and its parent are in the tip's history (`identical`, `ahead`, with the merge base the commit named); the tip isn't in its parent's | A change's `--base` must be in the history of the default branch's tip the grants were read at |
 | `GET /apps/{slug}` and `GET /users/{slug}[bot]` (for `github-actions`) | 200 each; both `id`s positive safe integers; the bot account's `type` is `Bot`; the two agree with each other as an entry's mapping | A grants entry's `appId` and `botUserId`, confirmed only when the first names `appId` and the second is a `Bot` with `botUserId`. A pull request's bot author is an App only then |
 | `GET …/branches/{branch}` and `GET …/rules/branches/{branch}` | 200 for `main` (protected); 404 and an empty rule list for a branch that doesn't exist | An existing branch's `protected`, or any ruleset rule, is protected. A new branch no ruleset covers is `unknown`, because classic protection patterns can't be listed without admin access |
 

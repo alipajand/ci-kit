@@ -57,7 +57,14 @@
   },
   "base": {
     "workflows": 5,
+    "configPath": ".github/ci-kit.json",
+    "configUnknown": null,
     "config": true
+  },
+  "ancestry": {
+    "tip": true,
+    "parent": true,
+    "descendant": false
   },
   "protection": {
     "main": true,
@@ -202,6 +209,26 @@
     },
     {
       "method": "GET",
+      "path": "/repos/alipajand/ci-kit/commits/<commit>",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/compare/<commit>...<commit>?per_page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/compare/<commit>...<commit>?per_page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/repos/alipajand/ci-kit/compare/<commit>...<commit>?per_page=1",
+      "status": 200
+    },
+    {
+      "method": "GET",
       "path": "/repos/alipajand/ci-kit/branches/main",
       "status": 200
     },
@@ -232,12 +259,12 @@
     },
     {
       "method": "GET",
-      "path": "/apps/github-actions",
+      "path": "/users/github-actions[bot]",
       "status": 200
     },
     {
       "method": "GET",
-      "path": "/users/github-actions[bot]",
+      "path": "/apps/github-actions",
       "status": 200
     }
   ]

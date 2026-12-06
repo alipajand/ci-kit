@@ -66,6 +66,14 @@ describe("agent facts: ci-kit-ignore lines", () => {
     assert.equal(ignoreLinesFact(null, bytes("# ci-kit-ignore: x\n")), "added");
     assert.equal(ignoreLinesFact(bytes(old), null), "none");
     assert.equal(ignoreLinesFact(bytes(old), BAD_UTF8), "unknown");
+    // A finding on a key's line can come from the mapping under it: a change anywhere nested under
+    // the ignore, or under the line it covers, counts; one past that block doesn't.
+    const nested = "jobs:\n  a: 1 # ci-kit-ignore: r\n    b: 1\n\n    c: 1\n  d: 1\n";
+    assert.equal(ignoreLinesFact(bytes(nested), bytes(nested.replace("c: 1", "c: 2"))), "added");
+    assert.equal(ignoreLinesFact(bytes(nested), bytes(nested.replace("d: 1", "d: 2"))), "none");
+    const step = "steps:\n  # ci-kit-ignore: pin\n  - uses: a@b\n    with:\n      x: 1\n  - run: y\n";
+    assert.equal(ignoreLinesFact(bytes(step), bytes(step.replace("x: 1", "x: 2"))), "added");
+    assert.equal(ignoreLinesFact(bytes(step), bytes(step.replace("run: y", "run: z"))), "none");
     // CRLF and lone CR split as LF does, so a CR can't hide a line.
     assert.equal(ignoreLinesFact(bytes("a\r\nb"), bytes("a\rci-kit-ignore\rb")), "added");
   });
@@ -185,6 +193,15 @@ describe("agent facts: workflow effects", () => {
     // Deleting the workflow that holds the result job removes every job it needed.
     assert.deepEqual(effects(base, null), ["result-needs-removed"]);
     assert.equal(effects(base.replace("  test:", "  test: &t"), null), "unknown");
+    // Job ids match without regard to case, as `needs` matches them.
+    assert.deepEqual(effects(base.replace("  result:", "  Result:"), null), ["result-needs-removed"]);
+    assert.deepEqual(
+      effects(base, base.replace("  result:", "  RESULT:").replace("needs: [test]", "needs: [Test]")),
+      []
+    );
+    assert.deepEqual(effects(base.replace("  result:", "  Result:"), base.replace("needs: [test]", "needs: []")), [
+      "result-needs-removed",
+    ]);
     const renamed = base.replace("  result:", "  verdict:");
     assert.deepEqual(effects(base, renamed), ["permissions-widened", "result-needs-removed"]);
     // Renamed, the job is new: it gains its permissions from nothing.

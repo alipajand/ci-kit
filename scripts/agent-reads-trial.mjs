@@ -67,6 +67,15 @@ const loaded = await loadGrants({
 });
 const actor = await actorOf(reader);
 const base = await baseOf(reader, repository, loaded.source?.commit, ".github/ci-kit.json");
+// The change's base must be in the history of the tip: the tip itself, its parent, and a commit
+// that isn't (the tip, compared against its parent).
+const tip = loaded.source?.commit;
+const parent = (await get(`/repos/${repository}/commits/${tip}`, token))?.parents?.[0]?.sha;
+const ancestry = {
+  tip: await reader.ancestor(repository, tip, tip),
+  parent: await reader.ancestor(repository, parent, tip),
+  descendant: await reader.ancestor(repository, tip, parent),
+};
 const existing = await protectionOf(reader, repository, "main");
 const fresh = await protectionOf(reader, repository, "agent/evidence/never-created");
 // GitHub's own App, public: its id and its bot account's, read as an App entry's mapping is.
@@ -87,7 +96,13 @@ console.log(
       identity: { accepted: actor.actor !== null, actorType: actor.actor?.type ?? null, user: userShape },
       base: base.unknown
         ? { unknown: base.unknown }
-        : { workflows: base.workflows.length, config: base.config !== null },
+        : {
+            workflows: base.workflows.length,
+            configPath: base.configPath,
+            configUnknown: base.configUnknown ?? null,
+            config: base.config !== null,
+          },
+      ancestry,
       protection: { main: existing, newBranch: fresh },
       appMapping: { slug: "github-actions", app: shapes.app, botUser: shapes.botUser, consistent: mapping },
       requests,
