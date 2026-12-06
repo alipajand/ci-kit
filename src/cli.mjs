@@ -89,6 +89,11 @@ export const CONVENTION_COMMANDS = [
     writes: false,
     summary: "check saved run evidence (ci-kit.evidence/v1) offline against a repository and commit",
   },
+  {
+    name: "agent",
+    writes: false,
+    summary: "authorize: decide whether an agent may take one action, against the trusted grants (R15)",
+  },
 ];
 
 /**

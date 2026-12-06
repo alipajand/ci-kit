@@ -6,8 +6,11 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   api,
+  apiApp,
+  apiBotUser,
   apiPatch,
   apiPost,
+  apiUser,
   changedFilesBetween,
   codeBlock,
   downloadAsset,
@@ -315,6 +318,30 @@ describe("github", () => {
     await assert.rejects(apiPost("/repos/a/b?x=1", {}, "t"), /unexpected API path/);
     for (const bad of ["/repos/a", "/repos/a/", "/repos", "/repos/a/b/", "/user", "/users/a"]) {
       await assert.rejects(api(bad, "t"), /unexpected API path/, bad);
+    }
+  });
+
+  it("reads /user, /apps/{slug} and /users/{slug}[bot] only through their own helpers (R15)", async () => {
+    await withFetch(
+      (url) => Response.json({ id: 7, type: url.includes("%5Bbot%5D") ? "Bot" : "User" }),
+      async (requests) => {
+        assert.equal((await apiUser("t")).id, 7);
+        assert.equal((await apiApp("docs-bot", "t")).id, 7);
+        assert.equal((await apiBotUser("docs-bot", "t")).type, "Bot");
+        assert.deepEqual(
+          requests.map(({ url }) => new URL(url).pathname),
+          ["/user", "/apps/docs-bot", "/users/docs-bot%5Bbot%5D"]
+        );
+      }
+    );
+    // A slug that isn't of GitHub's form is refused before any request is built.
+    for (const slug of ["", "Docs-Bot", "-bot", "bot-", "a/b", "../user", "a?b", "x".repeat(40), 7, null]) {
+      assert.throws(() => apiApp(slug, "t"), /unexpected form/, String(slug));
+      assert.throws(() => apiBotUser(slug, "t"), /unexpected form/, String(slug));
+    }
+    // `api` itself still reaches nothing outside a repository.
+    for (const path of ["/user", "/apps/docs-bot", "/users/docs-bot%5Bbot%5D"]) {
+      await assert.rejects(api(path, "t"), /unexpected API path/, path);
     }
   });
 

@@ -205,6 +205,24 @@ steps:
       branch: main
 ```
 
+## Agent authorization
+
+`ci-kit agent authorize` (unreleased, [R15](design/R15-agent-capability-engine.md), [#28](https://github.com/alipajand/ci-kit/issues/28)) decides whether an AI agent may take one action, and prints the decision as a `ci-kit.authorization/v1` record ([`schema/ci-kit.authorization.v1.json`](../schema/ci-kit.authorization.v1.json)) inside a `ci-kit.agent/v1` document ([`schema/ci-kit.agent.v1.json`](../schema/ci-kit.agent.v1.json)). It decides and reports; it never writes, pushes, opens or comments, locally or on GitHub.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> agent authorize --action <capability> [--kind <kind>] [--repository owner/name] [--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>] [--issue <n>] [--artifact <file>] [--config .github/ci-kit.json] [--root .] [--json]
+```
+
+Nothing a caller passes can widen what is allowed:
+
+- **Identity** is the token's, read through `GET /user`: a user token's account, by numeric id (`authenticatedBy: user-token`). An App installation token's identity isn't established yet ([the recorded reads](evidence/agent-reads/README.md)), so every action it requests is denied (`context-unknown`, fact `actor`). No option names an identity.
+- **Apps.** A pull request's bot author counts as an App only through a grants entry whose `botUserId` it is, once GitHub confirms that entry's mapping: `GET /apps/{appSlug}` names its `appId`, and `GET /users/{appSlug}[bot]` is a `Bot` with its `botUserId`. A mismatch or a failed read leaves the author unknown.
+- **Grants** come from `.github/ci-kit-agents.json` ([`schema/ci-kit.agent-grants.v1.json`](../schema/ci-kit.agent-grants.v1.json)) at the default branch's tip, or with `--pull-request` at that pull request's base commit when the base is the default branch, and through at most one redirect to a policy repository's commit pinned by full SHA. No option names a grants file, and a pull request's own copy is never read. With no grants file, nobody is granted anything.
+- **Facts** come from GitHub and the local clone: a branch's protection (branch protection or any ruleset; a new branch that no ruleset covers is unknown), a pull request's draft state and author, the base's workflows (every `.yml` and `.yaml` file directly in `.github/workflows`, each checked against its blob id; a link, a submodule, a name in another case or a listing that may be cut off makes them unknown) and config, and with `--base` and `--head` the objects changed between two commits of the clone, with their content facts read from the blobs. A fact that can't be read is unknown, and an unknown fact denies.
+
+The decision runs the evaluator's twelve checks ([the design](design/R15-agent-capability-engine.md#the-evaluator)). Hard-denied capabilities, such as `pr.merge`, `pr.approve`, `pr.mark-ready`, `release.publish` and `tag.create`, deny before any grant is read. A remote mutation (`branch.push-draft`, `pr.open-draft`, `pr.update-draft`) also needs the revalidation and history rules a later stage adds, so for now this command only reports what the grant allows. When it runs as an action pinned to a full commit, the record names that ci-kit (`implementation`); otherwise that field is null. `--json` prints the document, and the text form prints the decision, the fact or capability it names, the paths it names, and notes on what couldn't be read. Exit codes: `0` allow, `1` deny, `2` a usage error, `4` an error ci-kit didn't expect.
+
 ## Run evidence
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->

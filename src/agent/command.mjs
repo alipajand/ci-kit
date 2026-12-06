@@ -1,0 +1,225 @@
+/**
+ * `ci-kit agent authorize` (R15, stage 4): whether an agent may take one action, decided by
+ * `authorize` against the grants from their trusted source, and printed as a
+ * `ci-kit.authorization/v1` record inside the command's `ci-kit.agent/v1` document.
+ *
+ * It decides and reports; it never writes, pushes, opens, comments or changes anything, locally
+ * or on GitHub. The identity is the token's, read from GitHub; the grants come from the default
+ * branch, or from a pull request's base; the facts come from the API and the local clone. No
+ * option names an identity, a grants file or a fact, so a caller can't widen what is allowed.
+ *
+ * Exit codes (src/cli.mjs): 0 allow, 1 deny, 2 usage, 4 an error ci-kit didn't expect.
+ */
+
+import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "../cli.mjs";
+import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
+import { verifierImplementation } from "../implementation.mjs";
+import { authorize, policyFromLoad } from "./authorize.mjs";
+import {
+  actorOf,
+  apiContextReader,
+  baseOf,
+  commitOf,
+  isPlainBranch,
+  objectsBetween,
+  outsideWorktree,
+  protectionOf,
+  pullRequestTarget,
+  resultJobOf,
+} from "./context.mjs";
+import { apiGrantsReader, loadGrants } from "./grants.mjs";
+
+export const AGENT_USAGE = usageText(
+  "ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] " +
+    "[--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>] [--issue <n>] " +
+    "[--artifact <file>] [--config <path>] [--root <dir>] [--json]"
+);
+
+const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const NUMBER = /^[1-9][0-9]{0,9}$/;
+
+/** The arguments, checked: `{ options }` or `{ error }`. */
+function parseAgentArgs(argv, env) {
+  const [command, ...rest] = argv;
+  if (command !== "authorize") {
+    return {
+      error:
+        command === undefined
+          ? "needs a subcommand: authorize"
+          : `unknown argument ${JSON.stringify(printable(command).slice(0, 40))}`,
+    };
+  }
+  const { options, error } = parseArgs(rest, {
+    values: [
+      "action",
+      "kind",
+      "repository",
+      "base",
+      "head",
+      "branch",
+      "pull-request",
+      "issue",
+      "artifact",
+      "config",
+      "root",
+    ],
+    lists: ["path"],
+    flags: ["json"],
+  });
+  if (error) return { error };
+  if (options.action === undefined) return { error: "needs --action <capability>" };
+  const repository = options.repository ?? env.GITHUB_REPOSITORY ?? "";
+  if (!REPOSITORY.test(repository)) return { error: "needs --repository owner/name (or GITHUB_REPOSITORY)" };
+  if ((options.base === undefined) !== (options.head === undefined)) {
+    return { error: "--base and --head go together" };
+  }
+  for (const name of ["pull-request", "issue"]) {
+    if (options[name] !== undefined && !NUMBER.test(options[name])) return { error: `--${name} must be a number` };
+  }
+  if (options["pull-request"] !== undefined && options.issue !== undefined) {
+    return { error: "--pull-request and --issue can't both be given" };
+  }
+  if (options.branch !== undefined && !isPlainBranch(options.branch)) {
+    return { error: "--branch isn't a plain branch name" };
+  }
+  let configPath;
+  try {
+    configPath = repositoryPath(options.config ?? DEFAULT_CONFIG_PATH);
+  } catch {
+    return { error: "--config must be a plain path inside the repository" };
+  }
+  return { options: { ...options, repository, configPath, paths: options.path ?? [] } };
+}
+
+/** The target facts the action acts on. */
+async function targetOf(action, options, { reader, root, grants }) {
+  const number = (value) => (value === undefined ? undefined : Number(value));
+  switch (action) {
+    case "branch.push-draft":
+      return options.branch === undefined
+        ? { type: "branch" }
+        : {
+            type: "branch",
+            branch: options.branch,
+            protected: await protectionOf(reader, options.repository, options.branch),
+          };
+    case "pr.open-draft":
+      // ci-kit only ever opens a draft: the requested state.
+      return { type: "pull-request", draft: true };
+    case "pr.update-draft":
+      return options["pull-request"] === undefined
+        ? { type: "pull-request" }
+        : pullRequestTarget(reader, options.repository, number(options["pull-request"]), { grants });
+    case "comment": {
+      const target = options.issue !== undefined ? "issue" : "pull-request";
+      const n = number(options.issue ?? options["pull-request"]);
+      if (n === undefined) return { type: target };
+      try {
+        const found = await reader.issue(options.repository, n);
+        return { type: target, number: found?.number === n ? n : "unknown" };
+      } catch {
+        return { type: target, number: "unknown" };
+      }
+    }
+    case "artifact.write":
+      return { type: "artifact", outsideWorktree: outsideWorktree(root, options.artifact) };
+    default:
+      return { type: "local" };
+  }
+}
+
+/**
+ * Runs `ci-kit agent <argv>`. `reader` and `grantsReader` are the API reads (tests pass their
+ * own); `root` is the clone that `--base`/`--head` and `--artifact` are read in.
+ */
+export async function runAgent({
+  argv = [],
+  env = process.env,
+  root = process.cwd(),
+  out = STDIO.out,
+  err = STDIO.err,
+  reader,
+  grantsReader,
+} = {}) {
+  const { options, error } = parseAgentArgs(argv, env);
+  if (error) {
+    err(`ci-kit agent: ${printable(error)}`);
+    err(AGENT_USAGE);
+    return EXIT.usage;
+  }
+  const token = env.GITHUB_TOKEN ?? "";
+  const reads = reader ?? apiContextReader({ token });
+  const clone = options.root ?? root;
+  const notes = [];
+  const note = (text) => notes.push(printable(text));
+
+  const trust =
+    options["pull-request"] !== undefined
+      ? { kind: "pull-request", number: Number(options["pull-request"]) }
+      : { kind: "default-branch" };
+  const loaded = await loadGrants({
+    repository: options.repository,
+    trust,
+    reader: grantsReader ?? apiGrantsReader({ token }),
+  });
+  if (loaded.status !== "loaded" && loaded.status !== "absent") {
+    note(`the grants are ${loaded.status}${loaded.reason ? `: ${loaded.reason}` : ""}`);
+    for (const problem of loaded.problems.slice(0, 20)) note(`grants ${problem.pointer || "/"}: ${problem.message}`);
+  }
+  // The repository the grants govern, and the commit they were read at, from the loader.
+  const governed = loaded.source?.redirectedFrom ?? loaded.source;
+  const base = await baseOf(reads, options.repository, governed?.commit, options.configPath);
+  if (base.unknown) note(`the base's policy paths are unknown: ${base.unknown}`);
+  const resultJob = base.unknown ? null : resultJobOf(base.config);
+  const identity = await actorOf(reads);
+  if (identity.unknown) note(`the identity is unknown: ${identity.unknown}`);
+
+  let objects = options.paths.map((path) => ({ old: null, new: path }));
+  if (options.base !== undefined) {
+    const from = commitOf(clone, options.base);
+    const to = commitOf(clone, options.head);
+    const diff =
+      from && to
+        ? objectsBetween(clone, from, to, { configPath: options.configPath, resultJob })
+        : { unknown: "--base or --head isn't a commit in the clone" };
+    if (diff.unknown) {
+      note(`the changed objects are unknown: ${diff.unknown}`);
+      objects = "unknown";
+    } else {
+      objects = [...objects, ...diff.objects];
+    }
+  }
+  const context = {
+    repository: { id: governed?.repository?.id },
+    actor: identity.actor ?? undefined,
+    target: await targetOf(options.action, options, {
+      reader: reads,
+      root: clone,
+      // Only grants that loaded name an App whose pull request this could be.
+      grants: loaded.status === "loaded" ? loaded.policy : null,
+    }),
+    configPath: options.configPath,
+  };
+  // The ci-kit that decided, when it runs as a pinned action: recorded, never read for the decision.
+  const implementation = verifierImplementation(env);
+  const record = authorize(
+    policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows }),
+    context,
+    { action: options.action, kind: options.kind, objects },
+    { implementation }
+  );
+  const ok = record.decision === "allow";
+  if (options.json) {
+    out(jsonText({ version: contractOf("agent"), ok, command: "authorize", authorization: record, notes }));
+  } else {
+    const head = ok
+      ? `allow: ${record.rule.agent} may ${record.action}${record.rule.kind ? ` (${record.rule.kind})` : ""}`
+      : `deny: ${record.reason} (step ${record.step}): ${record.detail}`;
+    out(printable(head));
+    if (record.fact) out(`  fact: ${printable(record.fact)}`);
+    if (record.capability) out(`  capability: ${printable(record.capability)}`);
+    for (const path of record.paths) out(`  path: ${printable(path)}`);
+    for (const text of notes) out(`  note: ${text}`);
+  }
+  return ok ? EXIT.ok : EXIT.findings;
+}

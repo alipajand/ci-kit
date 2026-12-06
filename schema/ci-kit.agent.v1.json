@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent.v1.json",
+  "title": "ci-kit agent authorize --json, version 1",
+  "description": "Whether an agent may take one action (R15): the decision of src/agent/authorize.mjs, as a ci-kit.authorization/v1 record (schema/ci-kit.authorization.v1.json), against the grants read from their trusted source. ok is true only for allow (exit 0); a deny, including one for a fact that couldn't be read, is ok false (exit 1). The command writes nothing. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": ["version", "ok", "command", "authorization", "notes"],
+  "properties": {
+    "version": { "const": "ci-kit.agent/v1" },
+    "ok": { "type": "boolean" },
+    "command": { "const": "authorize" },
+    "authorization": {
+      "description": "The decision record, ci-kit.authorization/v1; null only when the run stopped on an error it didn't expect (exit 4).",
+      "type": ["object", "null"]
+    },
+    "notes": {
+      "description": "Why a fact is unknown or the grants didn't load, in plain text, for a person.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "error": {
+      "description": "Present only when the run stopped on an error it didn't expect (exit 4).",
+      "type": "string"
+    }
+  }
+}

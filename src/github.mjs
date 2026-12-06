@@ -119,6 +119,13 @@ const API_PATH =
   /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?(\?(?:[A-Za-z0-9_=&.-]|%[0-9A-F]{2})*)?$/;
 const REPOSITORY_ROOT = /^\/repos\/[^/]+\/[^/]+$/;
 
+// Paths outside a repository that this module reads itself (R15, "Identity and attribution"),
+// each built here from a literal and an App slug of GitHub's form, and read with GET only. The key
+// is module-private, so no caller of `api` can reach them.
+const FIXED_PATH = Symbol("fixed API path");
+const APP_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/;
+const FIXED_PATHS = [/^\/user$/, /^\/apps\/[a-z0-9-]+$/, /^\/users\/[a-z0-9-]+%5Bbot%5D$/];
+
 /**
  * One request to the REST API with the run's token. Only `/repos/<owner>/<name>` and
  * `/repos/<owner>/<name>/…` paths made of plain characters are allowed, so nothing read from the
@@ -130,16 +137,17 @@ const REPOSITORY_ROOT = /^\/repos\/[^/]+\/[^/]+$/;
  * cancellation (DNS, TLS, a reset connection, a body cut off) is marked `network: true`: the
  * failures an idempotent read may retry (`isTransient`).
  */
-async function request(method, path, token, body, { observe, signal } = {}) {
+async function request(method, path, token, body, { observe, signal, [FIXED_PATH]: fixed } = {}) {
   // A `.` or `..` segment is refused, in the path or as a query value. `..` inside a segment is
   // plain text: a file name (`ci..json`), a check name, or a compare of two commits (`a...b`).
-  // The bare repository path is read only: no method but GET reaches it.
+  // The bare repository path is read only: no method but GET reaches it. A fixed path is one this
+  // module built (`apiUser`, `apiApp`, `apiBotUser`), never a caller's text.
   const bare = REPOSITORY_ROOT.test(path.split("?")[0]);
-  if (
-    !API_PATH.test(path) ||
-    (bare && method !== "GET") ||
-    path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")
-  ) {
+  const allowed =
+    fixed !== undefined
+      ? fixed === path && method === "GET" && FIXED_PATHS.some((pattern) => pattern.test(path))
+      : API_PATH.test(path) && !(bare && method !== "GET");
+  if (!allowed || path.split(/[/?&=]/).some((segment) => segment === ".." || segment === ".")) {
     throw new Error("refusing an unexpected API path");
   }
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
@@ -358,6 +366,30 @@ export function ghAttestationVerify({
 /** A GET against the REST API with the run's token (see `request`). */
 export const api = (path, token = process.env.GITHUB_TOKEN, options = {}) =>
   request("GET", path, token, undefined, options);
+
+/** A GET of one of the fixed paths, built here. */
+const fixedGet = (path, token) => request("GET", path, token, undefined, { [FIXED_PATH]: path });
+
+/**
+ * `GET /user`: the account a user token belongs to (R15, "Identity and attribution"). An App
+ * installation token can't read it, and gets an error, never an identity.
+ */
+export const apiUser = (token = process.env.GITHUB_TOKEN) => fixedGet("/user", token);
+
+/** Refuses a slug that isn't of GitHub's App-slug form, before any request is built from it. */
+function appSlug(slug) {
+  if (typeof slug !== "string" || !APP_SLUG.test(slug)) {
+    throw new Error("refusing an App slug of an unexpected form");
+  }
+  return slug;
+}
+
+/** `GET /apps/{slug}`: the App GitHub names by that slug, whose `id` is its App id. */
+export const apiApp = (slug, token = process.env.GITHUB_TOKEN) => fixedGet(`/apps/${appSlug(slug)}`, token);
+
+/** `GET /users/{slug}[bot]`: the App's bot account, whose `id` is its bot user id and `type` is `Bot`. */
+export const apiBotUser = (slug, token = process.env.GITHUB_TOKEN) =>
+  fixedGet(`/users/${appSlug(slug)}%5Bbot%5D`, token);
 
 /**
  * What one metered request cost: its status (0 for no answer), body bytes (null when the body

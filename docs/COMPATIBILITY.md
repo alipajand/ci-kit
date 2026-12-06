@@ -45,7 +45,7 @@ How `plan` answers each situation, with a config whose `fullBranches` is `["main
 
 ## Interfaces
 
-The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `verify-evidence`, `discover`, `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `diagnose`, `migrate`, `upgrade`, `policy`, `release`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
+The action paths and their inputs and outputs, as each action.yml declares them. The CLI's commands: `lint`, `plan`, `result`, `merge-conflict`, `settings`, `verify`, `verify-evidence`, `discover`, `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `diagnose`, `migrate`, `upgrade`, `policy`, `agent`, `release`. The npm package exposes only the `ci-kit` command ([Supported entry points](DISTRIBUTION.md#supported-entry-points)).
 
 | Action | Inputs (required in bold) | Outputs |
 | --- | --- | --- |
@@ -87,6 +87,7 @@ The convention commands parse their arguments strictly, print one document with 
 | `ci-kit upgrade` | `ci-kit.upgrade/v1` | [`schema/ci-kit.upgrade.v1.json`](../schema/ci-kit.upgrade.v1.json) | yes |
 | `ci-kit policy` | `ci-kit.policy/v1` | [`schema/ci-kit.policy.v1.json`](../schema/ci-kit.policy.v1.json) | no (writes nothing) |
 | `ci-kit verify-evidence` | `ci-kit.verify-evidence/v1` | [`schema/ci-kit.verify-evidence.v1.json`](../schema/ci-kit.verify-evidence.v1.json) | no (writes nothing) |
+| `ci-kit agent` | `ci-kit.agent/v1` | [`schema/ci-kit.agent.v1.json`](../schema/ci-kit.agent.v1.json) | no (writes nothing) |
 
 | Exit code | Meaning |
 | --- | --- |
