@@ -989,7 +989,8 @@ export const encodeQueryValue = (value) =>
 
 /**
  * A GET like `api` that also gives the answer's `rel="next"` link: `{ body, next }`, where `next`
- * is the link's URL as GitHub wrote it, or null on a page without one. Nothing else of the header
+ * is the link's URL as GitHub wrote it, null on a page without one, or false when the header
+ * can't be read (`nextLink`). Nothing else of the header
  * is read, and `next` is never requested as it is: `listAll` checks it and rebuilds the path.
  */
 export async function apiPage(path, token = process.env.GITHUB_TOKEN, options = {}) {
@@ -997,15 +998,43 @@ export async function apiPage(path, token = process.env.GITHUB_TOKEN, options = 
   return { body, next: nextLink(link) };
 }
 
-/** The `rel="next"` URL of a `Link` header, or null. A header that can't be read has none. */
+/**
+ * The `rel="next"` URL of a `Link` header: the URL, null when there is no header or no link in
+ * it is `next`, or false when the header can't be read (too long, a link-value or parameter that
+ * doesn't parse, more than one `next`). False isn't "no next page": `listAll` reports the listing
+ * as incomplete, so a header ci-kit misreads can never end a listing early as if it were complete.
+ * Parameters are read in any order, and `rel` quoted or as a token, as RFC 8288 allows.
+ */
 export function nextLink(header) {
-  if (typeof header !== "string" || header.length > 8192) {
+  if (header === undefined || header === null || header === "") {
     return null;
   }
-  const links = [...header.matchAll(/<([^<>\s]*)>\s*;\s*rel="([^"]*)"/g)].filter(([, , rel]) =>
-    rel.split(" ").includes("next")
-  );
-  return links.length === 1 ? links[0][1] : null;
+  if (typeof header !== "string" || header.length > 8192) {
+    return false;
+  }
+  const nexts = [];
+  for (const part of header.split(/,(?=\s*<)/)) {
+    const value =
+      /^\s*<([^<>\s]*)>((?:\s*;\s*[A-Za-z0-9!#$&+.^_`|~-]+\*?\s*=\s*(?:"[^"\\]*"|[A-Za-z0-9!#$%&'*+.^_`|~-]+))*)\s*$/.exec(
+        part
+      );
+    if (value === null) {
+      return false;
+    }
+    const params = [...value[2].matchAll(/;\s*([A-Za-z0-9!#$&+.^_`|~-]+\*?)\s*=\s*(?:"([^"]*)"|([^\s;]+))/g)];
+    const rels = params.filter(([, name]) => name.toLowerCase() === "rel");
+    if (rels.length > 1) {
+      return false;
+    }
+    const rel = rels.length === 1 ? (rels[0][2] ?? rels[0][3]) : "";
+    if (rel.toLowerCase().split(/\s+/).includes("next")) {
+      nexts.push(value[1]);
+    }
+  }
+  if (nexts.length > 1) {
+    return false;
+  }
+  return nexts.length === 1 ? nexts[0] : null;
 }
 
 /** How many pages `listAll` reads at most, and how long a cursor it follows. */
