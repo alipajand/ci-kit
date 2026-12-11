@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { GOVERNANCE_CHECKS } from "../src/agent/governance.mjs";
 import { EXIT } from "../src/cli.mjs";
 import { runPolicyStep } from "../src/commands.mjs";
 import { readPolicyInputs } from "../src/github.mjs";
@@ -86,7 +87,7 @@ function fakeApi(world, override = {}) {
 }
 
 /** runPolicy on a fixture: { code, out, err, json, asked }. */
-async function check(name, { argv = [], override = {}, env = {}, files } = {}) {
+async function check(name, { argv = [], override = {}, env = {}, files, governance } = {}) {
   const world = fixture(name);
   if (files) world.files = { ...world.files, ...files };
   for (const [path, text] of Object.entries(files ?? {})) if (text === null) delete world.files[path];
@@ -95,6 +96,7 @@ async function check(name, { argv = [], override = {}, env = {}, files } = {}) {
     argv: ["check", "--repository", world.repository, ...argv],
     env: { GITHUB_TOKEN: "t0ken", ...env },
     get,
+    governance,
   });
   return { ...result, asked };
 }
@@ -437,6 +439,39 @@ describe("policy check: the policy file", () => {
     assert.equal((await check("compliant", { argv: ["--check", "\u{1F680}".repeat(256)] })).code, EXIT.usage);
   });
 
+  it("appends R15's governance checks the CLI injects, recommended only, without changing the verdict", async () => {
+    const plain = await check("compliant", { argv: ["--json"] });
+    const added = [
+      { id: "agent-role", level: "recommended", status: "fail", detail: "user 5 has admin" },
+      { id: "agent-no-bypass", level: "recommended", status: "unknown", detail: "x" },
+      // A governance check that claims to be required is dropped: it could change the verdict.
+      { id: "agent-grants-owned", level: "required", status: "fail", detail: "forged" },
+    ];
+    const seen = [];
+    const governed = await check("compliant", {
+      argv: ["--json"],
+      governance: async (input) => {
+        seen.push(Object.keys(input).sort());
+        return added;
+      },
+    });
+    assert.deepEqual(seen, [["get", "repository", "settings", "token"]]);
+    assert.equal(governed.code, plain.code);
+    assert.deepEqual(
+      [governed.json.ok, governed.json.failed, governed.json.unknown],
+      [plain.json.ok, plain.json.failed, plain.json.unknown]
+    );
+    assert.deepEqual(governed.json.checks.slice(0, plain.json.checks.length), plain.json.checks);
+    assert.deepEqual(
+      governed.json.checks.slice(plain.json.checks.length).map((c) => [c.id, c.status]),
+      [
+        ["agent-role", "fail"],
+        ["agent-no-bypass", "unknown"],
+      ]
+    );
+    assertContract("policy", governed.json);
+  });
+
   it("parses and checks the policy file against its schema", () => {
     assert.deepEqual(parsePolicyFile('{"version":1}'), { ...EMPTY_POLICY, requiredCheck: undefined });
     assert.throws(() => parsePolicyFile('{"version":1,"forkSecrets":{"x.yml":["A"]}}'), /forkSecrets/);
@@ -447,7 +482,11 @@ describe("policy check: the policy file", () => {
       "the policy file names the checks it may recommend"
     );
     assert.ok(RECOMMENDABLE.every((id) => POLICY_CHECKS.includes(id)));
-    assert.deepEqual(loadSchema("ci-kit.policy.v1.json").$defs.check.properties.id.enum, POLICY_CHECKS);
+    // The schema lists the report's own checks, then R15's agent governance checks the CLI adds.
+    assert.deepEqual(loadSchema("ci-kit.policy.v1.json").$defs.check.properties.id.enum, [
+      ...POLICY_CHECKS,
+      ...GOVERNANCE_CHECKS,
+    ]);
   });
 });
 

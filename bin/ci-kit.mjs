@@ -56,6 +56,7 @@
 
 import { resolve } from "node:path";
 import { runAgent } from "../src/agent/command.mjs";
+import { governanceChecks } from "../src/agent/governance.mjs";
 import {
   runDiscover,
   runLint,
@@ -113,7 +114,8 @@ const CONVENTION_COMMANDS = {
   diagnose: runDiagnose,
   migrate: runMigrate,
   upgrade: runUpgrade,
-  policy: runPolicy,
+  // The CLI adds R15's agent governance checks; the policy action doesn't (no action reaches src/agent/).
+  policy: (options) => runPolicy({ ...options, governance: governanceChecks }),
   "verify-evidence": runVerifyEvidence,
   agent: runAgent,
 };

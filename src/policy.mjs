@@ -617,7 +617,19 @@ function parsePolicyArgs(argv, env) {
  * isn't there), 4 when the policy file couldn't be read. Nothing is written and no setting is
  * changed. `get` is the API call, for tests.
  */
-export async function runPolicy({ argv = [], env = process.env, out = STDIO.out, err = STDIO.err, get = api } = {}) {
+/**
+ * `ci-kit policy check`. `governance`, when given, adds checks after the report's own: the CLI
+ * passes R15's agent governance checks (src/agent/governance.mjs, all `recommended`); the
+ * `policy` action passes none, since no action reaches src/agent/.
+ */
+export async function runPolicy({
+  argv = [],
+  env = process.env,
+  out = STDIO.out,
+  err = STDIO.err,
+  get = api,
+  governance,
+} = {}) {
   const { options, error } = parsePolicyArgs(argv, env);
   if (error) {
     err(`ci-kit policy: ${printable(error)}`);
@@ -688,6 +700,11 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
     policy,
     expect: { branch, configPath, policyPath, policyRepository, check: options.check },
   });
+  if (typeof governance === "function") {
+    // Recommended checks only: they can't change ok, failed or unknown, which count required ones.
+    const added = await governance({ repository, settings, token, get });
+    report.checks.push(...added.filter((check) => check.level === "recommended"));
+  }
   if (options.json) {
     out(
       jsonText({

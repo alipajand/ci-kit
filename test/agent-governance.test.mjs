@@ -1,0 +1,148 @@
+// R15's governance checks (src/agent/governance.mjs): four recommended additions to
+// ci-kit.policy/v1 that only the CLI makes. A repository without agent grants passes each; with
+// grants, a check that can't read what it needs is unknown; none ever changes ok or the exit code.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { GOVERNANCE_CHECKS, governanceChecks } from "../src/agent/governance.mjs";
+import { loadSchema, validate } from "./json-schema.mjs";
+
+const REPO = "acme/app";
+const USER = { type: "user", userId: 501 };
+const APP = { type: "app", appId: 77, appSlug: "helper", botUserId: 900 };
+const OWNERS = ".github/ @acme/admins\nSECURITY.md @acme/sec\ndocs/SECURITY.md @acme/sec\n";
+
+const loaded =
+  (identities, path = ".github/ci-kit-agents.json") =>
+  async () => ({
+    status: "loaded",
+    source: { path },
+    policy: { agents: identities.map((identity, i) => ({ id: `a${i}`, identity })) },
+  });
+
+function settings({ rules = [], classic = null, rulesets = [], codeowners = OWNERS } = {}) {
+  return {
+    rules: rules instanceof Error ? { unknown: rules.message } : { value: rules },
+    classic: { value: classic },
+    rulesets: rulesets instanceof Error ? { unknown: rulesets.message } : { value: rulesets },
+    codeowners:
+      codeowners instanceof Error
+        ? { unknown: codeowners.message }
+        : { value: codeowners === null ? null : { path: ".github/CODEOWNERS", text: codeowners } },
+  };
+}
+
+/** The API, answering an account and its role on the repository. */
+const api =
+  (role, { login = "agent-bot", id = USER.userId } = {}) =>
+  async (path) => {
+    if (path === `/user/${USER.userId}`) return { login, id };
+    if (path === `/repos/${REPO}/collaborators/${login}/permission`) {
+      if (role instanceof Error) throw role;
+      return { permission: role === "maintain" ? "write" : role, role_name: role };
+    }
+    throw Object.assign(new Error("not found"), { status: 404 });
+  };
+
+const run = (options) =>
+  governanceChecks({ repository: REPO, settings: settings(), token: "t", get: api("write"), ...options });
+const byId = (checks) => Object.fromEntries(checks.map((c) => [c.id, [c.status, c.detail]]));
+const status = (checks) => Object.fromEntries(checks.map((c) => [c.id, c.status]));
+
+describe("agent governance checks", () => {
+  it("passes each check without agent grants, and is unknown when the grants can't be read", async () => {
+    for (const answer of [{ status: "absent" }, { status: "loaded", source: { path: "x" }, policy: { agents: [] } }]) {
+      const checks = await run({ loadGrants: async () => answer });
+      assert.deepEqual(
+        checks.map((c) => [c.id, c.level, c.status, c.detail]),
+        GOVERNANCE_CHECKS.map((id) => [id, "recommended", "pass", "no agent grants"])
+      );
+    }
+    const unread = await run({ loadGrants: async () => ({ status: "unreadable", reason: "HTTP 502" }) });
+    assert.ok(unread.every((c) => c.status === "unknown" && /HTTP 502/.test(c.detail)));
+    const thrown = await run({ loadGrants: async () => Promise.reject(new Error("boom")) });
+    assert.ok(thrown.every((c) => c.status === "unknown"));
+    const invalid = await run({ loadGrants: async () => ({ status: "invalid" }) });
+    assert.ok(invalid.every((c) => c.status === "fail"));
+  });
+
+  it("holds every check to the published schema's check shape", async () => {
+    const schema = loadSchema("ci-kit.policy.v1.json");
+    for (const check of await run({ loadGrants: loaded([USER, APP]) })) {
+      assert.deepEqual(validate(check, { ...schema.$defs.check, $defs: schema.$defs }), [], check.id);
+    }
+  });
+
+  it("agent-grants-owned: CODEOWNERS owns the grants file and the security policy", async () => {
+    assert.deepEqual(byId(await run({ loadGrants: loaded([USER]) }))["agent-grants-owned"][0], "pass");
+    const partial = await run({ loadGrants: loaded([USER]), settings: settings({ codeowners: ".github/ @x\n" }) });
+    assert.match(byId(partial)["agent-grants-owned"][1], /no owner to SECURITY\.md, docs\/SECURITY\.md/);
+    const none = await run({ loadGrants: loaded([USER]), settings: settings({ codeowners: null }) });
+    assert.equal(status(none)["agent-grants-owned"], "fail");
+    const unread = await run({ loadGrants: loaded([USER]), settings: settings({ codeowners: new Error("HTTP 403") }) });
+    assert.equal(status(unread)["agent-grants-owned"], "unknown");
+  });
+
+  it("agent-no-bypass: an agent App on a bypass list fails; a role it may hold, or a hidden list, is unknown", async () => {
+    const rulesets = (actors) => settings({ rulesets: [{ id: 1, bypass_actors: actors }] });
+    const app = { actor_type: "Integration", actor_id: APP.appId };
+    assert.equal(
+      status(await run({ loadGrants: loaded([APP]), settings: rulesets([app]) }))["agent-no-bypass"],
+      "fail"
+    );
+    assert.equal(
+      status(
+        await run({ loadGrants: loaded([APP]), settings: rulesets([{ actor_type: "Integration", actor_id: 1 }]) })
+      )["agent-no-bypass"],
+      "pass"
+    );
+    const role = rulesets([{ actor_type: "RepositoryRole", actor_id: 5 }]);
+    assert.equal(status(await run({ loadGrants: loaded([USER]), settings: role }))["agent-no-bypass"], "unknown");
+    assert.equal(status(await run({ loadGrants: loaded([APP]), settings: role }))["agent-no-bypass"], "pass");
+    const hidden = settings({ rulesets: [{ id: 1 }] });
+    assert.equal(status(await run({ loadGrants: loaded([USER]), settings: hidden }))["agent-no-bypass"], "unknown");
+    const unread = settings({ rulesets: new Error("HTTP 403") });
+    assert.equal(status(await run({ loadGrants: loaded([USER]), settings: unread }))["agent-no-bypass"], "unknown");
+  });
+
+  it("agent-role: admin or maintain fails, an unread role or an App's is unknown", async () => {
+    const role = async (answer, identities = [USER]) =>
+      status(await run({ loadGrants: loaded(identities), get: api(answer) }))["agent-role"];
+    assert.equal(await role("write"), "pass");
+    assert.equal(await role("admin"), "fail");
+    assert.equal(await role("maintain"), "fail");
+    assert.equal(await role(Object.assign(new Error("x"), { status: 403 })), "unknown");
+    assert.equal(await role("write", [APP]), "unknown");
+    assert.equal(await role("admin", [USER, APP]), "fail");
+    // An account answer that isn't the agent's id is never taken as its role.
+    const other = await run({ loadGrants: loaded([USER]), get: api("read", { id: 1 }) });
+    assert.equal(status(other)["agent-role"], "unknown");
+  });
+
+  it("agent-no-self-review: an agent whose approval counts toward a required review fails", async () => {
+    const review = { type: "pull_request", parameters: { required_approving_review_count: 1 } };
+    const at = async (answer, s = settings({ rules: [review] })) =>
+      status(await run({ loadGrants: loaded([USER]), get: api(answer), settings: s }))["agent-no-self-review"];
+    assert.equal(await at("write"), "fail");
+    assert.equal(await at("read"), "pass");
+    assert.equal(await at("triage"), "pass");
+    assert.equal(await at("write", settings()), "pass");
+    assert.equal(await at("write", settings({ rules: new Error("HTTP 403") })), "unknown");
+    const classic = settings({ classic: { required_pull_request_reviews: { required_approving_review_count: 2 } } });
+    assert.equal(await at("admin", classic), "fail");
+    assert.equal(
+      status(await run({ loadGrants: loaded([APP]), settings: settings({ rules: [review] }) }))["agent-no-self-review"],
+      "unknown"
+    );
+  });
+});
+
+describe("agent governance checks: where they run", () => {
+  it("are injected by the CLI's policy check, and by no action (the import boundary keeps them out)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const bin = readFileSync(new URL("../bin/ci-kit.mjs", import.meta.url), "utf8");
+    assert.match(bin, /policy: \(options\) => runPolicy\(\{ \.\.\.options, governance: governanceChecks \}\)/);
+    const commands = readFileSync(new URL("../src/commands.mjs", import.meta.url), "utf8");
+    assert.doesNotMatch(commands, /governance/);
+  });
+});
