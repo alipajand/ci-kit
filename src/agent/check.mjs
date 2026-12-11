@@ -42,6 +42,7 @@ import {
   headCheck,
   openAt,
   openIntervals,
+  pullsAt,
   readyTransitions,
 } from "./replay.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
@@ -112,10 +113,16 @@ export function evaluatorActor(role, subject, current) {
         };
   }
   if (role?.role === "former-agent") {
-    const id = via === "pull-request-app" ? subject?.appId : subject?.id;
-    return Number.isSafeInteger(id) && id > 0
-      ? { type: "user", id, authenticatedBy: via === "pull-request-app" ? "pull-request-app" : via }
-      : null;
+    // A former App stays an App: its id is never read as a user's, which a current user entry
+    // could share (#113 review).
+    if (via === "pull-request-app") {
+      const appId = subject?.appId;
+      return Number.isSafeInteger(appId) && appId > 0
+        ? { type: "app", appId, appSlug: null, botUserId: null, mapping: "unverified", authenticatedBy: via }
+        : null;
+    }
+    const id = subject?.id;
+    return Number.isSafeInteger(id) && id > 0 ? { type: "user", id, authenticatedBy: via } : null;
   }
   return null;
 }
@@ -266,6 +273,11 @@ export async function agentCheck({
   if (classification.classification === "unknown") {
     return { exit: 1, document: document({ ok: false, verdict: "unknown", ...summary, decisions: [] }) };
   }
+  // An agent classification from listings that weren't all complete can't end allowed: an
+  // identity the audit didn't see may be one the later steps would judge (#113 review).
+  if (classification.complete === false) {
+    unknownDecision(1, "the pull request's identities weren't all read, so its classification is incomplete");
+  }
 
   // Step 3: the base's policy paths and the changed objects, against the current base.
   const base = await baseOf(readers.context, repository, governed?.commit, undefined);
@@ -296,6 +308,7 @@ export async function agentCheck({
 
   // Step 5: the draft and open histories of every pull request on the branch.
   const histories = new Map();
+  const apps = new Map([[number, pull.app]]);
   const listed = pulls.status === "complete" ? pulls.pulls : [];
   if (listed.length > CHECK_LIMITS.pulls) {
     unknownDecision(5, `the branch has more than ${CHECK_LIMITS.pulls} pull requests`);
@@ -303,6 +316,12 @@ export async function agentCheck({
     for (const item of listed) {
       const timeline = await readers.activity.timeline(repo, item.number);
       histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
+      // The App each was opened through: an authenticated opener (#113 review). The pulls listing
+      // doesn't carry it.
+      if (item.number !== number) {
+        const one = await readers.activity.pullRequest(repo, item.number);
+        apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
+      }
     }
   }
   if (!histories.has(number)) {
@@ -332,31 +351,65 @@ export async function agentCheck({
     unknownDecision(6, "the branch's head isn't the pull request's head");
   }
   const roleOf = (account) => classify({ via: "activity-actor", ...account });
-  const openerOf = (item) => classify({ via: "pull-request-author", ...item.author });
+  // The opener: the App a pull request was opened through when that App is an agent's (or can't be
+  // read), else its author (#113 review).
+  const appOf = (item) => (apps.has(item.number) ? apps.get(item.number) : { unknown: "not read" });
+  const openerOf = (item) => {
+    const app = appOf(item);
+    if (app !== null) {
+      const viaApp = classify({ via: "pull-request-app", ...app });
+      if (["current-agent", "former-agent", "unknown"].includes(viaApp.role)) return viaApp;
+    }
+    return classify({ via: "pull-request-author", ...item.author });
+  };
   const events = agentEvents({ activity, pulls, roleOf, openerOf });
   const protectedBranch = sameRepository ? await protectionOf(readers.context, repository, branch) : "unknown";
   if (events.status !== "complete") {
     unknownDecision(6, events.reason);
   } else {
-    // The baseline evidence for creations and openings: the base branch's protection, every
-    // activity on it, its tip and the repository's activity. Read only when assumption A1 holds,
-    // since without it no rule can use them.
-    let baseline = {
+    // The baseline evidence for creations and openings, one per base branch: an opening's own base,
+    // and for a creation the base of the pull requests open when it landed, else the default
+    // branch (#113 review). Each is its protection, every activity on it, its tip and the
+    // repository's activity. Read only when assumption A1 holds, since without it no rule can use
+    // them.
+    const notRead = {
       status: "unknown",
       reason: "creation and opening baselines need assumption A1, which isn't established",
     };
+    const baselines = new Map();
     if (assumptions.gapFree === true) {
-      const [baseProtected, baseActivity, repositoryActivity, tip] = await Promise.all([
-        protectionOf(readers.context, repository, pull.base.ref),
-        readers.activity.activity(repo, { ref: `refs/heads/${pull.base.ref}` }),
-        readers.activity.activity(repo),
-        readers.activity.head(repo, pull.base.ref),
-      ]);
-      baseline = {
-        status: "complete",
-        evidence: { baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha }, repositoryActivity },
-      };
+      const repositoryActivity = await readers.activity.activity(repo);
+      const refs = [...new Set([governed?.ref, pull.base.ref, ...listed.map((item) => item.base?.ref)])].filter(
+        (ref) => typeof ref === "string" && ref !== ""
+      );
+      for (const ref of refs.sort()) {
+        const [baseProtected, baseActivity, tip] = await Promise.all([
+          protectionOf(readers.context, repository, ref),
+          readers.activity.activity(repo, { ref: `refs/heads/${ref}` }),
+          readers.activity.head(repo, ref),
+        ]);
+        baselines.set(ref, {
+          status: "complete",
+          evidence: {
+            baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha },
+            repositoryActivity,
+          },
+        });
+      }
     }
+    const baselineFor = (ref) =>
+      assumptions.gapFree !== true
+        ? notRead
+        : (baselines.get(ref) ?? { status: "unknown", reason: `no baseline was read for ${ref}` });
+    // A creation's base: that of the pull requests open when it landed, which must agree.
+    const creationRef = (event) => {
+      const open = pullsAt(pulls, (n) => histories.get(n)?.intervals ?? null, event.entry.time);
+      if (open.status !== "complete") return { unknown: open.reason };
+      const refs = new Set(open.numbers.map((n) => listed.find((item) => item.number === n)?.base?.ref));
+      if (refs.size > 1) return { unknown: "pull requests open at the creation have different bases" };
+      const [ref] = refs.size === 1 ? [...refs] : [governed?.ref];
+      return typeof ref === "string" && ref !== "" ? { ref } : { unknown: "the creation's base branch isn't known" };
+    };
     const context = {
       branch,
       protected: protectedBranch,
@@ -365,8 +418,14 @@ export async function agentCheck({
       assumptions,
       intervalsOf: (n) => histories.get(n)?.intervals ?? null,
       draftOf: (n) => histories.get(n)?.draft ?? null,
-      baselineOf: () => baseline,
-      openedAsDraft: (item) => histories.get(item.number)?.draft?.opening === "draft",
+      baselineOf: (event) => {
+        const where = creationRef(event);
+        return where.unknown ? { status: "unknown", reason: where.unknown } : baselineFor(where.ref);
+      },
+      openedAsDraft: (item) => {
+        const draft = histories.get(item.number)?.draft;
+        return draft?.status === "complete" ? draft.opening === "draft" : "unknown";
+      },
     };
     // Where an evaluation's objects come from, read: a push's own difference, or the difference
     // from a merge base with a trusted baseline tip, read through GitHub's compare.
@@ -375,6 +434,8 @@ export async function agentCheck({
       if (objects.kind === "none") return [];
       let tip = objects.tip;
       if (tip === undefined) {
+        // An opening: the baseline of its own base branch.
+        const baseline = baselineFor(objects.baseRef);
         const at =
           baseline.status === "complete"
             ? creationBaseline({ creation: { time: objects.at }, ...baseline.evidence, assumptions })
@@ -389,7 +450,12 @@ export async function agentCheck({
       return Array.isArray(found) && found.length === 0 ? "unknown" : found;
     };
     for (const event of events.events) {
-      const subject = event.kind === "opening" ? event.pull.author : event.entry.actor;
+      const subject =
+        event.kind !== "opening"
+          ? event.entry.actor
+          : event.role.via === "pull-request-app"
+            ? appOf(event.pull)
+            : event.pull.author;
       const actor = evaluatorActor(event.role, subject, current);
       const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
       for (const evaluation of evaluations(event, context)) {
@@ -412,6 +478,10 @@ export async function agentCheck({
         if (evaluation.action === "pr.update-draft") {
           const item = listed.find((p) => p.number === evaluation.pull);
           target = { ...target, author: authorFact(item, openerOf(item), current) };
+        }
+        if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft === "unknown") {
+          unknownDecision(6, "the pull request's draft state at its opening can't be established", shown);
+          continue;
         }
         if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
           decisions.push({
