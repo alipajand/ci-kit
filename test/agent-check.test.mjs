@@ -221,6 +221,62 @@ describe("ci-kit agent check: the audit", () => {
     assert.match(opening.reason, /non-draft/);
   });
 
+  // #113 review: the App a pull request was opened through is an authenticated opener.
+  it("judges the opening by the agent App it was opened through, even when a person is the author", async () => {
+    const c = scenario();
+    const app = { appId: 55, appSlug: "docs-app", botUserId: 5500 };
+    const grants = {
+      ...GRANTS,
+      agents: [...GRANTS.agents, { ...GRANTS.agents[0], id: "docs-app", identity: { type: "app", ...app } }],
+    };
+    const pull = { ...pullOf(c, { author: PERSON, draft: false }), app: { appId: 55 } };
+    const { document } = await check(c, {
+      activity: { pull },
+      grants: { grants },
+      context: { apps: { "docs-app": app } },
+    });
+    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    assert.ok(opening, "the App's opening is an agent event");
+    assert.deepEqual([opening.decision, opening.actor.entry], ["deny", "docs-app"]);
+    assert.notEqual(document.verdict, "allow");
+  });
+
+  it("is unknown, not deny, for an opening whose draft state can't be established (#113 review)", async () => {
+    const c = scenario();
+    const pull = pullOf(c, { draft: false });
+    const { document } = await check(c, {
+      activity: { pull, timeline: { status: "unknown", reason: "a page failed", events: null, unrecognized: [] } },
+    });
+    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    assert.equal(opening.decision, "unknown");
+    assert.match(opening.reason, /draft state at its opening/);
+  });
+
+  it("never allows an agent pull request whose identities weren't all read (#113 review)", async () => {
+    const c = scenario();
+    const { document, exit } = await check(c, {
+      activity: { commits: { status: "unknown", reason: "cap", commits: null } },
+    });
+    assert.equal(document.classification.complete, false);
+    assert.equal(document.verdict, "unknown");
+    assert.equal(exit, 1);
+    assert.match(byStep(document, 1)[0].reason, /classification is incomplete/);
+  });
+
+  it("judges a creation against the default branch when no pull request was open, not the pull's base (#113 review)", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    const pull = { ...own, base: { ...own.base, ref: "develop" } };
+    const { document } = await check(c, {
+      activity: { pull, heads: { [BRANCH]: c.C2, main: c.M0, develop: c.M0 } },
+    });
+    const creation = byStep(document, 6).find((d) => d.event.kind === "creation" && d.action === "branch.push-draft");
+    // develop isn't protected, so its baseline would be unknown; main's establishes the creation.
+    assert.equal(creation.decision, "allow", creation.reason);
+    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    assert.equal(opening.decision, "unknown", "the opening is judged against its own base, develop");
+  });
+
   it("is not-applicable, exit 0, for a person's pull request with complete listings", async () => {
     const c = scenario();
     const pull = pullOf(c, { author: PERSON, body: "A person's change.\n", labels: [] });
@@ -413,6 +469,11 @@ describe("ci-kit agent check: actors and verdicts", () => {
       authenticatedBy: "activity-actor",
     });
     assert.equal(evaluatorActor({ role: "former-agent", via: "activity-actor" }, { id: "777" }, current), null);
+    // A former App stays an App: its id is never read as a user's (#113 review).
+    assert.equal(
+      evaluatorActor({ role: "former-agent", via: "pull-request-app" }, { appId: USER_ID }, current).type,
+      "app"
+    );
     assert.equal(evaluatorActor({ role: "agent-unmatched" }, AGENT, current), null);
     assert.equal(evaluatorActor({ role: "unknown" }, AGENT, current), null);
     const app = {

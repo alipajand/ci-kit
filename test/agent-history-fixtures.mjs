@@ -105,7 +105,7 @@ export function grantsReader({ base, grants = GRANTS, fileError = null, older = 
 }
 
 /** The context reads: protection by branch, App mappings, and the base's workflow files. */
-export function contextReader({ protectedBranches = { main: true } } = {}) {
+export function contextReader({ protectedBranches = { main: true }, apps = {} } = {}) {
   return {
     async branch(repository, name) {
       return { exists: true, protected: protectedBranches[name] === true };
@@ -113,10 +113,12 @@ export function contextReader({ protectedBranches = { main: true } } = {}) {
     async branchRules() {
       return { items: [], complete: true };
     },
-    async app() {
+    async app(slug) {
+      if (apps[slug]) return { id: apps[slug].appId };
       throw Object.assign(new Error("not found"), { status: 404 });
     },
-    async botUser() {
+    async botUser(slug) {
+      if (apps[slug]) return { type: "Bot", id: apps[slug].botUserId };
       throw Object.assign(new Error("not found"), { status: 404 });
     },
     async directory() {

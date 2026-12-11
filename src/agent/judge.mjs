@@ -9,7 +9,7 @@
  */
 
 import { commitOf, objectsBetween, protectionOf } from "./context.mjs";
-import { creationBaseline, evaluations } from "./replay.mjs";
+import { creationBaseline, evaluations, pullsAt } from "./replay.mjs";
 
 /**
  * The audit's form of an evaluator record. A deny for a fact that couldn't be read
@@ -52,6 +52,15 @@ export async function judgeEvent(event, { context, resolve, evaluate, actorOf, a
       });
       continue;
     }
+    if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft === "unknown") {
+      push({
+        decision: "unknown",
+        reason: "the pull request's draft state at its opening can't be established",
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
     if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
       push({
         decision: "deny",
@@ -85,38 +94,96 @@ export function objectReader(root, { configPath, resultJob }) {
   };
 }
 
+const NOT_ASSUMED = Object.freeze({
+  status: "unknown",
+  reason: "creation and opening baselines need assumption A1, which isn't established",
+});
+
 /**
- * The baseline evidence for creations and openings: the base branch's protection, every activity
- * on it, its tip and the repository's activity. Read only when assumption A1 holds, since without
- * it no rule can use them.
+ * The baseline evidence for creations and openings, one per base branch in `refs`: its protection,
+ * every activity on it, its tip, and the repository's activity. Read only when assumption A1
+ * holds, since without it no rule can use them. Returns `baselineFor(ref)`; a ref that wasn't
+ * read is `unknown`.
  */
-export async function readBaseline({ readers, repo, repository, baseRef, assumptions }) {
-  if (assumptions?.gapFree !== true) {
-    return { status: "unknown", reason: "creation and opening baselines need assumption A1, which isn't established" };
+export async function readBaselines({ readers, repo, repository, refs, assumptions }) {
+  if (assumptions?.gapFree !== true) return () => NOT_ASSUMED;
+  const read = new Map();
+  const repositoryActivity = await readers.activity.activity(repo);
+  const wanted = [...new Set(refs)].filter((ref) => typeof ref === "string" && ref !== "").sort();
+  for (const ref of wanted) {
+    const [baseProtected, baseActivity, tip] = await Promise.all([
+      protectionOf(readers.context, repository, ref),
+      readers.activity.activity(repo, { ref: `refs/heads/${ref}` }),
+      readers.activity.head(repo, ref),
+    ]);
+    read.set(ref, {
+      status: "complete",
+      evidence: { baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha }, repositoryActivity },
+    });
   }
-  const [baseProtected, baseActivity, repositoryActivity, tip] = await Promise.all([
-    protectionOf(readers.context, repository, baseRef),
-    readers.activity.activity(repo, { ref: `refs/heads/${baseRef}` }),
-    readers.activity.activity(repo),
-    readers.activity.head(repo, baseRef),
-  ]);
-  return {
-    status: "complete",
-    evidence: { baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha }, repositoryActivity },
+  return (ref) => read.get(ref) ?? { status: "unknown", reason: `no baseline was read for ${ref}` };
+}
+
+/**
+ * A creation's baseline (`baselineOf` for `evaluations`): that of the base branch of the pull
+ * requests open when it landed, which must agree, else the default branch (#113 review). A set of
+ * open pull requests that can't be established, or bases that disagree, is `unknown`.
+ */
+export function creationBaselineOf({ pulls, intervalsOf, defaultRef, baselineFor }) {
+  return (event) => {
+    const open = pullsAt(pulls, intervalsOf, event.entry.time);
+    if (open.status !== "complete") return { status: "unknown", reason: open.reason };
+    const bases = new Set(open.numbers.map((n) => pulls.pulls.find((item) => item.number === n)?.base?.ref));
+    if (bases.size > 1) return { status: "unknown", reason: "pull requests open at the creation have different bases" };
+    const [ref] = bases.size === 1 ? [...bases] : [defaultRef];
+    return typeof ref === "string" && ref !== ""
+      ? baselineFor(ref)
+      : { status: "unknown", reason: "the creation's base branch isn't known" };
+  };
+}
+
+/**
+ * A pull request's opener: the App it was opened through (`appOf(item)`: null for none, `{ appId }`
+ * or `{ unknown }`) when that App is a current or former agent's or can't be classified, else its
+ * author (#113 review: `performed_via_github_app` is an authenticated opener).
+ */
+export function openerOf(item, { classify, appOf }) {
+  const app = appOf(item);
+  if (app !== null) {
+    const viaApp = classify({ via: "pull-request-app", ...(app ?? { unknown: "the App wasn't read" }) });
+    if (["current-agent", "former-agent", "unknown"].includes(viaApp.role)) return viaApp;
+  }
+  return classify({ via: "pull-request-author", ...item.author });
+}
+
+/** The account an event's role was classified from: a push's actor, an opening's App or author. */
+export function subjectOf(event, appOf) {
+  if (event.kind !== "opening") return event.entry.actor;
+  return event.role.via === "pull-request-app" ? appOf(event.pull) : event.pull.author;
+}
+
+/** Whether a pull request was opened as a draft, or `unknown` when its draft history wasn't read. */
+export function openedAsDraftOf(histories) {
+  return (item) => {
+    const draft = histories.get(item.number)?.draft;
+    return draft?.status === "complete" ? draft.opening === "draft" : "unknown";
   };
 }
 
 /**
  * Where an evaluation's objects come from, read: a push's own difference, or the difference from
- * the merge base with a trusted baseline tip (`mergeBase(a, b)`, GitHub's compare). An empty
+ * the merge base with a trusted baseline tip (`mergeBase(a, b)`, GitHub's compare): a creation's
+ * from its own baseline, an opening's from its base branch's (`baselineFor(ref)`). An empty
  * comparison is never authorization: it is `unknown`.
  */
-export function resolver({ objectsFor, baseline, assumptions, mergeBase }) {
+export function resolver({ objectsFor, baselineFor, assumptions, mergeBase }) {
   return async (objects) => {
     if (objects.kind === "direct") return objectsFor(objects.before, objects.after);
     if (objects.kind === "none") return [];
     let tip = objects.tip;
     if (tip === undefined) {
+      // An opening: the baseline of its own base branch.
+      const baseline = baselineFor(objects.baseRef);
       const at =
         baseline.status === "complete"
           ? creationBaseline({ creation: { time: objects.at }, ...baseline.evidence, assumptions })

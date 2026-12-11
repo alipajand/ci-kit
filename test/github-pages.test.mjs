@@ -33,12 +33,38 @@ describe("nextLink", () => {
     assert.equal(nextLink(`<${API}/a?page=1>; rel="prev first"`), null);
   });
 
-  it("has none for a missing, oversized, ambiguous or unreadable header", () => {
+  it("has none only for a missing header or one whose links aren't next", () => {
     assert.equal(nextLink(null), null);
+    assert.equal(nextLink(undefined), null);
     assert.equal(nextLink(""), null);
-    assert.equal(nextLink(`<${API}/a?page=2>; rel=next`), null);
-    assert.equal(nextLink(`<${API}/a?page=2>; rel="next", <${API}/a?page=3>; rel="next"`), null);
-    assert.equal(nextLink(`<${"a".repeat(9000)}>; rel="next"`), null);
+    assert.equal(nextLink(`<${API}/a?page=1>; rel="prev"`), null);
+  });
+
+  it("reads rel as a token, in any case, and after other parameters (RFC 8288)", () => {
+    assert.equal(nextLink(`<${API}/a?page=2>; rel=next`), `${API}/a?page=2`);
+    assert.equal(nextLink(`<${API}/a?page=2>; type="x"; rel="next"`), `${API}/a?page=2`);
+    assert.equal(nextLink(`<${API}/a?page=2>; REL="Next last"`), `${API}/a?page=2`);
+  });
+
+  // #113 review: each of these used to read as "no next page", so a partial listing ended complete.
+  it("is false, never null, for a header it can't read: oversized, ambiguous or malformed", () => {
+    assert.equal(nextLink(`<${API}/a?page=2>; rel="next", <${API}/a?page=3>; rel="next"`), false);
+    assert.equal(nextLink(`<${"a".repeat(9000)}>; rel="next"`), false);
+    assert.equal(nextLink(`<${API}/a?page=2>; rel="next"; rel="last"`), false);
+    assert.equal(nextLink(`${API}/a?page=2; rel="next"`), false);
+    assert.equal(nextLink(`<${API}/a?page=2>; rel="next" junk`), false);
+    assert.equal(nextLink(42), false);
+  });
+
+  it("makes listAll report a listing whose header can't be read as incomplete", async () => {
+    for (const header of [
+      `<${API}/repos/acme/app/x?per_page=100&page=2>; rel="next", <${API}/repos/acme/app/x?per_page=100&page=3>; rel="next"`,
+      `<${"a".repeat(9000)}>; rel="next"`,
+      `garbage`,
+    ]) {
+      const result = await listAll(`${R}/x`, { get: async () => ({ body: [{ id: 1 }], next: nextLink(header) }) });
+      assert.deepEqual([result.complete, result.reason], [false, "malformed-page"], header.slice(0, 60));
+    }
   });
 });
 
