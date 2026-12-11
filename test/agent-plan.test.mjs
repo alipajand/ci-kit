@@ -13,10 +13,11 @@ import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
 import { importFindings } from "../src/agent/findings/index.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
-import { checkContribution, planContribution } from "../src/agent/plan-command.mjs";
+import { checkContribution, planContribution, pushBinding } from "../src/agent/plan-command.mjs";
 import { verifiedBaseId } from "../src/verify.mjs";
 import {
   AGENT,
+  ASSUMED,
   BRANCH,
   GIT_ENV,
   GRANTS,
@@ -24,11 +25,15 @@ import {
   REPO,
   REPO_ID,
   USER_ID,
+  T,
   WORKFLOW,
+  ZERO,
   bytes,
   commit,
+  entry,
   git,
   grantsReader,
+  listing,
 } from "./agent-history-fixtures.mjs";
 import { assertContract, capture, gitRepository } from "./cli-helpers.mjs";
 import { loadSchema, validate } from "./json-schema.mjs";
@@ -115,14 +120,28 @@ function contextReader(r, { identity = { id: USER_ID, type: "User" }, checkRuns 
   };
 }
 
-function readers(r, { grants = PLAN_GRANTS, tip = r.M0, context = {}, pull = null } = {}) {
+function readers(
+  r,
+  { grants = PLAN_GRANTS, tip = r.M0, context = {}, pull = null, pushes, branchHead, older = {} } = {}
+) {
+  // The head branch's activity: by default the agent created it at the pull request's head.
+  const branchActivity = pushes ?? listing(entry(1, 5, "branch_creation", ZERO, pull?.head?.sha ?? r.inside));
   return {
-    grants: grantsReader({ base: tip, grants }),
+    grants: grantsReader({ base: tip, grants, older }),
     context: contextReader(r, context),
     activity: {
       async pullRequest(repo, number) {
         if (pull === null) return { status: "unknown", reason: "not found" };
         return { status: "complete", pull: { number, ...pull } };
+      },
+      async activity() {
+        return branchActivity;
+      },
+      async head() {
+        return branchHead ?? { sha: pull?.head?.sha ?? r.inside };
+      },
+      async pullsForHead() {
+        return { status: "complete", reason: null, pulls: pull ? [{ number: 9, createdAt: T(7), ...pull }] : [] };
       },
     },
   };
@@ -309,8 +328,9 @@ describe("ci-kit agent plan --check", () => {
       body: "ci-kit-kind: documentation\n",
       labels: ["ci-kit/kind:documentation"],
     };
-    const ok = await check(r, contract, { pull }, { head: r.inside, number: 9 });
+    const ok = await check(r, contract, { pull }, { head: r.inside, number: 9, assumptions: ASSUMED });
     assert.deepEqual(ok.document.problems, []);
+    assert.deepEqual(ok.document.pushes, { status: "bound", reasons: [] });
     assert.equal(ok.exit, 0);
     // A person opened it: the contract's identity isn't the pull request's.
     const person = await check(r, contract, { pull: { ...pull, author: PERSON } }, { head: r.inside, number: 9 });
@@ -499,5 +519,124 @@ describe("ci-kit agent plan: the command", () => {
     assert.equal(dup.code, 2);
     assert.match(dup.err, /strict JSON/);
     void bytes;
+  });
+});
+
+// #113 review, finding A: a push after the pull request opened is bound to the contract. The
+// content check judges what the head holds, never who pushed it, so --check with a pull request
+// binds every push to the head to the contract's identity, and never passes what it can't show.
+describe("ci-kit agent plan --check: pushes after the pull request opened (finding A)", () => {
+  const OTHER = { id: 4242, type: "User", login: "other-agent" };
+  const TWO = {
+    ...PLAN_GRANTS,
+    agents: [
+      ...PLAN_GRANTS.agents,
+      { ...PLAN_GRANTS.agents[0], id: "other-agent", identity: { type: "user", userId: OTHER.id } },
+    ],
+  };
+  const pullOn = (r) => ({
+    author: AGENT,
+    app: null,
+    base: { ref: "main" },
+    head: { sha: r.inside, ref: BRANCH, repositoryId: REPO_ID },
+    sameRepository: true,
+    body: "ci-kit-kind: documentation\n",
+    labels: ["ci-kit/kind:documentation"],
+  });
+  const check = (r, contract, options, extra = {}) =>
+    checkContribution({
+      repository: REPO,
+      claim: contract,
+      root: r.root,
+      env: {},
+      readers: readers(r, options),
+      loadGrants,
+      head: r.inside,
+      number: 9,
+      assumptions: ASSUMED,
+      ...extra,
+    });
+
+  it("denies a push to the head by another agent entry, even when the head's content is in scope", async () => {
+    const r = repository();
+    const { contract } = (await plan(r, { grants: TWO })).document;
+    const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside, OTHER));
+    const { exit, document } = await check(r, contract, { grants: TWO, pull: pullOn(r), pushes });
+    assert.equal(exit, 1);
+    assert.equal(document.pushes.status, "deny");
+    assert.match(document.pushes.reasons.join("\n"), /activity 2 is entry other-agent's/);
+    assert.equal(document.ok, false);
+  });
+
+  it("passes a person's push, and the contract identity's own pushes", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside, PERSON));
+    const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes });
+    assert.deepEqual(document.pushes, { status: "bound", reasons: [] });
+    assert.equal(exit, 0, document.problems.join("; "));
+  });
+
+  it("is unknown for a former agent's push, an unclassifiable actor, or a Bot no entry names", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const FORMER = { id: 777, type: "User", login: "renamed" };
+    const older = {
+      ["f".repeat(40)]: {
+        version: 1,
+        agents: [{ ...PLAN_GRANTS.agents[0], id: "old-agent", identity: { type: "user", userId: 777 } }],
+      },
+    };
+    for (const [actor, extra] of [
+      [FORMER, { older }],
+      [{ unknown: "the actor wasn't read" }, {}],
+      [{ id: 9900, type: "Bot", login: "stranger[bot]" }, {}],
+    ]) {
+      const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside, actor));
+      const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes, ...extra });
+      assert.equal(document.pushes.status, "unknown", JSON.stringify(actor));
+      assert.equal(exit, 1);
+    }
+  });
+
+  it("is unknown when the listing doesn't end at --head: a push the listing doesn't show yet", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0));
+    const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes });
+    assert.equal(document.pushes.status, "unknown");
+    assert.match(document.pushes.reasons[0], /doesn't end at the branch's head/);
+    assert.equal(exit, 1);
+  });
+
+  it("is unknown without assumption A1: aged-out pushes can't be shown to be the identity's", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const { exit, document } = await check(r, contract, { pull: pullOn(r) }, { assumptions: undefined });
+    assert.equal(document.pushes.status, "unknown");
+    assert.match(document.pushes.reasons[0], /assumption A1/);
+    assert.equal(exit, 1);
+  });
+
+  it("is unknown when the branch's oldest retained entry isn't its creation", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const pushes = listing(entry(2, 10, "push", r.M0, r.inside));
+    const { document } = await check(r, contract, { pull: pullOn(r), pushes });
+    assert.equal(document.pushes.status, "unknown");
+  });
+
+  it("reports no pushes result without a pull request", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const { document } = await check(r, contract, {}, { number: undefined });
+    assert.equal(document.pushes, undefined);
+  });
+
+  it("the pure judgement: an identity that isn't exactly one current entry is unknown", () => {
+    const current = { agents: PLAN_GRANTS.agents };
+    for (const identity of ["unknown", { type: "user", id: 1 }, { type: "app", id: 5 }]) {
+      assert.equal(pushBinding({ identity, current }).status, "unknown");
+    }
   });
 });
