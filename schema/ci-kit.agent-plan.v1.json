@@ -36,6 +36,17 @@
         }
       }
     },
+    "after": {
+      "description": "command check with --head: the after-change requirement, the union of the contract's requirement, the floors of every kind the change touches and the change's own plan. More than the contract planned fails the check.",
+      "type": "object",
+      "required": ["mode", "jobs", "floors"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string" },
+        "jobs": { "type": "array", "items": { "type": "string" } },
+        "floors": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "findings": {
       "description": "command check: what the contract's asserted findings raise (schema/ci-kit.agent-findings.v1.json, raised). Findings only add: review, or full verification over the contract's derived requirement.",
       "type": "object",

@@ -38,12 +38,20 @@ export const SEVERITIES = Object.freeze(["high", "medium", "low", "info", "unkno
 const decoder = new TextDecoder("utf-8", { fatal: true });
 // Controls, line breaks and the bidirectional and zero-width characters: replaced, so a finding
 // stays one line and can't reorder what a reader sees.
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/gu;
+const UNSAFE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
 
 /** Untrusted text, redacted, on one line, cut to `max` characters. */
 export function boundedText(value, max = FINDING_LIMITS.text) {
   const text = redact(String(value ?? "")).replace(UNSAFE, " ");
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  if (text.length <= max) return text;
+  // Cut between code points, never inside a surrogate pair, to at most `max` UTF-16 units.
+  let kept = "";
+  for (const point of text) {
+    if (kept.length + point.length > max - 1) break;
+    kept += point;
+  }
+  return `${kept}…`;
 }
 
 /** One finding, every field bounded. `raises` only ever adds. */

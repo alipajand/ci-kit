@@ -67,7 +67,11 @@ function repository() {
   git(root, "switch", "-q", "main");
   const M1 = commit(root, { "README.md": "# app\n\nMoved.\n" }, "advance");
   git(root, "switch", "-q", BRANCH);
-  return { root, M0, M1, inside, outside };
+  // A lockfile inside docs/**: in scope, but the security-remediation floor is full verification.
+  git(root, "switch", "-qc", "lockfile", inside);
+  const lockfile = commit(root, { "docs/package-lock.json": "{}\n" }, "lockfile");
+  git(root, "switch", "-q", BRANCH);
+  return { root, M0, M1, inside, outside, lockfile };
 }
 
 /** The context reads, served from the clone at the asked commit. */
@@ -300,7 +304,8 @@ describe("ci-kit agent plan --check", () => {
       author: AGENT,
       app: null,
       base: { ref: "main" },
-      head: { sha: r.inside },
+      head: { sha: r.inside, ref: BRANCH, repositoryId: REPO_ID },
+      sameRepository: true,
       body: "ci-kit-kind: documentation\n",
       labels: ["ci-kit/kind:documentation"],
     };
@@ -327,6 +332,114 @@ describe("ci-kit agent plan --check", () => {
     assert.equal(kind.exit, 1);
     const unread = await check(r, contract, {}, { head: r.inside, number: 9 });
     assert.equal(unread.document.freshness, "unknown");
+  });
+});
+
+describe("ci-kit agent plan: the independent review's regressions", () => {
+  const check = async (r, claim, options = {}, extra = {}) =>
+    checkContribution({
+      repository: REPO,
+      claim,
+      root: r.root,
+      env: {},
+      readers: readers(r, options),
+      loadGrants,
+      ...extra,
+    });
+  const redigest = (contract, change) => {
+    const copy = JSON.parse(JSON.stringify(contract));
+    change(copy);
+    copy.digest = digestOf(copy);
+    return copy;
+  };
+
+  it("never lets a contract claim a result: evidence, recomputation and review are compared", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const evidence = {
+      contract: "ci-kit.evidence/v1",
+      digest: `sha256:${"a".repeat(64)}`,
+      consistency: "pass",
+      execution: "observed",
+      provenance: "authenticated",
+    };
+    for (const [pointer, change] of [
+      ["/verification/recomputation", (c) => (c.verification.recomputation = "pass")],
+      ["/verification/evidence", (c) => c.verification.evidence.push(evidence)],
+      ["/review/independent", (c) => (c.review.independent = { required: false, excluded: [] })],
+      ["/review/ownerReview", (c) => (c.review.ownerReview = { independent: true })],
+      ["/review/policyChange", (c) => (c.review.policyChange = true)],
+      ["/exclusions", (c) => (c.exclusions = [])],
+    ]) {
+      const { exit, document } = await check(r, redigest(contract, change));
+      assert.equal(exit, 1, pointer);
+      assert.ok(
+        document.problems.some((p) => p.startsWith(pointer)),
+        `${pointer}: ${document.problems.join("; ")}`
+      );
+    }
+  });
+
+  it("names what a directory entry can't hold, and marks an exact policy path a policy change", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    for (const glob of ["**/agents.md", "docs/codeowners", "docs/security.md"])
+      assert.ok(contract.exclusions.includes(glob), glob);
+    assert.ok(!contract.exclusions.includes(".github/workflows/"));
+    assert.equal(contract.review.policyChange, false);
+    const exact = (await plan(r, {}, { ...TASK, scope: ["docs/guide.md"] })).document.contract;
+    assert.deepEqual(exact.exclusions, []);
+    const ci = (await plan(r, {}, { issue: 1, kind: "ci", scope: [".github/workflows/ci.yml"] })).document.contract;
+    assert.equal(ci.review.policyChange, true);
+  });
+
+  it("binds the pull request's head branch and repository to the contract", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const pull = {
+      author: AGENT,
+      app: null,
+      base: { ref: "main" },
+      head: { sha: r.inside, ref: BRANCH, repositoryId: REPO_ID },
+      sameRepository: true,
+      body: "ci-kit-kind: documentation\n",
+      labels: ["ci-kit/kind:documentation"],
+    };
+    const at = (p) => check(r, contract, { pull: p }, { head: r.inside, number: 9 });
+    const renamed = await at({ ...pull, head: { ...pull.head, ref: "unprefixed" } });
+    assert.ok(renamed.document.problems.includes("the pull request's head branch isn't the contract's"));
+    const fork = await at({ ...pull, head: { ...pull.head, repositoryId: 999 }, sameRepository: false });
+    assert.ok(fork.document.problems.includes("the pull request's head isn't in this repository"));
+    const { contract: branchless } = (await plan(r, {}, { ...TASK, branch: undefined })).document;
+    const none = await check(r, branchless, { pull }, { head: r.inside, number: 9 });
+    assert.ok(none.document.problems.includes("the contract plans no branch, so no pull request is its"));
+  });
+
+  it("fails a change that needs more than the contract planned, and plans an exact lockfile full", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const ok = await check(r, contract, {}, { head: r.inside });
+    assert.deepEqual(ok.document.after, { mode: ok.document.after.mode, jobs: ["docs"], floors: ["plan"] });
+    const { exit, document } = await check(r, contract, {}, { head: r.lockfile });
+    assert.equal(exit, 1);
+    assert.equal(document.after.mode, "full");
+    assert.ok(
+      document.problems.some((p) => /needs full verification/.test(p)),
+      document.problems.join("; ")
+    );
+    const exact = (await plan(r, {}, { ...TASK, scope: ["docs/package-lock.json"] })).document.contract;
+    assert.equal(exact.verification.required.basis, "full");
+  });
+
+  it("answers a contract that isn't an object, or a branch that isn't plain, without reading it", async () => {
+    const r = repository();
+    assert.deepEqual((await check(r, null)).document.problems, ["the contract isn't a JSON object"]);
+    assert.equal((await check(r, [])).exit, 1);
+    const { contract } = (await plan(r)).document;
+    const odd = redigest(contract, (c) => (c.task.branch = "../../user"));
+    const { exit, document } = await check(r, odd);
+    assert.equal(exit, 1);
+    assert.ok(document.problems.includes("task.branch isn't a plain branch name"));
   });
 });
 
@@ -377,6 +490,8 @@ describe("ci-kit agent plan: the command", () => {
     assert.equal((await run(["plan", "--repository", REPO, "--check", "x.json", "--kind", "code"])).code, 2);
     assert.equal((await run(["plan", "--repository", REPO, "--kind", "code", "--head", "a".repeat(40)])).code, 2);
     assert.equal((await run(["plan", "--repository", REPO, "--check", "x.json", "--pull-request", "3"])).code, 2);
+    // A contract file that can't be read is an environment error (4), as findings import has it.
+    assert.equal((await run(["plan", "--repository", REPO, "--check", join(tmpdir(), "ci-kit-no-such.json")])).code, 4);
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-plan-"));
     const file = join(dir, "dup.json");
     writeFileSync(file, '{"version":"a","version":"b"}');

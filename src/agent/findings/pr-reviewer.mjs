@@ -31,6 +31,20 @@ export const prReviewer = Object.freeze({
         })
       );
     }
+    // The report as a whole: a risk or a required review with no finding behind it still asks a
+    // person to look.
+    const labels = document.requiredHumanReview;
+    if (!Array.isArray(labels) || !labels.every((label) => typeof label === "string")) return null;
+    if (findings.length === 0 && (document.risk !== "low" || labels.length > 0)) {
+      findings.push(
+        finding({
+          id: "report",
+          severity: document.risk,
+          text: `the report asks for a person's review (risk ${document.risk}${labels.length ? `: ${labels.join(", ")}` : ""})`,
+          review: true,
+        })
+      );
+    }
     return findings;
   },
 });

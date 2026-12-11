@@ -198,6 +198,14 @@ describe("findings importers: each tool's pinned output", () => {
       ["long", "low", false, "none"],
     ]);
     assert.deepEqual(summary("pr-reviewer"), [["auth", "high", true, "none"]]);
+    // A report that asks for review with no finding behind it still raises review.
+    const bare = { ...SAMPLES["pr-reviewer"], findingCount: 0, findings: [] };
+    assert.deepEqual(
+      importFindings("pr-reviewer", bytes(bare)).findings.map((f) => [f.id, f.severity, f.raises.review]),
+      [["report", "high", true]]
+    );
+    const quiet = { ...bare, risk: "low", requiredHumanReview: [] };
+    assert.deepEqual(importFindings("pr-reviewer", bytes(quiet)).findings, []);
   });
 
   it("keeps imported text redacted, on one line and bounded; never takes owners from a finding", () => {
@@ -208,6 +216,10 @@ describe("findings importers: each tool's pinned output", () => {
     assert.ok(!JSON.stringify(review).includes("@evil"));
     assert.equal(boundedText("a‮b⁦c​d\r\ne"), "a b c d  e");
     assert.equal(boundedText("x".repeat(600)).length, FINDING_LIMITS.text);
+    // Never inside a surrogate pair, and the soft hyphen, word joiners and tag characters go too.
+    const cut = boundedText(`${"a".repeat(498)}\u{1f600}\u{1f600}`);
+    assert.ok(cut.length <= FINDING_LIMITS.text && !/[\ud800-\udbff]…$/.test(cut), JSON.stringify(cut.slice(-4)));
+    assert.equal(boundedText("a\u00adb\u2060c\u{e0041}d"), "a b c d");
     assert.ok(boundedText("x".repeat(600)).endsWith("…"));
   });
 });

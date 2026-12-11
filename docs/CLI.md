@@ -262,21 +262,23 @@ GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> age
 
 Every derived field comes from the default branch's tip, read through the API, and from the clone at that commit: the repository and base, the grants, config and CODEOWNERS digests, the token's identity, R15's decision for each action the task needs (`draft.local`, and `branch.push-draft` and `pr.open-draft` with `--branch`), the workspaces and components the scope can reach, the verification requirement, and the code owners to review. No option names a grants file, an identity or a base. The scope uses R15's restricted language; an entry outside the grant, or any deny, rejects the contract (exit 1).
 
-The verification requirement plans exact paths with the planner itself, as a ready pull request into the base. A directory or suffix entry gets a sound over-approximation, and `full` wherever it can't decide. The kind's floor raises it, and nothing narrower than the changed paths' plan is ever accepted after the change.
+A directory or suffix entry can't hold an always-denied or grantable-policy path however it is granted: `exclusions` names every such glob the entry could reach, and a path matching one is denied at every write. An exact grantable-policy path (kind `ci`) sets `review.policyChange`. A contract carries no check's result: `verification.evidence` is empty, `verification.recomputation` is `not-active` and independent review is required, and `--check` compares them like every derived field.
+
+The verification requirement plans exact paths with the planner itself, as a ready pull request into the base. An exact path another kind owns (a lockfile, an infrastructure root) brings that kind's floor. A directory or suffix entry gets a sound over-approximation, and `full` wherever it can't decide. The kind's floor raises it, and nothing narrower than the changed paths' plan is ever accepted after the change.
 
 `--check` recomputes every derived and declared field and reports, as independent results:
 
 - **consistency**: every field equals the recomputed one (`unknown` once the base has moved, since no option names an older base to recompute at);
 - **freshness**: the base is still the remote tip of its branch and the policy digests still match; with `--pull-request`, the pull request's base ref is still the contract's and `--head` is its head. `stale` or `unknown` exits 1;
-- **the change** at `--head`: every changed path, old and new, is inside `task.scope`, and the evaluator allows its actual objects;
+- **the change** at `--head`: every changed path, old and new, is inside `task.scope`, the evaluator allows its actual objects, and the after-change requirement (`after`: the union of the contract's requirement, the floors of every kind the change touches, such as a lockfile's, and the change's own plan) needs nothing the contract doesn't plan;
 - **evidence** (`--evidence`): each document's consistency (level 2), execution (level 3, `unknown` here) and provenance (level 4, always `unknown`: ci-kit verifies no authenticated binding of a document's bytes);
 - **recomputation** (level 5): the protected verifier's check run on the head, counted only when it is the pinned verifier App's and its `external_id` records exactly the contract's base (#112). No verifier App is pinned in trusted policy in this version, so it is `not-active` without a verifier check run and `unknown` with one: never `pass`.
 
-With `--pull-request`, the contract's identity must be the pull request's opener (its author's user id, or the App it was opened through), and the kind must agree with the body's `ci-kit-kind:` line and the `ci-kit/kind:` label.
+With `--pull-request`, the contract's identity must be the pull request's opener (its author's user id, or the App it was opened through). The pull request's head must be the contract's `task.branch` in this repository, not a fork. The kind must agree with the body's `ci-kit-kind:` line and the `ci-kit/kind:` label. The agent's later pushes to the head branch aren't bound to the contract yet: `ci-kit agent check` audits them.
 
 `--check` also reports what the contract's asserted `findings` raise (`findings`: review, or full verification over the derived requirement). Findings never change consistency or the verdict, and a finding that isn't as an importer writes it raises review.
 
-Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check; `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file that couldn't be read.
+Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check (including a contract that isn't a JSON object); `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file or contract file that couldn't be read.
 
 ### Agent findings
 
