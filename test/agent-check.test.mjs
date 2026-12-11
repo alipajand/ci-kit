@@ -757,3 +757,121 @@ describe("ci-kit agent check: the command", () => {
     assert.match(text.out, /^unknown: /m);
   });
 });
+
+// #113 review, finding B: an identity that appears only in the pull request's timeline is still on
+// it. A person's pull request that an agent marks ready, converts, reviews or closes is an agent
+// pull request, so step 8 runs and the transition is judged; it never ends not-applicable.
+describe("ci-kit agent check: timeline-only actors (finding B)", () => {
+  /** A person's pull request: authored, created and pushed by a person, with complete listings. */
+  function personal(c, { draft = true } = {}) {
+    return {
+      pull: pullOf(c, { author: PERSON, draft }),
+      commits: {
+        status: "complete",
+        reason: null,
+        commits: [{ sha: c.C2, message: "two", author: PERSON, committer: PERSON }],
+      },
+      branchActivity: listing(
+        entry(1, 5, "branch_creation", ZERO, c.C1, PERSON),
+        entry(2, 10, "push", c.C1, c.C2, PERSON)
+      ),
+    };
+  }
+  const timeline = (events, unrecognized = []) => ({ status: "complete", reason: null, events, unrecognized });
+  const ready = (actor, id = 3) => ({ type: "ready_for_review", id, time: T(15), actor, commit: null });
+
+  it("a current agent that only marked a person's pull request ready: agent, and step 8 denies it", async () => {
+    const c = scenario();
+    const { document } = await check(c, {
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(AGENT)]) },
+    });
+    assert.equal(document.classification.classification, "agent");
+    assert.notEqual(document.verdict, "not-applicable");
+    const step8 = byStep(document, 8);
+    assert.deepEqual(
+      step8.map((d) => [d.action, d.decision]),
+      [["pr.mark-ready", "deny"]]
+    );
+    assert.equal(document.verdict, "deny");
+  });
+
+  it("a former agent's ready transition: scrutiny survives revocation, and it is denied", async () => {
+    const c = scenario();
+    const FORMER = { id: 777, type: "User", login: "renamed-later" };
+    const older = {
+      ["f".repeat(40)]: {
+        version: 1,
+        agents: [{ ...GRANTS.agents[0], id: "old-agent", identity: { type: "user", userId: 777 } }],
+      },
+    };
+    const { document } = await check(c, {
+      grants: { older },
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(FORMER)]) },
+    });
+    assert.equal(document.classification.classification, "agent");
+    assert.equal(byStep(document, 8)[0]?.decision, "deny");
+  });
+
+  it("an agent App's bot account marking ready: agent, and denied", async () => {
+    const c = scenario();
+    const app = { appId: 55, appSlug: "docs-app", botUserId: 5500 };
+    const grants = {
+      ...GRANTS,
+      agents: [...GRANTS.agents, { ...GRANTS.agents[0], id: "docs-app", identity: { type: "app", ...app } }],
+    };
+    const BOT = { id: 5500, type: "Bot", login: "docs-app[bot]" };
+    const { document } = await check(c, {
+      grants: { grants },
+      context: { apps: { "docs-app": app } },
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(BOT)]) },
+    });
+    assert.equal(document.classification.classification, "agent");
+    assert.equal(byStep(document, 8)[0]?.decision, "deny");
+  });
+
+  it("an agent that only converted the pull request to a draft, or reviewed it, still makes it an agent pull request", async () => {
+    const c = scenario();
+    const convert = { type: "convert_to_draft", id: 4, time: T(14), actor: AGENT, commit: null };
+    const reviewed = { type: "reviewed", id: 9, time: T(14), actor: AGENT, commit: c.C2, state: "approved" };
+    for (const event of [convert, reviewed]) {
+      const { document } = await check(c, {
+        activity: { ...personal(c, { draft: event.type === "convert_to_draft" }), timeline: timeline([event]) },
+      });
+      assert.equal(document.classification.classification, "agent", event.type);
+      assert.notEqual(document.verdict, "not-applicable", event.type);
+    }
+  });
+
+  it("a person's ready transition on a person's pull request stays not-applicable", async () => {
+    const c = scenario();
+    const { exit, document } = await check(c, {
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(PERSON)]) },
+    });
+    assert.equal(exit, 0);
+    assert.equal(document.verdict, "not-applicable");
+  });
+
+  it("an incomplete timeline, or an event ci-kit doesn't recognize, is unknown, never not-applicable", async () => {
+    const c = scenario();
+    const incomplete = await check(c, {
+      activity: {
+        ...personal(c),
+        timeline: { status: "unknown", reason: "a page failed", events: [], unrecognized: [] },
+      },
+    });
+    assert.equal(incomplete.exit, 1);
+    assert.equal(incomplete.document.verdict, "unknown");
+    assert.match(incomplete.document.notes.join("\n"), /timeline: a page failed/);
+    const novel = await check(c, { activity: { ...personal(c), timeline: timeline([], ["some_new_event"]) } });
+    assert.equal(novel.exit, 1);
+    assert.equal(novel.document.verdict, "unknown");
+  });
+
+  it("reads the pull request's own timeline once, and judges the transitions it classified", async () => {
+    const c = scenario();
+    const { reads } = await check(c, {
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(AGENT)]) },
+    });
+    assert.equal(reads.filter(([what, number]) => what === "timeline" && number === 7).length, 1);
+  });
+});

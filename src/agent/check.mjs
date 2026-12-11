@@ -224,7 +224,7 @@ export async function agentCheck({
   const pull = read.pull;
   const branch = pull.head.ref;
   const sameRepository = pull.sameRepository === true;
-  const [activity, pulls, commits] = await Promise.all([
+  const [activity, pulls, commits, ownTimeline] = await Promise.all([
     sameRepository
       ? readers.activity.activity(repo, { ref: `refs/heads/${branch}` })
       : { status: "unknown", reason: "the head branch is in another repository" },
@@ -232,6 +232,7 @@ export async function agentCheck({
       ? readers.activity.pullsForHead(repo, branch)
       : { status: "unknown", reason: "the head branch is in another repository" },
     readers.activity.pullCommits(repo, number),
+    readers.activity.timeline(repo, number),
   ]);
   const roles = [classify({ via: "pull-request-author", ...pull.author })];
   if (pull.app !== null) roles.push(classify({ via: "pull-request-app", ...pull.app }));
@@ -242,6 +243,19 @@ export async function agentCheck({
     );
   }
   for (const entry of activity.entries ?? []) roles.push(classify({ via: "activity-actor", ...entry.actor }));
+  // The timeline's actors: whoever marked it ready, converted it to a draft, closed, reopened or
+  // merged it, reviewed it, or moved its head or base. An agent that acts only there is still on
+  // the pull request, so step 8 must run for it (#113 review, finding B). An event ci-kit doesn't
+  // recognize may be an agent's, and its actor isn't read, so it leaves the classification unknown.
+  for (const event of ownTimeline.status === "complete" ? ownTimeline.events : []) {
+    if (event.actor === undefined) continue;
+    roles.push(classify({ via: event.type === "reviewed" ? "review-author" : "timeline-actor", ...event.actor }));
+  }
+  for (const name of ownTimeline.status === "complete" ? ownTimeline.unrecognized : []) {
+    roles.push(
+      classify({ via: "timeline-actor", unknown: `the actor of an unrecognized timeline event (${name}) isn't read` })
+    );
+  }
   const slugs = history.identities.filter((identity) => identity.type === "app").map((identity) => identity.appSlug);
   const attribution = attributionOf({
     messages: commits.status === "complete" ? commits.commits.map((commit) => commit.message) : null,
@@ -251,13 +265,14 @@ export async function agentCheck({
   });
   const classification = classifyPullRequest({
     roles,
-    complete: activity.status === "complete" && commits.status === "complete",
+    complete: activity.status === "complete" && commits.status === "complete" && ownTimeline.status === "complete",
     attribution,
   });
   for (const [what, answer] of [
     ["the head ref's activity", activity],
     ["the head branch's pull requests", pulls],
     ["the pull request's commits", commits],
+    ["the pull request's timeline", ownTimeline],
   ]) {
     if (answer.status !== "complete") notes.push(`${what}: ${answer.reason}`);
   }
@@ -314,7 +329,7 @@ export async function agentCheck({
     unknownDecision(5, `the branch has more than ${CHECK_LIMITS.pulls} pull requests`);
   } else {
     for (const item of listed) {
-      const timeline = await readers.activity.timeline(repo, item.number);
+      const timeline = item.number === number ? ownTimeline : await readers.activity.timeline(repo, item.number);
       histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
       // The App each was opened through: an authenticated opener (#113 review). The pulls listing
       // doesn't carry it.
@@ -325,8 +340,8 @@ export async function agentCheck({
     }
   }
   if (!histories.has(number)) {
-    const timeline = await readers.activity.timeline(repo, number);
-    histories.set(number, { intervals: openIntervals(pull, timeline), draft: draftHistory(pull, timeline) });
+    // The same timeline step 1 classified, so the transitions judged are the ones whose actors were.
+    histories.set(number, { intervals: openIntervals(pull, ownTimeline), draft: draftHistory(pull, ownTimeline) });
   }
   const own = histories.get(number);
   if (own.draft.status !== "complete") unknownDecision(5, own.draft.reason);
