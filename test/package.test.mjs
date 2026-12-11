@@ -31,6 +31,20 @@ function expectedFiles() {
   return [...tracked, "LICENSE", "README.md", "package.json"].sort();
 }
 
+describe("the repository's ignore rules", () => {
+  // A worktree that links node_modules to another checkout's has a symbolic link there, not a
+  // directory. "node_modules/" matches only a directory, so such a link was once committed.
+  it("ignore node_modules as a directory and as a symbolic link, at the root and below", () => {
+    for (const path of ["node_modules", "node_modules/", "test/fixtures/x/node_modules"]) {
+      const out = execFileSync("git", ["check-ignore", "--no-index", "--verbose", "--", path], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+      assert.match(out, /^\.gitignore:\d+:node_modules\t/, path);
+    }
+  });
+});
+
 describe("npm package", () => {
   it("packs exactly the tracked files under `files`, plus LICENSE, README.md and package.json", () => {
     assert.deepEqual(packedFiles(), expectedFiles());
