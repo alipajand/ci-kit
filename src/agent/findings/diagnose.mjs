@@ -4,9 +4,12 @@
  * skipped) also raises full verification. A diagnosis that couldn't be made (`error`) is unknown.
  */
 
-import { shapeIs } from "./shape.mjs";
+import { isObject } from "./shape.mjs";
 
-const CLASSES = [
+// `ci-kit.diagnose/v1` is additive: a newer 1.x document can carry a class, a cause or a property
+// this version doesn't know. An unknown class raises review and full verification, since what it
+// says about the run can't be read; properties beyond those read here are ignored.
+const KNOWN = [
   "unusable-plan",
   "wiring",
   "failure",
@@ -17,6 +20,7 @@ const CLASSES = [
   "draft",
 ];
 const UNVERIFIED = ["unusable-plan", "wiring", "required-skipped"];
+const NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
 export const ciKitDiagnose = Object.freeze({
   format: "ci-kit.diagnose/v1",
@@ -29,17 +33,17 @@ export const ciKitDiagnose = Object.freeze({
     if (!Array.isArray(diagnoses)) return null;
     const findings = [];
     for (const item of diagnoses) {
-      if (!shapeIs(item, ["class", "cause", "job", "result", "detail", "todo"], ["problems", "step"])) return null;
-      if (!CLASSES.includes(item.class) || typeof item.cause !== "string" || typeof item.detail !== "string")
-        return null;
+      if (!isObject(item) || typeof item.class !== "string" || !NAME.test(item.class)) return null;
+      if (typeof item.cause !== "string" || !NAME.test(item.cause) || typeof item.detail !== "string") return null;
       if (item.job !== null && typeof item.job !== "string") return null;
+      const known = KNOWN.includes(item.class);
       findings.push(
         finding({
           id: `${item.class}/${item.cause}`,
-          severity: item.class === "draft" ? "info" : "high",
+          severity: !known ? "unknown" : item.class === "draft" ? "info" : "high",
           text: `${item.job === null ? "the run" : item.job}: ${item.detail}`,
           review: true,
-          full: UNVERIFIED.includes(item.class),
+          full: !known || UNVERIFIED.includes(item.class),
         })
       );
     }

@@ -151,6 +151,42 @@ describe("findings importers: each tool's pinned output", () => {
     assert.deepEqual(importFindings("diagnose", bytes({ version: "ci-kit.diagnose/v1", ok: true })).findings, []);
   });
 
+  it("reads a newer 1.x ci-kit report: a new check id, class or property is kept, conservatively", () => {
+    const policy = {
+      ...SAMPLES.policy,
+      generatedBy: "ci-kit 1.9",
+      checks: [
+        { id: "agent-no-bypass", level: "required", status: "unknown", detail: "rulesets unreadable", hint: "x" },
+      ],
+    };
+    assert.deepEqual(
+      importFindings("policy", bytes(policy)).findings.map((f) => [f.format, f.id, f.raises.review]),
+      [["ci-kit.policy/v1", "agent-no-bypass", true]]
+    );
+    const diagnose = {
+      ...SAMPLES.diagnose,
+      diagnoses: [
+        {
+          class: "stale-runner",
+          cause: "stale-runner",
+          job: "test",
+          result: "failure",
+          detail: "d",
+          todo: "t",
+          extra: 1,
+        },
+      ],
+    };
+    assert.deepEqual(
+      importFindings("diagnose", bytes(diagnose)).findings.map((f) => [
+        f.severity,
+        f.raises.review,
+        f.raises.verification,
+      ]),
+      [["unknown", true, "full"]]
+    );
+  });
+
   it("agent-readiness-kit, agent-context-doctor and agent-pr-reviewer-lite at their pinned versions", () => {
     assert.deepEqual(summary("ark"), [
       ["instructions", "medium", true, "none"],
@@ -197,7 +233,11 @@ describe("findings importers: output they can't read", () => {
     );
     unknown(
       "policy",
-      bytes({ ...SAMPLES.policy, checks: [{ id: "new-check", level: "required", status: "fail", detail: "x" }] })
+      bytes({ ...SAMPLES.policy, checks: [{ id: "config", level: "advisory", status: "fail", detail: "x" }] })
+    );
+    unknown(
+      "diagnose",
+      bytes({ ...SAMPLES.diagnose, diagnoses: [{ class: "Wiring!", cause: "x", job: null, detail: "d" }] })
     );
     assert.match(unknown("ark", bytes('{"repoPath":".","repoPath":"x"}')).text, /strict JSON/);
     assert.match(unknown("ark", new Uint8Array([0xff, 0xfe])).text, /UTF-8/);
