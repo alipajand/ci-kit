@@ -31,7 +31,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { api, isPlainBranch, readFileViaApi } from "../github.mjs";
+import { api, apiPage, encodeQueryValue, isPlainBranch, listAll, readFileViaApi } from "../github.mjs";
 import { loadSchema, validate } from "../json-schema.mjs";
 import { parseScope } from "./scope.mjs";
 import { GRANTS_PATH, TAXONOMY_ID, capabilityStatus, isKnownKind, pathClass, taxonomyDocument } from "./taxonomy.mjs";
@@ -600,8 +600,25 @@ const REGULAR_MODES = new Set(["100644", "100755"]);
  *   is the one read. A truncated or malformed tree, a missing or duplicate name, a symbolic link
  *   or a submodule is unverifiable.
  */
-export function apiGrantsReader({ token, get = api } = {}) {
+export function apiGrantsReader({ token, get = api, page = apiPage } = {}) {
   return {
+    /**
+     * The commits that changed `path`, newest first, from `commit`:
+     * `GET /repos/{owner}/{repo}/commits?sha={commit}&path={path}`, every page followed
+     * (`listAll`, bound to the repository's id). `{ items: [sha], complete, reason }`; an entry
+     * without a full SHA is kept as it came, for the caller to refuse.
+     */
+    async fileCommits(name, repositoryId, commit, path) {
+      if (!COMMIT.test(commit ?? "")) {
+        throw new Error("refusing a commit that isn't a full SHA");
+      }
+      const listing = await listAll(`/repos/${segments(name)}/commits?sha=${commit}&path=${encodeQueryValue(path)}`, {
+        token,
+        get: page,
+        repositoryId,
+      });
+      return { ...listing, items: listing.items.map((item) => item?.sha) };
+    },
     async repository(name) {
       const body = await get(`/repos/${segments(name)}`, token);
       return { id: body?.id, fullName: body?.full_name, defaultBranch: body?.default_branch };
