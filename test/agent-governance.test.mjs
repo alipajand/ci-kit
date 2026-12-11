@@ -16,12 +16,13 @@ const loaded =
   (identities, path = ".github/ci-kit-agents.json") =>
   async () => ({
     status: "loaded",
-    source: { path },
+    source: { path, ref: "main" },
     policy: { agents: identities.map((identity, i) => ({ id: `a${i}`, identity })) },
   });
 
-function settings({ rules = [], classic = null, rulesets = [], codeowners = OWNERS } = {}) {
+function settings({ rules = [], classic = null, rulesets = [], codeowners = OWNERS, errors = [] } = {}) {
   return {
+    codeownersErrors: errors instanceof Error ? { unknown: errors.message } : { value: { errors } },
     rules: rules instanceof Error ? { unknown: rules.message } : { value: rules },
     classic: { value: classic },
     rulesets: rulesets instanceof Error ? { unknown: rulesets.message } : { value: rulesets },
@@ -39,13 +40,23 @@ const api =
     if (path === `/user/${USER.userId}`) return { login, id };
     if (path === `/repos/${REPO}/collaborators/${login}/permission`) {
       if (role instanceof Error) throw role;
-      return { permission: role === "maintain" ? "write" : role, role_name: role };
+      // A built-in role's name, or a raw answer ({ permission, role_name, user }).
+      if (typeof role === "object") return { user: { id }, ...role };
+      const permission = { maintain: "write", triage: "read" }[role] ?? role;
+      return { user: { id }, permission, role_name: role };
     }
     throw Object.assign(new Error("not found"), { status: 404 });
   };
 
 const run = (options) =>
-  governanceChecks({ repository: REPO, settings: settings(), token: "t", get: api("write"), ...options });
+  governanceChecks({
+    repository: REPO,
+    branch: "main",
+    settings: settings(),
+    token: "t",
+    get: api("write"),
+    ...options,
+  });
 const byId = (checks) => Object.fromEntries(checks.map((c) => [c.id, [c.status, c.detail]]));
 const status = (checks) => Object.fromEntries(checks.map((c) => [c.id, c.status]));
 
@@ -144,5 +155,118 @@ describe("agent governance checks: where they run", () => {
     assert.match(bin, /policy: \(options\) => runPolicy\(\{ \.\.\.options, governance: governanceChecks \}\)/);
     const commands = readFileSync(new URL("../src/commands.mjs", import.meta.url), "utf8");
     assert.doesNotMatch(commands, /governance/);
+  });
+});
+
+describe("agent governance checks: the independent review's regressions", () => {
+  const review = { type: "pull_request", parameters: { required_approving_review_count: 1 } };
+
+  it("a custom role: agent-role is unknown unless it is based on admin, and its base permission decides review", async () => {
+    const custom = (permission) => ({ permission, role_name: "senior-dev" });
+    const at = async (answer) =>
+      status(await run({ loadGrants: loaded([USER]), get: api(answer), settings: settings({ rules: [review] }) }));
+    assert.deepEqual(await at(custom("write")), {
+      "agent-grants-owned": "pass",
+      "agent-no-bypass": "pass",
+      "agent-role": "unknown",
+      "agent-no-self-review": "fail",
+    });
+    assert.equal((await at(custom("admin")))["agent-role"], "fail");
+    assert.equal((await at(custom("read")))["agent-no-self-review"], "pass");
+    // An empty role name, an unexpected permission, or an answer for another account is unknown.
+    assert.equal((await at({ permission: "write", role_name: "" }))["agent-role"], "unknown");
+    assert.equal((await at({ permission: "owner", role_name: "admin" }))["agent-role"], "unknown");
+    assert.equal((await at({ permission: "admin", role_name: "admin", user: { id: 2 } }))["agent-role"], "unknown");
+    assert.equal((await at({ permission: "admin", role_name: "admin", user: undefined }))["agent-role"], "unknown");
+  });
+
+  it("a bypass actor type that isn't known to exclude the agent is unknown, never pass", async () => {
+    const rulesets = (actors) => settings({ rulesets: [{ id: 1, bypass_actors: actors }] });
+    const at = async (identities, type) =>
+      status(await run({ loadGrants: loaded(identities), settings: rulesets([{ actor_type: type, actor_id: 9 }]) }))[
+        "agent-no-bypass"
+      ];
+    assert.equal(await at([USER], "EnterpriseOwner"), "unknown");
+    assert.equal(await at([USER], "SomethingNew"), "unknown");
+    assert.equal(await at([USER], "DeployKey"), "pass");
+    assert.equal(await at([USER], "Integration"), "pass");
+    assert.equal(await at([APP], "EnterpriseOwner"), "pass");
+    assert.equal(await at([APP], "SomethingNew"), "unknown");
+  });
+
+  it("reads classic protection's review bypass allowances", async () => {
+    const allow = (allowances) =>
+      settings({
+        classic: {
+          required_pull_request_reviews: {
+            required_approving_review_count: 1,
+            bypass_pull_request_allowances: allowances,
+          },
+        },
+      });
+    const at = async (identities, allowances) =>
+      status(await run({ loadGrants: loaded(identities), settings: allow(allowances), get: api("read") }))[
+        "agent-no-bypass"
+      ];
+    assert.equal(await at([APP], { apps: [{ id: APP.appId }] }), "fail");
+    assert.equal(await at([USER], { users: [{ id: USER.userId }] }), "fail");
+    assert.equal(await at([USER], { teams: [{ slug: "devs" }] }), "unknown");
+    assert.equal(await at([APP], { teams: [{ slug: "devs" }], users: [{ id: 1 }] }), "pass");
+    const unread = settings({ classic: null });
+    unread.classic = { unknown: "HTTP 403" };
+    assert.equal(status(await run({ loadGrants: loaded([USER]), settings: unread }))["agent-no-bypass"], "unknown");
+  });
+
+  it("judges only the default branch the grants are read from; agent-role is the repository's", async () => {
+    const checks = await run({ loadGrants: loaded([USER]), branch: "release", get: api("admin") });
+    assert.deepEqual(status(checks), {
+      "agent-grants-owned": "unknown",
+      "agent-no-bypass": "unknown",
+      "agent-role": "fail",
+      "agent-no-self-review": "unknown",
+    });
+    assert.match(byId(checks)["agent-grants-owned"][1], /isn't the default branch the grants are read from \(main\)/);
+    const noRef = async () => ({
+      status: "loaded",
+      source: { path: "x" },
+      policy: { agents: [{ id: "a", identity: USER }] },
+    });
+    assert.equal(status(await run({ loadGrants: noRef }))["agent-grants-owned"], "unknown");
+  });
+
+  it("agent-grants-owned uses GitHub's CODEOWNERS errors, as the codeowners check does", async () => {
+    const at = async (errors) =>
+      byId(await run({ loadGrants: loaded([USER]), settings: settings({ errors }) }))["agent-grants-owned"];
+    const owner = (line, column) => ({ kind: "Unknown owner", line, column });
+    assert.deepEqual((await at([owner(1, 10)]))[0], "fail");
+    assert.match((await at([owner(1, 10)]))[1], /GitHub can assign no owner of \.github\/ci-kit-agents\.json/);
+    assert.equal((await at([{ kind: "Invalid pattern", line: 2 }]))[0], "unknown");
+    assert.equal((await at(new Error("HTTP 403")))[0], "unknown");
+    assert.equal((await at([owner(3, 1)]))[0], "unknown", "line 3 owns docs/SECURITY.md");
+    assert.equal((await at([owner(9, 1)]))[0], "pass", "an error on a line that owns none of these paths");
+  });
+
+  it("counts a ruleset's required reviewers as a required approval", async () => {
+    const rules = [{ type: "pull_request", parameters: { required_reviewers: [{ minimum_approvals: 1 }] } }];
+    const at = async (r) =>
+      status(await run({ loadGrants: loaded([USER]), settings: settings({ rules: r }) }))["agent-no-self-review"];
+    assert.equal(await at(rules), "fail");
+    assert.equal(
+      await at([{ type: "pull_request", parameters: { required_reviewers: [{ minimum_approvals: 0 }] } }]),
+      "pass"
+    );
+  });
+
+  it("never throws: a failure anywhere is unknown for each check", async () => {
+    const broken = {
+      get rules() {
+        throw new Error("boom");
+      },
+    };
+    const checks = await run({ loadGrants: loaded([USER]), settings: broken });
+    assert.deepEqual(
+      checks.map((c) => [c.id, c.status]),
+      GOVERNANCE_CHECKS.map((id) => [id, "unknown"])
+    );
   });
 });

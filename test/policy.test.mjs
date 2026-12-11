@@ -455,7 +455,7 @@ describe("policy check: the policy file", () => {
         return added;
       },
     });
-    assert.deepEqual(seen, [["get", "repository", "settings", "token"]]);
+    assert.deepEqual(seen, [["branch", "get", "repository", "settings", "token"]]);
     assert.equal(governed.code, plain.code);
     assert.deepEqual(
       [governed.json.ok, governed.json.failed, governed.json.unknown],
@@ -470,6 +470,24 @@ describe("policy check: the policy file", () => {
       ]
     );
     assertContract("policy", governed.json);
+  });
+
+  it("adds nothing when the injected governance function throws or answers oddly", async () => {
+    const plain = await check("compliant", { argv: ["--json"] });
+    for (const governance of [
+      async () => {
+        throw new Error("boom");
+      },
+      () => {
+        throw new Error("sync");
+      },
+      async () => "not a list",
+      async () => [null, { id: "agent-role", level: "required", status: "fail", detail: "x" }],
+    ]) {
+      const governed = await check("compliant", { argv: ["--json"], governance });
+      assert.equal(governed.code, plain.code);
+      assert.deepEqual(governed.json.checks, plain.json.checks);
+    }
   });
 
   it("parses and checks the policy file against its schema", () => {

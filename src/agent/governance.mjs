@@ -10,16 +10,24 @@
  * `unknown`, never `pass`. Reads go through the `get` src/github.mjs gives; nothing is written.
  */
 
-import { ownersFor } from "../settings.mjs";
+import { assignableOwners, ownersFor } from "../settings.mjs";
 import { apiGrantsReader, loadGrants as defaultLoadGrants } from "./grants.mjs";
 import { SECURITY_POLICY_PATHS } from "./taxonomy.mjs";
 
 export const GOVERNANCE_CHECKS = ["agent-grants-owned", "agent-no-bypass", "agent-role", "agent-no-self-review"];
 
 const LEVEL = "recommended";
-const ROLE_ACTORS = ["RepositoryRole", "Team", "OrganizationAdmin"];
+// Bypass actor types an agent App can't be: a deploy key, and those only an account holds. For a
+// user agent only Integration and DeployKey are safe. Any other type, one GitHub adds later
+// included, makes the check unknown rather than pass.
+const NOT_AN_APP = ["DeployKey", "RepositoryRole", "Team", "OrganizationAdmin", "EnterpriseOwner"];
+const NOT_A_USER = ["Integration", "DeployKey"];
+const BUILT_IN_ROLES = ["admin", "maintain", "write", "triage", "read"];
 const POWERFUL = ["admin", "maintain"];
 const APPROVERS = ["admin", "maintain", "write"];
+// The legacy `permission` a custom role reports: its base role, folded (maintain to write, triage
+// to read). Whether an approval at that permission counts.
+const APPROVING_PERMISSION = { admin: true, write: true, read: false, none: false };
 
 const check = (id, status, detail) => ({ id, level: LEVEL, status, detail });
 
@@ -34,7 +42,10 @@ function combine(results) {
 
 const nameOf = (identity) => (identity.type === "app" ? `App ${identity.appId}` : `user ${identity.userId}`);
 
-/** A user agent's role on the repository, read now: `{ role, login }` or `{ unknown }`. */
+/**
+ * A user agent's role on the repository, read now: `{ role, permission }` or `{ unknown }`. `role` is
+ * a built-in role's name, or null for a custom role, whose base `permission` is still reported.
+ */
 async function roleOf(identity, { repository, token, get }) {
   try {
     const user = await get(`/user/${identity.userId}`, token);
@@ -43,9 +54,13 @@ async function roleOf(identity, { repository, token, get }) {
       return { unknown: "an unexpected answer for the account" };
     }
     const found = await get(`/repos/${repository}/collaborators/${login}/permission`, token);
-    const role = found?.role_name ?? found?.permission;
-    if (typeof role !== "string") return { unknown: "an unexpected answer for the permission" };
-    return { role, login };
+    if (found?.user?.id !== identity.userId) return { unknown: "the permission answer isn't for the account" };
+    const permission = found?.permission;
+    const name = found?.role_name ?? permission;
+    if (typeof name !== "string" || name === "" || !Object.hasOwn(APPROVING_PERMISSION, permission)) {
+      return { unknown: "an unexpected answer for the permission" };
+    }
+    return { role: BUILT_IN_ROLES.includes(name) ? name : null, permission };
   } catch (error) {
     return { unknown: error?.status ? `HTTP ${error.status}` : "no answer" };
   }
@@ -56,7 +71,10 @@ function approvalsRequired(settings) {
   if (settings.rules?.unknown) return { unknown: `couldn't read the branch rules (${settings.rules.unknown})` };
   if (settings.classic?.unknown) return { unknown: `couldn't read branch protection (${settings.classic.unknown})` };
   const fromRules = (settings.rules?.value ?? []).some(
-    (rule) => rule.type === "pull_request" && (rule.parameters?.required_approving_review_count ?? 0) > 0
+    (rule) =>
+      rule.type === "pull_request" &&
+      ((rule.parameters?.required_approving_review_count ?? 0) > 0 ||
+        (rule.parameters?.required_reviewers ?? []).some((reviewer) => (reviewer?.minimum_approvals ?? 1) > 0))
   );
   const fromClassic =
     (settings.classic?.value?.required_pull_request_reviews?.required_approving_review_count ?? 0) > 0;
@@ -67,7 +85,16 @@ function approvalsRequired(settings) {
  * The four checks for `repository`. `settings` is readSettings' answer (rules, classic protection,
  * rulesets, CODEOWNERS), already read by `policy check`. Never throws.
  */
-export async function governanceChecks({ repository, settings, token, get, loadGrants = defaultLoadGrants, reader }) {
+export async function governanceChecks(options) {
+  try {
+    return await checks(options);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return GOVERNANCE_CHECKS.map((id) => check(id, "unknown", `the check failed (${why})`));
+  }
+}
+
+async function checks({ repository, branch, settings, token, get, loadGrants = defaultLoadGrants, reader }) {
   let grants;
   try {
     grants = await loadGrants({
@@ -86,51 +113,94 @@ export async function governanceChecks({ repository, settings, token, get, loadG
   if (agents.length === 0) return all("pass", "no agent grants");
   const identities = agents.map((agent) => agent.identity);
   const results = [];
+  // The grants are the default branch's: its CODEOWNERS and rules govern them, and another branch's
+  // say nothing about them. agent-role is the repository's, whatever the branch.
+  const elsewhere =
+    branch !== grants.source?.ref
+      ? `the checked branch isn't the default branch the grants are read from (${grants.source?.ref ?? "unknown"})`
+      : null;
 
   // agent-grants-owned: CODEOWNERS owns where the grants are read from and the security policy.
   const owned = [...new Set([grants.source?.path, ...SECURITY_POLICY_PATHS].filter((p) => typeof p === "string"))];
-  if (settings.codeowners?.unknown) {
+  if (elsewhere) {
+    results.push(check("agent-grants-owned", "unknown", elsewhere));
+  } else if (settings.codeowners?.unknown) {
     results.push(check("agent-grants-owned", "unknown", `couldn't read CODEOWNERS (${settings.codeowners.unknown})`));
   } else if (!settings.codeowners?.value) {
     results.push(check("agent-grants-owned", "fail", "no CODEOWNERS file, so nobody owns the agent grants"));
   } else {
     const { path, text } = settings.codeowners.value;
     const uncovered = owned.filter((file) => ownersFor(text, file).length === 0);
-    results.push(
-      uncovered.length > 0
-        ? check("agent-grants-owned", "fail", `${path} gives no owner to ${uncovered.join(", ")}`)
-        : check("agent-grants-owned", "pass", `${path} owns ${owned.join(", ")}`)
-    );
+    const errors = settings.codeownersErrors?.value?.errors;
+    if (uncovered.length > 0) {
+      results.push(check("agent-grants-owned", "fail", `${path} gives no owner to ${uncovered.join(", ")}`));
+    } else if (!Array.isArray(errors)) {
+      const why = settings.codeownersErrors?.unknown ?? "no answer";
+      results.push(check("agent-grants-owned", "unknown", `couldn't check that GitHub can assign the owners (${why})`));
+    } else {
+      const assigned = owned.map((file) => ({ file, ...assignableOwners(text, file, errors) }));
+      const none = assigned.filter((entry) => entry.owners.length === 0).map((entry) => entry.file);
+      const unsure = assigned.filter((entry) => entry.owners.length > 0 && entry.unsure).map((entry) => entry.file);
+      results.push(
+        none.length > 0
+          ? check(
+              "agent-grants-owned",
+              "fail",
+              `GitHub can assign no owner of ${none.join(", ")} (see ${path}'s errors)`
+            )
+          : unsure.length > 0
+            ? check("agent-grants-owned", "unknown", `${path}'s errors may void the lines owning ${unsure.join(", ")}`)
+            : check("agent-grants-owned", "pass", `${path} owns ${owned.join(", ")}`)
+      );
+    }
   }
 
-  // agent-no-bypass: no agent is a bypass actor on the branch's rulesets.
-  if (settings.rulesets?.unknown) {
+  // agent-no-bypass: no agent can bypass the branch's rulesets or its classic review requirement.
+  if (elsewhere) {
+    results.push(check("agent-no-bypass", "unknown", elsewhere));
+  } else if (settings.rulesets?.unknown) {
     results.push(check("agent-no-bypass", "unknown", `couldn't read the rulesets (${settings.rulesets.unknown})`));
+  } else if (settings.classic?.unknown) {
+    results.push(check("agent-no-bypass", "unknown", `couldn't read branch protection (${settings.classic.unknown})`));
   } else {
     const rulesets = settings.rulesets?.value ?? [];
     const hidden = rulesets.filter((ruleset) => !Array.isArray(ruleset.bypass_actors));
     const actors = rulesets.flatMap((ruleset) => ruleset.bypass_actors ?? []);
+    const allowances = settings.classic?.value?.required_pull_request_reviews?.bypass_pull_request_allowances ?? {};
     const apps = identities.filter((identity) => identity.type === "app");
     const users = identities.filter((identity) => identity.type !== "app");
-    const bypassing = apps.filter((app) =>
-      actors.some((actor) => actor?.actor_type === "Integration" && actor?.actor_id === app.appId)
+    const listed = (list, id) => (Array.isArray(list) ? list : []).some((entry) => entry?.id === id);
+    const bypassing = [
+      ...apps.filter(
+        (app) =>
+          actors.some((actor) => actor?.actor_type === "Integration" && actor?.actor_id === app.appId) ||
+          listed(allowances.apps, app.appId)
+      ),
+      ...users.filter((user) => listed(allowances.users, user.userId)),
+    ];
+    const opaque = actors.filter(
+      (actor) =>
+        (users.length > 0 && !NOT_A_USER.includes(actor?.actor_type)) ||
+        (apps.length > 0 && actor?.actor_type !== "Integration" && !NOT_AN_APP.includes(actor?.actor_type))
     );
-    const roles = actors.filter((actor) => ROLE_ACTORS.includes(actor?.actor_type));
+    const teams = users.length > 0 && Array.isArray(allowances.teams) && allowances.teams.length > 0;
     if (bypassing.length > 0) {
-      results.push(check("agent-no-bypass", "fail", `${bypassing.map(nameOf).join(", ")} can bypass the rulesets`));
+      results.push(
+        check("agent-no-bypass", "fail", `${bypassing.map(nameOf).join(", ")} can bypass the branch's rules`)
+      );
     } else if (hidden.length > 0) {
       results.push(check("agent-no-bypass", "unknown", `${hidden.length} ruleset(s) don't show their bypass list`));
-    } else if (users.length > 0 && roles.length > 0) {
-      const kinds = [...new Set(roles.map((actor) => actor.actor_type))].join(", ");
+    } else if (opaque.length > 0 || teams) {
+      const kinds = [...new Set([...opaque.map((actor) => String(actor?.actor_type)), ...(teams ? ["Team"] : [])])];
       results.push(
         check(
           "agent-no-bypass",
           "unknown",
-          `the rulesets let a ${kinds} bypass them; whether an agent holds it isn't read`
+          `the branch lets a ${kinds.join(", ")} bypass it; whether an agent holds it isn't read`
         )
       );
     } else {
-      results.push(check("agent-no-bypass", "pass", "no agent can bypass the branch's rulesets"));
+      results.push(check("agent-no-bypass", "pass", "no agent can bypass the branch's rulesets or review requirement"));
     }
   }
 
@@ -144,12 +214,16 @@ export async function governanceChecks({ repository, settings, token, get, loadG
         : await roleOf(identity, { repository, token, get })),
     });
   }
-  const roleResults = roles.map(({ identity, role, unknown }) =>
+  const roleResults = roles.map(({ identity, role, permission, unknown }) =>
     unknown !== undefined
       ? { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` }
-      : POWERFUL.includes(role)
-        ? { status: "fail", detail: `${nameOf(identity)} has ${role}` }
-        : { status: "pass" }
+      : role === null
+        ? permission === "admin"
+          ? { status: "fail", detail: `${nameOf(identity)} has a custom role based on admin` }
+          : { status: "unknown", detail: `${nameOf(identity)} has a custom role, which may be based on maintain` }
+        : POWERFUL.includes(role)
+          ? { status: "fail", detail: `${nameOf(identity)} has ${role}` }
+          : { status: "pass" }
   );
   const roleVerdict = combine(roleResults);
   results.push(
@@ -158,17 +232,20 @@ export async function governanceChecks({ repository, settings, token, get, loadG
       : check("agent-role", "pass", "no agent has admin or maintain")
   );
 
-  const required = approvalsRequired(settings);
+  const required = elsewhere ? { unknown: elsewhere } : approvalsRequired(settings);
   if (required?.unknown) {
     results.push(check("agent-no-self-review", "unknown", required.unknown));
   } else if (required === false) {
     results.push(check("agent-no-self-review", "pass", "no approval is required, so no agent can satisfy one"));
   } else {
-    const reviewResults = roles.map(({ identity, role, unknown }) =>
+    const reviewResults = roles.map(({ identity, role, permission, unknown }) =>
       unknown !== undefined
         ? { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` }
-        : APPROVERS.includes(role)
-          ? { status: "fail", detail: `${nameOf(identity)} has ${role}, so its approval counts` }
+        : (role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))
+          ? {
+              status: "fail",
+              detail: `${nameOf(identity)} has ${role ?? `a custom role based on ${permission}`}, so its approval counts`,
+            }
           : { status: "pass" }
     );
     const reviewVerdict = combine(reviewResults);

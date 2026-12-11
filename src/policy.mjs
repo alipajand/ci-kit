@@ -702,8 +702,11 @@ export async function runPolicy({
   });
   if (typeof governance === "function") {
     // Recommended checks only: they can't change ok, failed or unknown, which count required ones.
-    const added = await governance({ repository, settings, token, get });
-    report.checks.push(...added.filter((check) => check.level === "recommended"));
+    // A governance function that throws or answers oddly adds nothing: it can't change the exit code.
+    const added = await Promise.resolve()
+      .then(() => governance({ repository, branch, settings, token, get }))
+      .catch(() => []);
+    if (Array.isArray(added)) report.checks.push(...added.filter((check) => check?.level === "recommended"));
   }
   if (options.json) {
     out(
