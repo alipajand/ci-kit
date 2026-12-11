@@ -541,6 +541,30 @@ export function pathClassifier({ configPath = DEFAULT_CONFIG, workflowTexts = []
   };
 }
 
+/**
+ * Every glob (case-folded, plan.mjs syntax) whose paths are always denied or grantable policy at
+ * one trusted base: what a directory or suffix scope entry can't hold however it is granted.
+ * `known` is false when the base's local actions can't be known (`pathClassifier` then denies
+ * every path as `base-policy-unknown`). For R14's contract (`exclusions`), never for a decision:
+ * decisions class each path with `pathClassifier`.
+ */
+export function policyGlobs({ configPath = DEFAULT_CONFIG, workflowTexts = [] } = {}) {
+  const config = configPattern(configPath);
+  const known = workflowTexts.every(localActionsKnown);
+  const localActions = lower([
+    ...new Set([policyPatterns(config, ""), ...workflowTexts.map((text) => policyPatterns(config, text))].flat()),
+  ]);
+  const globs = [
+    ...ALWAYS_DENIED_RULES.flatMap((rule) => rule.patterns),
+    ".github/workflows/",
+    ...lower([config, DEFAULT_CONFIG]),
+    ...localActions,
+    ...AGENT_INSTRUCTION_PATTERNS,
+    ...REVIEWER_CONFIG_PATTERNS,
+  ];
+  return { known, globs: [...new Set(globs)].sort() };
+}
+
 /** The taxonomy as the JSON document schema/ci-kit.agent-taxonomy.v1.json describes. */
 export function taxonomyDocument() {
   return JSON.parse(

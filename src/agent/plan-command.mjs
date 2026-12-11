@@ -17,6 +17,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { parseConfig } from "../config.mjs";
+import { isPlainBranch } from "../github.mjs";
 import { changeGraph } from "../explain.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { CODEOWNERS_PATHS, ownersFor } from "../settings.mjs";
@@ -36,8 +37,8 @@ import { gitBlobId, sha256, strictJsonProblem, taxonomyBinding } from "./grants.
 import { parseScope, scopeWithin, allows } from "./scope.mjs";
 import { encodingOf, ignoreLinesFact } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
-import { kindOf, pathKey } from "./taxonomy.mjs";
-import { preChange, scopeProblem, shapeOf } from "./verification.mjs";
+import { kindOf, pathClassifier, pathKey, policyGlobs } from "./taxonomy.mjs";
+import { couldMatch, postChange, preChange, scopeProblem, shapeOf } from "./verification.mjs";
 
 const { version: CI_KIT_VERSION } = createRequire(import.meta.url)("../../package.json");
 
@@ -266,7 +267,7 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
       contract: "ci-kit.authorization/v1",
       action,
       decision: record.decision,
-      digest: sha256(new TextEncoder().encode(authorizationJson(record))),
+      digest: capabilityDigest(record),
     });
     if (record.decision !== "allow") {
       problems.push(`${action} is denied: ${record.reason} (step ${record.step}): ${record.detail}`);
@@ -304,6 +305,31 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
       digest: codeowners.digest ?? null,
     },
   ];
+  // What a directory or suffix entry can't hold however it is granted: every always-denied or
+  // grantable-policy glob it could reach, denied per object at every write. An exact entry is
+  // classed exactly, and an exact policy path (kind ci) is a policy change.
+  let exclusions = [];
+  let policyChange = false;
+  if (base.unknown || !Array.isArray(base.workflows)) {
+    exclusions = ["**"];
+    notes.push("the base's policy paths are unknown, so every path in scope is excluded");
+  } else {
+    const workflowTexts = base.workflows.map((file) => decoder.decode(file.bytes));
+    const configPath = base.configPath ?? ".github/ci-kit.json";
+    const { known, globs } = policyGlobs({ configPath, workflowTexts });
+    const classOf = pathClassifier({ configPath, workflowTexts });
+    if (!known) exclusions = ["**"];
+    else {
+      const reached = new Set();
+      for (const entry of entries.filter((item) => item.form !== "exact")) {
+        const { prefix, suffix } = shapeOf(entry);
+        const folded = { prefix: pathKey(prefix), suffix: pathKey(suffix) };
+        for (const glob of globs) if (couldMatch(glob, folded)) reached.add(glob);
+      }
+      exclusions = [...reached].sort();
+    }
+    policyChange = entries.some((entry) => entry.form === "exact" && classOf(entry.path).class === "grantable-policy");
+  }
   const binding = taxonomyBinding();
   const derived = {
     repository: { name: repository, id: governed?.repository?.id ?? 0 },
@@ -317,8 +343,9 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     capabilities,
     affected: graphUnknown ? { workspaces: [], components: [], uncertain: true } : affectedOf(entries, graph, unknown),
     required: requiredOf(pre, floor),
+    exclusions,
     review: reviewOf(entries, codeowners.text ?? null),
-    policyChange: false,
+    policyChange,
   };
   if (codeowners.unknown) problems.push("CODEOWNERS can't be read, so review.required can't be derived");
   if (actor === null) problems.push("the identity is unknown, so no capability can be decided for it");
@@ -326,8 +353,21 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     derived,
     problems,
     notes,
-    context: { loaded, base, config, commit, ref, governed, policy, implementation, actor },
+    context: { loaded, base, config, commit, ref, governed, policy, implementation, actor, graph, unknown, pre },
   };
+}
+
+/**
+ * A decision record's digest for the contract, without where the identity was authenticated from:
+ * the same identity decided the same way digests the same whether its token (`agent plan`) or the
+ * pull request it opened (`--check --pull-request`) established it. The actor's id and type, the
+ * decision, its reason, rule, paths and objects all stay in.
+ */
+export function capabilityDigest(record) {
+  const actor = record.actor && typeof record.actor === "object" ? { ...record.actor } : record.actor;
+  if (actor && typeof actor === "object") delete actor.via;
+  const digests = record.digests && typeof record.digests === "object" ? { ...record.digests, context: null } : null;
+  return sha256(new TextEncoder().encode(authorizationJson({ ...record, actor, digests })));
 }
 
 /** The contract for a task: `{ exit, document }`. */
@@ -365,11 +405,19 @@ export async function checkContribution({
 }) {
   const notes = [];
   const problems = [];
+  if (claim === null || typeof claim !== "object" || Array.isArray(claim)) {
+    return { exit: 1, document: { ok: false, problems: ["the contract isn't a JSON object"], notes } };
+  }
+  const declaredBranch = claim.task?.branch;
+  if (declaredBranch !== undefined && !(typeof declaredBranch === "string" && isPlainBranch(declaredBranch))) {
+    problems.push("task.branch isn't a plain branch name");
+  }
   const task = {
-    issue: claim?.task?.issue?.number ?? null,
-    kind: claim?.task?.kind,
-    scope: Array.isArray(claim?.task?.scope) ? claim.task.scope : [],
-    branch: claim?.task?.branch,
+    issue: claim.task?.issue?.number ?? null,
+    kind: claim.task?.kind,
+    scope: Array.isArray(claim.task?.scope) ? claim.task.scope : [],
+    // A branch that isn't plain is never read or decided for: it would name another API path.
+    branch: typeof declaredBranch === "string" && isPlainBranch(declaredBranch) ? declaredBranch : undefined,
   };
   let pullFacts;
   const identityOf =
@@ -386,6 +434,11 @@ export async function checkContribution({
           }
           const pull = read.pull;
           pullFacts = { baseRef: pull.base?.ref, head: pull.head?.sha };
+          // The pull request is the contract's: its head is the branch the contract planned, in this
+          // repository (a fork's branch was never pushed under the grant's branch rules).
+          if (pull.sameRepository !== true) problems.push("the pull request's head isn't in this repository");
+          if (task.branch === undefined) problems.push("the contract plans no branch, so no pull request is its");
+          else if (pull.head?.ref !== task.branch) problems.push("the pull request's head branch isn't the contract's");
           const kind = declaredKind(pull);
           if (kind.status !== "complete") problems.push(`the pull request's kind: ${kind.reason}`);
           else if (kind.kind !== task.kind) problems.push("the pull request's declared kind isn't the contract's");
@@ -421,6 +474,7 @@ export async function checkContribution({
   const { context } = result;
 
   // The change, held to the scope and judged by the evaluator over its actual objects.
+  let after;
   if (head !== undefined) {
     const objects =
       COMMIT.test(context.commit ?? "") && configPathKnown(context)
@@ -456,6 +510,40 @@ export async function checkContribution({
       );
       if (record.decision !== "allow")
         problems.push(`the change is denied: ${record.reason} (step ${record.step}): ${record.detail}`);
+      // After the change: the union of the contract's requirement, the floors of every kind the
+      // change touches and the actual change's plan. A change that needs more than the contract
+      // planned fails: the contract understated it, and a narrower plan is never accepted.
+      if (context.config && context.pre && !context.pre.error) {
+        const changedFiles = [
+          ...new Set(
+            objects.objects.flatMap((object) => [object.old, object.new]).filter((p) => typeof p === "string")
+          ),
+        ].sort();
+        const computed = postChange(context.config, {
+          required: context.pre,
+          kind: task.kind,
+          changedFiles,
+          baseRef: context.ref,
+          workspaces: context.graph,
+          unknown: context.unknown,
+        });
+        const selected = (plan) =>
+          Object.keys(plan.jobs ?? {})
+            .filter((job) => plan.jobs[job])
+            .sort();
+        after = { mode: computed.mode, jobs: selected(computed), floors: computed.floors };
+        const planned = new Set(selected(context.pre));
+        const more = after.jobs.filter((job) => !planned.has(job));
+        if (computed.mode === "full" && context.pre.mode !== "full") {
+          problems.push(
+            `the change needs full verification, which the contract doesn't plan (floors: ${after.floors.join(", ")})`
+          );
+        } else if (more.length > 0) {
+          problems.push(`the change needs jobs the contract doesn't plan: ${more.join(", ")}`);
+        }
+      } else {
+        notes.push("the after-change requirement can't be computed without the base's config and graph");
+      }
     }
   }
 
@@ -487,23 +575,7 @@ export async function checkContribution({
     }
   }
 
-  // With --pull-request the identity is authenticated through the pull request, not the caller's
-  // token, so each record's authentication source differs from the contract's and so does its
-  // digest: capabilities are then compared by action and decision.
-  let derivedForCheck = result.derived;
-  if (number !== undefined && Array.isArray(claim?.capabilities)) {
-    const decisions = (list) => JSON.stringify(list.map((item) => [item?.action, item?.decision]));
-    if (decisions(claim.capabilities) === decisions(result.derived.capabilities)) {
-      derivedForCheck = { ...result.derived, capabilities: claim.capabilities };
-      notes.push("capabilities were compared by action and decision: the identity was bound through the pull request");
-    }
-  }
-  const recomputed = buildContribution({
-    derived: derivedForCheck,
-    task: taskOf(task),
-    evidence: levels,
-    recomputation: recomputation.result,
-  });
+  const recomputed = buildContribution({ derived: result.derived, task: taskOf(task) });
   let tip;
   try {
     const sha = await readers.grants.branchTip(repository, claim?.base?.ref);
@@ -543,6 +615,7 @@ export async function checkContribution({
       freshness: verdict.freshness,
       recomputation: recomputation.result,
       evidence: levels,
+      ...(after ? { after } : {}),
       findings,
       problems: verdict.problems,
       notes,

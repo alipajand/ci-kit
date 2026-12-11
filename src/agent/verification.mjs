@@ -206,6 +206,12 @@ export function preChange(config, { scope, kind, baseRef = "", workspaces = [], 
   if ((config.fullBranches ?? []).includes(baseRef)) return done(full(config, `pull request into ${baseRef}`));
   const exacts = parsed.entries.filter((entry) => entry.form === "exact").map((entry) => entry.path);
   const unbounded = parsed.entries.filter((entry) => entry.form !== "exact");
+  // An exact path another kind owns (a lockfile, an infrastructure root) brings that kind's floor
+  // before the change, as postChange does after it: declaring `code` can't plan a lockfile lower.
+  const touched = touchedFloors(exacts, workspaces).map((id) => kindOf(id)?.floor ?? "full");
+  if (touched.includes("full")) {
+    return done(full(config, `${touchedFloors(exacts, workspaces).join(", ")} in scope requires full verification`));
+  }
   const parts = [];
   if (unbounded.length === 0) {
     let plan = planOf(config, exacts, graph);

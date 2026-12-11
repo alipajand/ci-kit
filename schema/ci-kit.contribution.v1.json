@@ -15,6 +15,7 @@
     "capabilities",
     "task",
     "affected",
+    "exclusions",
     "verification",
     "review",
     "plan",
@@ -235,6 +236,11 @@
         }
       }
     },
+    "exclusions": {
+      "description": "Derived. Every always-denied or grantable-policy glob (case-folded) a directory or suffix entry of task.scope could reach: a path matching one is denied at every write, however the entry is granted. [\"**\"] when the base's policy paths are unknown.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "affected": {
       "description": "Derived. The workspaces and components the scope can reach; uncertain requires full verification.",
       "type": "object",
@@ -293,7 +299,7 @@
           }
         },
         "evidence": {
-          "description": "Each evidence document's levels, each its own result: consistency (level 2), execution (level 3), provenance (level 4, unknown without an authenticated binding of the exact bytes). claim is asserted.",
+          "description": "Derived, and empty in this version: a contract carries no check's result. agent plan --check --evidence reports each document's levels in its own document (schema/ci-kit.agent-plan.v1.json), and a contract claiming any is inconsistent. The item shape is kept for a later version.",
           "type": "array",
           "items": {
             "type": "object",
@@ -322,8 +328,8 @@
           }
         },
         "recomputation": {
-          "description": "Level 5, about the change, never about a document: the pinned verifier App's check run on the head, counted only when its external_id records exactly base.sha (#112).",
-          "enum": ["pass", "fail", "unknown", "not-active"]
+          "description": "Derived, and not-active in this version: a contract carries no check's result. agent plan --check reports the verifier's recomputation on the head (level 5: the pinned verifier App's check run, counted only when its external_id records exactly base.sha, #112) in its own document.",
+          "enum": ["not-active"]
         }
       }
     },

@@ -197,6 +197,9 @@ async function targetOf(action, options, { reader, root, grants }) {
  * Runs `ci-kit agent <argv>`. `reader` and `grantsReader` are the API reads (tests pass their
  * own); `root` is the clone that `--base`/`--head` and `--artifact` are read in.
  */
+/** Whether readBounded's error is a file that couldn't be read (exit 4), not one that isn't valid (2). */
+const unreadable = (error) => /can't be read|isn't a regular file|larger than/.test(error);
+
 /**
  * `agent findings import`: a tool's JSON output as findings, and with `--contract` the contract
  * with them appended (findings are asserted and outside the digest, so it doesn't change). Reads
@@ -215,7 +218,7 @@ function runFindings(options, { out, err }) {
     const claim = readClaim(options.contract);
     if (claim.error) {
       err(`ci-kit agent: ${printable(claim.error)}`);
-      return /can't be read|isn't a regular file|larger than/.test(claim.error) ? EXIT.environment : EXIT.usage;
+      return unreadable(claim.error) ? EXIT.environment : EXIT.usage;
     }
     if (claim.claim === null || typeof claim.claim !== "object" || Array.isArray(claim.claim)) {
       err("ci-kit agent: the contract isn't a JSON object");
@@ -290,7 +293,7 @@ export async function runAgent({
       const read = readClaim(options.check);
       if (read.error) {
         err(`ci-kit agent: ${printable(read.error)}`);
-        return EXIT.usage;
+        return unreadable(read.error) ? EXIT.environment : EXIT.usage;
       }
       result = await checkContribution({
         repository: options.repository,

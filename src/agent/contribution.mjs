@@ -36,13 +36,25 @@ export const DERIVED_FIELDS = Object.freeze([
   "/agent/identity",
   "/capabilities",
   "/affected",
+  "/exclusions",
   "/verification/required",
+  // A contract carries no check's result: these are always what ci-kit writes (no evidence, the
+  // recomputation not active, independent review required), and `--check` reports results in its
+  // own document. Compared like every derived field, so a contract can't claim a result.
+  "/verification/evidence",
+  "/verification/recomputation",
   "/review/required",
+  "/review/independent",
+  "/review/ownerReview",
+  "/review/policyChange",
 ]);
 export const DECLARED_FIELDS = Object.freeze(["/task"]);
 
 // C0, C1, DEL, and the bidirectional and invisible formatting characters a step can't hold.
-const FORBIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u;
+// Every C0 control (tab and line feed too: a step is one line), C1, DEL, the soft hyphen, the
+// line and paragraph separators, and the bidirectional, invisible and tag characters.
+const FORBIDDEN =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 
 const at = (document, pointer) =>
   pointer
@@ -110,8 +122,6 @@ export function buildContribution({
   plan = { provenance: "agent", steps: [] },
   findings = [],
   drafts = [],
-  evidence = [],
-  recomputation = "not-active",
 }) {
   const document = {
     version: CONTRIBUTION_CONTRACT,
@@ -124,7 +134,8 @@ export function buildContribution({
     capabilities: derived.capabilities,
     task,
     affected: derived.affected,
-    verification: { required: derived.required, evidence, recomputation },
+    exclusions: derived.exclusions ?? [],
+    verification: { required: derived.required, evidence: [], recomputation: "not-active" },
     review: {
       required: derived.review,
       independent: derived.independent ?? { required: true, excluded: ["author", "known-agents", "dispatcher"] },
@@ -182,15 +193,15 @@ export function freshnessOf(claim, { tip, policies, pull, head }) {
   const unknown = [];
   if (typeof tip?.sha !== "string")
     unknown.push(`the base branch's tip wasn't read${tip?.unknown ? ` (${tip.unknown})` : ""}`);
-  else if (tip.sha !== claim.base?.sha) stale.push("the base branch has moved past the contract's base");
+  else if (tip.sha !== claim?.base?.sha) stale.push("the base branch has moved past the contract's base");
   if (!Array.isArray(policies)) unknown.push("the current policy digests weren't read");
-  else if (canonicalJson(policies) !== canonicalJson(claim.policies ?? null))
+  else if (canonicalJson(policies) !== canonicalJson(claim?.policies ?? null))
     stale.push("a policy changed since the contract");
   if (pull !== undefined) {
     if (pull === null || typeof pull.baseRef !== "string" || typeof pull.head !== "string") {
       unknown.push("the pull request wasn't read");
     } else {
-      if (pull.baseRef !== claim.base?.ref) stale.push("the pull request was retargeted to another base");
+      if (pull.baseRef !== claim?.base?.ref) stale.push("the pull request was retargeted to another base");
       if (pull.head !== head) stale.push("--head isn't the pull request's current head");
     }
   }
