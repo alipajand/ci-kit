@@ -431,6 +431,16 @@ describe("agent replay: the creation baseline", () => {
     assert.deepEqual({ ...answer }, { status: "complete", rule: "a", tip: SHA("c") });
   });
 
+  it("rule (a) is unknown when two baseline entries in one second before the creation end differently", () => {
+    const answer = creationBaseline({
+      creation,
+      baseline: baseline([entry(6, 10, "push", SHA("d")), entry(5, 10, "pr_merge", SHA("c"))]),
+      repositoryActivity,
+      assumptions: ASSUMED,
+    });
+    assert.equal(answer.status, "unknown");
+  });
+
   it("rule (a) fails on a deletion or an unrecognized type before the creation", () => {
     for (const type of ["branch_deletion", "unrecognized"]) {
       const answer = creationBaseline({
@@ -616,6 +626,17 @@ describe("agent replay: events and evaluations", () => {
       "unknown"
     );
     assert.equal(openingHead(pull(1, { createdAt: T(5) }), { status: "unknown" }).status, "unknown");
+  });
+
+  // #113 review: the listing order within a second isn't documented, so it can't pick the head.
+  it("is unknown when two entries in one second before the opening end at different commits", () => {
+    const tied = activity(entry(2, 3, "force_push", SHA("b")), entry(1, 3, "push", SHA("a")));
+    assert.equal(openingHead(pull(1, { createdAt: T(5) }), tied).status, "unknown");
+    const agreeing = activity(entry(2, 3, "push", SHA("a")), entry(1, 3, "push", SHA("a")));
+    assert.equal(openingHead(pull(1, { createdAt: T(5) }), agreeing).head, SHA("a"));
+    // An older second doesn't tie with the newest one.
+    const ordered = activity(entry(2, 3, "push", SHA("b")), entry(1, 2, "push", SHA("a")));
+    assert.equal(openingHead(pull(1, { createdAt: T(5) }), ordered).head, SHA("b"));
   });
 
   it("makes an agent's merge pr.merge and its deletion unknown, and an unclassified actor unknown", () => {

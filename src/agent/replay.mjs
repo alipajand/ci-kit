@@ -53,6 +53,20 @@ export function earlier(t, u) {
   return t < u;
 }
 
+/**
+ * Whether `chosen` is the last entry before a point only by listing order: another entry in its
+ * second ends at another commit, or is a deletion or an unrecognized type. The order within a
+ * second isn't documented (src/agent/activity.mjs), so such a pair can't be ordered (#113 review).
+ */
+function tiedInSecond(entries, chosen) {
+  return entries.some(
+    (entry) =>
+      entry !== chosen &&
+      earlier(entry.time, chosen.time) === "unknown" &&
+      (entry.after !== chosen.after || entry.type === "branch_deletion" || entry.type === "unrecognized")
+  );
+}
+
 /** The events of a timeline, checked: complete, nothing unrecognized, in time order. */
 function timelineEvents(timeline) {
   if (timeline?.status !== "complete" || !Array.isArray(timeline.events)) {
@@ -325,6 +339,9 @@ export function creationBaseline({ creation, baseline, repositoryActivity, assum
     if (order === false) later = true;
   }
   if (prior !== null) {
+    if (tiedInSecond(entries, prior)) {
+      return unknown("two baseline entries in one second before the creation end differently, and can't be ordered");
+    }
     if (prior.type === "branch_deletion" || prior.type === "unrecognized") {
       return unknown("the baseline branch's last activity before the creation is a deletion or unrecognized");
     }
@@ -343,8 +360,9 @@ export function creationBaseline({ creation, baseline, repositoryActivity, assum
 /**
  * A pull request's opening head (R15, "Opening a pull request is judged on its own"): the `after`
  * of the last activity of any type on the branch before its `created_at`, ordered against it. A
- * deletion, an unrecognized type, an entry in the opening's second, an incomplete listing or no
- * earlier activity at all is `unknown`.
+ * deletion, an unrecognized type, an entry in the opening's second, another entry in the chosen
+ * entry's second that ends elsewhere, an incomplete listing or no earlier activity at all is
+ * `unknown`.
  */
 export function openingHead(pull, activity) {
   if (activity?.status !== "complete") return unknown("the branch's activity wasn't read completely");
@@ -354,6 +372,9 @@ export function openingHead(pull, activity) {
     if (order === false) continue;
     if (entry.type === "branch_deletion" || entry.type === "unrecognized" || entry.after === null) {
       return unknown("the last activity before the opening doesn't establish a head");
+    }
+    if (tiedInSecond(activity.entries, entry)) {
+      return unknown("two entries in one second before the opening end differently, and can't be ordered");
     }
     return Object.freeze({ status: "complete", head: entry.after, entry: entry.id });
   }
