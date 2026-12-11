@@ -47,6 +47,23 @@
         "floors": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "pushes": {
+      "description": "With --check --pull-request: whether every push to the head branch is the contract's identity's or a person's. `bound`, `deny` (another current entry pushed) or `unknown` (the listing isn't current or complete, which needs assumption A1, or an actor isn't matched).",
+      "type": "object",
+      "required": ["status", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": ["bound", "deny", "unknown"]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "findings": {
       "description": "command check: what the contract's asserted findings raise (schema/ci-kit.agent-findings.v1.json, raised). Findings only add: review, or full verification over the contract's derived requirement.",
       "type": "object",

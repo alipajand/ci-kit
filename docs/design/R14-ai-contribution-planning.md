@@ -234,6 +234,8 @@ Without network access, or when a read fails or is incomplete, the results that 
 
 **`--check` exits 1 when freshness is `stale` or `unknown`** (owner decision on #100). Historical consistency doesn't establish current authorization. ci-kit never silently regenerates a stale contract, and never permits a mutation with one: R15 revalidates the current policy and repository state before every mutation, and CI result judges the change against the current base.
 
+**As implemented, pushes after the pull request opened** (#113 review, finding A). `--check --pull-request` binds every push in the head ref's activity to the contract's entry, as the pull request reads table says, and reports it as `pushes` (`bound`, `deny` or `unknown`). The binding needs the listing to be current (R15's head check, ending at `--head`) and complete (W1, which needs assumption A1). Without A1 it is `unknown`, and `--check --pull-request` exits 1. The checks never pass a head they didn't read: freshness is `stale` when `--head` isn't the pull request's head, the change and the after-change requirement are computed from `--head`'s objects, and R15's `agent check` judges each agent push and the cumulative change itself, with no contract.
+
 ## Integrations
 
 agent-readiness-kit, agent-context-doctor and agent-pr-reviewer-lite run outside ci-kit, as they do in the template's `agents` job. ci-kit reads their JSON output only, through pure importers in `src/agent/findings/`:
