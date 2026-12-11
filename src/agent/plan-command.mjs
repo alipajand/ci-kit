@@ -32,7 +32,10 @@ import {
   recomputationFor,
   requiredOf,
 } from "./contribution.mjs";
-import { actorOf, baseOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
+import { actorOf, appMappingOf, baseOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
+import { classifyIdentity } from "./classify.mjs";
+import { loadGrantsHistory } from "./history.mjs";
+import { UNESTABLISHED, headCheck, nameWitness } from "./replay.mjs";
 import { gitBlobId, sha256, strictJsonProblem, taxonomyBinding } from "./grants.mjs";
 import { parseScope, scopeWithin, allows } from "./scope.mjs";
 import { encodingOf, ignoreLinesFact } from "./facts.mjs";
@@ -402,6 +405,7 @@ export async function checkContribution({
   env,
   readers,
   loadGrants,
+  assumptions = UNESTABLISHED,
 }) {
   const notes = [];
   const problems = [];
@@ -420,6 +424,7 @@ export async function checkContribution({
     branch: typeof declaredBranch === "string" && isPlainBranch(declaredBranch) ? declaredBranch : undefined,
   };
   let pullFacts;
+  let pullRepo;
   const identityOf =
     number === undefined
       ? undefined
@@ -434,6 +439,7 @@ export async function checkContribution({
           }
           const pull = read.pull;
           pullFacts = { baseRef: pull.base?.ref, head: pull.head?.sha };
+          if (pull.sameRepository === true) pullRepo = repo;
           // The pull request is the contract's: its head is the branch the contract planned, in this
           // repository (a fork's branch was never pushed under the grant's branch rules).
           if (pull.sameRepository !== true) problems.push("the pull request's head isn't in this repository");
@@ -468,6 +474,30 @@ export async function checkContribution({
           };
         };
   const result = await derive({ repository, task, root, env, readers, loadGrants, identityOf });
+  // Every agent push to the head is the contract's identity's (R14, "Before and after a pull request
+  // exists"; R15 agent check steps 1 and 6). The content check below judges what the head holds, not
+  // who pushed it, so it can't stand in for this (#113 review, finding A).
+  let pushes;
+  if (number !== undefined) {
+    pushes =
+      pullRepo === undefined || task.branch === undefined || result.context?.loaded?.status !== "loaded"
+        ? { status: "unknown", reasons: ["the pull request's pushes weren't read"] }
+        : await bindPushes({
+            claim,
+            loaded: result.context.loaded,
+            repo: pullRepo,
+            branch: task.branch,
+            head,
+            readers,
+            assumptions,
+          });
+    if (pushes.status === "deny")
+      problems.push(`a push to the head isn't the contract's identity's: ${pushes.reasons.join("; ")}`);
+    else if (pushes.status === "unknown")
+      problems.push(
+        `not every push to the head is shown to be the contract's identity's: ${pushes.reasons.join("; ")}`
+      );
+  }
   if (result.exit) return { exit: result.exit, document: { ok: false, problems, notes: result.notes } };
   notes.push(...result.notes);
   problems.push(...result.problems);
@@ -616,11 +646,89 @@ export async function checkContribution({
       recomputation: recomputation.result,
       evidence: levels,
       ...(after ? { after } : {}),
+      ...(pushes ? { pushes } : {}),
       findings,
       problems: verdict.problems,
       notes,
     },
   };
+}
+
+/**
+ * The pull request's pushes, bound to the contract's identity: the reads `pushBinding` judges. The
+ * identity's entry, the grants file's history and each App entry's mapping are read as R15's
+ * `agent check` reads them, and the head ref's activity, the branch's head and its pull requests.
+ */
+async function bindPushes({ claim, loaded, repo, branch, head, readers, assumptions }) {
+  const current = loaded.policy;
+  const history = await loadGrantsHistory({ load: loaded, reader: readers.grants });
+  const mappings = new Map();
+  for (const agent of current.agents) {
+    if (agent.identity.type === "app")
+      mappings.set(agent.identity.appSlug, await appMappingOf(readers.context, agent.identity));
+  }
+  const [activity, branchHead, pulls] = await Promise.all([
+    readers.activity.activity(repo, { ref: `refs/heads/${branch}` }),
+    readers.activity.head(repo, branch),
+    readers.activity.pullsForHead(repo, branch),
+  ]);
+  return pushBinding({
+    identity: claim?.agent?.identity,
+    current,
+    history,
+    mappings,
+    activity,
+    branchHead,
+    pulls,
+    head,
+    assumptions,
+  });
+}
+
+/**
+ * Whether every agent push to the head branch is the contract's identity's: `{ status, reasons }`,
+ * `bound`, `deny` or `unknown`. Pure.
+ *
+ * - The contract's identity must match exactly one current entry (a user by `userId`, an App by
+ *   `appId`).
+ * - The listing must be current: R15's head check, ending at `--head`.
+ * - It must be the branch name's whole history: W1, which needs assumption A1. Without A1, which
+ *   production doesn't establish, the binding is `unknown`: an aged-out push can't be shown to be
+ *   the identity's.
+ * - Each entry's actor is classified with the grants history. The contract's entry passes, and so
+ *   does a person (R15 audits a person's push). Another current entry is a deny. A former or
+ *   unmatched agent, or an actor that can't be classified, is `unknown`.
+ */
+export function pushBinding({ identity, current, history, mappings, activity, branchHead, pulls, head, assumptions }) {
+  const unknown = (reason) => Object.freeze({ status: "unknown", reasons: [reason] });
+  const entries = (current?.agents ?? []).filter((agent) =>
+    identity?.type === "user"
+      ? agent.identity.type === "user" && agent.identity.userId === identity.id
+      : identity?.type === "app" && agent.identity.type === "app" && agent.identity.appId === identity.id
+  );
+  if (entries.length !== 1) return unknown("the contract's identity isn't exactly one entry of the current grants");
+  const consistent = headCheck(activity, branchHead);
+  if (consistent.status !== "complete") return unknown(consistent.reason);
+  if (consistent.head !== head) return unknown("the head ref's newest activity doesn't end at --head");
+  const witness = nameWitness({ activity, head: branchHead, pulls, assumptions });
+  if (witness.status !== "complete")
+    return unknown(`the branch's push history isn't shown complete: ${witness.reason}`);
+  const denies = [];
+  const unknowns = [];
+  for (const entry of [...activity.entries].reverse()) {
+    const role = classifyIdentity({ via: "activity-actor", ...entry.actor }, { current, history, mappings });
+    if (role.role === "person") continue;
+    if (role.role === "current-agent") {
+      if (role.entry !== entries[0].id) denies.push(`activity ${entry.id} is entry ${role.entry}'s`);
+    } else if (role.role === "former-agent" || role.role === "agent-unmatched") {
+      unknowns.push(`activity ${entry.id} is an agent identity no single current entry matches (${role.role})`);
+    } else {
+      unknowns.push(`activity ${entry.id}'s actor couldn't be classified: ${role.reason}`);
+    }
+  }
+  if (denies.length > 0) return Object.freeze({ status: "deny", reasons: [...denies, ...unknowns] });
+  if (unknowns.length > 0) return Object.freeze({ status: "unknown", reasons: unknowns });
+  return Object.freeze({ status: "bound", reasons: [] });
 }
 
 /** Whether the base's config path is known, so the change's objects can be read. */
