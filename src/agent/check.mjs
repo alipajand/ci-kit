@@ -30,21 +30,22 @@
 import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import { attributionOf, classifyIdentity, classifyPullRequest } from "./classify.mjs";
-import { appMappingOf, baseOf, commitOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
+import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import {
   UNESTABLISHED,
   agentEvents,
-  creationBaseline,
   draftAt,
   draftHistory,
-  evaluations,
   headCheck,
   openAt,
   openIntervals,
   readyTransitions,
 } from "./replay.mjs";
+import { decisionOf, judgeEvent, objectReader, readBaseline, resolver } from "./judge.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
+
+export { decisionOf };
 
 export const CHECK_CONTRACT = "ci-kit.agent-check/v1";
 
@@ -126,17 +127,6 @@ function authorFact(pull, role, current) {
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
   return "unknown";
-}
-
-/**
- * The audit's form of an evaluator record. A deny for a fact that couldn't be read
- * (`context-unknown`, after the hard denials) is `unknown`: the audit can't say the change was
- * outside the grant, only that it couldn't establish it. Both exit 1.
- */
-export function decisionOf(record) {
-  if (record.decision === "allow") return { decision: "allow", withinCurrentGrant: true };
-  if (record.reason === "context-unknown") return { decision: "unknown", withinCurrentGrant: null };
-  return { decision: "deny", withinCurrentGrant: false };
 }
 
 /** The verdict over every decision: any deny is a deny, else any unknown is unknown, else allow. */
@@ -273,14 +263,7 @@ export async function agentCheck({
   const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
   const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
   const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
-  const objectsFor = (from, to) => {
-    const a = commitOf(root, from);
-    const b = commitOf(root, to);
-    if (!a || !b) return "unknown";
-    if (configPath === undefined) return "unknown";
-    const diff = objectsBetween(root, a, b, { configPath, resultJob });
-    return diff.unknown ? "unknown" : diff.objects;
-  };
+  const objectsFor = objectReader(root, { configPath, resultJob });
 
   // Step 4: the declared kind.
   const kind = declaredKind(pull);
@@ -338,25 +321,13 @@ export async function agentCheck({
   if (events.status !== "complete") {
     unknownDecision(6, events.reason);
   } else {
-    // The baseline evidence for creations and openings: the base branch's protection, every
-    // activity on it, its tip and the repository's activity. Read only when assumption A1 holds,
-    // since without it no rule can use them.
-    let baseline = {
-      status: "unknown",
-      reason: "creation and opening baselines need assumption A1, which isn't established",
-    };
-    if (assumptions.gapFree === true) {
-      const [baseProtected, baseActivity, repositoryActivity, tip] = await Promise.all([
-        protectionOf(readers.context, repository, pull.base.ref),
-        readers.activity.activity(repo, { ref: `refs/heads/${pull.base.ref}` }),
-        readers.activity.activity(repo),
-        readers.activity.head(repo, pull.base.ref),
-      ]);
-      baseline = {
-        status: "complete",
-        evidence: { baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha }, repositoryActivity },
-      };
-    }
+    const baseline = await readBaseline({
+      readers,
+      repo,
+      repository,
+      baseRef: pull.base.ref,
+      assumptions,
+    });
     const context = {
       branch,
       protected: protectedBranch,
@@ -368,69 +339,24 @@ export async function agentCheck({
       baselineOf: () => baseline,
       openedAsDraft: (item) => histories.get(item.number)?.draft?.opening === "draft",
     };
-    // Where an evaluation's objects come from, read: a push's own difference, or the difference
-    // from a merge base with a trusted baseline tip, read through GitHub's compare.
-    const resolve = async (objects) => {
-      if (objects.kind === "direct") return objectsFor(objects.before, objects.after);
-      if (objects.kind === "none") return [];
-      let tip = objects.tip;
-      if (tip === undefined) {
-        const at =
-          baseline.status === "complete"
-            ? creationBaseline({ creation: { time: objects.at }, ...baseline.evidence, assumptions })
-            : baseline;
-        if (at.status !== "complete") return "unknown";
-        tip = at.tip;
-      }
-      const merged = await readers.activity.mergeBase(repo, objects.head, tip);
-      if (typeof merged?.sha !== "string") return "unknown";
-      const found = objectsFor(merged.sha, objects.head);
-      // An empty comparison is never authorization.
-      return Array.isArray(found) && found.length === 0 ? "unknown" : found;
-    };
+    const resolve = resolver({
+      objectsFor,
+      baseline,
+      assumptions,
+      mergeBase: (a, b) => readers.activity.mergeBase(repo, a, b),
+    });
     for (const event of events.events) {
-      const subject = event.kind === "opening" ? event.pull.author : event.entry.actor;
-      const actor = evaluatorActor(event.role, subject, current);
-      const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
-      for (const evaluation of evaluations(event, context)) {
-        const shown = {
-          step: 6,
-          event: { kind: event.kind, ...where },
-          action: evaluation.action ?? null,
-          actor: { role: event.role.role, entry: event.role.entry ?? null },
-        };
-        if (evaluation.status === "unknown") {
-          unknownDecision(6, evaluation.reason, shown);
-          continue;
-        }
-        if (actor === null) {
-          unknownDecision(6, "the agent identity matches no single entry", shown);
-          continue;
-        }
-        const objects = await resolve(evaluation.objects);
-        let target = evaluation.target;
-        if (evaluation.action === "pr.update-draft") {
-          const item = listed.find((p) => p.number === evaluation.pull);
-          target = { ...target, author: authorFact(item, openerOf(item), current) };
-        }
-        if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
-          decisions.push({
-            ...shown,
-            decision: "deny",
-            reason: "an agent opened the pull request as a non-draft",
-            withinCurrentGrant: false,
-            authorization: null,
-          });
-          continue;
-        }
-        const record = evaluate(evaluation.action, actor, target, objects);
-        decisions.push({
-          ...shown,
-          ...decisionOf(record),
-          reason: record.reason ?? "allowed",
-          authorization: record,
-        });
-      }
+      const judged = await judgeEvent(event, {
+        context,
+        resolve,
+        evaluate,
+        actorOf: (e) => evaluatorActor(e.role, e.kind === "opening" ? e.pull.author : e.entry.actor, current),
+        authorOf: (n) => {
+          const item = listed.find((p) => p.number === n);
+          return authorFact(item, openerOf(item), current);
+        },
+      });
+      for (const { decision } of judged) decisions.push({ step: 6, ...decision });
     }
   }
 

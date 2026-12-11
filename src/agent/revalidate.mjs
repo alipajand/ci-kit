@@ -1,0 +1,502 @@
+/**
+ * Pre-write revalidation and acknowledgement recovery (R15, "Revalidation before every
+ * mutation", "An unconfirmed push", "An event that can't be established can't be acknowledged").
+ *
+ * This module decides whether an agent's next remote write **may** happen; it performs none. It
+ * has no writer, no command calls it, and every read goes through the injected readers
+ * (`apiGrantsReader`, `apiContextReader`, `apiActivityReader`). Nothing here pushes, opens,
+ * comments or marks anything ready.
+ *
+ * `revalidate` runs before a write, `confirm` after one. Both:
+ * 1. re-read the grants at their trusted source's current commit (the default branch's tip);
+ * 2. read the branch name's whole retained history: its head, its activity, its pull requests in
+ *    every state with their timelines and reviews; a read that fails is `unknown` and retried;
+ * 3. require the completeness witness W1 (src/agent/replay.mjs), which needs assumption A1: an
+ *    incomplete history stops the agent's writes to that name for good (`permanent`);
+ * 4. require the head check: the branch's head is the `after` of its newest activity, so the
+ *    listing has caught up with every landed push;
+ * 5. judge again every agent event in that history, with the current grants, exactly as
+ *    `agent check` step 6 does (src/agent/judge.mjs); each deny or `unknown` is a blocking event,
+ *    cleared only by its own acknowledgement (`acknowledgement`).
+ *
+ * `revalidate` then judges the proposed write: the push's own direct difference
+ * (`branch.push-draft`), an update of each pull request open on the branch now (`pr.update-draft`,
+ * with its current draft state), and the cumulative change from the current base tip to the
+ * resulting head; or, for an opening, `pr.open-draft` requested as a draft. `confirm` re-reads
+ * each pull request's draft state (a ready one is a hand-off: writes stop) and judges the
+ * cumulative change against the base the push landed on.
+ *
+ * The answer is `{ decision, retry, permanent, reasons, blocks, checks }`: `allow` only when
+ * every check allows and every blocking event is cleared. With the retention assumptions not
+ * established, as in production, W1 is `unknown` and every remote write is refused.
+ */
+
+import { verifierImplementation } from "../implementation.mjs";
+import { authorize, policyFromLoad } from "./authorize.mjs";
+import { evaluatorActor } from "./check.mjs";
+import { classifyIdentity } from "./classify.mjs";
+import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
+import { loadGrantsHistory } from "./history.mjs";
+import { decisionOf, judgeEvent, objectReader, readBaseline, resolver } from "./judge.mjs";
+import { UNESTABLISHED, agentEvents, draftHistory, earlier, headCheck, nameWitness, openIntervals } from "./replay.mjs";
+
+const COMMIT = /^[0-9a-f]{40}$/;
+
+/** The most pull requests one branch may have before revalidation is `unknown`. */
+export const REVALIDATION_LIMITS = Object.freeze({ pulls: 50 });
+
+/**
+ * What a blocking decision is about, and whether its event is established. A `pr.update-draft`
+ * or an opening is about its pull request; a `branch.push-draft`, an agent merge or anything
+ * else is about the branch. An event is established when its time is known and its commit is a
+ * full SHA: a push's or creation's `after`, an opening's reconstructed head.
+ */
+export function blockOf({ decision, event, evaluation }) {
+  const about =
+    evaluation.action === "pr.update-draft" && Number.isSafeInteger(evaluation.pull)
+      ? { type: "pull", number: evaluation.pull }
+      : event.kind === "opening"
+        ? { type: "pull", number: event.pull.number }
+        : { type: "branch" };
+  const commit = event.kind === "opening" ? (evaluation.objects?.head ?? null) : (event.entry?.after ?? null);
+  const time = event.time;
+  return {
+    ...decision,
+    about,
+    time: Number.isFinite(time) ? time : null,
+    commit: COMMIT.test(commit ?? "") ? commit : null,
+    established: Number.isFinite(time) && COMMIT.test(commit ?? ""),
+  };
+}
+
+/**
+ * Whether `block` is acknowledged: a submitted, undismissed review that meets the four conditions.
+ * 1. It is on the pull request the block is about, or, for a block about the branch, on any pull
+ *    request whose head is the branch (`branchPulls`).
+ * 2. Its `submitted_at` is strictly later than the event's time, in another second: a review in
+ *    the same second, or before the event, never counts, even of the same commit (a rewind).
+ * 3. Its commit contains the event's commit (`contains(commit, reviewCommit)`, GitHub's compare).
+ * 4. Its author is a person's account, never a current or former agent's (`roleOf`), and has
+ *    write access now (`writeAccess`).
+ *
+ * `{ status: "cleared", review }`, `{ status: "blocking", reason }`, or `{ status: "unknown",
+ * reason }` when a read it needed failed. An event that isn't established can't be acknowledged:
+ * `blocking`, `permanent`.
+ */
+export async function acknowledgement(block, { reviewsOf, branchPulls, roleOf, writeAccess, contains }) {
+  if (!block.established) {
+    return {
+      status: "blocking",
+      permanent: true,
+      reason: "an event whose time or commit can't be established can't be acknowledged",
+    };
+  }
+  const pulls = block.about.type === "pull" ? [block.about.number] : branchPulls;
+  let undetermined = null;
+  for (const number of pulls) {
+    const reviews = reviewsOf(number);
+    if (reviews?.status !== "complete") {
+      undetermined = `pull request #${number}'s reviews weren't read completely`;
+      continue;
+    }
+    for (const review of reviews.reviews) {
+      if (review.state === "DISMISSED" || review.state === "PENDING") continue;
+      if (earlier(block.time, review.time) !== true) continue;
+      const role = roleOf(review.actor);
+      if (role?.role === "unknown") {
+        undetermined = "a reviewer couldn't be classified";
+        continue;
+      }
+      if (role?.role !== "person") continue;
+      const access = await writeAccess(review.actor);
+      if (access === "unknown") {
+        undetermined = "a reviewer's write access couldn't be read";
+        continue;
+      }
+      if (access !== true) continue;
+      const contained = await contains(block.commit, review.commit);
+      if (contained === true) return { status: "cleared", review: { pull: number, id: review.id } };
+      if (contained !== false) undetermined = "whether a review's commit contains the event's couldn't be read";
+    }
+  }
+  return undetermined === null
+    ? { status: "blocking", permanent: false, reason: "no review acknowledges it" }
+    : { status: "unknown", permanent: false, reason: undetermined };
+}
+
+/** The decision over checks and blocks: deny over unknown over allow. */
+function overall(checks, blocks) {
+  if (checks.some((c) => c.decision === "deny") || blocks.some((b) => b.clearance.status === "blocking")) return "deny";
+  if (checks.some((c) => c.decision === "unknown") || blocks.some((b) => b.clearance.status === "unknown")) {
+    return "unknown";
+  }
+  return "allow";
+}
+
+/**
+ * The shared part of `revalidate` and `confirm`: steps 1 to 5. Returns either `{ done }`, a final
+ * answer, or the state the write's own checks need.
+ */
+async function assess({ repository, branch, expectedHead, readers, env, assumptions, loadGrants }) {
+  const answer = (decision, reason, { retry = false, permanent = false } = {}) => ({
+    done: { decision, retry, permanent, reasons: [reason], blocks: [], checks: [] },
+  });
+
+  // 1. The grants, at their trusted source's current commit.
+  const loaded = await loadGrants({ repository, trust: { kind: "default-branch" }, reader: readers.grants });
+  if (loaded.status === "unreadable") return answer("unknown", "the grants couldn't be read", { retry: true });
+  if (loaded.status !== "loaded") return answer("deny", `the grants are ${loaded.status}: nobody is granted anything`);
+  const governed = loaded.source?.redirectedFrom ?? loaded.source;
+  const repo = { name: repository, id: governed?.repository?.id };
+  const current = loaded.policy;
+  const history = await loadGrantsHistory({ load: loaded, reader: readers.grants });
+  if (history.status !== "complete") {
+    return answer("unknown", `the grants file's history: ${history.reason}`, { retry: true });
+  }
+  const mappings = new Map();
+  for (const agent of current.agents) {
+    if (agent.identity.type === "app")
+      mappings.set(agent.identity.appSlug, await appMappingOf(readers.context, agent.identity));
+  }
+  const classify = (subject) => classifyIdentity(subject, { current, history, mappings });
+
+  // 2. The branch name's whole retained history.
+  const [head, activity, pulls] = await Promise.all([
+    readers.activity.head(repo, branch),
+    readers.activity.activity(repo, { ref: `refs/heads/${branch}` }),
+    readers.activity.pullsForHead(repo, branch),
+  ]);
+  for (const [what, read] of [
+    ["the branch's activity", activity],
+    ["the branch's pull requests", pulls],
+  ]) {
+    if (read.status !== "complete") return answer("unknown", `${what}: ${read.reason}`, { retry: true });
+  }
+  if (head.sha === undefined && head.absent !== true) {
+    return answer("unknown", `the branch's head: ${head.unknown ?? "not read"}`, { retry: true });
+  }
+  if (pulls.pulls.length > REVALIDATION_LIMITS.pulls) {
+    return answer("unknown", `the branch has more than ${REVALIDATION_LIMITS.pulls} pull requests`, {
+      permanent: true,
+    });
+  }
+
+  // 3. The completeness witness.
+  const witness = nameWitness({ activity, head, pulls, assumptions });
+  if (witness.status !== "complete") {
+    return answer("unknown", witness.reason, {
+      retry: witness.permanent !== true,
+      permanent: witness.permanent === true,
+    });
+  }
+
+  // 4. The head check, and the head the write expects.
+  const consistent = headCheck(activity, head);
+  if (consistent.status !== "complete") return answer("unknown", consistent.reason, { retry: true });
+  const now = head.absent === true ? null : head.sha;
+  if (expectedHead !== undefined && expectedHead !== now) {
+    return answer("unknown", "the branch moved: its head isn't the one the write expects", { retry: true });
+  }
+
+  const histories = new Map();
+  const reviews = new Map();
+  for (const item of pulls.pulls) {
+    const [timeline, listed] = await Promise.all([
+      readers.activity.timeline(repo, item.number),
+      readers.activity.reviews(repo, item.number),
+    ]);
+    histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
+    reviews.set(item.number, listed);
+  }
+
+  const base = await baseOf(readers.context, repository, governed?.commit, undefined);
+  const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
+  const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
+  const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
+  const implementation = verifierImplementation(env);
+  const evaluate = (action, actor, target, objects, kind) =>
+    authorize(
+      policy,
+      { repository: { id: repo.id }, actor: actor ?? undefined, target, configPath },
+      { action, kind, objects },
+      { implementation }
+    );
+  return {
+    repo,
+    current,
+    classify,
+    head: now,
+    activity,
+    pulls,
+    histories,
+    reviews,
+    evaluate,
+    objectReaderOf: (root) => objectReader(root, { configPath, resultJob }),
+    defaultBranch: governed?.ref ?? null,
+  };
+}
+
+/** Step 5: every agent event judged again, with its blocks and their acknowledgements. */
+async function replayBlocks(state, { readers, repository, branch, root, kind, assumptions }) {
+  const { repo, current, classify, activity, pulls, histories, reviews, evaluate } = state;
+  const roleOf = (account) => classify({ via: "activity-actor", ...account });
+  const openerOf = (item) => classify({ via: "pull-request-author", ...item.author });
+  const events = agentEvents({ activity, pulls, roleOf, openerOf });
+  if (events.status !== "complete") return { status: "unknown", reason: events.reason };
+  const protectedBranch = await protectionOf(readers.context, repository, branch);
+  const objectsFor = state.objectReaderOf(root);
+  const baseRefOf = (event) => (event.kind === "opening" ? event.pull.base.ref : state.defaultBranch);
+  const blocks = [];
+  for (const event of events.events) {
+    const baseline = await readBaseline({ readers, repo, repository, baseRef: baseRefOf(event), assumptions });
+    const context = {
+      branch,
+      protected: protectedBranch,
+      pulls,
+      activity,
+      assumptions,
+      intervalsOf: (n) => histories.get(n)?.intervals ?? null,
+      draftOf: (n) => histories.get(n)?.draft ?? null,
+      baselineOf: () => baseline,
+      openedAsDraft: (item) => histories.get(item.number)?.draft?.opening === "draft",
+    };
+    const judged = await judgeEvent(event, {
+      context,
+      resolve: resolver({
+        objectsFor,
+        baseline,
+        assumptions,
+        mergeBase: (a, b) => readers.activity.mergeBase(repo, a, b),
+      }),
+      evaluate: (action, actor, target, objects) => evaluate(action, actor, target, objects, kind),
+      actorOf: (e) => evaluatorActor(e.role, e.kind === "opening" ? e.pull.author : e.entry.actor, current),
+      authorOf: (n) =>
+        authorOf(
+          pulls.pulls.find((p) => p.number === n),
+          classify,
+          current
+        ),
+    });
+    for (const result of judged) {
+      if (result.decision.decision === "allow") continue;
+      const block = blockOf(result);
+      block.clearance = await acknowledgement(block, {
+        reviewsOf: (n) => reviews.get(n),
+        branchPulls: pulls.pulls.map((p) => p.number),
+        roleOf: (account) => classify({ via: "review-author", ...account }),
+        writeAccess: (account) => readers.activity.writeAccess(repo, account),
+        contains: (sha, tip) => readers.activity.contains(repo, sha, tip),
+      });
+      blocks.push(block);
+    }
+  }
+  return { status: "complete", blocks };
+}
+
+/** A pull request's opener as the evaluator's target fact. */
+function authorOf(item, classify, current) {
+  if (!item) return "unknown";
+  const role = classify({ via: "pull-request-author", ...item.author });
+  const actor = evaluatorActor(role, item.author, current);
+  if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
+  if (item.author?.type === "User" && Number.isSafeInteger(item.author.id)) return { type: "user", id: item.author.id };
+  return "unknown";
+}
+
+/** A check's form: the evaluator's record as a decision, with what it judged. */
+function checkOf(name, action, record) {
+  return { check: name, action, ...decisionOf(record), reason: record.reason ?? "allowed", authorization: record };
+}
+
+/**
+ * Before a write: may `actor` (the evaluator's actor, authenticated by the caller) make `write`?
+ * `write` is `{ type: "push", branch, expectedHead, head, kind }` (expectedHead null for a new
+ * branch) or `{ type: "open", branch, base, head, draft, kind }`. `root` is the clone holding the
+ * write's commits. Never throws for a failed read.
+ */
+export async function revalidate({
+  repository,
+  actor,
+  write,
+  root,
+  readers,
+  env = {},
+  assumptions = UNESTABLISHED,
+  loadGrants,
+}) {
+  const expectedHead = write.type === "push" ? write.expectedHead : undefined;
+  const state = await assess({
+    repository,
+    branch: write.branch,
+    expectedHead,
+    readers,
+    env,
+    assumptions,
+    loadGrants,
+  });
+  if (state.done) return state.done;
+  const replay = await replayBlocks(state, {
+    readers,
+    repository,
+    branch: write.branch,
+    root,
+    kind: write.kind,
+    assumptions,
+  });
+  if (replay.status !== "complete") {
+    return { decision: "unknown", retry: true, permanent: false, reasons: [replay.reason], blocks: [], checks: [] };
+  }
+  const { repo, pulls, evaluate } = state;
+  const objectsFor = state.objectReaderOf(root);
+  const checks = [];
+  const baseRef = write.type === "open" ? write.base : state.defaultBranch;
+  const baseTip = await readers.activity.head(repo, baseRef);
+  const tip = typeof baseTip?.sha === "string" ? baseTip.sha : null;
+  const fromBase = async (head) => {
+    if (tip === null) return "unknown";
+    const merged = await readers.activity.mergeBase(repo, head, tip);
+    if (typeof merged?.sha !== "string") return "unknown";
+    const found = objectsFor(merged.sha, head);
+    return Array.isArray(found) && found.length === 0 ? "unknown" : found;
+  };
+
+  if (write.type === "open") {
+    const objects = await fromBase(write.head);
+    // ci-kit only ever opens a draft: the requested state, as `agent authorize` gives it.
+    const target = { type: "pull-request", draft: true };
+    if (write.draft !== true) {
+      checks.push({
+        check: "opening",
+        action: "pr.open-draft",
+        decision: "deny",
+        withinCurrentGrant: false,
+        reason: "an agent may open a pull request only as a draft",
+        authorization: null,
+      });
+    } else {
+      checks.push(checkOf("opening", "pr.open-draft", evaluate("pr.open-draft", actor, target, objects, write.kind)));
+    }
+  } else {
+    const protectedBranch = await protectionOf(readers.context, repository, write.branch);
+    // A new branch is a creation judged on its own: its difference from the current base.
+    const own = write.expectedHead === null ? await fromBase(write.head) : objectsFor(write.expectedHead, write.head);
+    checks.push(
+      checkOf(
+        "push",
+        "branch.push-draft",
+        evaluate(
+          "branch.push-draft",
+          actor,
+          { type: "branch", branch: write.branch, protected: protectedBranch },
+          own,
+          write.kind
+        )
+      )
+    );
+    for (const item of pulls.pulls.filter((p) => p.state === "open")) {
+      const target = {
+        type: "pull-request",
+        number: item.number,
+        draft: item.draft,
+        author: authorOf(item, state.classify, state.current),
+      };
+      checks.push({
+        pull: item.number,
+        ...checkOf("update", "pr.update-draft", evaluate("pr.update-draft", actor, target, own, write.kind)),
+      });
+      // The cumulative check, a write precondition: base tip to the resulting head.
+      const cumulative = tip === null ? "unknown" : objectsFor(tip, write.head);
+      checks.push({
+        pull: item.number,
+        base: tip,
+        ...checkOf("cumulative", "pr.update-draft", evaluate("pr.update-draft", actor, target, cumulative, write.kind)),
+      });
+    }
+  }
+  const permanent = replay.blocks.some((b) => b.clearance.permanent === true);
+  const decision = overall(checks, replay.blocks);
+  return {
+    decision,
+    retry: decision === "unknown",
+    permanent,
+    reasons: [
+      ...replay.blocks.filter((b) => b.clearance.status !== "cleared").map((b) => `${b.action}: ${b.reason}`),
+      ...checks.filter((c) => c.decision !== "allow").map((c) => `${c.check}: ${c.reason}`),
+    ],
+    blocks: replay.blocks,
+    checks,
+  };
+}
+
+/**
+ * After a write to `branch` that should have left its head at `head`: is everything still within
+ * the grant? The landed push is in the replay now, judged by its time against each pull request's
+ * draft history; each pull request open on the branch must still be a draft (a ready one is a
+ * hand-off, and writes stop); and the cumulative change is judged against the base it landed on.
+ * A read that fails leaves the push unconfirmed: `unknown`, and nothing more is written.
+ */
+export async function confirm({
+  repository,
+  actor,
+  branch,
+  head,
+  kind,
+  root,
+  readers,
+  env = {},
+  assumptions = UNESTABLISHED,
+  loadGrants,
+}) {
+  const state = await assess({ repository, branch, expectedHead: head, readers, env, assumptions, loadGrants });
+  if (state.done) return state.done;
+  const replay = await replayBlocks(state, { readers, repository, branch, root, kind, assumptions });
+  if (replay.status !== "complete") {
+    return { decision: "unknown", retry: true, permanent: false, reasons: [replay.reason], blocks: [], checks: [] };
+  }
+  const { repo, pulls, evaluate } = state;
+  const objectsFor = state.objectReaderOf(root);
+  const checks = [];
+  for (const item of pulls.pulls.filter((p) => p.state === "open")) {
+    if (item.draft !== true) {
+      checks.push({
+        check: "hand-off",
+        pull: item.number,
+        action: "pr.update-draft",
+        decision: "deny",
+        withinCurrentGrant: false,
+        reason: "the pull request is ready for review: an agent never writes past a hand-off",
+        authorization: null,
+      });
+      continue;
+    }
+    const landed = await readers.activity.head(repo, item.base.ref);
+    const tip = typeof landed?.sha === "string" ? landed.sha : null;
+    const target = {
+      type: "pull-request",
+      number: item.number,
+      draft: true,
+      author: authorOf(item, state.classify, state.current),
+    };
+    checks.push({
+      pull: item.number,
+      base: tip,
+      ...checkOf(
+        "cumulative",
+        "pr.update-draft",
+        evaluate("pr.update-draft", actor, target, tip === null ? "unknown" : objectsFor(tip, head), kind)
+      ),
+    });
+  }
+  const decision = overall(checks, replay.blocks);
+  return {
+    decision,
+    retry: decision === "unknown",
+    permanent: replay.blocks.some((b) => b.clearance.permanent === true),
+    reasons: [
+      ...replay.blocks.filter((b) => b.clearance.status !== "cleared").map((b) => `${b.action}: ${b.reason}`),
+      ...checks.filter((c) => c.decision !== "allow").map((c) => `${c.check}: ${c.reason}`),
+    ],
+    blocks: replay.blocks,
+    checks,
+  };
+}

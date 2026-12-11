@@ -1,0 +1,400 @@
+// R15's pre-write revalidation and acknowledgement recovery (src/agent/revalidate.mjs): whether
+// an agent's next remote write may happen, decided from the branch name's whole retained history
+// and the current grants, over injected readers. Nothing here writes: the module has no writer.
+// Each block names the design rule or #113 acceptance row it holds.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { loadGrants } from "../src/agent/grants.mjs";
+import { acknowledgement, blockOf, confirm, revalidate } from "../src/agent/revalidate.mjs";
+import {
+  AGENT,
+  ASSUMED,
+  BRANCH,
+  GRANTS,
+  PERSON,
+  PERSON_ID,
+  REPO,
+  T,
+  USER_ID,
+  ZERO,
+  activityReader,
+  commit,
+  contextReader,
+  entry,
+  git,
+  grantsReader,
+  listing,
+  pullOf,
+  scenario,
+} from "./agent-history-fixtures.mjs";
+
+const ROOT = join(import.meta.dirname, "..");
+const ACTOR = { type: "user", id: USER_ID, authenticatedBy: "user-token" };
+const timeline = (...events) => ({ status: "complete", reason: null, events, unrecognized: [] });
+const event = (type, minute, actor = PERSON, id = minute + 500) => ({ type, id, time: T(minute), actor, commit: null });
+const review = (id, minute, sha, actor = PERSON, state = "COMMENTED") => ({
+  id,
+  time: T(minute),
+  actor,
+  commit: sha,
+  state,
+});
+const reviewsOf = (...items) => ({ 7: { status: "complete", reason: null, reviews: items } });
+
+/** The scenario with one more agent commit on the branch, ready to push. */
+function ready(options) {
+  const c = scenario(options);
+  git(c.root, "switch", "-q", BRANCH);
+  c.C3 = commit(c.root, { "docs/guide.md": "# Guide\n\nThree.\n" }, "three");
+  return c;
+}
+
+async function run(c, { write, activity = {}, grants = {}, assumptions = ASSUMED, actor = ACTOR } = {}) {
+  return revalidate({
+    repository: REPO,
+    actor,
+    write: write ?? { type: "push", branch: BRANCH, expectedHead: c.C2, head: c.C3, kind: "documentation" },
+    root: c.root,
+    readers: {
+      grants: grantsReader({ base: c.M0, ...grants }),
+      context: contextReader(),
+      activity: activityReader(c, activity),
+    },
+    assumptions,
+    loadGrants,
+  });
+}
+
+// A person marks the pull request ready at minute 9 and converts it back at 12: the agent's push
+// at minute 10 landed in a ready period, a late update.
+const LATE = timeline(event("ready_for_review", 9), event("convert_to_draft", 12));
+
+describe("agent revalidation: production refuses every remote write", () => {
+  it("is unknown while assumption A1 isn't established, whatever the history shows", async () => {
+    const c = ready();
+    const result = await run(c, { assumptions: { gapFree: false, ageUniform: false } });
+    assert.equal(result.decision, "unknown");
+    assert.match(result.reasons.join("\n"), /assumption A1/);
+    assert.deepEqual(result.checks, []);
+  });
+});
+
+describe("agent revalidation: before a write (assumed retention)", () => {
+  it("allows a within-grant push to the agent's draft, with the push, update and cumulative checks", async () => {
+    const c = ready();
+    const result = await run(c);
+    assert.equal(result.decision, "allow", JSON.stringify(result.reasons));
+    assert.deepEqual(result.blocks, []);
+    assert.deepEqual(
+      result.checks.map((check) => `${check.check}:${check.action}:${check.decision}`),
+      ["push:branch.push-draft:allow", "update:pr.update-draft:allow", "cumulative:pr.update-draft:allow"]
+    );
+    assert.equal(result.checks.find((check) => check.check === "cumulative").base, c.M0);
+  });
+
+  it("is unknown, to retry, when the branch moved or the listing lags behind the head", async () => {
+    const c = ready();
+    const moved = await run(c, {
+      write: { type: "push", branch: BRANCH, expectedHead: c.C1, head: c.C3, kind: "documentation" },
+    });
+    assert.equal(moved.decision, "unknown");
+    assert.equal(moved.retry, true);
+    assert.match(moved.reasons[0], /moved/);
+    // A push landed (the head is C3) but the listing still ends at C2.
+    const lag = await run(c, { activity: { heads: { [BRANCH]: c.C3, main: c.M0 } } });
+    assert.equal(lag.decision, "unknown");
+    assert.match(lag.reasons[0], /newest activity doesn't end/);
+  });
+
+  it("stops the name for good when its history is incomplete", async () => {
+    const c = ready();
+    const branchActivity = listing(entry(2, 10, "push", c.C1, c.C2));
+    const result = await run(c, { activity: { branchActivity } });
+    assert.equal(result.decision, "unknown");
+    assert.equal(result.permanent, true);
+    assert.equal(result.retry, false);
+  });
+
+  it("is unknown, to retry, when a read fails, and never reads further", async () => {
+    const c = ready();
+    const result = await run(c, { activity: { pulls: { status: "unknown", reason: "HTTP 502", pulls: [] } } });
+    assert.equal(result.decision, "unknown");
+    assert.equal(result.retry, true);
+    const grants = await run(c, { grants: { fileError: Object.assign(new Error("HTTP 502"), { status: 502 }) } });
+    assert.equal(grants.decision, "unknown");
+    assert.equal(grants.retry, true);
+  });
+
+  it("denies every write when the grants are invalid: nobody is granted anything", async () => {
+    const c = ready();
+    const result = await run(c, { grants: { grants: { version: 1, agents: "everyone" } } });
+    assert.equal(result.decision, "deny");
+  });
+
+  it("refuses a push whose own objects are within the grant when the cumulative change isn't", async () => {
+    // A person added README.md (outside the grant) at C2; the agent's own push C2..C3 is fine.
+    const c = ready({ second: { "README.md": "# app, by a person\n" } });
+    const branchActivity = listing(
+      entry(1, 5, "branch_creation", ZERO, c.C1),
+      entry(2, 10, "push", c.C1, c.C2, PERSON)
+    );
+    const result = await run(c, { activity: { branchActivity } });
+    assert.equal(result.decision, "deny");
+    const byCheck = Object.fromEntries(result.checks.map((check) => [check.check, check.decision]));
+    assert.deepEqual(byCheck, { push: "allow", update: "allow", cumulative: "deny" });
+    assert.deepEqual(result.blocks, []);
+  });
+
+  it("allows a new branch name's first push against the current base, and an opening only as a draft", async () => {
+    const c = ready();
+    const fresh = {
+      branchActivity: listing(),
+      pulls: { status: "complete", reason: null, pulls: [] },
+      heads: { [BRANCH]: { absent: true }, main: c.M0 },
+    };
+    const push = await run(c, {
+      activity: fresh,
+      write: { type: "push", branch: BRANCH, expectedHead: null, head: c.C3, kind: "documentation" },
+    });
+    assert.equal(push.decision, "allow", JSON.stringify(push.reasons));
+    const open = { type: "open", branch: BRANCH, base: "main", head: c.C2, draft: true, kind: "documentation" };
+    assert.equal((await run(c, { write: open })).decision, "allow");
+    const nonDraft = await run(c, { write: { ...open, draft: false } });
+    assert.equal(nonDraft.decision, "deny");
+    assert.match(nonDraft.reasons.join("\n"), /only as a draft/);
+  });
+});
+
+describe("agent revalidation: blocking events and their acknowledgements", () => {
+  it("stops writes after a late update, until a person with write access reviews a head containing it", async () => {
+    const c = ready();
+    const blocked = await run(c, { activity: { timeline: LATE } });
+    assert.equal(blocked.decision, "deny");
+    const late = blocked.blocks.find((block) => block.action === "pr.update-draft");
+    assert.deepEqual(late.about, { type: "pull", number: 7 });
+    assert.equal(late.commit, c.C2);
+    assert.equal(late.clearance.status, "blocking");
+    // Acknowledged: a person with write access reviews C3's parent C2 after the push.
+    const cleared = await run(c, {
+      activity: { timeline: LATE, reviews: reviewsOf(review(1, 15, c.C2)), writers: { [PERSON_ID]: true } },
+    });
+    assert.equal(cleared.decision, "allow", JSON.stringify(cleared.reasons));
+    assert.equal(cleared.blocks[0].clearance.status, "cleared");
+  });
+
+  it("never counts a review before the push, by an agent, without write access, or dismissed", async () => {
+    const c = ready();
+    const cases = [
+      { reviews: reviewsOf(review(1, 8, c.C2)), writers: { [PERSON_ID]: true } }, // a rewind: before the push
+      { reviews: reviewsOf(review(1, 10, c.C2)), writers: { [PERSON_ID]: true } }, // the push's own second
+      { reviews: reviewsOf(review(1, 15, c.C2, AGENT)), writers: { [USER_ID]: true } },
+      { reviews: reviewsOf(review(1, 15, c.C2)), writers: { [PERSON_ID]: false } },
+      { reviews: reviewsOf(review(1, 15, c.C2, PERSON, "DISMISSED")), writers: { [PERSON_ID]: true } },
+      { reviews: reviewsOf(review(1, 15, c.C1)), writers: { [PERSON_ID]: true } }, // doesn't contain C2
+    ];
+    for (const answers of cases) {
+      const result = await run(c, { activity: { timeline: LATE, ...answers } });
+      assert.equal(result.decision, "deny", JSON.stringify(answers.reviews));
+    }
+  });
+
+  it("is unknown, never cleared, when a reviewer's access or the containment can't be read", async () => {
+    const c = ready();
+    const access = await run(c, {
+      activity: { timeline: LATE, reviews: reviewsOf(review(1, 15, c.C2)), writers: { [PERSON_ID]: "unknown" } },
+    });
+    assert.equal(access.decision, "unknown");
+    const containment = await run(c, {
+      activity: {
+        timeline: LATE,
+        reviews: reviewsOf(review(1, 15, c.C2)),
+        writers: { [PERSON_ID]: true },
+        contains: () => "unknown",
+      },
+    });
+    assert.equal(containment.decision, "unknown");
+  });
+
+  it("doesn't clear a late update on P with a review on another pull request with the same head", async () => {
+    const c = ready();
+    const other = pullOf(c, { number: 8, author: PERSON, createdAt: T(20) });
+    const pulls = { status: "complete", reason: null, pulls: [pullOf(c), other] };
+    const result = await run(c, {
+      activity: {
+        pulls,
+        timeline: LATE,
+        reviews: { 8: { status: "complete", reason: null, reviews: [review(1, 25, c.C2)] } },
+        writers: { [PERSON_ID]: true },
+      },
+    });
+    assert.equal(result.decision, "deny");
+  });
+
+  it("clears a branch.push-draft deny with a review on any pull request whose head is the branch", async () => {
+    const block = { about: { type: "branch" }, time: T(10), commit: "c".repeat(40), established: true };
+    const options = {
+      reviewsOf: (n) => ({ status: "complete", reviews: n === 9 ? [review(3, 20, "d".repeat(40))] : [] }),
+      branchPulls: [7, 9],
+      roleOf: () => ({ role: "person" }),
+      writeAccess: async () => true,
+      contains: async () => true,
+    };
+    assert.deepEqual(await acknowledgement(block, options), { status: "cleared", review: { pull: 9, id: 3 } });
+    assert.equal((await acknowledgement(block, { ...options, branchPulls: [7] })).status, "blocking");
+  });
+
+  it("can't acknowledge an event whose time or commit isn't established: the name stops for good", async () => {
+    const block = { about: { type: "branch" }, time: T(10), commit: null, established: false };
+    const result = await acknowledgement(block, {
+      reviewsOf: () => ({ status: "complete", reviews: [review(1, 20, "d".repeat(40))] }),
+      branchPulls: [7],
+      roleOf: () => ({ role: "person" }),
+      writeAccess: async () => true,
+      contains: async () => true,
+    });
+    assert.deepEqual(result, {
+      status: "blocking",
+      permanent: true,
+      reason: "an event whose time or commit can't be established can't be acknowledged",
+    });
+    // An agent's deletion of its branch has no commit: in a replay it is such an event.
+    const c = ready();
+    const branchActivity = listing(
+      entry(1, 5, "branch_creation", ZERO, c.C1),
+      entry(2, 10, "push", c.C1, c.C2),
+      entry(3, 11, "branch_deletion", c.C2, ZERO),
+      entry(4, 12, "branch_creation", ZERO, c.C2)
+    );
+    const replayed = await run(c, { activity: { branchActivity } });
+    assert.equal(replayed.decision, "deny");
+    assert.equal(replayed.permanent, true);
+  });
+
+  it("keeps a late update blocking after the grant widens, and releases a scope stop", async () => {
+    // A scope deny: the agent pushed README.md, outside docs/**.
+    const c = ready({ second: { "README.md": "# app, by the agent\n" } });
+    const scoped = await run(c);
+    assert.equal(scoped.decision, "deny");
+    assert.ok(scoped.blocks.some((block) => block.authorization?.reason === "path-not-granted"));
+    const widened = {
+      ...GRANTS,
+      agents: [{ ...GRANTS.agents[0], kinds: ["documentation"], remote: { allow: ["docs/**", "README.md"] } }],
+    };
+    const released = await run(c, { grants: { grants: widened } });
+    assert.deepEqual(released.blocks, []);
+    assert.equal(released.decision, "allow", JSON.stringify(released.reasons));
+    // The late update stays: it was a draft-state deny, which no grant change releases.
+    const late = await run(ready(), { grants: { grants: widened }, activity: { timeline: LATE } });
+    assert.equal(late.decision, "deny");
+  });
+
+  it("keeps the other blocks when one is acknowledged (partial acknowledgement)", async () => {
+    // Two pull requests on the branch, both open when the push landed in a ready period of each.
+    const c = ready();
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const pulls = { status: "complete", reason: null, pulls: [pullOf(c), second] };
+    const result = await run(c, {
+      activity: {
+        pulls,
+        timeline: LATE,
+        reviews: { 7: { status: "complete", reason: null, reviews: [review(1, 15, c.C2)] } },
+        writers: { [PERSON_ID]: true },
+      },
+    });
+    const late = result.blocks.filter((block) => block.action === "pr.update-draft");
+    assert.deepEqual(late.map((block) => [block.about.number, block.clearance.status]).sort(), [
+      [7, "cleared"],
+      [8, "blocking"],
+    ]);
+    assert.equal(result.decision, "deny");
+  });
+});
+
+describe("agent revalidation: after a write", () => {
+  const confirmed = (c, { activity = {}, head = c.C2 } = {}) =>
+    confirm({
+      repository: REPO,
+      actor: ACTOR,
+      branch: BRANCH,
+      head,
+      kind: "documentation",
+      root: c.root,
+      readers: {
+        grants: grantsReader({ base: c.M0 }),
+        context: contextReader(),
+        activity: activityReader(c, activity),
+      },
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+
+  it("confirms a push the listing shows, judged against the base it landed on", async () => {
+    const c = ready();
+    const result = await confirmed(c);
+    assert.equal(result.decision, "allow", JSON.stringify(result.reasons));
+    assert.equal(result.checks[0].base, c.M0);
+  });
+
+  it("stops writes when a person marked the pull request ready: an agent never writes past a hand-off", async () => {
+    const c = ready();
+    const pull = pullOf(c, { draft: false });
+    const result = await confirmed(c, {
+      activity: { pull, pulls: { status: "complete", reason: null, pulls: [pull] } },
+    });
+    assert.equal(result.decision, "deny");
+    assert.match(result.reasons.join("\n"), /hand-off/);
+  });
+
+  it("leaves the push unconfirmed (unknown) while the reads fail or the listing lags", async () => {
+    const c = ready();
+    const failing = await confirmed(c, {
+      activity: { timeline: { status: "unknown", reason: "HTTP 502", events: [] } },
+    });
+    assert.notEqual(failing.decision, "allow");
+    const lag = await confirmed(c, { head: c.C3, activity: { heads: { [BRANCH]: c.C3, main: c.M0 } } });
+    assert.equal(lag.decision, "unknown");
+  });
+
+  it("denies against the landed base when the base moved under the push (the base race)", async () => {
+    // main advanced to M1, which removes docs/guide.md's first line; the cumulative change against
+    // M1 now writes README.md back, outside the grant.
+    const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
+    const result = await confirmed(c);
+    assert.equal(result.checks[0].base, c.M1);
+    assert.equal(result.decision, "deny");
+  });
+});
+
+describe("agent revalidation: blocks", () => {
+  it("says what a block is about, and whether its event is established", () => {
+    const pushEvent = { kind: "push", time: T(10), entry: { id: 2, after: "c".repeat(40) } };
+    assert.deepEqual(
+      blockOf({ decision: { decision: "deny" }, event: pushEvent, evaluation: { action: "pr.update-draft", pull: 7 } })
+        .about,
+      { type: "pull", number: 7 }
+    );
+    const branch = blockOf({
+      decision: { decision: "deny" },
+      event: pushEvent,
+      evaluation: { action: "branch.push-draft" },
+    });
+    assert.deepEqual([branch.about, branch.established], [{ type: "branch" }, true]);
+    const opening = blockOf({
+      decision: { decision: "unknown" },
+      event: { kind: "opening", time: T(7), pull: { number: 7 } },
+      evaluation: { status: "unknown" },
+    });
+    assert.deepEqual([opening.about, opening.established], [{ type: "pull", number: 7 }, false]);
+  });
+
+  it("has no writer: it imports no network code and names no mutation", () => {
+    const source = readFileSync(join(ROOT, "src/agent/revalidate.mjs"), "utf8");
+    assert.doesNotMatch(source, /github\.mjs|fetch\(|method:|child_process/);
+    for (const name of ["push(", "createPull", "merge(", "markReady", "comment("]) {
+      assert.ok(!source.includes(`readers.activity.${name}`), name);
+    }
+  });
+});
