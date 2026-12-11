@@ -233,6 +233,27 @@ describe("agent revalidation: blocking events and their acknowledgements", () =>
     assert.equal(result.decision, "deny");
   });
 
+  // #113 review: a pr.update-draft whose open pull requests can't be placed names no pull request,
+  // and used to be cleared like a branch block by a review on any pull request on the branch.
+  it("never clears a pr.update-draft whose open pull requests can't be placed", async () => {
+    const pushEvent = { kind: "push", time: T(10), entry: { id: 2, after: "c".repeat(40) } };
+    const block = blockOf({
+      decision: { decision: "unknown" },
+      event: pushEvent,
+      evaluation: { status: "unknown", action: "pr.update-draft" },
+    });
+    assert.deepEqual(block.about, { type: "unplaced" });
+    const clearance = await acknowledgement(block, {
+      reviewsOf: () => ({ status: "complete", reviews: [review(3, 20, "d".repeat(40))] }),
+      branchPulls: [7, 8],
+      roleOf: () => ({ role: "person" }),
+      writeAccess: async () => true,
+      contains: async () => true,
+    });
+    assert.equal(clearance.status, "unknown");
+    assert.match(clearance.reason, /can't be established/);
+  });
+
   it("clears a branch.push-draft deny with a review on any pull request whose head is the branch", async () => {
     const block = { about: { type: "branch" }, time: T(10), commit: "c".repeat(40), established: true };
     const options = {

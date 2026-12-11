@@ -37,7 +37,17 @@ import { evaluatorActor } from "./check.mjs";
 import { classifyIdentity } from "./classify.mjs";
 import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
-import { decisionOf, judgeEvent, objectReader, readBaseline, resolver } from "./judge.mjs";
+import {
+  creationBaselineOf,
+  decisionOf,
+  judgeEvent,
+  objectReader,
+  openedAsDraftOf,
+  openerOf,
+  readBaselines,
+  resolver,
+  subjectOf,
+} from "./judge.mjs";
 import { UNESTABLISHED, agentEvents, draftHistory, earlier, headCheck, nameWitness, openIntervals } from "./replay.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -47,14 +57,19 @@ export const REVALIDATION_LIMITS = Object.freeze({ pulls: 50 });
 
 /**
  * What a blocking decision is about, and whether its event is established. A `pr.update-draft`
- * or an opening is about its pull request; a `branch.push-draft`, an agent merge or anything
- * else is about the branch. An event is established when its time is known and its commit is a
+ * or an opening is about its pull request (a `pr.update-draft` whose pull requests couldn't be
+ * placed is `unplaced`, and never acknowledgeable); a `branch.push-draft`, an agent merge or
+ * anything else is about the branch. An event is established when its time is known and its commit is a
  * full SHA: a push's or creation's `after`, an opening's reconstructed head.
  */
 export function blockOf({ decision, event, evaluation }) {
+  // A `pr.update-draft` with no pull request is one whose open pull requests couldn't be placed:
+  // it is about pull requests no one can name, so no review can acknowledge it (#113 review).
   const about =
-    evaluation.action === "pr.update-draft" && Number.isSafeInteger(evaluation.pull)
-      ? { type: "pull", number: evaluation.pull }
+    evaluation.action === "pr.update-draft"
+      ? Number.isSafeInteger(evaluation.pull)
+        ? { type: "pull", number: evaluation.pull }
+        : { type: "unplaced" }
       : event.kind === "opening"
         ? { type: "pull", number: event.pull.number }
         : { type: "branch" };
@@ -89,6 +104,13 @@ export async function acknowledgement(block, { reviewsOf, branchPulls, roleOf, w
       status: "blocking",
       permanent: true,
       reason: "an event whose time or commit can't be established can't be acknowledged",
+    };
+  }
+  if (block.about.type === "unplaced") {
+    return {
+      status: "unknown",
+      permanent: false,
+      reason: "the pull requests open at the event can't be established, so no review can acknowledge it",
     };
   }
   const pulls = block.about.type === "pull" ? [block.about.number] : branchPulls;
@@ -200,13 +222,17 @@ async function assess({ repository, branch, expectedHead, readers, env, assumpti
 
   const histories = new Map();
   const reviews = new Map();
+  const apps = new Map();
   for (const item of pulls.pulls) {
-    const [timeline, listed] = await Promise.all([
+    const [timeline, listed, one] = await Promise.all([
       readers.activity.timeline(repo, item.number),
       readers.activity.reviews(repo, item.number),
+      readers.activity.pullRequest(repo, item.number),
     ]);
     histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
     reviews.set(item.number, listed);
+    // The App each was opened through: an authenticated opener (#113 review).
+    apps.set(item.number, one?.status === "complete" ? one.pull.app : { unknown: one?.reason ?? "not read" });
   }
 
   const base = await baseOf(readers.context, repository, governed?.commit, undefined);
@@ -230,6 +256,7 @@ async function assess({ repository, branch, expectedHead, readers, env, assumpti
     pulls,
     histories,
     reviews,
+    appOf: (item) => (apps.has(item.number) ? apps.get(item.number) : { unknown: "not read" }),
     evaluate,
     objectReaderOf: (root) => objectReader(root, { configPath, resultJob }),
     defaultBranch: governed?.ref ?? null,
@@ -238,42 +265,51 @@ async function assess({ repository, branch, expectedHead, readers, env, assumpti
 
 /** Step 5: every agent event judged again, with its blocks and their acknowledgements. */
 async function replayBlocks(state, { readers, repository, branch, root, kind, assumptions }) {
-  const { repo, current, classify, activity, pulls, histories, reviews, evaluate } = state;
+  const { repo, current, classify, activity, pulls, histories, reviews, evaluate, appOf } = state;
   const roleOf = (account) => classify({ via: "activity-actor", ...account });
-  const openerOf = (item) => classify({ via: "pull-request-author", ...item.author });
-  const events = agentEvents({ activity, pulls, roleOf, openerOf });
+  const opener = (item) => openerOf(item, { classify, appOf });
+  const events = agentEvents({ activity, pulls, roleOf, openerOf: opener });
   if (events.status !== "complete") return { status: "unknown", reason: events.reason };
   const protectedBranch = await protectionOf(readers.context, repository, branch);
   const objectsFor = state.objectReaderOf(root);
-  const baseRefOf = (event) => (event.kind === "opening" ? event.pull.base.ref : state.defaultBranch);
+  // One baseline per base branch: an opening's own base, and for a creation the base of the pull
+  // requests open when it landed, else the default branch (#113 review).
+  const baselineFor = await readBaselines({
+    readers,
+    repo,
+    repository,
+    refs: [state.defaultBranch, ...pulls.pulls.map((item) => item.base?.ref)],
+    assumptions,
+  });
+  const intervalsOf = (n) => histories.get(n)?.intervals ?? null;
+  const context = {
+    branch,
+    protected: protectedBranch,
+    pulls,
+    activity,
+    assumptions,
+    intervalsOf,
+    draftOf: (n) => histories.get(n)?.draft ?? null,
+    baselineOf: creationBaselineOf({ pulls, intervalsOf, defaultRef: state.defaultBranch, baselineFor }),
+    openedAsDraft: openedAsDraftOf(histories),
+  };
+  const resolve = resolver({
+    objectsFor,
+    baselineFor,
+    assumptions,
+    mergeBase: (a, b) => readers.activity.mergeBase(repo, a, b),
+  });
   const blocks = [];
   for (const event of events.events) {
-    const baseline = await readBaseline({ readers, repo, repository, baseRef: baseRefOf(event), assumptions });
-    const context = {
-      branch,
-      protected: protectedBranch,
-      pulls,
-      activity,
-      assumptions,
-      intervalsOf: (n) => histories.get(n)?.intervals ?? null,
-      draftOf: (n) => histories.get(n)?.draft ?? null,
-      baselineOf: () => baseline,
-      openedAsDraft: (item) => histories.get(item.number)?.draft?.opening === "draft",
-    };
     const judged = await judgeEvent(event, {
       context,
-      resolve: resolver({
-        objectsFor,
-        baseline,
-        assumptions,
-        mergeBase: (a, b) => readers.activity.mergeBase(repo, a, b),
-      }),
+      resolve,
       evaluate: (action, actor, target, objects) => evaluate(action, actor, target, objects, kind),
-      actorOf: (e) => evaluatorActor(e.role, e.kind === "opening" ? e.pull.author : e.entry.actor, current),
+      actorOf: (e) => evaluatorActor(e.role, subjectOf(e, appOf), current),
       authorOf: (n) =>
         authorOf(
           pulls.pulls.find((p) => p.number === n),
-          classify,
+          opener,
           current
         ),
     });
@@ -293,10 +329,10 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
   return { status: "complete", blocks };
 }
 
-/** A pull request's opener as the evaluator's target fact. */
-function authorOf(item, classify, current) {
+/** A pull request's opener as the evaluator's target fact; `opener(item)` is its role. */
+function authorOf(item, opener, current) {
   if (!item) return "unknown";
-  const role = classify({ via: "pull-request-author", ...item.author });
+  const role = opener(item);
   const actor = evaluatorActor(role, item.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (item.author?.type === "User" && Number.isSafeInteger(item.author.id)) return { type: "user", id: item.author.id };
@@ -398,7 +434,7 @@ export async function revalidate({
         type: "pull-request",
         number: item.number,
         draft: item.draft,
-        author: authorOf(item, state.classify, state.current),
+        author: authorOf(item, (one) => openerOf(one, { classify: state.classify, appOf: state.appOf }), state.current),
       };
       checks.push({
         pull: item.number,
@@ -475,7 +511,7 @@ export async function confirm({
       type: "pull-request",
       number: item.number,
       draft: true,
-      author: authorOf(item, state.classify, state.current),
+      author: authorOf(item, (one) => openerOf(one, { classify: state.classify, appOf: state.appOf }), state.current),
     };
     checks.push({
       pull: item.number,
