@@ -33,12 +33,17 @@ import {
 import { apiActivityReader } from "./activity.mjs";
 import { agentCheck } from "./check.mjs";
 import { apiGrantsReader, loadGrants } from "./grants.mjs";
+import { checkContribution, planContribution, readClaim } from "./plan-command.mjs";
 
 export const AGENT_USAGE = usageText(
   "ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] " +
     "[--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>] [--issue <n>] " +
     "[--artifact <file>] [--config <path>] [--root <dir>] [--json]\n" +
-    "       ci-kit agent check --pull-request <n> [--repository <owner/name>] [--root <dir>] [--json]"
+    "       ci-kit agent check --pull-request <n> [--repository <owner/name>] [--root <dir>] [--json]\n" +
+    "       ci-kit agent plan --kind <kind> --scope <entry>... [--issue <n>] [--branch <name>] " +
+    "[--repository <owner/name>] [--root <dir>] [--json]\n" +
+    "       ci-kit agent plan --check <contract.json> [--head <sha>] [--pull-request <n>] [--evidence <file>]... " +
+    "[--repository <owner/name>] [--root <dir>] [--json]"
 );
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -55,11 +60,42 @@ function parseAgentArgs(argv, env) {
     if (!NUMBER.test(options["pull-request"] ?? "")) return { error: "needs --pull-request <n>" };
     return { options: { ...options, command, repository, number: Number(options["pull-request"]) } };
   }
+  if (command === "plan") {
+    const { options, error } = parseArgs(rest, {
+      values: ["kind", "issue", "branch", "check", "head", "pull-request", "repository", "root"],
+      lists: ["scope", "evidence"],
+      flags: ["json"],
+    });
+    if (error) return { error };
+    const repository = options.repository ?? env.GITHUB_REPOSITORY ?? "";
+    if (!REPOSITORY.test(repository)) return { error: "needs --repository owner/name (or GITHUB_REPOSITORY)" };
+    for (const name of ["pull-request", "issue"]) {
+      if (options[name] !== undefined && !NUMBER.test(options[name])) return { error: `--${name} must be a number` };
+    }
+    if (options.check !== undefined) {
+      for (const name of ["kind", "scope", "issue", "branch"]) {
+        if (options[name] !== undefined) return { error: `--check takes the task from the contract, not --${name}` };
+      }
+      if (options.head !== undefined && !/^[0-9a-f]{40}$/.test(options.head))
+        return { error: "--head must be a full commit SHA" };
+      if (options["pull-request"] !== undefined && options.head === undefined) {
+        return { error: "--pull-request needs --head, the head the contract is checked at" };
+      }
+      return { options: { ...options, command, repository, evidence: options.evidence ?? [] } };
+    }
+    for (const name of ["head", "pull-request", "evidence"]) {
+      if (options[name] !== undefined) return { error: `--${name} goes with --check` };
+    }
+    if (options.kind === undefined) return { error: "needs --kind <kind>" };
+    if (options.branch !== undefined && !isPlainBranch(options.branch))
+      return { error: "--branch isn't a plain branch name" };
+    return { options: { ...options, command, repository, scope: options.scope ?? [] } };
+  }
   if (command !== "authorize") {
     return {
       error:
         command === undefined
-          ? "needs a subcommand: authorize or check"
+          ? "needs a subcommand: authorize, check or plan"
           : `unknown argument ${JSON.stringify(printable(command).slice(0, 40))}`,
     };
   }
@@ -166,6 +202,76 @@ export async function runAgent({
   const token = env.GITHUB_TOKEN ?? "";
   const reads = reader ?? apiContextReader({ token });
   const clone = options.root ?? root;
+  if (options.command === "plan") {
+    const injected = {
+      grants: grantsReader ?? apiGrantsReader({ token }),
+      context: reads,
+      activity: activityReader ?? apiActivityReader({ token }),
+    };
+    let result;
+    if (options.check !== undefined) {
+      const read = readClaim(options.check);
+      if (read.error) {
+        err(`ci-kit agent: ${printable(read.error)}`);
+        return EXIT.usage;
+      }
+      result = await checkContribution({
+        repository: options.repository,
+        claim: read.claim,
+        head: options.head,
+        number: options["pull-request"] === undefined ? undefined : Number(options["pull-request"]),
+        evidence: options.evidence.map((path) => ({
+          path,
+          expected: { repository: options.repository, ...(options.head ? { sha: options.head } : {}) },
+        })),
+        root: clone,
+        env,
+        readers: injected,
+        loadGrants,
+      });
+    } else {
+      result = await planContribution({
+        repository: options.repository,
+        task: {
+          issue: options.issue === undefined ? null : Number(options.issue),
+          kind: options.kind,
+          scope: options.scope,
+          branch: options.branch,
+        },
+        root: clone,
+        env,
+        readers: injected,
+        loadGrants,
+      });
+    }
+    const command = options.check !== undefined ? "check" : "plan";
+    const document = { version: contractOf("agent-plan"), command, ...result.document };
+    if (options.json) {
+      out(jsonText(document));
+    } else if (command === "plan") {
+      out(printable(document.ok ? "contract: accepted" : "contract: rejected"));
+      if (document.contract) {
+        out(printable(`  base: ${document.contract.base.ref} ${document.contract.base.sha}`));
+        const required = document.contract.verification.required;
+        out(
+          printable(
+            `  verification: ${required.mode} (${required.basis}): ${required.jobs.join(", ") || "no planned job"}`
+          )
+        );
+      }
+      for (const text of document.problems) out(`  problem: ${printable(text)}`);
+      for (const text of document.notes) out(`  note: ${printable(text)}`);
+    } else {
+      out(
+        printable(
+          `${document.ok ? "pass" : "fail"}: consistency ${document.consistency ?? "unknown"}, freshness ${document.freshness ?? "unknown"}, recomputation ${document.recomputation ?? "unknown"}`
+        )
+      );
+      for (const text of document.problems) out(`  problem: ${printable(text)}`);
+      for (const text of document.notes) out(`  note: ${printable(text)}`);
+    }
+    return result.exit;
+  }
   if (options.command === "check") {
     const { exit, document } = await agentCheck({
       repository: options.repository,

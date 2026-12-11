@@ -1,0 +1,438 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.contribution.v1.json",
+  "title": "ci-kit contribution contract, version 1",
+  "description": "What a contribution may touch and what must be proven before review (R14, src/agent/contribution.mjs). Unreleased. A contract is CLI output, a local artifact or a pull request attachment, never committed policy. Each field is derived (computed by ci-kit from trusted inputs, and recomputed by agent plan --check), declared (task: checked against the grant and the taxonomy, never lowering verification) or asserted (agent.attribution, plan, findings, drafts, verification.evidence[].claim: trusted for nothing). digest covers the derived and declared fields. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": [
+    "version",
+    "repository",
+    "base",
+    "ciKit",
+    "taxonomy",
+    "policies",
+    "agent",
+    "capabilities",
+    "task",
+    "affected",
+    "verification",
+    "review",
+    "plan",
+    "findings",
+    "drafts",
+    "digest"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "ci-kit.contribution/v1"
+    },
+    "repository": {
+      "description": "Derived. The repository's name and numeric id, as the API reports them.",
+      "type": "object",
+      "required": ["name", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "id": {
+          "type": "integer"
+        }
+      }
+    },
+    "base": {
+      "description": "Derived. The base branch and commit every derived field was read at.",
+      "type": "object",
+      "required": ["ref", "sha"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha": {
+          "$ref": "#/$defs/commit"
+        }
+      }
+    },
+    "ciKit": {
+      "description": "Derived. The ci-kit that computed the derived fields; --check requires the same commit.",
+      "type": "object",
+      "required": ["version", "commit"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/commit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "taxonomy": {
+      "description": "Derived. R15's taxonomy, by version and digest.",
+      "type": "object",
+      "required": ["version", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "ci-kit.agent-taxonomy/v1"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "policies": {
+      "description": "Derived. Every policy the derived fields came from, with its digest; one that doesn't exist has a null digest, so a later contract can't silently gain it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "path", "source", "digest"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": ["config", "policy-file", "agent-grants", "codeowners"]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "enum": ["base", "policy-repository"]
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "required": ["identity", "attribution"],
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "description": "Derived. The identity GitHub authenticated, by numeric id, or unknown.",
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["type", "id", "authenticated"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": ["user", "app"]
+                },
+                "id": {
+                  "type": "integer"
+                },
+                "authenticated": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        },
+        "attribution": {
+          "description": "Asserted. Self-declared claims; they never authenticate and only add scrutiny.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["source", "claim"],
+            "additionalProperties": false,
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "claim": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "description": "Derived. R15's decision records for the actions the contribution needs, by digest. Any deny rejects the contract.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["contract", "action", "decision", "digest"],
+        "additionalProperties": false,
+        "properties": {
+          "contract": {
+            "const": "ci-kit.authorization/v1"
+          },
+          "action": {
+            "type": "string"
+          },
+          "decision": {
+            "enum": ["allow", "deny"]
+          },
+          "digest": {
+            "$ref": "#/$defs/digest"
+          }
+        }
+      }
+    },
+    "task": {
+      "description": "Declared. The issue (its number only), the kind, the scope in R15's restricted scope language, and the branch when the work leaves the machine.",
+      "type": "object",
+      "required": ["issue", "kind", "scope"],
+      "additionalProperties": false,
+      "properties": {
+        "issue": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["number"],
+              "additionalProperties": false,
+              "properties": {
+                "number": {
+                  "type": "integer"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "branch": {
+          "description": "Declared. The branch the work leaves the machine on, when it does: branch.push-draft and pr.open-draft are decided for it.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "affected": {
+      "description": "Derived. The workspaces and components the scope can reach; uncertain requires full verification.",
+      "type": "object",
+      "required": ["workspaces", "components", "uncertain"],
+      "additionalProperties": false,
+      "properties": {
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "uncertain": {
+          "type": "boolean"
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["required", "evidence", "recomputation"],
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "description": "Derived. The pre-change requirement (src/agent/verification.mjs): basis proven or full.",
+          "type": "object",
+          "required": ["mode", "basis", "jobs", "alwaysRun", "kindFloor"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": ["impact", "full", "markdown", "none"]
+            },
+            "basis": {
+              "enum": ["proven", "full"]
+            },
+            "jobs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "alwaysRun": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kindFloor": {
+              "enum": ["plan", "plan-not-markdown", "full", "none"]
+            }
+          }
+        },
+        "evidence": {
+          "description": "Each evidence document's levels, each its own result: consistency (level 2), execution (level 3), provenance (level 4, unknown without an authenticated binding of the exact bytes). claim is asserted.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["contract", "digest", "consistency", "execution", "provenance"],
+            "additionalProperties": false,
+            "properties": {
+              "contract": {
+                "const": "ci-kit.evidence/v1"
+              },
+              "digest": {
+                "$ref": "#/$defs/digest"
+              },
+              "consistency": {
+                "enum": ["pass", "fail", "unknown"]
+              },
+              "execution": {
+                "enum": ["observed", "not-observed", "unknown"]
+              },
+              "provenance": {
+                "enum": ["authenticated", "unknown"]
+              },
+              "claim": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "recomputation": {
+          "description": "Level 5, about the change, never about a document: the pinned verifier App's check run on the head, counted only when its external_id records exactly base.sha (#112).",
+          "enum": ["pass", "fail", "unknown", "not-active"]
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["required", "independent", "ownerReview", "policyChange"],
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "description": "Derived. The code owners of every path in scope, from the base's CODEOWNERS.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "owners"],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "owners": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "independent": {
+          "type": "object",
+          "required": ["required", "excluded"],
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "excluded": {
+              "type": "array",
+              "items": {
+                "enum": ["author", "known-agents", "dispatcher"]
+              }
+            }
+          }
+        },
+        "ownerReview": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": ["independent"],
+              "additionalProperties": false,
+              "properties": {
+                "independent": {
+                  "const": false
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policyChange": {
+          "type": "boolean"
+        }
+      }
+    },
+    "plan": {
+      "description": "Asserted. Free-text steps, at most 50 of 2,000 characters, with no control or bidirectional character; never parsed and outside the digest.",
+      "type": "object",
+      "required": ["provenance", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "provenance": {
+          "enum": ["agent", "model", "person"]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "description": "Asserted. Imported tool results; a finding can add review or verification, none can remove either.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "drafts": {
+      "description": "Asserted. What the agent produced; checked against the API after the change.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "digest": {
+      "$ref": "#/$defs/digest"
+    }
+  },
+  "$defs": {
+    "commit": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

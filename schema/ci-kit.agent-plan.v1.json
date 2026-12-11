@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-plan.v1.json",
+  "title": "ci-kit agent plan --json, version 1",
+  "description": "Unreleased, R14. The document `ci-kit agent plan` prints: the contribution contract for a task (command plan), or the results of `--check` on a submitted contract (command check), with consistency, freshness, the verifier's recomputation and each evidence document's levels as independent results. ok is false on any problem; for --check it is false when freshness is stale or unknown. Additive changes stay in version 1.",
+  "type": "object",
+  "required": ["version", "ok", "command", "problems", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": "ci-kit.agent-plan/v1" },
+    "ok": { "type": "boolean" },
+    "command": { "enum": ["plan", "check"] },
+    "contract": {
+      "description": "command plan: the ci-kit.contribution/v1 contract (schema/ci-kit.contribution.v1.json), or null when the grants couldn't be read.",
+      "anyOf": [{ "type": "object" }, { "type": "null" }]
+    },
+    "consistency": {
+      "description": "command check: whether every derived and declared field equals the recomputed one. unknown when the contract's base isn't the current tip, where no trusted source recomputes it.",
+      "enum": ["consistent", "inconsistent", "unknown"]
+    },
+    "freshness": { "enum": ["fresh", "stale", "unknown"] },
+    "recomputation": { "enum": ["pass", "fail", "unknown", "not-active"] },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["contract", "digest", "consistency", "execution", "provenance", "problems"],
+        "additionalProperties": false,
+        "properties": {
+          "contract": { "const": "ci-kit.evidence/v1" },
+          "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "consistency": { "enum": ["pass", "fail", "unknown"] },
+          "execution": { "enum": ["observed", "not-observed", "unknown"] },
+          "provenance": { "enum": ["authenticated", "unknown"] },
+          "problems": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "problems": { "type": "array", "items": { "type": "string" } },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  }
+}

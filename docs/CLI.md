@@ -241,6 +241,32 @@ Every decision is the evaluator's, with the current grants, so it reports whethe
 
 Exit codes: `0` allow, or not-applicable (every authenticated identity is a person's, every listing was complete, and nothing claims an agent); `1` deny or unknown; `2` a usage error; `3` an invalid grants file; `4` a grants file that couldn't be read, or an error ci-kit didn't expect.
 
+### Agent plan
+
+`ci-kit agent plan` (unreleased, [R14](design/R14-ai-contribution-planning.md), [#27](https://github.com/alipajand/ci-kit/issues/27)) prints the contribution contract for a task: what it may touch and what must be proven before review, as a `ci-kit.contribution/v1` contract ([`schema/ci-kit.contribution.v1.json`](../schema/ci-kit.contribution.v1.json)) inside a `ci-kit.agent-plan/v1` document ([`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json)). `--check` recomputes a contract someone hands you. Both are read-only and write nothing; a contract is a local artifact or a pull request attachment, never committed.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> agent plan --kind <kind> --scope <entry>... [--issue <n>] [--branch <name>] [--repository owner/name] [--root .] [--json]
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> agent plan --check <contract.json> [--head <sha>] [--pull-request <n>] [--evidence <file>]... [--repository owner/name] [--root .] [--json]
+```
+
+Every derived field comes from the default branch's tip, read through the API, and from the clone at that commit: the repository and base, the grants, config and CODEOWNERS digests, the token's identity, R15's decision for each action the task needs (`draft.local`, and `branch.push-draft` and `pr.open-draft` with `--branch`), the workspaces and components the scope can reach, the verification requirement, and the code owners to review. No option names a grants file, an identity or a base. The scope uses R15's restricted language; an entry outside the grant, or any deny, rejects the contract (exit 1).
+
+The verification requirement plans exact paths with the planner itself, as a ready pull request into the base. A directory or suffix entry gets a sound over-approximation, and `full` wherever it can't decide. The kind's floor raises it, and nothing narrower than the changed paths' plan is ever accepted after the change.
+
+`--check` recomputes every derived and declared field and reports, as independent results:
+
+- **consistency**: every field equals the recomputed one (`unknown` once the base has moved, since no option names an older base to recompute at);
+- **freshness**: the base is still the remote tip of its branch and the policy digests still match; with `--pull-request`, the pull request's base ref is still the contract's and `--head` is its head. `stale` or `unknown` exits 1;
+- **the change** at `--head`: every changed path, old and new, is inside `task.scope`, and the evaluator allows its actual objects;
+- **evidence** (`--evidence`): each document's consistency (level 2), execution (level 3, `unknown` here) and provenance (level 4, always `unknown`: ci-kit verifies no authenticated binding of a document's bytes);
+- **recomputation** (level 5): the protected verifier's check run on the head, counted only when it is the pinned verifier App's and its `external_id` records exactly the contract's base (#112). No verifier App is pinned in trusted policy in this version, so it is `not-active` without a verifier check run and `unknown` with one: never `pass`.
+
+With `--pull-request`, the contract's identity must be the pull request's opener (its author's user id, or the App it was opened through), and the kind must agree with the body's `ci-kit-kind:` line and the `ci-kit/kind:` label.
+
+Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check; `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file that couldn't be read.
+
 ## Run evidence
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->

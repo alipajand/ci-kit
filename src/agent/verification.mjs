@@ -177,19 +177,30 @@ const notMarkdown = (config, changedFiles, graph) => planOf({ ...config, markdow
  * `{ error }` for a scope with an ambiguous entry or an unknown kind (rejected, never planned).
  * `graph` is `{ baseRef, workspaces, unknown }` at the base.
  */
-export function preChange(config, { scope, kind, baseRef = "", workspaces = [], unknown = [] }) {
+/**
+ * Why a task's scope and kind can't be planned, or null: an ambiguous entry, an unknown kind, an
+ * empty scope for a kind that changes paths, or paths for one (`issue`, `review`) that changes none.
+ */
+export function scopeProblem(scope, kind) {
   const parsed = parseScope(scope);
-  if (parsed.problems.length > 0) return { error: `an ambiguous scope entry: ${parsed.problems[0].error}` };
+  if (parsed.problems.length > 0) return `an ambiguous scope entry: ${parsed.problems[0].error}`;
   const declared = kindOf(kind);
-  if (!declared) return { error: "a kind the taxonomy doesn't know" };
+  if (!declared) return "a kind the taxonomy doesn't know";
+  if (declared.floor === "none") return parsed.entries.length > 0 ? `a ${kind} contribution changes no path` : null;
+  return parsed.entries.length === 0 ? "an empty scope" : null;
+}
+
+export function preChange(config, { scope, kind, baseRef = "", workspaces = [], unknown = [] }) {
+  const problem = scopeProblem(scope, kind);
+  if (problem) return { error: problem };
+  const parsed = parseScope(scope);
+  const declared = kindOf(kind);
   const graph = { baseRef, workspaces, unknown };
   const alwaysRun = [...(config.alwaysRun ?? [])].sort();
   const done = (result) => ({ ...result, alwaysRun });
   if (declared.floor === "none") {
-    if (parsed.entries.length > 0) return { error: `a ${kind} contribution changes no path` };
     return done({ mode: "none", basis: "proven", reason: `${kind} changes no path`, jobs: allOf(config, false) });
   }
-  if (parsed.entries.length === 0) return { error: "an empty scope" };
   if (declared.floor === "full") return done(full(config, `the ${kind} floor is full verification`));
   // The planner's own rule before any selection: a pull request into a full branch runs everything.
   if ((config.fullBranches ?? []).includes(baseRef)) return done(full(config, `pull request into ${baseRef}`));
