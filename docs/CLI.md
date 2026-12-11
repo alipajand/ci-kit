@@ -226,6 +226,21 @@ Nothing a caller passes can widen what is allowed:
 
 The decision runs the evaluator's twelve checks ([the design](design/R15-agent-capability-engine.md#the-evaluator)). Hard-denied capabilities, such as `pr.merge`, `pr.approve`, `pr.mark-ready`, `release.publish` and `tag.create`, deny before any grant is read. A remote mutation (`branch.push-draft`, `pr.open-draft`, `pr.update-draft`) also needs the revalidation and history rules a later stage adds, so for now this command only reports what the grant allows. When it runs as an action pinned to a full commit, the record names that ci-kit (`implementation`); otherwise that field is null. `--json` prints the document, and the text form prints the decision, the fact or capability it names, the paths it names, and notes on what couldn't be read. Exit codes: `0` allow, `1` deny, `2` a usage error, `4` an error ci-kit didn't expect.
 
+### Agent check
+
+`ci-kit agent check` (unreleased, [R15](design/R15-agent-capability-engine.md#ci-kit-agent-check-an-optional-ci-integration), [#113](https://github.com/alipajand/ci-kit/issues/113)) audits whether an agent-authored pull request stayed inside its grant, and prints a `ci-kit.agent-check/v1` document ([`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json)). It is optional and read-only: it reads GitHub's API and the git objects of a local clone, runs no code from the pull request, writes nothing, isn't a required check, and isn't connected to the protected verifier. Run it from a trusted checkout, never on `pull_request_target`.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> agent check --pull-request <n> [--repository owner/name] [--root .] [--json]
+```
+
+It runs eight steps: classify the pull request and every authenticated identity on it, with the grants file's trusted history (a revoked agent stays an agent: revocation removes authorization, not scrutiny); read the grants from the trusted source; read the changed objects in the clone; read the declared kind, which needs exactly one `ci-kit-kind:` body line and one `ci-kit/kind:` label, agreeing on a known kind; reconstruct the draft history from the timeline; audit each agent event on the head branch (a push over its own before-to-after difference, a creation against its trusted baseline, an opening from its reconstructed head, an update for each pull request open when the push landed); authorize the cumulative change against the **current** base, which the document names (`cumulative.base.sha`); and audit the ready transitions (an agent marking a pull request ready is a deny).
+
+Every decision is the evaluator's, with the current grants, so it reports whether a change falls within the current grant (`withinCurrentGrant`), never whether it was authorized when it happened. After the base moves, the step 7 verdict can change: the landing-base verdict is the write path's post-push check, not this audit's. A fact it can't read or order is `unknown`, never an allow, and so is a decision that needed one. GitHub's activity listing hasn't been shown to keep a ref's history without gaps (assumption A1) or to age it out uniformly (A2) ([the trial](evidence/activity-trial/README.md)), so a branch creation's and an opening's baselines are `unknown` and, until the owner accepts that evidence, an audit with either ends `unknown`. No option sets those assumptions, names a grants file, an identity or a fact.
+
+Exit codes: `0` allow, or not-applicable (every authenticated identity is a person's, every listing was complete, and nothing claims an agent); `1` deny or unknown; `2` a usage error; `3` an invalid grants file; `4` a grants file that couldn't be read, or an error ci-kit didn't expect.
+
 ## Run evidence
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->

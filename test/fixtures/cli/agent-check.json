@@ -1,0 +1,153 @@
+{
+  "version": "ci-kit.agent-check/v1",
+  "command": "check",
+  "repository": {
+    "name": "acme/app",
+    "id": 42
+  },
+  "pullRequest": {
+    "number": 7
+  },
+  "assumptions": {
+    "gapFree": true,
+    "ageUniform": true
+  },
+  "notes": [],
+  "ok": true,
+  "verdict": "allow",
+  "grants": {
+    "status": "loaded",
+    "reason": null,
+    "digest": "sha256:235f2b675bb9eaf8db8799a85e0d150e0a4d1dd00249683a17bb2582ab5805d4",
+    "source": {
+      "commit": "<M0>",
+      "via": "pull-request-base"
+    }
+  },
+  "history": {
+    "status": "complete",
+    "reason": null,
+    "versions": 1,
+    "sources": 1,
+    "identities": 1,
+    "conflicts": 0
+  },
+  "classification": {
+    "classification": "agent",
+    "reason": "an authenticated identity is a current, former or unmatched agent",
+    "complete": true,
+    "attribution": {
+      "claimed": false,
+      "claims": []
+    }
+  },
+  "head": {
+    "ref": "agent/docs/fix",
+    "sha": "<C2>"
+  },
+  "kind": {
+    "status": "complete",
+    "kind": "documentation",
+    "reason": null
+  },
+  "cumulative": {
+    "base": {
+      "ref": "main",
+      "sha": "<M0>"
+    },
+    "basis": "current-base",
+    "decision": "evaluated"
+  },
+  "decisions": [
+    {
+      "step": 6,
+      "event": {
+        "kind": "creation",
+        "entry": 1
+      },
+      "action": "branch.push-draft",
+      "actor": {
+        "role": "current-agent",
+        "entry": "docs-agent"
+      },
+      "decision": "allow",
+      "withinCurrentGrant": true,
+      "reason": "allowed",
+      "authorization": {
+        "decision": "allow"
+      }
+    },
+    {
+      "step": 6,
+      "event": {
+        "kind": "opening",
+        "pull": 7
+      },
+      "action": "pr.open-draft",
+      "actor": {
+        "role": "current-agent",
+        "entry": "docs-agent"
+      },
+      "decision": "allow",
+      "withinCurrentGrant": true,
+      "reason": "allowed",
+      "authorization": {
+        "decision": "allow"
+      }
+    },
+    {
+      "step": 6,
+      "event": {
+        "kind": "push",
+        "entry": 2
+      },
+      "action": "branch.push-draft",
+      "actor": {
+        "role": "current-agent",
+        "entry": "docs-agent"
+      },
+      "decision": "allow",
+      "withinCurrentGrant": true,
+      "reason": "allowed",
+      "authorization": {
+        "decision": "allow"
+      }
+    },
+    {
+      "step": 6,
+      "event": {
+        "kind": "push",
+        "entry": 2
+      },
+      "action": "pr.update-draft",
+      "actor": {
+        "role": "current-agent",
+        "entry": "docs-agent"
+      },
+      "decision": "allow",
+      "withinCurrentGrant": true,
+      "reason": "allowed",
+      "authorization": {
+        "decision": "allow"
+      }
+    },
+    {
+      "step": 7,
+      "event": {
+        "kind": "cumulative",
+        "pull": 7
+      },
+      "action": "pr.update-draft",
+      "actor": {
+        "role": "current-agent",
+        "entry": "docs-agent"
+      },
+      "decision": "allow",
+      "withinCurrentGrant": true,
+      "reason": "allowed",
+      "authorization": {
+        "decision": "allow"
+      }
+    }
+  ]
+}

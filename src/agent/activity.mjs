@@ -502,6 +502,22 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
     },
 
     /**
+     * The merge base of two commits: `GET /repos/{owner}/{repo}/compare/{a}...{b}`'s
+     * `merge_base_commit`. `{ sha }` or `{ unknown }`.
+     */
+    async mergeBase(repository, a, b) {
+      const repo = binding(repository);
+      if (!COMMIT.test(a ?? "") || !COMMIT.test(b ?? "")) return { unknown: "not two full commits" };
+      try {
+        const body = await get(`/repos/${segments(repo.name)}/compare/${a}...${b}?per_page=1`, token);
+        const sha = body?.merge_base_commit?.sha;
+        return COMMIT.test(sha ?? "") ? { sha } : { unknown: "the compare named no merge base" };
+      } catch (error) {
+        return { unknown: failure(error) };
+      }
+    },
+
+    /**
      * The branch's current head: `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, a commit, or
      * `{ absent: true }` for a confirmed 404 (the repository itself read), or `{ unknown }`.
      */

@@ -88,6 +88,7 @@ The convention commands parse their arguments strictly, print one document with 
 | `ci-kit policy` | `ci-kit.policy/v1` | [`schema/ci-kit.policy.v1.json`](../schema/ci-kit.policy.v1.json) | no (writes nothing) |
 | `ci-kit verify-evidence` | `ci-kit.verify-evidence/v1` | [`schema/ci-kit.verify-evidence.v1.json`](../schema/ci-kit.verify-evidence.v1.json) | no (writes nothing) |
 | `ci-kit agent` | `ci-kit.agent/v1` | [`schema/ci-kit.agent.v1.json`](../schema/ci-kit.agent.v1.json) | no (writes nothing) |
+| `ci-kit agent <path>` | `ci-kit.agent-check/v1` | [`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json) | no (writes nothing) |
 
 | Exit code | Meaning |
 | --- | --- |

@@ -1,0 +1,539 @@
+/**
+ * `ci-kit agent check` (R15, "`ci-kit agent check`: an optional CI integration"; #113): an audit of
+ * whether an agent-authored pull request stayed inside its grant. Optional, read-only, and not a
+ * required check: it runs no pull request code, never runs on `pull_request_target`, and no
+ * option names a grants source, an identity or a fact.
+ *
+ * Its eight steps:
+ * 1. classify the pull request and every authenticated identity on it (src/agent/classify.mjs),
+ *    with the grants file's trusted history (src/agent/history.mjs);
+ * 2. read the grants from the trusted source (the pull request's base when that is the default
+ *    branch, the default branch's tip otherwise);
+ * 3. read every changed object between the current base and the head, in the clone;
+ * 4. read the contribution kind from the body's `ci-kit-kind:` line and the `ci-kit/kind:` label,
+ *    which must both be present, agree and name a known kind;
+ * 5. reconstruct the draft history (src/agent/replay.mjs);
+ * 6. audit each agent event on the head branch: pushes over their own direct difference,
+ *    creations against their trusted baseline, openings from their reconstructed head;
+ * 7. authorize the cumulative change against the **current** base, and name it (`base.sha`);
+ * 8. audit the ready transitions.
+ *
+ * Every decision is `authorize` (src/agent/authorize.mjs) with the current grants: it reports
+ * whether a historical change falls within the current grant (`withinCurrentGrant`), never whether
+ * it was authorized when it happened. Anything that can't be read or ordered is `unknown`.
+ *
+ * Step 7 reports the current-base verdict. The landing-base verdict is enforced on the write path
+ * (revalidation's post-push check), not preserved in this audit, so after the base moves the two
+ * can differ.
+ */
+
+import { verifierImplementation } from "../implementation.mjs";
+import { authorize, policyFromLoad } from "./authorize.mjs";
+import { attributionOf, classifyIdentity, classifyPullRequest } from "./classify.mjs";
+import { appMappingOf, baseOf, commitOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
+import { loadGrantsHistory } from "./history.mjs";
+import {
+  UNESTABLISHED,
+  agentEvents,
+  creationBaseline,
+  draftAt,
+  draftHistory,
+  evaluations,
+  headCheck,
+  openAt,
+  openIntervals,
+  readyTransitions,
+} from "./replay.mjs";
+import { isKnownKind } from "./taxonomy.mjs";
+
+export const CHECK_CONTRACT = "ci-kit.agent-check/v1";
+
+/** The most pull requests one head branch may have before the audit is `unknown`. */
+export const CHECK_LIMITS = Object.freeze({ pulls: 50 });
+
+const KIND_LINE = /^ci-kit-kind:[ \t]*([^\s]+)[ \t]*$/gm;
+const KIND_LABEL = "ci-kit/kind:";
+
+/**
+ * Step 4: the contribution kind, declared twice and validated independently: one `ci-kit-kind:`
+ * line in the body and one `ci-kit/kind:` label, agreeing on a kind the taxonomy knows. Neither
+ * authenticates anything or matches a grant. `{ status: "complete", kind }`, or `{ status: "deny",
+ * reason }`, or `{ status: "unknown" }` when the body or labels weren't read.
+ */
+export function declaredKind(pull) {
+  if (typeof pull?.body !== "string" || !Array.isArray(pull?.labels)) {
+    return { status: "unknown", kind: null, reason: "the pull request's body or labels weren't read" };
+  }
+  const lines = [...pull.body.matchAll(KIND_LINE)].map((match) => match[1]);
+  const labels = pull.labels
+    .filter((label) => label.startsWith(KIND_LABEL))
+    .map((label) => label.slice(KIND_LABEL.length));
+  if (lines.length !== 1) {
+    return {
+      status: "deny",
+      kind: null,
+      reason: lines.length === 0 ? "no ci-kit-kind: line in the body" : "more than one ci-kit-kind: line",
+    };
+  }
+  if (labels.length !== 1) {
+    return {
+      status: "deny",
+      kind: null,
+      reason: labels.length === 0 ? "no ci-kit/kind: label" : "more than one ci-kit/kind: label",
+    };
+  }
+  if (lines[0] !== labels[0])
+    return { status: "deny", kind: null, reason: "the body line and the label name different kinds" };
+  if (!isKnownKind(lines[0]))
+    return { status: "deny", kind: null, reason: "the declared kind isn't one the taxonomy knows" };
+  return { status: "complete", kind: lines[0], reason: null };
+}
+
+/**
+ * The evaluator's actor for a classified identity, or null when none can be given (an unmatched
+ * or unknown identity: its decisions are `unknown`). A current agent is its entry's identity; a
+ * former agent is its own account, which matches no grant, so it is denied `no-grant`.
+ */
+export function evaluatorActor(role, subject, current) {
+  const via = role?.via;
+  if (role?.role === "current-agent") {
+    const entry = current?.agents?.find((agent) => agent.id === role.entry);
+    if (!entry) return null;
+    const { identity } = entry;
+    return identity.type === "user"
+      ? { type: "user", id: identity.userId, authenticatedBy: via }
+      : {
+          type: "app",
+          appId: identity.appId,
+          appSlug: identity.appSlug,
+          botUserId: identity.botUserId,
+          mapping: "verified",
+          authenticatedBy: via,
+        };
+  }
+  if (role?.role === "former-agent") {
+    const id = via === "pull-request-app" ? subject?.appId : subject?.id;
+    return Number.isSafeInteger(id) && id > 0
+      ? { type: "user", id, authenticatedBy: via === "pull-request-app" ? "pull-request-app" : via }
+      : null;
+  }
+  return null;
+}
+
+/** The evaluator's form of a pull request's opener, for `pr.update-draft`'s target. */
+function authorFact(pull, role, current) {
+  const actor = evaluatorActor(role, pull.author, current);
+  if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
+  if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
+  return "unknown";
+}
+
+/**
+ * The audit's form of an evaluator record. A deny for a fact that couldn't be read
+ * (`context-unknown`, after the hard denials) is `unknown`: the audit can't say the change was
+ * outside the grant, only that it couldn't establish it. Both exit 1.
+ */
+export function decisionOf(record) {
+  if (record.decision === "allow") return { decision: "allow", withinCurrentGrant: true };
+  if (record.reason === "context-unknown") return { decision: "unknown", withinCurrentGrant: null };
+  return { decision: "deny", withinCurrentGrant: false };
+}
+
+/** The verdict over every decision: any deny is a deny, else any unknown is unknown, else allow. */
+export function verdictOf(decisions) {
+  if (decisions.some((item) => item.decision === "deny")) return "deny";
+  if (decisions.some((item) => item.decision === "unknown")) return "unknown";
+  return "allow";
+}
+
+/**
+ * Runs the audit for pull request `number` of `repository` (owner/name). `readers` holds
+ * `grants` (`apiGrantsReader`), `context` (`apiContextReader`) and `activity`
+ * (`apiActivityReader`); `root` is the clone the changed objects are read in. `assumptions` are
+ * the retention assumptions, `UNESTABLISHED` in production: no option sets them.
+ *
+ * Returns `{ exit, document }`. Never throws for a failed read.
+ */
+export async function agentCheck({
+  repository,
+  number,
+  root,
+  readers,
+  env = {},
+  assumptions = UNESTABLISHED,
+  loadGrants,
+}) {
+  const notes = [];
+  const decisions = [];
+  const unknownDecision = (step, reason, extra = {}) =>
+    decisions.push({ step, decision: "unknown", reason, withinCurrentGrant: null, authorization: null, ...extra });
+  const document = (fields) => ({
+    version: CHECK_CONTRACT,
+    command: "check",
+    repository: { name: repository, id: repo?.id ?? null },
+    pullRequest: { number },
+    assumptions: { gapFree: assumptions.gapFree === true, ageUniform: assumptions.ageUniform === true },
+    notes,
+    ...fields,
+  });
+  let repo = null;
+
+  // Step 2 first: the grants decide everything else, and the repository's id comes with them.
+  const loaded = await loadGrants({ repository, trust: { kind: "pull-request", number }, reader: readers.grants });
+  const grants = {
+    status: loaded.status,
+    reason: loaded.reason ?? null,
+    digest: loaded.digest ?? null,
+    source: loaded.source ? { commit: loaded.source.commit ?? null, via: loaded.source.via ?? null } : null,
+  };
+  if (loaded.status === "invalid" || loaded.status === "unreadable") {
+    for (const problem of (loaded.problems ?? []).slice(0, 20))
+      notes.push(`grants ${problem.pointer || "/"}: ${problem.message}`);
+    return {
+      exit: loaded.status === "invalid" ? 3 : 4,
+      document: document({ ok: false, verdict: "unknown", grants, decisions: [] }),
+    };
+  }
+  const governed = loaded.source?.redirectedFrom ?? loaded.source;
+  repo = { name: repository, id: governed?.repository?.id };
+  const current = loaded.policy;
+
+  // Step 1: the identities, the history, and the classification.
+  const history = await loadGrantsHistory({ load: loaded, reader: readers.grants });
+  const mappings = new Map();
+  for (const agent of current.agents) {
+    if (agent.identity.type === "app")
+      mappings.set(agent.identity.appSlug, await appMappingOf(readers.context, agent.identity));
+  }
+  const classify = (subject) => classifyIdentity(subject, { current, history, mappings });
+  const read = await readers.activity.pullRequest(repo, number);
+  if (read.status !== "complete") {
+    notes.push(`the pull request: ${read.reason}`);
+    return {
+      exit: 1,
+      document: document({ ok: false, verdict: "unknown", grants, history: historyOf(history), decisions: [] }),
+    };
+  }
+  const pull = read.pull;
+  const branch = pull.head.ref;
+  const sameRepository = pull.sameRepository === true;
+  const [activity, pulls, commits] = await Promise.all([
+    sameRepository
+      ? readers.activity.activity(repo, { ref: `refs/heads/${branch}` })
+      : { status: "unknown", reason: "the head branch is in another repository" },
+    sameRepository
+      ? readers.activity.pullsForHead(repo, branch)
+      : { status: "unknown", reason: "the head branch is in another repository" },
+    readers.activity.pullCommits(repo, number),
+  ]);
+  const roles = [classify({ via: "pull-request-author", ...pull.author })];
+  if (pull.app !== null) roles.push(classify({ via: "pull-request-app", ...pull.app }));
+  for (const commit of commits.commits ?? []) {
+    roles.push(
+      classify({ via: "commit-author", ...commit.author }),
+      classify({ via: "commit-committer", ...commit.committer })
+    );
+  }
+  for (const entry of activity.entries ?? []) roles.push(classify({ via: "activity-actor", ...entry.actor }));
+  const slugs = history.identities.filter((identity) => identity.type === "app").map((identity) => identity.appSlug);
+  const attribution = attributionOf({
+    messages: commits.status === "complete" ? commits.commits.map((commit) => commit.message) : null,
+    labels: pull.labels,
+    body: pull.body,
+    slugs,
+  });
+  const classification = classifyPullRequest({
+    roles,
+    complete: activity.status === "complete" && commits.status === "complete",
+    attribution,
+  });
+  for (const [what, answer] of [
+    ["the head ref's activity", activity],
+    ["the head branch's pull requests", pulls],
+    ["the pull request's commits", commits],
+  ]) {
+    if (answer.status !== "complete") notes.push(`${what}: ${answer.reason}`);
+  }
+  if (history.status !== "complete") notes.push(`the grants file's history: ${history.reason}`);
+  const summary = {
+    grants,
+    history: historyOf(history),
+    classification: { ...classification, attribution: { claimed: attribution.claimed, claims: attribution.claims } },
+  };
+  if (classification.classification === "not-applicable") {
+    return { exit: 0, document: document({ ok: true, verdict: "not-applicable", ...summary, decisions: [] }) };
+  }
+  if (classification.classification === "unknown") {
+    return { exit: 1, document: document({ ok: false, verdict: "unknown", ...summary, decisions: [] }) };
+  }
+
+  // Step 3: the base's policy paths and the changed objects, against the current base.
+  const base = await baseOf(readers.context, repository, governed?.commit, undefined);
+  if (base.unknown) notes.push(`the base's policy paths are unknown: ${base.unknown}`);
+  const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
+  const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
+  const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
+  const objectsFor = (from, to) => {
+    const a = commitOf(root, from);
+    const b = commitOf(root, to);
+    if (!a || !b) return "unknown";
+    if (configPath === undefined) return "unknown";
+    const diff = objectsBetween(root, a, b, { configPath, resultJob });
+    return diff.unknown ? "unknown" : diff.objects;
+  };
+
+  // Step 4: the declared kind.
+  const kind = declaredKind(pull);
+  if (kind.status !== "complete") {
+    decisions.push({
+      step: 4,
+      decision: kind.status === "deny" ? "deny" : "unknown",
+      reason: kind.reason,
+      withinCurrentGrant: null,
+      authorization: null,
+    });
+  }
+
+  // Step 5: the draft and open histories of every pull request on the branch.
+  const histories = new Map();
+  const listed = pulls.status === "complete" ? pulls.pulls : [];
+  if (listed.length > CHECK_LIMITS.pulls) {
+    unknownDecision(5, `the branch has more than ${CHECK_LIMITS.pulls} pull requests`);
+  } else {
+    for (const item of listed) {
+      const timeline = await readers.activity.timeline(repo, item.number);
+      histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
+    }
+  }
+  if (!histories.has(number)) {
+    const timeline = await readers.activity.timeline(repo, number);
+    histories.set(number, { intervals: openIntervals(pull, timeline), draft: draftHistory(pull, timeline) });
+  }
+  const own = histories.get(number);
+  if (own.draft.status !== "complete") unknownDecision(5, own.draft.reason);
+
+  const implementation = verifierImplementation(env);
+  const evaluate = (action, actor, target, objects) =>
+    authorize(
+      policy,
+      { repository: { id: repo.id }, actor: actor ?? undefined, target, configPath },
+      { action, kind: kind.kind ?? undefined, objects },
+      { implementation }
+    );
+
+  // Step 6: the head check, then each agent event.
+  const head = sameRepository
+    ? await readers.activity.head(repo, branch)
+    : { unknown: "the head branch is in another repository" };
+  const consistent = headCheck(activity, head);
+  if (consistent.status !== "complete") {
+    unknownDecision(6, consistent.reason);
+  } else if (consistent.head !== pull.head.sha) {
+    unknownDecision(6, "the branch's head isn't the pull request's head");
+  }
+  const roleOf = (account) => classify({ via: "activity-actor", ...account });
+  const openerOf = (item) => classify({ via: "pull-request-author", ...item.author });
+  const events = agentEvents({ activity, pulls, roleOf, openerOf });
+  const protectedBranch = sameRepository ? await protectionOf(readers.context, repository, branch) : "unknown";
+  if (events.status !== "complete") {
+    unknownDecision(6, events.reason);
+  } else {
+    // The baseline evidence for creations and openings: the base branch's protection, every
+    // activity on it, its tip and the repository's activity. Read only when assumption A1 holds,
+    // since without it no rule can use them.
+    let baseline = {
+      status: "unknown",
+      reason: "creation and opening baselines need assumption A1, which isn't established",
+    };
+    if (assumptions.gapFree === true) {
+      const [baseProtected, baseActivity, repositoryActivity, tip] = await Promise.all([
+        protectionOf(readers.context, repository, pull.base.ref),
+        readers.activity.activity(repo, { ref: `refs/heads/${pull.base.ref}` }),
+        readers.activity.activity(repo),
+        readers.activity.head(repo, pull.base.ref),
+      ]);
+      baseline = {
+        status: "complete",
+        evidence: { baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha }, repositoryActivity },
+      };
+    }
+    const context = {
+      branch,
+      protected: protectedBranch,
+      pulls,
+      activity,
+      assumptions,
+      intervalsOf: (n) => histories.get(n)?.intervals ?? null,
+      draftOf: (n) => histories.get(n)?.draft ?? null,
+      baselineOf: () => baseline,
+      openedAsDraft: (item) => histories.get(item.number)?.draft?.opening === "draft",
+    };
+    // Where an evaluation's objects come from, read: a push's own difference, or the difference
+    // from a merge base with a trusted baseline tip, read through GitHub's compare.
+    const resolve = async (objects) => {
+      if (objects.kind === "direct") return objectsFor(objects.before, objects.after);
+      if (objects.kind === "none") return [];
+      let tip = objects.tip;
+      if (tip === undefined) {
+        const at =
+          baseline.status === "complete"
+            ? creationBaseline({ creation: { time: objects.at }, ...baseline.evidence, assumptions })
+            : baseline;
+        if (at.status !== "complete") return "unknown";
+        tip = at.tip;
+      }
+      const merged = await readers.activity.mergeBase(repo, objects.head, tip);
+      if (typeof merged?.sha !== "string") return "unknown";
+      const found = objectsFor(merged.sha, objects.head);
+      // An empty comparison is never authorization.
+      return Array.isArray(found) && found.length === 0 ? "unknown" : found;
+    };
+    for (const event of events.events) {
+      const subject = event.kind === "opening" ? event.pull.author : event.entry.actor;
+      const actor = evaluatorActor(event.role, subject, current);
+      const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
+      for (const evaluation of evaluations(event, context)) {
+        const shown = {
+          step: 6,
+          event: { kind: event.kind, ...where },
+          action: evaluation.action ?? null,
+          actor: { role: event.role.role, entry: event.role.entry ?? null },
+        };
+        if (evaluation.status === "unknown") {
+          unknownDecision(6, evaluation.reason, shown);
+          continue;
+        }
+        if (actor === null) {
+          unknownDecision(6, "the agent identity matches no single entry", shown);
+          continue;
+        }
+        const objects = await resolve(evaluation.objects);
+        let target = evaluation.target;
+        if (evaluation.action === "pr.update-draft") {
+          const item = listed.find((p) => p.number === evaluation.pull);
+          target = { ...target, author: authorFact(item, openerOf(item), current) };
+        }
+        if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
+          decisions.push({
+            ...shown,
+            decision: "deny",
+            reason: "an agent opened the pull request as a non-draft",
+            withinCurrentGrant: false,
+            authorization: null,
+          });
+          continue;
+        }
+        const record = evaluate(evaluation.action, actor, target, objects);
+        decisions.push({
+          ...shown,
+          ...decisionOf(record),
+          reason: record.reason ?? "allowed",
+          authorization: record,
+        });
+      }
+    }
+  }
+
+  // Step 7: the cumulative change, against the current base, which it names.
+  const baseTip = await readers.activity.head(repo, pull.base.ref);
+  const cumulative = { base: { ref: pull.base.ref, sha: baseTip.sha ?? null }, basis: "current-base" };
+  if (events.status === "complete") {
+    const updaters = new Map();
+    let lastPush = null;
+    let undetermined = null;
+    for (const event of events.events) {
+      if (event.kind !== "push" && event.kind !== "creation") continue;
+      const open = openAt(own.intervals, event.time);
+      if (open === "unknown")
+        undetermined = "an agent push's time can't be ordered against the pull request's open intervals";
+      if (open === true) {
+        updaters.set(`${event.role.role}:${event.role.entry ?? event.entry.actor.id}`, event);
+        lastPush = event;
+      }
+    }
+    if (undetermined !== null) {
+      unknownDecision(7, undetermined);
+    } else if (updaters.size === 0) {
+      cumulative.decision = "opening";
+    } else if (typeof baseTip.sha !== "string") {
+      unknownDecision(7, `the base branch's tip wasn't read${baseTip.unknown ? ` (${baseTip.unknown})` : ""}`);
+    } else {
+      const draft = draftAt(own.draft, lastPush.time);
+      const objects = objectsFor(baseTip.sha, pull.head.sha);
+      for (const event of updaters.values()) {
+        const actor = evaluatorActor(event.role, event.entry.actor, current);
+        const shown = {
+          step: 7,
+          event: { kind: "cumulative", pull: number },
+          action: "pr.update-draft",
+          actor: { role: event.role.role, entry: event.role.entry ?? null },
+        };
+        if (actor === null || draft === "unknown") {
+          unknownDecision(
+            7,
+            actor === null
+              ? "the agent identity matches no single entry"
+              : "the draft state at the last agent push can't be established",
+            shown
+          );
+          continue;
+        }
+        const record = evaluate(
+          "pr.update-draft",
+          actor,
+          { type: "pull-request", number, draft, author: authorFact(pull, openerOf(pull), current) },
+          objects
+        );
+        decisions.push({
+          ...shown,
+          ...decisionOf(record),
+          reason: record.reason ?? "allowed",
+          authorization: record,
+        });
+      }
+      cumulative.decision = "evaluated";
+    }
+  }
+
+  // Step 8: the ready transitions.
+  for (const result of readyTransitions(pull, own.draft, roleOf)) {
+    if (result.status === "unknown") {
+      unknownDecision(8, result.reason);
+    } else if (result.decision === "deny") {
+      decisions.push({
+        step: 8,
+        action: "pr.mark-ready",
+        decision: "deny",
+        reason: result.reason,
+        withinCurrentGrant: false,
+        authorization: null,
+      });
+    }
+  }
+
+  const verdict = verdictOf(decisions);
+  return {
+    exit: verdict === "allow" ? 0 : 1,
+    document: document({
+      ok: verdict === "allow",
+      verdict,
+      ...summary,
+      head: { ref: branch, sha: pull.head.sha },
+      kind: { status: kind.status, kind: kind.kind, reason: kind.reason },
+      cumulative,
+      decisions,
+    }),
+  };
+}
+
+/** The history's summary for the document: its status and size, never its identities' ids. */
+function historyOf(history) {
+  return {
+    status: history.status,
+    reason: history.reason,
+    versions: history.versions.length,
+    sources: history.sources.length,
+    identities: history.identities.length,
+    conflicts: history.conflicts.length,
+  };
+}

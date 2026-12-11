@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-check.v1.json",
+  "title": "ci-kit agent check --json, version 1",
+  "description": "An audit of whether an agent-authored pull request stayed inside its grant (R15, src/agent/check.mjs). Optional and read-only: it is not a required check and isn't connected to the protected verifier. Every decision is src/agent/authorize.mjs against the current grants, so it reports whether a change falls within the current grant (withinCurrentGrant), never whether it was authorized when it happened. verdict is allow or not-applicable only with exit 0; deny and unknown exit 1; an invalid grants file exits 3 and one that couldn't be read exits 4. An unknown classification is never not-applicable. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": [
+    "version",
+    "ok",
+    "command",
+    "repository",
+    "pullRequest",
+    "assumptions",
+    "notes",
+    "verdict",
+    "grants",
+    "decisions"
+  ],
+  "properties": {
+    "version": { "const": "ci-kit.agent-check/v1" },
+    "ok": { "description": "True only for allow and not-applicable.", "type": "boolean" },
+    "command": { "const": "check" },
+    "repository": {
+      "type": "object",
+      "required": ["name", "id"],
+      "properties": {
+        "name": { "type": "string" },
+        "id": {
+          "description": "The repository's numeric id the grants were bound to; null when the grants didn't load.",
+          "type": ["integer", "null"]
+        }
+      }
+    },
+    "pullRequest": {
+      "type": "object",
+      "required": ["number"],
+      "properties": { "number": { "type": "integer" } }
+    },
+    "assumptions": {
+      "description": "The retention assumptions the replay ran under (docs/evidence/activity-trial/). Both are false in production: no option sets them. gapFree is A1 (no interior gap in a ref's retained activity), ageUniform is A2 (activity ages out only by age, uniformly across refs).",
+      "type": "object",
+      "required": ["gapFree", "ageUniform"],
+      "properties": {
+        "gapFree": { "type": "boolean" },
+        "ageUniform": { "type": "boolean" }
+      }
+    },
+    "notes": {
+      "description": "Why a read was incomplete or a fact unknown, in plain text, for a person.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "verdict": {
+      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. not-applicable only when every authenticated identity is a person's, every listing was complete, and no attribution names an agent.",
+      "enum": ["allow", "deny", "unknown", "not-applicable"]
+    },
+    "grants": {
+      "type": "object",
+      "required": ["status", "reason", "digest", "source"],
+      "properties": {
+        "status": { "enum": ["loaded", "absent", "invalid", "unreadable"] },
+        "reason": { "type": ["string", "null"] },
+        "digest": { "type": ["string", "null"] },
+        "source": {
+          "type": ["object", "null"],
+          "required": ["commit", "via"],
+          "properties": {
+            "commit": { "type": ["string", "null"] },
+            "via": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "history": {
+      "description": "Step 1: the grants file's trusted history (src/agent/history.mjs), by size only.",
+      "type": "object",
+      "required": ["status", "reason", "versions", "sources", "identities", "conflicts"],
+      "properties": {
+        "status": { "enum": ["complete", "unknown"] },
+        "reason": { "type": ["string", "null"] },
+        "versions": { "type": "integer" },
+        "sources": { "type": "integer" },
+        "identities": { "type": "integer" },
+        "conflicts": { "type": "integer" }
+      }
+    },
+    "classification": {
+      "description": "Step 1: the pull request's classification (src/agent/classify.mjs).",
+      "type": "object",
+      "required": ["classification", "reason", "complete", "attribution"],
+      "properties": {
+        "classification": { "enum": ["agent", "agent-claimed", "not-applicable", "unknown"] },
+        "reason": { "type": "string" },
+        "complete": { "type": "boolean" },
+        "attribution": {
+          "description": "Self-declared attribution: it never authenticates, and only adds scrutiny. claims record where and under which key, never the text.",
+          "type": "object",
+          "required": ["claimed", "claims"],
+          "properties": {
+            "claimed": { "enum": [true, false, "unknown"] },
+            "claims": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["source", "key"],
+                "properties": {
+                  "source": { "enum": ["trailer", "label", "body"] },
+                  "key": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "head": {
+      "type": "object",
+      "required": ["ref", "sha"],
+      "properties": {
+        "ref": { "type": "string" },
+        "sha": { "type": "string" }
+      }
+    },
+    "kind": {
+      "description": "Step 4: the contribution kind, from one ci-kit-kind: body line and one ci-kit/kind: label that agree on a kind the taxonomy knows.",
+      "type": "object",
+      "required": ["status", "kind", "reason"],
+      "properties": {
+        "status": { "enum": ["complete", "deny", "unknown"] },
+        "kind": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "cumulative": {
+      "description": "Step 7: the cumulative change, evaluated against the current base, which base names. This is the current-base verdict; the landing-base verdict is enforced on the write path, not preserved here. decision is evaluated when an agent push updated the open pull request, and opening when only the opening's own decision applies.",
+      "type": "object",
+      "required": ["base", "basis"],
+      "properties": {
+        "base": {
+          "type": "object",
+          "required": ["ref", "sha"],
+          "properties": {
+            "ref": { "type": "string" },
+            "sha": { "type": ["string", "null"] }
+          }
+        },
+        "basis": { "const": "current-base" },
+        "decision": { "enum": ["evaluated", "opening"] }
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step", "decision", "reason", "withinCurrentGrant", "authorization"],
+        "properties": {
+          "step": { "enum": [1, 2, 3, 4, 5, 6, 7, 8] },
+          "event": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": { "enum": ["push", "creation", "opening", "merge", "deletion", "unrecognized", "cumulative"] },
+              "entry": { "description": "The activity entry's id.", "type": "integer" },
+              "pull": { "type": "integer" }
+            }
+          },
+          "action": { "type": ["string", "null"] },
+          "actor": {
+            "type": "object",
+            "required": ["role", "entry"],
+            "properties": {
+              "role": { "enum": ["current-agent", "former-agent", "agent-unmatched", "person", "unknown"] },
+              "entry": {
+                "description": "The current grants entry's id, for a current agent.",
+                "type": ["string", "null"]
+              }
+            }
+          },
+          "decision": { "enum": ["allow", "deny", "unknown"] },
+          "reason": { "type": "string" },
+          "withinCurrentGrant": { "type": ["boolean", "null"] },
+          "authorization": {
+            "description": "The ci-kit.authorization/v1 record (schema/ci-kit.authorization.v1.json) when the evaluator decided; null otherwise.",
+            "type": ["object", "null"]
+          }
+        }
+      }
+    }
+  }
+}

@@ -9,6 +9,9 @@
  * option names an identity, a grants file or a fact, so a caller can't widen what is allowed.
  *
  * Exit codes (src/cli.mjs): 0 allow, 1 deny, 2 usage, 4 an error ci-kit didn't expect.
+ *
+ * `ci-kit agent check` (src/agent/check.mjs) audits a pull request instead: 0 allowed or not
+ * applicable, 1 denied or unknown, 2 usage, 3 an invalid grants file, 4 one that couldn't be read.
  */
 
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "../cli.mjs";
@@ -27,12 +30,15 @@ import {
   pullRequestTarget,
   resultJobOf,
 } from "./context.mjs";
+import { apiActivityReader } from "./activity.mjs";
+import { agentCheck } from "./check.mjs";
 import { apiGrantsReader, loadGrants } from "./grants.mjs";
 
 export const AGENT_USAGE = usageText(
   "ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] " +
     "[--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>] [--issue <n>] " +
-    "[--artifact <file>] [--config <path>] [--root <dir>] [--json]"
+    "[--artifact <file>] [--config <path>] [--root <dir>] [--json]\n" +
+    "       ci-kit agent check --pull-request <n> [--repository <owner/name>] [--root <dir>] [--json]"
 );
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -41,11 +47,19 @@ const NUMBER = /^[1-9][0-9]{0,9}$/;
 /** The arguments, checked: `{ options }` or `{ error }`. */
 function parseAgentArgs(argv, env) {
   const [command, ...rest] = argv;
+  if (command === "check") {
+    const { options, error } = parseArgs(rest, { values: ["pull-request", "repository", "root"], flags: ["json"] });
+    if (error) return { error };
+    const repository = options.repository ?? env.GITHUB_REPOSITORY ?? "";
+    if (!REPOSITORY.test(repository)) return { error: "needs --repository owner/name (or GITHUB_REPOSITORY)" };
+    if (!NUMBER.test(options["pull-request"] ?? "")) return { error: "needs --pull-request <n>" };
+    return { options: { ...options, command, repository, number: Number(options["pull-request"]) } };
+  }
   if (command !== "authorize") {
     return {
       error:
         command === undefined
-          ? "needs a subcommand: authorize"
+          ? "needs a subcommand: authorize or check"
           : `unknown argument ${JSON.stringify(printable(command).slice(0, 40))}`,
     };
   }
@@ -141,6 +155,7 @@ export async function runAgent({
   err = STDIO.err,
   reader,
   grantsReader,
+  activityReader,
 } = {}) {
   const { options, error } = parseAgentArgs(argv, env);
   if (error) {
@@ -151,6 +166,36 @@ export async function runAgent({
   const token = env.GITHUB_TOKEN ?? "";
   const reads = reader ?? apiContextReader({ token });
   const clone = options.root ?? root;
+  if (options.command === "check") {
+    const { exit, document } = await agentCheck({
+      repository: options.repository,
+      number: options.number,
+      root: clone,
+      env,
+      loadGrants,
+      readers: {
+        grants: grantsReader ?? apiGrantsReader({ token }),
+        context: reads,
+        activity: activityReader ?? apiActivityReader({ token }),
+      },
+    });
+    if (options.json) {
+      out(jsonText(document));
+    } else {
+      out(
+        printable(
+          `${document.verdict}: pull request #${options.number}${document.classification ? ` (${document.classification.classification})` : ""}`
+        )
+      );
+      for (const item of document.decisions ?? []) {
+        out(printable(`  step ${item.step}: ${item.decision}${item.action ? ` ${item.action}` : ""}: ${item.reason}`));
+      }
+      if (document.cumulative?.base?.sha)
+        out(printable(`  step 7 evaluated against the current base ${document.cumulative.base.sha}`));
+      for (const text of document.notes) out(`  note: ${printable(text)}`);
+    }
+    return exit;
+  }
   const notes = [];
   const note = (text) => notes.push(printable(text));
 
