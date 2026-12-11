@@ -93,9 +93,9 @@ export const CONVENTION_COMMANDS = [
     name: "agent",
     writes: false,
     summary:
-      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract (R14)",
-    // `agent check` and `agent plan` print their own documents.
-    contracts: ["agent", "agent-check", "agent-plan"],
+      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14)",
+    // `agent check`, `agent plan` and `agent findings import` print their own documents.
+    contracts: ["agent", "agent-check", "agent-plan", "agent-findings"],
   },
 ];
 

@@ -265,7 +265,32 @@ The verification requirement plans exact paths with the planner itself, as a rea
 
 With `--pull-request`, the contract's identity must be the pull request's opener (its author's user id, or the App it was opened through), and the kind must agree with the body's `ci-kit-kind:` line and the `ci-kit/kind:` label.
 
+`--check` also reports what the contract's asserted `findings` raise (`findings`: review, or full verification over the derived requirement). Findings never change consistency or the verdict, and a finding that isn't as an importer writes it raises review.
+
 Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check; `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file that couldn't be read.
+
+### Agent findings
+
+`ci-kit agent findings import` (unreleased, [R14](design/R14-ai-contribution-planning.md#integrations)) reads one tool's JSON output and prints it as asserted findings, in a `ci-kit.agent-findings/v1` document ([`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json)). With `--contract`, it also prints the contract with the findings appended. Findings sit outside the contract's digest, so the digest doesn't change. It reads the two files and nothing else: no network, no environment, no repository.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit agent findings import --tool <policy|diagnose|ark|context-doctor|pr-reviewer> --file <json> [--contract <contract.json>] [--json]
+```
+
+Each importer reads one pinned version of its tool's output:
+
+| `--tool` | Output | Raises review | Raises full verification |
+| --- | --- | --- | --- |
+| `policy` | `ci-kit policy check --json`, `ci-kit.policy/v1` | A required check that fails, or any check that is unknown | Never |
+| `diagnose` | `ci-kit diagnose --json`, `ci-kit.diagnose/v1` | Every diagnosis, and a diagnosis that couldn't be made | An unusable plan, broken wiring, a required job skipped |
+| `ark` | `ark audit --json`, agent-readiness-kit 1.0.0 | A finding that fails | Never |
+| `context-doctor` | agent-context-doctor 1.0.0's JSON report | An issue of high or medium severity, baseline or not | Never |
+| `pr-reviewer` | `agent-pr-reviewer-lite --format json`, 1.0.0 | Every finding | Never |
+
+The three outside tools carry no version in their output, so the importer matches exactly the pinned version's keys. Output in another version or shape is never dropped. The same goes for output that isn't strict UTF-8 JSON, or is larger than 1 MiB: each becomes one `unknown` finding that raises review. An import keeps at most 1,000 findings, plus one more that raises review for the rest. Imported text is untrusted, because a tool can quote repository content. It is redacted as `diagnose` redacts a log, kept to one line, cut to 500 characters, and never parsed. A finding can raise review or full verification and never lowers either. The code owners to ask always come from the base's CODEOWNERS, never from a finding (agent-pr-reviewer-lite's `owners` are dropped).
+
+Exit codes: `0` imported (output it couldn't read is an `unknown` finding, not an error); `2` a usage error, or a contract that isn't a strict JSON object; `4` a file that couldn't be read.
 
 ## Run evidence
 

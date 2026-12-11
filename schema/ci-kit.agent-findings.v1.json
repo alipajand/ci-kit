@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-findings.v1.json",
+  "title": "ci-kit agent findings import --json, version 1",
+  "description": "Unreleased, R14. The document `ci-kit agent findings import` prints: one tool's JSON output as asserted findings, what they raise, and with --contract the contract with them appended. A finding can raise review or full verification, never lower either. Additive changes stay in version 1.",
+  "type": "object",
+  "required": ["version", "ok", "command", "tool", "format", "digest", "findings", "raised", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": "ci-kit.agent-findings/v1" },
+    "ok": { "const": true },
+    "command": { "const": "findings import" },
+    "tool": { "enum": ["policy", "diagnose", "ark", "context-doctor", "pr-reviewer"] },
+    "format": {
+      "description": "The pinned output version the importer read, or unknown when the output wasn't one: then findings holds one unknown finding that raises review.",
+      "enum": [
+        "ci-kit.policy/v1",
+        "ci-kit.diagnose/v1",
+        "agent-readiness-kit/1.0.0",
+        "agent-context-doctor/1.0.0",
+        "agent-pr-reviewer-lite/1.0.0",
+        "unknown"
+      ]
+    },
+    "digest": {
+      "description": "SHA-256 of the tool output's bytes.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "raised": { "$ref": "#/$defs/raised" },
+    "contract": {
+      "description": "With --contract: the ci-kit.contribution/v1 contract with these findings appended to its findings. Findings are asserted and outside the digest, which doesn't change.",
+      "type": "object"
+    },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "finding": {
+      "description": "One imported finding. Asserted: id, path and text are the tool's, redacted, on one line and bounded, and nothing in ci-kit parses them.",
+      "type": "object",
+      "required": ["tool", "format", "digest", "id", "severity", "path", "text", "raises"],
+      "additionalProperties": false,
+      "properties": {
+        "tool": { "enum": ["policy", "diagnose", "ark", "context-doctor", "pr-reviewer"] },
+        "format": { "type": "string", "minLength": 1 },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "id": { "description": "At most 200 characters.", "type": "string" },
+        "severity": { "enum": ["high", "medium", "low", "info", "unknown"] },
+        "path": { "description": "At most 1,000 characters, or null.", "type": ["string", "null"] },
+        "text": { "description": "At most 500 characters, on one line.", "type": "string" },
+        "raises": {
+          "type": "object",
+          "required": ["review", "verification"],
+          "additionalProperties": false,
+          "properties": {
+            "review": { "type": "boolean" },
+            "verification": { "enum": ["full", "none"] }
+          }
+        }
+      }
+    },
+    "raised": {
+      "description": "What a list of findings raises. A finding that isn't one an importer writes is malformed, and raises review.",
+      "type": "object",
+      "required": ["count", "review", "verification", "malformed"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer" },
+        "review": { "type": "boolean" },
+        "verification": { "enum": ["full", "none"] },
+        "malformed": { "type": "integer" }
+      }
+    }
+  }
+}

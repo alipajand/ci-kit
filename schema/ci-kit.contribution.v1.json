@@ -411,7 +411,9 @@
       "description": "Asserted. Imported tool results; a finding can add review or verification, none can remove either.",
       "type": "array",
       "items": {
-        "type": "object"
+        "description": "An imported finding, as schema/ci-kit.agent-findings.v1.json defines it ($defs/finding).",
+        "type": "object",
+        "required": ["tool", "format", "digest", "id", "severity", "path", "text", "raises"]
       }
     },
     "drafts": {

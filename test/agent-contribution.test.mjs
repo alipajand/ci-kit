@@ -126,7 +126,7 @@ describe("agent contribution: the contract", () => {
       /more than 50/
     );
     assert.match(planProblems({ provenance: "agent", steps: ["x".repeat(2001)] })[0], /over 2000/);
-    for (const char of ["‮", "⁦", "\u0007", "​", "﻿"]) {
+    for (const char of ["\u202e", "\u2066", "\u0007", "\u200b", "\ufeff"]) {
       assert.match(planProblems({ provenance: "agent", steps: [`a${char}b`] })[0], /control or bidirectional/);
     }
     assert.match(planProblems({ provenance: "robot", steps: [] })[0], /provenance/);

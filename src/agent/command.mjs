@@ -33,7 +33,8 @@ import {
 import { apiActivityReader } from "./activity.mjs";
 import { agentCheck } from "./check.mjs";
 import { apiGrantsReader, loadGrants } from "./grants.mjs";
-import { checkContribution, planContribution, readClaim } from "./plan-command.mjs";
+import { IMPORTERS, importFindings, raisedBy } from "./findings/index.mjs";
+import { checkContribution, planContribution, readBounded, readClaim } from "./plan-command.mjs";
 
 export const AGENT_USAGE = usageText(
   "ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] " +
@@ -43,7 +44,9 @@ export const AGENT_USAGE = usageText(
     "       ci-kit agent plan --kind <kind> --scope <entry>... [--issue <n>] [--branch <name>] " +
     "[--repository <owner/name>] [--root <dir>] [--json]\n" +
     "       ci-kit agent plan --check <contract.json> [--head <sha>] [--pull-request <n>] [--evidence <file>]... " +
-    "[--repository <owner/name>] [--root <dir>] [--json]"
+    "[--repository <owner/name>] [--root <dir>] [--json]\n" +
+    "       ci-kit agent findings import --tool <policy|diagnose|ark|context-doctor|pr-reviewer> --file <json> " +
+    "[--contract <contract.json>] [--json]"
 );
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -59,6 +62,17 @@ function parseAgentArgs(argv, env) {
     if (!REPOSITORY.test(repository)) return { error: "needs --repository owner/name (or GITHUB_REPOSITORY)" };
     if (!NUMBER.test(options["pull-request"] ?? "")) return { error: "needs --pull-request <n>" };
     return { options: { ...options, command, repository, number: Number(options["pull-request"]) } };
+  }
+  if (command === "findings") {
+    const [verb, ...more] = rest;
+    if (verb !== "import") return { error: "needs a findings subcommand: import" };
+    const { options, error } = parseArgs(more, { values: ["tool", "file", "contract"], flags: ["json"] });
+    if (error) return { error };
+    if (!Object.hasOwn(IMPORTERS, options.tool ?? "")) {
+      return { error: `needs --tool, one of ${Object.keys(IMPORTERS).join(", ")}` };
+    }
+    if (options.file === undefined) return { error: "needs --file <json>, the tool's output" };
+    return { options: { ...options, command } };
   }
   if (command === "plan") {
     const { options, error } = parseArgs(rest, {
@@ -95,7 +109,7 @@ function parseAgentArgs(argv, env) {
     return {
       error:
         command === undefined
-          ? "needs a subcommand: authorize, check or plan"
+          ? "needs a subcommand: authorize, check, plan or findings"
           : `unknown argument ${JSON.stringify(printable(command).slice(0, 40))}`,
     };
   }
@@ -183,6 +197,68 @@ async function targetOf(action, options, { reader, root, grants }) {
  * Runs `ci-kit agent <argv>`. `reader` and `grantsReader` are the API reads (tests pass their
  * own); `root` is the clone that `--base`/`--head` and `--artifact` are read in.
  */
+/**
+ * `agent findings import`: a tool's JSON output as findings, and with `--contract` the contract
+ * with them appended (findings are asserted and outside the digest, so it doesn't change). Reads
+ * the two files and nothing else. Exit 0 once imported (output it can't read is an `unknown`
+ * finding, not an error), 2 for a usage error or a contract that isn't strict JSON, 4 for a file
+ * that can't be read.
+ */
+function runFindings(options, { out, err }) {
+  const read = readBounded(options.file);
+  if (read.error) {
+    err(`ci-kit agent: ${printable(read.error)}`);
+    return EXIT.environment;
+  }
+  let contract;
+  if (options.contract !== undefined) {
+    const claim = readClaim(options.contract);
+    if (claim.error) {
+      err(`ci-kit agent: ${printable(claim.error)}`);
+      return /can't be read|isn't a regular file|larger than/.test(claim.error) ? EXIT.environment : EXIT.usage;
+    }
+    if (claim.claim === null || typeof claim.claim !== "object" || Array.isArray(claim.claim)) {
+      err("ci-kit agent: the contract isn't a JSON object");
+      return EXIT.usage;
+    }
+    contract = claim.claim;
+  }
+  const imported = importFindings(options.tool, read.bytes);
+  const notes = [];
+  if (contract !== undefined) {
+    const before = Array.isArray(contract.findings) ? contract.findings : [];
+    if (!Array.isArray(contract.findings) && contract.findings !== undefined) {
+      notes.push("the contract's findings weren't a list; they were replaced");
+    }
+    contract = { ...contract, findings: [...before, ...imported.findings] };
+  }
+  const raised = raisedBy(contract === undefined ? imported.findings : contract.findings);
+  const document = {
+    version: contractOf("agent-findings"),
+    ok: true,
+    command: "findings import",
+    tool: options.tool,
+    format: imported.format,
+    digest: imported.digest,
+    findings: imported.findings,
+    raised,
+    ...(contract === undefined ? {} : { contract }),
+    notes,
+  };
+  if (options.json) {
+    out(jsonText(document));
+    return EXIT.ok;
+  }
+  out(printable(`${options.tool}: ${imported.findings.length} finding(s), format ${imported.format}`));
+  for (const item of imported.findings) {
+    const where = item.path === null ? "" : ` ${item.path}`;
+    out(printable(`  ${item.severity} ${item.id}${where}: ${item.text}`));
+  }
+  out(printable(`raises: review ${raised.review ? "yes" : "no"}, verification ${raised.verification}`));
+  for (const text of notes) out(`  note: ${printable(text)}`);
+  return EXIT.ok;
+}
+
 export async function runAgent({
   argv = [],
   env = process.env,
@@ -199,6 +275,7 @@ export async function runAgent({
     err(AGENT_USAGE);
     return EXIT.usage;
   }
+  if (options.command === "findings") return runFindings(options, { out, err });
   const token = env.GITHUB_TOKEN ?? "";
   const reads = reader ?? apiContextReader({ token });
   const clone = options.root ?? root;

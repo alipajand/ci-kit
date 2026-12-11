@@ -1,6 +1,6 @@
 # R14: AI contribution planning (design)
 
-**Status: design for v1.8.0, with the owner's decisions recorded on [#27](https://github.com/alipajand/ci-kit/issues/27).** Implementation has started, unreleased: the verification requirement (`src/agent/verification.mjs`), the `ci-kit.contribution/v1` contract (`src/agent/contribution.mjs`), and `ci-kit agent plan` with `--check` (`src/agent/plan-command.mjs`) exist. Not yet implemented: the findings importers; binding the contract's identity to the pull request's agent pushes (only its opener is bound); observing a run for evidence level 3; and a verifier App pinned in trusted policy, so `verification.recomputation` is never `pass`. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
+**Status: design for v1.8.0, with the owner's decisions recorded on [#27](https://github.com/alipajand/ci-kit/issues/27).** Implementation has started, unreleased: the verification requirement (`src/agent/verification.mjs`), the `ci-kit.contribution/v1` contract (`src/agent/contribution.mjs`), `ci-kit agent plan` with `--check` (`src/agent/plan-command.mjs`), and the findings importers with `ci-kit agent findings import` (`src/agent/findings/`) exist. Not yet implemented: binding the contract's identity to the pull request's agent pushes (only its opener is bound); observing a run for evidence level 3; and a verifier App pinned in trusted policy, so `verification.recomputation` is never `pass`. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
 
 This design depends on [R15, the agent capability engine](R15-agent-capability-engine.md). R15 owns the shared taxonomy (contribution kinds, capabilities, path classes and the restricted scope language) and the `authorize` evaluator. R15 doesn't depend on this design.
 
@@ -197,14 +197,14 @@ None of them changes. If a 1.7.0 contract can't carry what this design needs, th
 
 ## Commands
 
-<!-- doctest: skip synopsis: agent plan as implemented (docs/CLI.md, "Agent plan"); agent findings is proposed -->
+<!-- doctest: skip synopsis: as implemented (docs/CLI.md, "Agent plan" and "Agent findings") -->
 ```text
 ci-kit agent plan --kind <kind> --scope <entry>... [--issue <n>] [--branch <name>] [--repository <owner/name>] [--root <dir>] [--json]
 ci-kit agent plan --check <contract.json> [--head <sha>] [--pull-request <n>] [--evidence <file>]... [--repository <owner/name>] [--root <dir>] [--json]
-ci-kit agent findings import --tool <ark|context-doctor|pr-reviewer> --file <json> --contract <contract.json> [--json]
+ci-kit agent findings import --tool <policy|diagnose|ark|context-doctor|pr-reviewer> --file <json> [--contract <contract.json>] [--json]
 ```
 
-As implemented, `agent plan` always reads the base from the default branch's tip (no `--base`: an option naming the base would let the caller pick an older policy), and takes `--branch` for the branch the work leaves the machine on, which `branch.push-draft` and `pr.open-draft` are decided for. `--run-id` (evidence level 3) and `agent findings` aren't implemented yet.
+As implemented, `agent plan` always reads the base from the default branch's tip (no `--base`: an option naming the base would let the caller pick an older policy), and takes `--branch` for the branch the work leaves the machine on, which `branch.push-draft` and `pr.open-draft` are decided for. `--run-id` (evidence level 3) isn't implemented yet. `agent findings import` also takes `policy` and `diagnose`, ci-kit's own reports ([docs/CLI.md](../CLI.md#agent-findings)).
 
 They follow the onboarding conventions ([docs/CLI.md](../CLI.md), "Onboarding commands"): strict arguments, exit codes 0 to 4, and `--json` with a contract id. No option selects the grants or policy source; R15 fixes it. Both commands read git, write nothing and print a document.
 

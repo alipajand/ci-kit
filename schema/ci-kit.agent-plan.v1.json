@@ -36,6 +36,18 @@
         }
       }
     },
+    "findings": {
+      "description": "command check: what the contract's asserted findings raise (schema/ci-kit.agent-findings.v1.json, raised). Findings only add: review, or full verification over the contract's derived requirement.",
+      "type": "object",
+      "required": ["count", "review", "verification", "malformed"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer" },
+        "review": { "type": "boolean" },
+        "verification": { "enum": ["full", "none"] },
+        "malformed": { "type": "integer" }
+      }
+    },
     "problems": { "type": "array", "items": { "type": "string" } },
     "notes": { "type": "array", "items": { "type": "string" } }
   }

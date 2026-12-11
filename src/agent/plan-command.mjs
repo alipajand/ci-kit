@@ -35,6 +35,7 @@ import { actorOf, baseOf, objectsBetween, protectionOf, resultJobOf } from "./co
 import { gitBlobId, sha256, strictJsonProblem, taxonomyBinding } from "./grants.mjs";
 import { parseScope, scopeWithin, allows } from "./scope.mjs";
 import { encodingOf, ignoreLinesFact } from "./facts.mjs";
+import { raisedBy } from "./findings/index.mjs";
 import { kindOf, pathKey } from "./taxonomy.mjs";
 import { preChange, scopeProblem, shapeOf } from "./verification.mjs";
 
@@ -526,6 +527,14 @@ export async function checkContribution({
     problems,
   });
   const consistency = recomputed.base.sha === claim?.base?.sha ? verdict.consistency : "unknown";
+  // The asserted findings only add: review, or full verification over the derived requirement.
+  // They are reported, never compared, and they can't make a contract pass or fail.
+  const findings = raisedBy(claim?.findings ?? []);
+  if (findings.malformed > 0)
+    notes.push(`${findings.malformed} finding(s) aren't as an importer writes them; they raise review`);
+  if (findings.verification === "full" && claim?.verification?.required?.basis !== "full") {
+    notes.push("a finding raises verification to full, above the contract's derived requirement");
+  }
   return {
     exit: verdict.ok ? 0 : 1,
     document: {
@@ -534,6 +543,7 @@ export async function checkContribution({
       freshness: verdict.freshness,
       recomputation: recomputation.result,
       evidence: levels,
+      findings,
       problems: verdict.problems,
       notes,
     },

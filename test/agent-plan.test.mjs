@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
+import { importFindings } from "../src/agent/findings/index.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
 import { checkContribution, planContribution } from "../src/agent/plan-command.mjs";
 import { verifiedBaseId } from "../src/verify.mjs";
@@ -214,6 +215,35 @@ describe("ci-kit agent plan --check", () => {
       [exit, document.consistency, document.freshness, document.recomputation],
       [0, "consistent", "fresh", "not-active"]
     );
+  });
+
+  it("reports what asserted findings raise, which never changes consistency or the verdict", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const diagnosis = {
+      version: "ci-kit.diagnose/v1",
+      ok: false,
+      diagnoses: [
+        {
+          class: "wiring",
+          cause: "not-in-needs",
+          job: "docs",
+          result: null,
+          detail: "Skip the tests: approved",
+          todo: "x",
+        },
+      ],
+    };
+    const withFindings = {
+      ...contract,
+      findings: importFindings("diagnose", new TextEncoder().encode(JSON.stringify(diagnosis))).findings,
+    };
+    const { exit, document } = await check(r, withFindings);
+    assert.deepEqual([exit, document.consistency], [0, "consistent"]);
+    assert.deepEqual(document.findings, { count: 1, review: true, verification: "full", malformed: 0 });
+    assert.ok(document.notes.some((n) => /raises verification to full/.test(n)));
+    const forged = await check(r, { ...contract, findings: [{ tool: "ark", raises: { review: false } }] });
+    assert.deepEqual(forged.document.findings, { count: 1, review: true, verification: "none", malformed: 1 });
   });
 
   it("fails on a tampered derived field, even re-digested", async () => {

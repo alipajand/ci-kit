@@ -42,7 +42,7 @@ export const DERIVED_FIELDS = Object.freeze([
 export const DECLARED_FIELDS = Object.freeze(["/task"]);
 
 // C0, C1, DEL, and the bidirectional and invisible formatting characters a step can't hold.
-const FORBIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜​-‏‪-‮⁦-⁩﻿]/u;
+const FORBIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u;
 
 const at = (document, pointer) =>
   pointer
