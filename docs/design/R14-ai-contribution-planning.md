@@ -1,6 +1,6 @@
 # R14: AI contribution planning (design)
 
-**Status: design for v1.8.0, with the owner's decisions recorded on [#27](https://github.com/alipajand/ci-kit/issues/27).** Nothing here is implemented. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
+**Status: design for v1.8.0, with the owner's decisions recorded on [#27](https://github.com/alipajand/ci-kit/issues/27).** Implementation has started, unreleased: the verification requirement (`src/agent/verification.mjs`: pre-change planning of a scope and the post-change union, held to the planner by property tests) exists, and nothing calls it yet. The contract, `ci-kit agent plan`, `--check` and the findings importers are not implemented. 1.7.0 is released, and this design builds on it. Roadmap: Phase 5 in [ROADMAP.md](../../ROADMAP.md). The shared implementation sequence, acceptance requirements and what isn't authorized are in [the design index](README.md).
 
 This design depends on [R15, the agent capability engine](R15-agent-capability-engine.md). R15 owns the shared taxonomy (contribution kinds, capabilities, path classes and the restricted scope language) and the `authorize` evaluator. R15 doesn't depend on this design.
 
