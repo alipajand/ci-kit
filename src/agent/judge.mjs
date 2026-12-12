@@ -8,6 +8,7 @@
  * from, so revalidation can tell which pull request or branch a blocking decision is about.
  */
 
+import { isPlainBranch } from "../github.mjs";
 import { commitOf, objectsBetween, protectionOf } from "./context.mjs";
 import { creationBaseline, evaluations, pullsAt } from "./replay.mjs";
 
@@ -26,9 +27,17 @@ export function decisionOf(record) {
  * Every decision for `event`, in the order `evaluations` gives them: `[{ decision, event,
  * evaluation }]`, where `decision` is the document's form (event, action, actor, decision, reason,
  * withinCurrentGrant, authorization). `actorOf(event)` is the evaluator's actor or null;
- * `authorOf(pullNumber)` is a pull request's opener as a target fact.
+ * `authorOf(pullNumber)` is a pull request's opener as a target fact. `kindOf(pullNumber)` is the
+ * declared kind an evaluation of that pull request is bound to: null for the caller's own kind
+ * (the one `evaluate` uses by default), else that pull request's declarations as `declaredKind`
+ * gives them (`{ status, kind, reason }`). A `deny` declaration is a deny, one that isn't
+ * `complete` is `unknown`, and a complete one is `evaluate`'s fifth argument (#126 review).
+ *
+ * The draft state of an opening is decided first: one that can't be established is `unknown`,
+ * and a non-draft opening is a deny whoever's grant it is, before the actor, the kind or the
+ * objects are looked at.
  */
-export async function judgeEvent(event, { context, resolve, evaluate, actorOf, authorOf }) {
+export async function judgeEvent(event, { context, resolve, evaluate, actorOf, authorOf, kindOf = () => null }) {
   const actor = actorOf(event);
   const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
   const results = [];
@@ -43,16 +52,11 @@ export async function judgeEvent(event, { context, resolve, evaluate, actorOf, a
       push({ decision: "unknown", reason: evaluation.reason, withinCurrentGrant: null, authorization: null });
       continue;
     }
-    if (actor === null) {
-      push({
-        decision: "unknown",
-        reason: "the agent identity matches no single entry",
-        withinCurrentGrant: null,
-        authorization: null,
-      });
-      continue;
-    }
-    if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft === "unknown") {
+    // replay establishes the opening's draft state from its draft history and is unknown
+    // otherwise; anything but a boolean here is still unknown, never a deny or an allow. A
+    // non-draft opening is an agent's deny whoever's grant it is, so it is decided before the
+    // actor, the kind or the objects are (#126 review).
+    if (evaluation.action === "pr.open-draft" && typeof evaluation.target.requestedDraft !== "boolean") {
       push({
         decision: "unknown",
         reason: "the pull request's draft state at its opening can't be established",
@@ -70,10 +74,41 @@ export async function judgeEvent(event, { context, resolve, evaluate, actorOf, a
       });
       continue;
     }
+    if (actor === null) {
+      push({
+        decision: "unknown",
+        reason: "the agent identity matches no single entry",
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
+    // The kind the decision is bound to: null for the caller's own, else the declarations of the
+    // pull request it judges. A malformed one is a deny, as the caller's own is; one that wasn't
+    // read is unknown (#126 review).
+    const declared = kindOf(evaluation.pull);
+    if (declared !== null && declared.status === "deny") {
+      push({
+        decision: "deny",
+        reason: `pull request #${evaluation.pull}'s declared kind is denied: ${declared.reason}`,
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
+    if (declared !== null && declared.status !== "complete") {
+      push({
+        decision: "unknown",
+        reason: `pull request #${evaluation.pull}'s declared kind isn't established: ${declared.reason}`,
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
     const objects = await resolve(evaluation.objects);
     let target = evaluation.target;
     if (evaluation.action === "pr.update-draft") target = { ...target, author: authorOf(evaluation.pull) };
-    const record = evaluate(evaluation.action, actor, target, objects);
+    const record = evaluate(evaluation.action, actor, target, objects, declared ?? undefined);
     push({ ...decisionOf(record), reason: record.reason ?? "allowed", authorization: record });
   }
   return results;
@@ -109,7 +144,8 @@ export async function readBaselines({ readers, repo, repository, refs, assumptio
   if (assumptions?.gapFree !== true) return () => NOT_ASSUMED;
   const read = new Map();
   const repositoryActivity = await readers.activity.activity(repo);
-  const wanted = [...new Set(refs)].filter((ref) => typeof ref === "string" && ref !== "").sort();
+  // A base whose name isn't plain isn't read by name: its baseline stays unread, so unknown.
+  const wanted = [...new Set(refs)].filter((ref) => typeof ref === "string" && isPlainBranch(ref)).sort();
   for (const ref of wanted) {
     const [baseProtected, baseActivity, tip] = await Promise.all([
       protectionOf(readers.context, repository, ref),
