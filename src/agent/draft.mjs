@@ -1,9 +1,10 @@
 /**
  * `ci-kit agent draft` (R16, #29): reviewable drafts of a contribution, written from a
  * `ci-kit.contribution/v1` contract (the document `ci-kit agent plan` prints) into a directory the
- * caller names. Local only: it reads the contract file and, with `--head`, the clone's objects,
- * and writes files for a person to review. It makes no network call, pushes nothing, opens
- * nothing, and never applies a draft to the working tree.
+ * caller names. It reads the contract file, the clone's objects, and through the injected readers
+ * (GET requests, src/github.mjs) the token's identity and the grants; it writes files for a
+ * person to review and nothing else. It pushes nothing, opens nothing, makes no network write and
+ * never applies a draft to the working tree.
  *
  * What it writes, by kind (src/agent/templates.mjs):
  * - `pull-request.md`: the body of a draft pull request, with the `ci-kit-kind:` line R15's
@@ -16,28 +17,56 @@
  * - `adr.md`: for the kinds that call for an architecture decision record;
  * - `release-notes.md`: a release-notes entry, or for `release-preparation` a release's notes.
  *
- * The contract is checked before anything is written: it must hold to its schema, its digest must
- * cover its fields (so a derived or declared field edited by hand is refused), its kind must be
- * one the taxonomy knows, its scope unambiguous, its plan within bounds, and every capability it
- * records allowed. A change at `--head` must stay inside `task.scope`, with no symbolic link,
- * submodule or type change. Any problem refuses the whole draft: nothing is written.
+ * A contract authorizes nothing. Its digest is an unkeyed SHA-256 over its own fields: it shows
+ * that nobody edited a contract `agent plan` printed, and anyone can write a contract with any
+ * identity, scope and decisions and compute a digest that covers it. So `contractProblems` is only
+ * a precondition (its schema, its digest, a known kind, an unambiguous scope, a plan within
+ * bounds), and the draft is authorized through R15, as `ci-kit agent authorize` decides:
+ *
+ * - the token's identity (`GET /user`) must be known and be the contract's `agent.identity`;
+ * - the grants come from their trusted source only, the default branch's tip (never the clone,
+ *   the contract or an option), for the repository `--repository` names, which must be the
+ *   contract's;
+ * - `artifact.write` must allow writing every draft into `--out`, an existing directory outside
+ *   the clone's working tree (`outsideWorktree`);
+ * - with `--head`, `branch.push-draft` must allow the change's actual objects on the contract's
+ *   branch, and the contract's base must be in the default branch's history.
+ *
+ * A change at `--head` must also stay inside `task.scope`, with text files only and no symbolic
+ * link, submodule or type change. Any problem or any decision other than allow refuses the whole
+ * draft: nothing is written.
  *
  * The same contract (and head) always gives the same bytes: no clock, no absolute path, no
  * environment. Writes go through src/cli.mjs's writer: idempotent, staged in full, never through a
- * symbolic link, and a file that differs is only replaced with `--force`.
+ * symbolic link (none on the way from the working directory down to `--out` either), and a file
+ * that differs is only replaced with `--force`.
  */
 
 import { lstatSync } from "node:fs";
-import { resolve } from "node:path";
-import { EXIT, applyWrites, contractOf, jsonText, planWrite, printable, unifiedDiff } from "../cli.mjs";
-import { codeBlock, markdownText, plainText } from "../encode.mjs";
+import { join, parse, resolve, sep } from "node:path";
+import { EXIT, applyWrites, contractOf, jsonText, planWrite, printable, unifiedDiff, writeTarget } from "../cli.mjs";
+import { codeBlock, plainText, postedText } from "../encode.mjs";
 import { isPlainBranch } from "../github.mjs";
+import { verifierImplementation } from "../implementation.mjs";
 import { loadSchema, validate } from "../json-schema.mjs";
-import { blobAt, changesBetween, commitOf, isAncestorOf } from "./context.mjs";
+import { authorize, policyFromLoad } from "./authorize.mjs";
+import {
+  actorOf,
+  baseOf,
+  blobAt,
+  changesBetween,
+  commitOf,
+  isAncestorOf,
+  objectsBetween,
+  outsideWorktree,
+  protectionOf,
+  resultJobOf,
+} from "./context.mjs";
 import { CONTRIBUTION_CONTRACT, digestOf, planProblems } from "./contribution.mjs";
 import { encodingOf } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
 import { sha256 } from "./grants.mjs";
+import { capabilityDigest } from "./plan-command.mjs";
 import { allows, parseScope } from "./scope.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
 import { COMMON_CHECKLIST, templateOf } from "./templates.mjs";
@@ -56,10 +85,16 @@ const SCHEMA = "ci-kit.contribution.v1.json";
 const REGULAR = new Set(["100644", "100755"]);
 
 /**
- * Why `claim` can't be drafted or published from: `[]` when it is a contract `agent plan` accepted
- * and nobody edited since. The schema, the digest over the derived and declared fields, a known
+ * Why `claim` can't be drafted or published from: `[]` when it is a well-formed contract whose
+ * digest covers its fields. The schema, the digest over the derived and declared fields, a known
  * kind, an unambiguous scope, a plain branch, a plan within bounds, a known identity and an allow
  * for every capability it records.
+ *
+ * A precondition, never an authorization: the digest is unkeyed, so it detects an edit to a
+ * contract `agent plan` printed and nothing more. Anyone can write a contract with any identity,
+ * scope and decisions and a digest that covers them, and pass this check. What may be written is
+ * decided by R15, against the token's identity and the trusted grants (`runDraft`, and
+ * src/agent/publish.mjs's `grant` check).
  */
 export function contractProblems(claim) {
   if (claim === null || typeof claim !== "object" || Array.isArray(claim)) return ["the contract isn't a JSON object"];
@@ -90,12 +125,15 @@ export function contractProblems(claim) {
 /** A path the patch can name without git's quoting, which a reader would have to undo. */
 const PLAIN = (path) => !/["\\\t\n\r]/.test(path) && path === path.trim();
 
-/** Text when `bytes` is strict UTF-8 with no NUL in git's probe, else null (binary). */
+/**
+ * Text when `bytes` is strict UTF-8 with no NUL in git's probe, else null (binary). A byte order
+ * mark is kept (`ignoreBOM`): the patch must give back the blob's bytes, the mark included.
+ */
 function textOf(bytes) {
   if (bytes === null) return "";
   if (encodingOf(bytes) !== "text") return null;
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return null;
   }
@@ -103,10 +141,11 @@ function textOf(bytes) {
 
 /**
  * The change from the contract's base to `head` in the clone at `root`: `{ change }` with
- * `{ head, entries: [{ status, path, oldMode, newMode, binary }], patch }`, or `{ problems }`.
- * Every commit, tree and blob is read through `changesBetween` and `blobAt`, checked against its
- * id, so the patch is the same whatever git's diff settings or attributes say. The head must
- * descend from the base, change something, and change only regular files inside `task.scope`.
+ * `{ head, entries: [{ status, path, oldMode, newMode }], patch }`, or `{ problems }`. Every
+ * commit, tree and blob is read through `changesBetween` and `blobAt`, checked against its id, so
+ * the patch is the same whatever git's diff settings or attributes say. The head must descend
+ * from the base, change something, and change only regular text files inside `task.scope`: a
+ * patch can't carry a binary file, so one (either side) refuses the change, by path.
  */
 export function changeOf(root, contract, rev) {
   const base = contract.base.sha;
@@ -147,15 +186,34 @@ export function changeOf(root, contract, rev) {
   if (quoted.length > 0) problems.push("a changed path needs quoting in a patch, which the draft doesn't write");
   if (problems.length > 0) return { problems: problems.map(printable) };
 
-  const out = [];
-  const listed = [];
+  // Every blob first, checked against its id: a binary one refuses the change before any patch.
+  const read = [];
+  const binary = [];
   for (const { path, oldMode, newMode, oldId, newId } of between.changes) {
-    const zero = "0".repeat(base.length);
     const before = oldId === null ? null : blobAt(root, oldId);
     const after = newId === null ? null : blobAt(root, newId);
     if (before === undefined || after === undefined) {
       return { problems: [printable(`${path}: a blob couldn't be read and checked against its id`)] };
     }
+    const textBefore = textOf(before);
+    const textAfter = textOf(after);
+    if (textBefore === null || textAfter === null) binary.push(path);
+    read.push({ path, oldMode, newMode, oldId, newId, textBefore, textAfter });
+  }
+  if (binary.length > 0) {
+    return {
+      problems: [
+        printable(
+          `a binary file can't be carried by the patch, so the change isn't drafted: ${binary.slice(0, 20).join(", ")}`
+        ),
+      ],
+    };
+  }
+
+  const out = [];
+  const listed = [];
+  const zero = "0".repeat(base.length);
+  for (const { path, oldMode, newMode, oldId, newId, textBefore, textAfter } of read) {
     const a = oldId === null ? "/dev/null" : `a/${path}`;
     const b = newId === null ? "/dev/null" : `b/${path}`;
     out.push(`diff --git a/${path} b/${path}`);
@@ -167,30 +225,24 @@ export function changeOf(root, contract, rev) {
       if (oldMode !== newMode) out.push(`old mode ${oldMode}`, `new mode ${newMode}`);
       if (oldId !== newId) out.push(`index ${oldId}..${newId}${oldMode === newMode ? ` ${newMode}` : ""}`);
     }
-    const textBefore = textOf(before);
-    const textAfter = textOf(after);
-    const binary = textBefore === null || textAfter === null;
     if (oldId !== newId) {
-      if (binary) {
-        out.push(`Binary files ${a} and ${b} differ`);
-      } else {
-        // The hunks only: the file header is git's, with /dev/null for an added or removed file.
-        const hunks = unifiedDiff(path, textBefore, textAfter).split("\n").slice(2, -1);
-        if (hunks.length > 0) out.push(`--- ${a}`, `+++ ${b}`, ...hunks);
-      }
+      // The hunks only: the file header is git's, with /dev/null for an added or removed file.
+      const hunks = unifiedDiff(path, textBefore, textAfter).split("\n").slice(2, -1);
+      if (hunks.length > 0) out.push(`--- ${a}`, `+++ ${b}`, ...hunks);
     }
     listed.push({
       status: oldId === null ? "added" : newId === null ? "deleted" : "modified",
       path,
       oldMode,
       newMode,
-      binary,
     });
   }
   return { change: { head, entries: listed, patch: `${out.join("\n")}\n` } };
 }
 
-const md = markdownText;
+// Contract text is asserted, and a pull request body or a comment is posted: each value is
+// inline Markdown that can't add markup, a link or a mention (postedText). Code blocks never mention.
+const md = postedText;
 const listOf = (values) => (values.length > 0 ? values.map(md).join(", ") : "none");
 const block = (lines) => codeBlock(lines.length > 0 ? lines.map((line) => plainText(line)) : ["(none)"]).join("\n");
 const text = (lines) => `${lines.join("\n")}\n`;
@@ -351,7 +403,7 @@ function summaryText(c, change) {
             entry.oldMode && entry.newMode && entry.oldMode !== entry.newMode
               ? ` (mode ${entry.oldMode} to ${entry.newMode})`
               : "";
-          return `${STATUS[entry.status]} ${entry.path}${mode}${entry.binary ? " (binary: not in the patch)" : ""}`;
+          return `${STATUS[entry.status]} ${entry.path}${mode}`;
         })
       )
     );
@@ -441,29 +493,179 @@ export function draftFiles(c, change = null) {
   return files.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
 }
 
+const unsafe = (message) => Object.assign(new Error(message), { code: "EUNSAFE" });
+
+/**
+ * Throws `EUNSAFE` when a symbolic link is on the way down to `dir`: each existing component of
+ * `dir` below the deepest directory it shares with `from` is looked up with `lstat`, `dir` itself
+ * included. `from` is where the caller stands (the working directory `--out` is resolved from),
+ * trusted as it is, with the directories above it; below them, a link anywhere on the way to
+ * `dir` refuses. With no `from`, every component from the file system's root is looked up. The
+ * writer resolves its root with realpath, so a link on the way would otherwise be followed.
+ */
+export function linkOnTheWay(dir, from = parse(dir).root) {
+  const target = resolve(dir);
+  const mine = resolve(from).split(sep);
+  const theirs = target.split(sep);
+  let shared = 0;
+  while (shared < mine.length && shared < theirs.length && mine[shared] === theirs[shared]) shared++;
+  let at = theirs.slice(0, shared).join(sep) || parse(target).root;
+  for (const part of theirs.slice(shared).filter(Boolean)) {
+    at = join(at, part);
+    let stat;
+    try {
+      stat = lstatSync(at);
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw unsafe(
+        `${printable(at === target ? target : `${at}, on the way to ${target},`)} is a symbolic link; nothing is written through one`
+      );
+    }
+  }
+}
+
 /**
  * Writes `files` into the directory `dir` through src/cli.mjs's writer: `planWrite` and
  * `applyWrites`, so each path must be plain and relative (no `..`, nothing absolute), no part of
- * it a symbolic link, and a file that differs is replaced only with `force`. `dir` itself must not
- * be a symbolic link. Throws `EUNSAFE` otherwise. Returns the plans with `written` set.
+ * it a symbolic link, and a file that differs is replaced only with `force`. Neither `dir` nor any
+ * directory on the way down to it from `from` may be a symbolic link (`linkOnTheWay`). Throws
+ * `EUNSAFE` otherwise. Returns the plans with `written` set.
  */
-export function writeDrafts(dir, files, { force = false, dryRun = false } = {}) {
+export function writeDrafts(dir, files, { force = false, dryRun = false, from } = {}) {
+  linkOnTheWay(dir, from);
   let stat = null;
   try {
     stat = lstatSync(dir);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  if (stat?.isSymbolicLink()) {
-    throw Object.assign(new Error(`${printable(dir)} is a symbolic link; nothing is written through one`), {
-      code: "EUNSAFE",
-    });
-  }
   if (stat !== null && !stat.isDirectory()) {
     throw Object.assign(new Error(`${printable(dir)} isn't a directory`), { code: "ENOTDIR" });
   }
   const plans = files.map((file) => planWrite(dir, file.path, file.content, { replace: force }));
   return applyWrites(dir, plans, { dryRun });
+}
+
+/**
+ * Where the drafts would go, checked before anything is read or decided: no symbolic link on the
+ * way down to `dir` from `from`, `dir` an existing directory (`artifact.write` is decided on the
+ * files' real place, so their directory must exist), and no draft's name in it a symbolic link or
+ * a path that isn't plain. Throws `EUNSAFE`, `ENOTDIR` or `ENOENT`.
+ */
+function placeDrafts(dir, files, from) {
+  linkOnTheWay(dir, from);
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory()) throw Object.assign(new Error(`${printable(dir)} isn't a directory`), { code: "ENOTDIR" });
+  for (const file of files) writeTarget(dir, file.path);
+}
+
+/**
+ * R15's decisions for a draft of contract `c`, which already passed `contractProblems`: the
+ * grants from the default branch's tip (never the clone, the contract or an option), the token's
+ * identity, which must be the contract's, then `artifact.write` for every draft in `dir` and, with
+ * `change`, `branch.push-draft` over the change's actual objects, from a base in the default
+ * branch's history. `{ exit, problems, notes, authorizations }`: exit 0 when every decision is an
+ * allow, 1 refused, 3 invalid grants, 4 grants or an identity that couldn't be read.
+ */
+async function authorizeDraft({ c, repository, clone, dir, files, change, env, readers, loadGrants }) {
+  const problems = [];
+  const notes = [];
+  const authorizations = [];
+  const answer = (exit) => ({ exit, problems, notes, authorizations });
+  const loaded = await loadGrants({ repository, trust: { kind: "default-branch" }, reader: readers.grants });
+  if (loaded.status !== "loaded") {
+    problems.push(
+      loaded.status === "absent"
+        ? "there is no grants file, so nothing is granted"
+        : `the grants are ${loaded.status}${loaded.reason ? `: ${loaded.reason}` : ""}`
+    );
+    for (const problem of (loaded.problems ?? []).slice(0, 20))
+      notes.push(`grants ${problem.pointer || "/"}: ${problem.message}`);
+    if (loaded.status === "invalid") return answer(EXIT.config);
+    if (loaded.status !== "absent") return answer(EXIT.environment);
+  }
+  const identity = await actorOf(readers.context);
+  if (identity.unknown) {
+    problems.push(`the identity is unknown: ${identity.unknown}`);
+    return answer(EXIT.environment);
+  }
+  const contracted = c.agent.identity;
+  if (contracted.type !== identity.actor.type || contracted.id !== identity.actor.id) {
+    problems.push("the token's identity isn't the contract's");
+    return answer(EXIT.findings);
+  }
+  if (loaded.status === "absent") return answer(EXIT.findings);
+
+  // The repository the grants govern, and the commit they were read at, from the loader.
+  const governed = loaded.source?.redirectedFrom ?? loaded.source;
+  if (governed?.repository?.id !== c.repository.id) {
+    problems.push("the contract's repository id isn't the one the grants govern");
+  }
+  const base = await baseOf(readers.context, repository, governed?.commit, undefined);
+  if (base.unknown) notes.push(`the base's policy paths are unknown: ${base.unknown}`);
+  if (base.configUnknown) notes.push(`the config path is unknown: ${base.configUnknown}`);
+  const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
+  const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
+  const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
+  // The ci-kit that decided, when it runs as a pinned action: recorded, never read for the decision.
+  const implementation = verifierImplementation(env);
+  const decide = (action, target, objects) => {
+    const record = authorize(
+      policy,
+      { repository: { id: governed?.repository?.id }, actor: identity.actor, target, configPath },
+      { action, kind: c.task.kind, objects },
+      { implementation }
+    );
+    authorizations.push({
+      contract: "ci-kit.authorization/v1",
+      action,
+      decision: record.decision,
+      reason: record.reason ?? "allowed",
+      digest: capabilityDigest(record),
+    });
+    if (record.decision !== "allow") {
+      problems.push(`${action} is denied: ${record.reason} (step ${record.step}): ${record.detail}`);
+    }
+  };
+
+  // Writing the drafts: every file, at its real place, outside the clone's working tree.
+  const places = files.map((file) => outsideWorktree(clone, join(dir, file.path)));
+  const outside = places.every((place) => place === true) ? true : places.includes(false) ? false : "unknown";
+  decide("artifact.write", { type: "artifact", outsideWorktree: outside }, []);
+
+  // The push the patch prepares: the change's actual objects, from a commit in the history of the
+  // default branch the grants were read at, onto the contract's branch.
+  if (change !== null) {
+    let bound = false;
+    try {
+      bound = (await readers.context.ancestor(repository, c.base.sha, governed?.commit)) === true;
+    } catch {
+      bound = false;
+    }
+    let objects = "unknown";
+    if (!bound) {
+      problems.push(`the contract's base isn't in the history of ${repository}'s default branch`);
+    } else if (configPath === undefined) {
+      notes.push("the config path is unknown, so the change's lint key can't be read");
+    } else {
+      const found = objectsBetween(clone, c.base.sha, change.head, { configPath, resultJob });
+      if (found.unknown) notes.push(`the change's objects are unknown: ${found.unknown}`);
+      else objects = found.objects;
+    }
+    const target =
+      c.task.branch === undefined
+        ? { type: "branch" }
+        : {
+            type: "branch",
+            branch: c.task.branch,
+            protected: await protectionOf(readers.context, repository, c.task.branch),
+          };
+    decide("branch.push-draft", target, objects);
+  }
+  return answer(problems.length > 0 ? EXIT.findings : EXIT.ok);
 }
 
 const VERB = {
@@ -475,10 +677,13 @@ const VERB = {
 
 /**
  * Runs `ci-kit agent draft` with parsed `options` (`contract` path, `out` directory, `head`,
- * `force`, `dry-run`, `json`, `root`). `claim` is the parsed contract. Exit 0 drafted (or would
- * be), 1 refused (nothing written), 4 a write that couldn't be made safely.
+ * `force`, `dry-run`, `json`, `root`). `claim` is the parsed contract, `repository` the one
+ * `--repository` (or GITHUB_REPOSITORY) names, `readers` `{ grants, context }` the API reads and
+ * `loadGrants` the trusted loader. Exit 0 drafted (or would be), 1 refused (nothing written), 3
+ * an invalid grants file, 4 grants or an identity that couldn't be read, or a write that couldn't
+ * be made safely.
  */
-export function runDraft({ options, claim, cwd, out }) {
+export async function runDraft({ options, claim, cwd, out, repository, env = {}, readers, loadGrants }) {
   const dryRun = options["dry-run"] === true;
   const problems = contractProblems(claim);
   const notes = [];
@@ -488,13 +693,18 @@ export function runDraft({ options, claim, cwd, out }) {
       : null;
   const valid = problems.length === 0 ? claim : null;
   let change = null;
-  if (valid !== null && options.head !== undefined) {
-    if (templateOf(valid.task.kind).target === "comment") {
-      problems.push(`kind ${valid.task.kind} changes no path, so --head doesn't apply`);
-    } else {
-      const found = changeOf(resolve(cwd, options.root ?? "."), valid, options.head);
-      if (found.problems) problems.push(...found.problems);
-      else change = found.change;
+  if (valid !== null) {
+    if (valid.repository.name !== repository) {
+      problems.push(printable(`the contract is for ${valid.repository.name}, not ${repository}`));
+    }
+    if (options.head !== undefined) {
+      if (templateOf(valid.task.kind).target === "comment") {
+        problems.push(`kind ${valid.task.kind} changes no path, so --head doesn't apply`);
+      } else {
+        const found = changeOf(resolve(cwd, options.root ?? "."), valid, options.head);
+        if (found.problems) problems.push(...found.problems);
+        else change = found.change;
+      }
     }
   }
   const document = {
@@ -505,6 +715,7 @@ export function runDraft({ options, claim, cwd, out }) {
     contract: summary(valid),
     head: change?.head ?? null,
     files: [],
+    authorizations: [],
     problems,
     notes,
   };
@@ -520,18 +731,51 @@ export function runDraft({ options, claim, cwd, out }) {
         )
       );
       for (const file of document.files) out(printable(`  ${VERB[file.action][dryRun ? 1 : 0]} ${file.path}`));
+      for (const item of document.authorizations) out(printable(`  ${item.action}: ${item.decision}`));
       for (const item of document.problems) out(`  problem: ${printable(item)}`);
       for (const item of document.notes) out(`  note: ${printable(item)}`);
       if (document.error) out(`  error: ${printable(document.error)}`);
     }
     return exit;
   };
+  const failed = (error) => {
+    document.error = printable(
+      error.code === "EUNSAFE" || error.code === "ENOTDIR" || error.code === "ECHANGED"
+        ? error.message
+        : `the drafts can't be written (${error.code ?? "error"})`
+    );
+    return finish(EXIT.environment);
+  };
   if (problems.length > 0) return finish(EXIT.findings);
 
   const files = draftFiles(valid, change);
   const dir = resolve(cwd, options.out);
   try {
-    const written = writeDrafts(dir, files, { force: options.force === true, dryRun });
+    placeDrafts(dir, files, cwd);
+  } catch (error) {
+    if (error.code !== "ENOENT") return failed(error);
+    problems.push("--out isn't an existing directory: create it outside the clone, then draft into it");
+    return finish(EXIT.findings);
+  }
+
+  const decided = await authorizeDraft({
+    c: valid,
+    repository,
+    clone: resolve(cwd, options.root ?? "."),
+    dir,
+    files,
+    change,
+    env,
+    readers,
+    loadGrants,
+  });
+  document.authorizations = decided.authorizations;
+  problems.push(...decided.problems.map(printable));
+  notes.push(...decided.notes.map(printable));
+  if (decided.exit !== EXIT.ok) return finish(decided.exit);
+
+  try {
+    const written = writeDrafts(dir, files, { force: options.force === true, dryRun, from: cwd });
     const digests = new Map(files.map((file) => [file.path, sha256(new TextEncoder().encode(file.content))]));
     document.files = written.map((file) => ({
       path: file.path,
@@ -546,12 +790,7 @@ export function runDraft({ options, claim, cwd, out }) {
       written: file.written,
       digest: sha256(new TextEncoder().encode(files.find((item) => item.path === file.path)?.content ?? "")),
     }));
-    document.error = printable(
-      error.code === "EUNSAFE" || error.code === "ENOTDIR" || error.code === "ECHANGED"
-        ? error.message
-        : `the drafts can't be written (${error.code ?? "error"})`
-    );
-    return finish(EXIT.environment);
+    return failed(error);
   }
   document.ok = true;
   const kept = document.files.filter((file) => file.action === "kept").length;

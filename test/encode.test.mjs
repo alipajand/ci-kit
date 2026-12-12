@@ -15,6 +15,7 @@ import {
   markdownText,
   outputFileText,
   plainText,
+  postedText,
   workflowCommand,
 } from "../src/encode.mjs";
 import { parseOutputFile, parseRunnerCommand, runnerCommands, runnerLines } from "./runner.mjs";
@@ -161,6 +162,14 @@ describe("markdownText", () => {
     assert.equal(markdownText("# h\n- x"), "\\# h?\\- x");
     assert.equal(markdownText("apps/api/a.ts"), "apps/api/a\\.ts");
     assert.equal(markdownText("a\\b"), "a\\\\b");
+  });
+
+  it("postedText mentions nobody: a zero-width space follows each @, and the rest is markdownText", () => {
+    assert.equal(postedText("ask @octocat and @acme/team"), "ask @\u200boctocat and @\u200bacme/team");
+    assert.equal(postedText("a@b.c"), "a@\u200bb\\.c");
+    assert.equal(postedText("[x](y) @z"), `${markdownText("[x](y)")} @\u200bz`);
+    assert.doesNotMatch(postedText("@@a @b"), /@(?!\u200b)/);
+    assert.equal(postedText("no mention"), markdownText("no mention"));
   });
 
   it("codeBlock fences longer than any backtick run in the lines", () => {

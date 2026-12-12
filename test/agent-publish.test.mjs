@@ -5,23 +5,23 @@
 // network write, whatever the checks find, and never exits 0.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runAgent } from "../src/agent/command.mjs";
-import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
+import { buildContribution } from "../src/agent/contribution.mjs";
+import { loadGrants } from "../src/agent/grants.mjs";
 import { planContribution } from "../src/agent/plan-command.mjs";
 import { PUBLISH_CHECKS, REMOTE_DISABLED } from "../src/agent/publish.mjs";
 import { EXIT } from "../src/cli.mjs";
 import {
   BRANCH,
-  GIT_ENV,
   GRANTS,
   REPO,
   USER_ID,
   WORKFLOW,
+  cloneContextReader,
   commit,
   git,
   grantsReader,
@@ -35,13 +35,14 @@ const CONFIG = JSON.stringify({
   jobs: { docs: { paths: ["docs/**"] }, test: { paths: ["src/**"] } },
 });
 
-// The shared grants, with draft.local and a local scope: every action a contribution needs.
+// The shared grants, with draft.local and a local scope, and artifact.write for the drafts: every
+// action a contribution needs.
 const PUBLISH_GRANTS = {
   ...GRANTS,
   agents: [
     {
       ...GRANTS.agents[0],
-      capabilities: [...GRANTS.agents[0].capabilities, "draft.local"],
+      capabilities: [...GRANTS.agents[0].capabilities, "draft.local", "artifact.write"],
       local: { allow: ["docs/**"] },
     },
   ],
@@ -66,33 +67,7 @@ function clone() {
 
 /** The context reads, served from the clone at the asked commit; every call is recorded. */
 function contextReader(r, calls, { identity = { id: USER_ID, type: "User" } } = {}) {
-  const show = (sha, path) => {
-    try {
-      return execFileSync("git", ["show", `${sha}:${path}`], { cwd: r.root, env: GIT_ENV });
-    } catch {
-      return null;
-    }
-  };
-  return recorded(calls, "context", {
-    async identity() {
-      return identity;
-    },
-    async branch(repo, name) {
-      return { exists: true, protected: name === "main" };
-    },
-    async branchRules() {
-      return { items: [], complete: true };
-    },
-    async directory() {
-      return [{ type: "file", path: ".github/workflows/ci.yml" }];
-    },
-    async file(repo, sha, path) {
-      const found = show(sha, path);
-      if (found === null) return null;
-      const data = new Uint8Array(found);
-      return { bytes: data, blob: gitBlobId(data) };
-    },
-  });
+  return recorded(calls, "context", cloneContextReader(r.root, { identity }));
 }
 
 /** `reader`, with each method call's name appended to `calls`, and an unknown method an error. */
@@ -135,16 +110,25 @@ async function contractFor(r, task = TASK) {
   return { path, contract: document.contract };
 }
 
-/** `ci-kit agent draft` of the contract at `path`: the draft directory. */
-async function draftOf(path) {
-  const dir = join(temp(), "drafts");
-  const result = await capture(runAgent, { argv: ["draft", "--contract", path, "--out", dir] });
+/** `ci-kit agent draft` of the contract at `path`, authorized as the agent: the draft directory. */
+async function draftOf(r, path) {
+  const cwd = temp();
+  const dir = join(cwd, "drafts");
+  mkdirSync(dir);
+  const readers = readersOf(r);
+  const result = await capture(runAgent, {
+    argv: ["draft", "--contract", path, "--out", dir, "--root", r.root],
+    root: cwd,
+    env: { GITHUB_REPOSITORY: REPO },
+    reader: readers.context,
+    grantsReader: readers.grants,
+  });
   assert.equal(result.code, EXIT.ok, result.out);
   return dir;
 }
 
 /** `ci-kit agent publish`, with fetch replaced by a recorder that refuses every request. */
-async function publish(r, { path, dir, readers = readersOf(r), json = true, extra = [] }) {
+async function publish(r, { path, dir, readers = readersOf(r), json = true, extra = [], repository = REPO }) {
   const requests = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -160,7 +144,7 @@ async function publish(r, { path, dir, readers = readersOf(r), json = true, extr
         "--draft",
         dir,
         "--repository",
-        REPO,
+        repository,
         "--root",
         r.root,
         ...(json ? ["--json"] : []),
@@ -186,33 +170,79 @@ const state = (root) => ({
   status: git(root, "status", "--porcelain=v1", "--untracked-files=all"),
 });
 
+/** The checks when everything is in order: each passes, and the remote write is refused. */
+const BASELINE = Object.freeze({
+  contract: "pass",
+  draft: "pass",
+  tree: "pass",
+  base: "pass",
+  grant: "pass",
+  scope: "pass",
+  remote: "fail",
+});
+
+/**
+ * `result`'s checks: each one `changed` names (`{ check: [status, pattern] }`) has that status and a
+ * reason matching the pattern, and every other check is as in the baseline. Nothing is published,
+ * and the remote check refuses with the one reason it always gives.
+ */
+function changedOnly(result, changed, exit = EXIT.findings) {
+  assert.equal(result.code, exit, result.out);
+  const document = result.json;
+  assertContract("agent-publish", document);
+  assert.equal(document.ok, false);
+  assert.equal(document.published, false);
+  assert.deepEqual(result.requests, []);
+  assert.deepEqual(document.checks.find((item) => item.check === "remote").reasons, [REMOTE_DISABLED]);
+  const expected = { ...BASELINE };
+  for (const [name, [status]] of Object.entries(changed)) expected[name] = status;
+  assert.deepEqual(statuses(document), expected);
+  for (const [name, [, pattern]] of Object.entries(changed)) assert.match(reasonsOf(document, name), pattern);
+}
+
+/** A clone, the contract `agent plan` accepts for the task, and its draft: every check passes. */
+async function baseline(task = TASK) {
+  const r = clone();
+  const { path, contract } = await contractFor(r, task);
+  const dir = await draftOf(r, path);
+  return { r, path, contract, dir };
+}
+
+/** `contract` with `edit` applied and its digest computed again, written to a file: its path and value. */
+function resigned(contract, edit) {
+  const value = structuredClone(contract);
+  edit(value);
+  const forged = buildContribution({
+    derived: {
+      ...value,
+      identity: value.agent.identity,
+      required: value.verification.required,
+      review: value.review.required,
+      independent: value.review.independent,
+      ownerReview: value.review.ownerReview,
+      policyChange: value.review.policyChange,
+    },
+    task: value.task,
+    plan: value.plan,
+  });
+  const path = join(temp(), "contract.json");
+  writeFileSync(path, `${JSON.stringify(forged, null, 2)}\n`);
+  return { path, contract: forged };
+}
+
 describe("ci-kit agent publish", () => {
   it("with everything in order, still refuses: remote publication is disabled, and nothing is written", async () => {
-    const r = clone();
-    const { path, contract } = await contractFor(r);
-    const dir = await draftOf(path);
+    const { r, path, contract, dir } = await baseline();
     const before = state(r.root);
     const draftBefore = readFileSync(join(dir, "pull-request.md"), "utf8");
     const result = await publish(r, { path, dir });
-    assert.equal(result.code, EXIT.findings);
-    assertContract("agent-publish", result.json);
+    changedOnly(result, {});
     const document = result.json;
-    assert.equal(document.ok, false);
-    assert.equal(document.published, false);
     assert.equal(document.remote, "disabled");
     assert.deepEqual(
       document.checks.map((item) => item.check),
       PUBLISH_CHECKS
     );
-    assert.deepEqual(statuses(document), {
-      contract: "pass",
-      draft: "pass",
-      tree: "pass",
-      base: "pass",
-      grant: "pass",
-      scope: "pass",
-      remote: "fail",
-    });
     assert.deepEqual(document.problems, [`remote: ${REMOTE_DISABLED}`]);
     assert.deepEqual(
       document.authorizations.map((item) => [item.action, item.decision]),
@@ -229,8 +259,7 @@ describe("ci-kit agent publish", () => {
       branch: BRANCH,
     });
     assert.equal(document.head, r.head);
-    // No network at all: every read came from the injected readers, and each was a read.
-    assert.deepEqual(result.requests, []);
+    // Every read came from the injected readers, and each was a read.
     const READS = new Set([
       "grants.repository",
       "grants.branchTip",
@@ -253,164 +282,6 @@ describe("ci-kit agent publish", () => {
     assert.match(text.out, /\n {2}remote: fail: remote publication is disabled in this release/);
   });
 
-  it("refuses without a grant: no grants file, a grant lacking pr.open-draft, or another identity", async () => {
-    const r = clone();
-    const { path } = await contractFor(r);
-    const dir = await draftOf(path);
-
-    const none = await publish(r, { path, dir, readers: readersOf(r, { grants: null }) });
-    assert.equal(none.code, EXIT.findings);
-    assertContract("agent-publish", none.json);
-    assert.equal(statuses(none.json).grant, "fail");
-    assert.match(reasonsOf(none.json, "grant"), /there is no grants file, so nothing is granted/);
-    assert.deepEqual(none.json.authorizations, []);
-
-    const narrow = structuredClone(PUBLISH_GRANTS);
-    narrow.agents[0].capabilities = narrow.agents[0].capabilities.filter((name) => name !== "pr.open-draft");
-    const lacking = await publish(r, { path, dir, readers: readersOf(r, { grants: narrow }) });
-    assert.equal(lacking.code, EXIT.findings);
-    assert.equal(statuses(lacking.json).grant, "fail");
-    assert.match(reasonsOf(lacking.json, "grant"), /pr\.open-draft is denied/);
-    assert.deepEqual(
-      lacking.json.authorizations.map((item) => [item.action, item.decision]),
-      [
-        ["branch.push-draft", "allow"],
-        ["pr.open-draft", "deny"],
-      ]
-    );
-    // The grants changed since the contract: that is stale too.
-    assert.match(reasonsOf(lacking.json, "base"), /stale: the grants changed since the contract/);
-
-    const other = await publish(r, { path, dir, readers: readersOf(r, { identity: { id: 99, type: "User" } }) });
-    assert.match(reasonsOf(other.json, "grant"), /the token's identity isn't the contract's/);
-    const anonymous = await publish(r, { path, dir, readers: readersOf(r, { identity: { id: 5, type: "Bot" } }) });
-    assert.equal(statuses(anonymous.json).grant, "unknown");
-    assert.match(reasonsOf(anonymous.json, "grant"), /the identity is unknown/);
-  });
-
-  it("refuses with an unreadable grants file (exit 4) or an invalid one (exit 3)", async () => {
-    const r = clone();
-    const { path } = await contractFor(r);
-    const dir = await draftOf(path);
-    const unreadable = await publish(r, {
-      path,
-      dir,
-      readers: readersOf(r, { fileError: Object.assign(new Error("server error"), { status: 500 }) }),
-    });
-    assert.equal(unreadable.code, EXIT.environment);
-    assertContract("agent-publish", unreadable.json);
-    assert.equal(statuses(unreadable.json).grant, "unknown");
-    assert.match(reasonsOf(unreadable.json, "grant"), /the grants are unreadable/);
-    assert.equal(statuses(unreadable.json).base, "unknown");
-    assert.equal(statuses(unreadable.json).remote, "fail");
-
-    const invalid = await publish(r, { path, dir, readers: readersOf(r, { grants: { version: 1, agents: "all" } }) });
-    assert.equal(invalid.code, EXIT.config);
-    assert.equal(statuses(invalid.json).grant, "fail");
-    assert.match(reasonsOf(invalid.json, "grant"), /the grants are invalid/);
-  });
-
-  it("refuses a stale base: the base branch moved past the contract's base", async () => {
-    const r = clone();
-    const { path } = await contractFor(r);
-    const dir = await draftOf(path);
-    git(r.root, "switch", "-q", "main");
-    const moved = commit(r.root, { "README.md": "# app\n\nMoved.\n" }, "advance");
-    git(r.root, "switch", "-q", BRANCH);
-    const stale = await publish(r, { path, dir, readers: readersOf(r, { tip: moved }) });
-    assert.equal(stale.code, EXIT.findings);
-    assert.equal(statuses(stale.json).base, "fail");
-    assert.match(reasonsOf(stale.json, "base"), /stale: the base branch has moved past the contract's base/);
-    // A local ref naming the old base doesn't count: the tip is read through the API.
-    git(r.root, "branch", "-f", "main", r.base);
-    const local = await publish(r, { path, dir, readers: readersOf(r, { tip: moved }) });
-    assert.equal(statuses(local.json).base, "fail");
-
-    const failing = readersOf(r);
-    failing.grants = new Proxy(failing.grants, {
-      get: (target, key) =>
-        key === "branchTip"
-          ? async () => {
-              throw Object.assign(new Error("x"), { status: 502 });
-            }
-          : target[key],
-    });
-    const unknown = await publish(r, { path, dir, readers: failing });
-    assert.equal(statuses(unknown.json).base, "unknown");
-    assert.match(reasonsOf(unknown.json, "base"), /tip can't be read \(502\)/);
-  });
-
-  it("refuses a dirty tree, another branch, no change, and a change outside task.scope", async () => {
-    const r = clone();
-    const { path } = await contractFor(r);
-    const dir = await draftOf(path);
-
-    writeFileSync(join(r.root, "docs/untracked.md"), "# Not committed\n");
-    const dirty = await publish(r, { path, dir });
-    assert.equal(dirty.code, EXIT.findings);
-    assert.equal(statuses(dirty.json).tree, "fail");
-    assert.match(reasonsOf(dirty.json, "tree"), /the working tree isn't clean: 1 staged, changed or untracked path/);
-    writeFileSync(join(r.root, "docs/guide.md"), "# Changed, not committed\n");
-    assert.match(reasonsOf((await publish(r, { path, dir })).json, "tree"), /2 staged, changed or untracked path/);
-    git(r.root, "checkout", "-q", "--", "docs/guide.md");
-    git(r.root, "clean", "-qfd");
-
-    git(r.root, "switch", "-q", "main");
-    const main = await publish(r, { path, dir });
-    assert.match(reasonsOf(main.json, "tree"), /isn't on the contract's branch/);
-    assert.match(reasonsOf(main.json, "tree"), /HEAD is the contract's base: there is no change to publish/);
-    git(r.root, "switch", "-q", BRANCH);
-
-    commit(r.root, { "src/app.js": "export const x = 1;\n" }, "outside");
-    const outside = await publish(r, { path, dir });
-    assert.equal(statuses(outside.json).scope, "fail");
-    assert.match(reasonsOf(outside.json, "scope"), /paths outside task\.scope: src\/app\.js/);
-    assert.equal(statuses(outside.json).grant, "fail");
-  });
-
-  it("refuses a missing or mismatched draft, and a contract that was edited or opens no pull request", async () => {
-    const r = clone();
-    const { path, contract } = await contractFor(r);
-    const empty = temp();
-    const missing = await publish(r, { path, dir: empty });
-    assert.equal(statuses(missing.json).draft, "fail");
-    assert.match(reasonsOf(missing.json, "draft"), /has no pull-request\.md: run ci-kit agent draft first/);
-
-    const dir = await draftOf(path);
-    const body = readFileSync(join(dir, "pull-request.md"), "utf8");
-    writeFileSync(
-      join(dir, "pull-request.md"),
-      body
-        .replace(contract.digest, `sha256:${"0".repeat(64)}`)
-        .replace("ci-kit-kind: documentation", "ci-kit-kind: code")
-    );
-    const other = await publish(r, { path, dir });
-    assert.match(reasonsOf(other.json, "draft"), /doesn't name this contract's digest/);
-    assert.match(reasonsOf(other.json, "draft"), /doesn't declare the contract's kind/);
-
-    const edited = structuredClone(contract);
-    edited.task.scope = ["**/*.md"];
-    const editedPath = join(temp(), "contract.json");
-    writeFileSync(editedPath, JSON.stringify(edited));
-    const refused = await publish(r, { path: editedPath, dir });
-    assert.equal(refused.code, EXIT.findings);
-    assertContract("agent-publish", refused.json);
-    assert.equal(refused.json.contract, null);
-    assert.equal(statuses(refused.json).contract, "fail");
-    assert.match(reasonsOf(refused.json, "contract"), /digest isn't the digest of its fields/);
-    assert.equal(statuses(refused.json).scope, "fail");
-
-    // No branch: the work never leaves the machine, so there is no pull request to open.
-    const local = await contractFor(r, { ...TASK, branch: undefined });
-    const localDir = await draftOf(local.path);
-    const unbranched = await publish(r, { path: local.path, dir: localDir });
-    assert.match(reasonsOf(unbranched.json, "contract"), /plans no branch/);
-
-    const elsewhere = await publish(r, { path, dir, extra: ["--repository", "acme/other"] });
-    assert.equal(elsewhere.code, EXIT.usage);
-    assert.match(elsewhere.err, /--repository given twice/);
-  });
-
   it("takes strict arguments", async () => {
     const run = (argv, env = {}) => capture(runAgent, { argv: ["publish", ...argv], env });
     assert.equal((await run(["--contract", "c.json", "--draft", "d"])).code, EXIT.usage);
@@ -420,8 +291,283 @@ describe("ci-kit agent publish", () => {
     assert.equal(force.code, EXIT.usage);
     const absent = await run(["--contract", join(temp(), "absent.json"), "--draft", "d"], { GITHUB_REPOSITORY: REPO });
     assert.equal(absent.code, EXIT.environment);
+    const { r, path, dir } = await baseline();
+    const twice = await publish(r, { path, dir, extra: ["--repository", "acme/other"] });
+    assert.equal(twice.code, EXIT.usage);
+    assert.match(twice.err, /--repository given twice/);
   });
 });
+
+// Each test below changes one input from the baseline and asserts that check's outcome, with every
+// other check as in the baseline. Where one input necessarily reaches a second check (no valid
+// contract names a base or a scope; the grants' digest is what `base` compares), the comment says so.
+describe("ci-kit agent publish: the contract check", () => {
+  it("fails a contract edited by hand; with no valid contract, base and scope have nothing to check", async () => {
+    const { r, contract, dir } = await baseline();
+    const edited = structuredClone(contract);
+    edited.task.scope = ["**/*.md"];
+    const path = join(temp(), "contract.json");
+    writeFileSync(path, JSON.stringify(edited));
+    const result = await publish(r, { path, dir });
+    changedOnly(result, {
+      contract: ["fail", /digest isn't the digest of its fields/],
+      base: ["fail", /^no valid contract names a base$/],
+      scope: ["fail", /^no valid contract names a scope$/],
+    });
+    assert.equal(result.json.contract, null);
+  });
+
+  it("fails a contract for another repository than --repository names", async () => {
+    const { r, path, dir } = await baseline();
+    const result = await publish(r, { path, dir, repository: "acme/other" });
+    changedOnly(result, { contract: ["fail", /^the contract is for acme\/app, not acme\/other$/] });
+  });
+
+  it("fails a kind that changes no path: it opens no pull request (and R15 grants it no push)", async () => {
+    const { r, contract, dir } = await baseline();
+    const review = resigned(contract, (value) => (value.task.kind = "review"));
+    // The draft names the forged contract, so only the contract and the grant judge the kind.
+    const body = readFileSync(join(dir, "pull-request.md"), "utf8")
+      .replace(contract.digest, review.contract.digest)
+      .replace("ci-kit-kind: documentation", "ci-kit-kind: review");
+    writeFileSync(join(dir, "pull-request.md"), body);
+    const result = await publish(r, { path: review.path, dir });
+    changedOnly(result, {
+      contract: ["fail", /^kind review changes no path, so it opens no pull request$/],
+      grant: ["fail", /branch\.push-draft is denied: kind-not-granted/],
+    });
+  });
+
+  it("fails a contract that plans no branch (and R15 can't decide a push to no branch)", async () => {
+    const { r, path, dir } = await baseline({ ...TASK, branch: undefined });
+    const result = await publish(r, { path, dir });
+    changedOnly(result, {
+      contract: ["fail", /^the contract plans no branch, so it has no pull request to open$/],
+      grant: ["fail", /branch\.push-draft is denied: context-unknown/],
+    });
+  });
+});
+
+describe("ci-kit agent publish: the draft check", () => {
+  it("fails a draft directory with no pull-request.md", async () => {
+    const { r, path } = await baseline();
+    const result = await publish(r, { path, dir: temp() });
+    changedOnly(result, { draft: ["fail", /^the draft has no pull-request\.md: run ci-kit agent draft first$/] });
+  });
+
+  it("fails a body that names another contract's digest, and only for the digest", async () => {
+    const { r, path, contract, dir } = await baseline();
+    const body = readFileSync(join(dir, "pull-request.md"), "utf8");
+    writeFileSync(join(dir, "pull-request.md"), body.replace(contract.digest, `sha256:${"0".repeat(64)}`));
+    const result = await publish(r, { path, dir });
+    changedOnly(result, {
+      draft: ["fail", /^the pull request body doesn't name this contract's digest once \(ci-kit-contract:\)$/],
+    });
+  });
+
+  it("fails a body that names the digest twice", async () => {
+    const { r, path, contract, dir } = await baseline();
+    const body = readFileSync(join(dir, "pull-request.md"), "utf8");
+    writeFileSync(join(dir, "pull-request.md"), `${body}ci-kit-contract: ${contract.digest}\n`);
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { draft: ["fail", /^the pull request body doesn't name this contract's digest once/] });
+  });
+
+  it("fails a body that declares another kind, and only for the kind", async () => {
+    const { r, path, dir } = await baseline();
+    const body = readFileSync(join(dir, "pull-request.md"), "utf8");
+    writeFileSync(join(dir, "pull-request.md"), body.replace("ci-kit-kind: documentation", "ci-kit-kind: code"));
+    const result = await publish(r, { path, dir });
+    changedOnly(result, {
+      draft: ["fail", /^the pull request body doesn't declare the contract's kind once \(ci-kit-kind:\)$/],
+    });
+  });
+
+  it("fails a pull-request.md that is a symbolic link", async () => {
+    const { r, path, dir } = await baseline();
+    const elsewhere = join(temp(), "body.md");
+    writeFileSync(elsewhere, readFileSync(join(dir, "pull-request.md")));
+    rmSync(join(dir, "pull-request.md"));
+    symlinkSync(elsewhere, join(dir, "pull-request.md"));
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { draft: ["fail", /^pull-request\.md is reached through a symbolic link$/] });
+  });
+});
+
+describe("ci-kit agent publish: the tree check", () => {
+  it("fails an untracked file", async () => {
+    const { r, path, dir } = await baseline();
+    writeFileSync(join(r.root, "docs/untracked.md"), "# Not committed\n");
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { tree: ["fail", /^the working tree isn't clean: 1 staged, changed or untracked path\(s\)$/] });
+  });
+
+  it("fails a change that isn't committed", async () => {
+    const { r, path, dir } = await baseline();
+    writeFileSync(join(r.root, "docs/guide.md"), "# Changed, not committed\n");
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { tree: ["fail", /^the working tree isn't clean: 1 staged/] });
+  });
+
+  it("fails another branch at the same head", async () => {
+    const { r, path, dir } = await baseline();
+    git(r.root, "switch", "-qc", "agent/docs/other");
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { tree: ["fail", /^the clone isn't on the contract's branch$/] });
+  });
+});
+
+describe("ci-kit agent publish: the base check", () => {
+  it("fails a base the default branch has moved past: stale", async () => {
+    const { r, path, dir } = await baseline();
+    git(r.root, "switch", "-q", "main");
+    const moved = commit(r.root, { "README.md": "# app\n\nMoved.\n" }, "advance");
+    git(r.root, "switch", "-q", BRANCH);
+    const result = await publish(r, { path, dir, readers: readersOf(r, { tip: moved }) });
+    changedOnly(result, { base: ["fail", /^stale: the base branch has moved past the contract's base$/] });
+    // A local ref naming the old base doesn't count: the tip is read through the API.
+    git(r.root, "branch", "-f", "main", r.base);
+    const local = await publish(r, { path, dir, readers: readersOf(r, { tip: moved }) });
+    changedOnly(local, { base: ["fail", /^stale: the base branch has moved past the contract's base$/] });
+  });
+
+  it("fails grants that changed since the contract, even when they still allow everything: stale", async () => {
+    const { r, path, dir } = await baseline();
+    const grants = structuredClone(PUBLISH_GRANTS);
+    grants.agents.push({
+      id: "other-agent",
+      identity: { type: "user", userId: 99 },
+      capabilities: ["read"],
+      kinds: ["documentation"],
+    });
+    const result = await publish(r, { path, dir, readers: readersOf(r, { grants }) });
+    changedOnly(result, { base: ["fail", /^stale: the grants changed since the contract$/] });
+  });
+});
+
+// With no grants loaded, the change's objects aren't read, so the scope can't be held to them.
+const UNREAD = /^the change wasn't read, so its paths can't be held to task\.scope$/;
+
+describe("ci-kit agent publish: the grant check", () => {
+  it("fails a token whose identity isn't the contract's", async () => {
+    const { r, path, dir } = await baseline();
+    const result = await publish(r, { path, dir, readers: readersOf(r, { identity: { id: 99, type: "User" } }) });
+    // The grants name no entry for that identity, so R15 denies it too.
+    changedOnly(result, {
+      grant: ["fail", /^the token's identity isn't the contract's; branch\.push-draft is denied: no-grant/],
+    });
+  });
+
+  it("is unknown for an identity that can't be established", async () => {
+    const { r, path, dir } = await baseline();
+    const result = await publish(r, { path, dir, readers: readersOf(r, { identity: { id: 5, type: "Bot" } }) });
+    changedOnly(result, { grant: ["unknown", /^the identity is unknown: /] });
+  });
+
+  it("fails a grant lacking pr.open-draft (whose digest the base check also sees change)", async () => {
+    const { r, path, dir } = await baseline();
+    const narrow = structuredClone(PUBLISH_GRANTS);
+    narrow.agents[0].capabilities = narrow.agents[0].capabilities.filter((name) => name !== "pr.open-draft");
+    const result = await publish(r, { path, dir, readers: readersOf(r, { grants: narrow }) });
+    changedOnly(result, {
+      grant: ["fail", /^pr\.open-draft is denied: capability-not-granted/],
+      base: ["fail", /^stale: the grants changed since the contract$/],
+    });
+    assert.deepEqual(
+      result.json.authorizations.map((item) => [item.action, item.decision]),
+      [
+        ["branch.push-draft", "allow"],
+        ["pr.open-draft", "deny"],
+      ]
+    );
+  });
+
+  it("fails with no grants file (whose missing digest the base check also sees)", async () => {
+    const { r, path, dir } = await baseline();
+    const result = await publish(r, { path, dir, readers: readersOf(r, { grants: null }) });
+    changedOnly(result, {
+      grant: ["fail", /^there is no grants file, so nothing is granted$/],
+      base: ["fail", /^stale: the grants changed since the contract$/],
+      scope: ["unknown", UNREAD],
+    });
+    assert.deepEqual(result.json.authorizations, []);
+  });
+
+  it("fails an invalid grants file: exit 3", async () => {
+    const { r, path, dir } = await baseline();
+    const result = await publish(r, { path, dir, readers: readersOf(r, { grants: { version: 1, agents: "all" } }) });
+    changedOnly(
+      result,
+      {
+        grant: ["fail", /^the grants are invalid/],
+        base: ["unknown", /^whether the grants changed since the contract can't be read$/],
+        scope: ["unknown", UNREAD],
+      },
+      EXIT.config
+    );
+  });
+
+  it("is unknown for a grants file that can't be read: exit 4", async () => {
+    const { r, path, dir } = await baseline();
+    const failing = readersOf(r, { fileError: Object.assign(new Error("server error"), { status: 500 }) });
+    const result = await publish(r, { path, dir, readers: failing });
+    changedOnly(
+      result,
+      {
+        grant: ["unknown", /^the grants are unreadable/],
+        base: ["unknown", /^whether the grants changed since the contract can't be read$/],
+        scope: ["unknown", UNREAD],
+      },
+      EXIT.environment
+    );
+  });
+});
+
+describe("ci-kit agent publish: the scope check", () => {
+  it("fails a path inside the grant but outside task.scope", async () => {
+    const { r, path, dir } = await baseline({ ...TASK, scope: ["docs/guide.md"] });
+    commit(r.root, { "docs/new.md": "# New\n" }, "outside the scope");
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { scope: ["fail", /^paths outside task\.scope: docs\/new\.md$/] });
+  });
+
+  it("fails a symbolic link in the change, as agent draft does (and R15 denies the object)", async () => {
+    const { r, path, dir } = await baseline();
+    symlinkSync("guide.md", join(r.root, "docs/link.md"));
+    commit(r.root, {}, "link");
+    const result = await publish(r, { path, dir });
+    changedOnly(result, {
+      scope: ["fail", /^a symbolic link, submodule or type change is never published: docs\/link\.md$/],
+      grant: ["fail", /branch\.push-draft is denied: object-denied/],
+    });
+  });
+});
+
+/**
+ * Every module `entry` reaches through its imports, static or dynamic, as paths relative to the
+ * repository, with the specifiers each one imports and the names it imports from src/github.mjs.
+ */
+function importGraph(entry) {
+  const root = new URL("../", import.meta.url);
+  const modules = new Map();
+  const queue = [new URL(entry, root)];
+  while (queue.length > 0) {
+    const url = queue.shift();
+    const path = url.pathname.slice(root.pathname.length);
+    if (modules.has(path)) continue;
+    const source = readFileSync(url, "utf8");
+    const specifiers = [...source.matchAll(/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((match) => match[1]);
+    const github = [...source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["'][./]+github\.mjs["']/g)].flatMap((match) =>
+      match[1]
+        .split(",")
+        .map((name) => name.trim().split(/\s+as\s+/)[0])
+        .filter(Boolean)
+    );
+    modules.set(path, { source, specifiers, github });
+    for (const specifier of specifiers) if (specifier.startsWith(".")) queue.push(new URL(specifier, url));
+  }
+  return modules;
+}
 
 describe("the draft and publish modules can't write remotely", () => {
   it("import no API writer, call no fetch and run no git that writes", () => {
@@ -430,5 +576,70 @@ describe("the draft and publish modules can't write remotely", () => {
       assert.doesNotMatch(source, /\bapiPost\b|\bapiPatch\b|\bfetch\(|node:https?\b|node:net\b/, file);
       assert.doesNotMatch(source, /child_process|execFile|spawn/, file);
     }
+  });
+
+  it("reach the network only through src/github.mjs's readers, and git only through read-only helpers, transitively", () => {
+    // What a module could write to the network with, other than src/github.mjs's `request`.
+    const SOCKETS = /^node:(?:https?|http2|net|tls|dgram|dns)$|^(?:https?|http2|net|tls|dgram|dns|undici)$/;
+    const GLOBAL_FETCH = /globalThis\.fetch|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b/;
+    const CALLS_FETCH = /(?<![\w.$])fetch\s*\(/;
+    // src/github.mjs's writers, and what runs a process other than git.
+    const WRITERS = new Set(["apiPost", "apiPatch", "downloadAsset", "ghAttestationVerify", "setOutputs", "summary"]);
+    // The modules where `fetch(` names a function of their own: each takes it as a parameter.
+    const LOCAL_FETCH = ["src/verify-graph.mjs"];
+    for (const entry of ["src/agent/draft.mjs", "src/agent/publish.mjs"]) {
+      const graph = importGraph(entry);
+      assert.ok(graph.has("src/agent/context.mjs") && graph.has("src/github.mjs"), entry);
+      const processes = [];
+      const localFetch = [];
+      for (const [path, { source, specifiers, github }] of graph) {
+        for (const specifier of specifiers)
+          assert.doesNotMatch(specifier, SOCKETS, `${entry}: ${path} imports ${specifier}`);
+        for (const name of github)
+          assert.ok(!WRITERS.has(name), `${entry}: ${path} imports ${name} from src/github.mjs`);
+        if (specifiers.includes("node:child_process") || specifiers.includes("child_process")) processes.push(path);
+        if (path === "src/github.mjs") continue;
+        assert.doesNotMatch(source, GLOBAL_FETCH, `${entry}: ${path}`);
+        if (CALLS_FETCH.test(source)) {
+          localFetch.push(path);
+          assert.match(
+            source,
+            /\(\s*(?:[\w$]+\s*,\s*)*fetch\s*\)/,
+            `${entry}: ${path} calls a fetch it doesn't declare`
+          );
+        }
+      }
+      assert.deepEqual(
+        localFetch.filter((path) => !LOCAL_FETCH.includes(path)),
+        [],
+        `${entry}: a module calls fetch`
+      );
+      // Only context.mjs's git helper and src/github.mjs's git readers run a process.
+      assert.deepEqual(processes.sort(), ["src/agent/context.mjs", "src/github.mjs"], entry);
+    }
+
+    // context.mjs: one process call, git, in its helper, and only read-only subcommands.
+    const context = readFileSync(new URL("../src/agent/context.mjs", import.meta.url), "utf8");
+    assert.equal(
+      context.match(/(?<![\w.$])(?:execFileSync|execFile|spawnSync|spawn|execSync|exec|fork)\(/g)?.length,
+      1
+    );
+    assert.match(context, /execFileSync\("git", \[\.\.\.GIT, /);
+    const READ_ONLY = new Set(["rev-parse", "cat-file", "merge-base", "symbolic-ref", "status", "worktree", "config"]);
+    const named = [
+      ...context.matchAll(/\b(?:git\(root, |read\()\[\s*(?:"-c",\s*"[^"]*",\s*"--no-optional-locks",\s*)?"([a-z-]+)"/g),
+    ];
+    assert.ok(named.length >= 7);
+    for (const [, sub] of named) assert.ok(READ_ONLY.has(sub), sub);
+    assert.match(context, /read\(\["worktree", "list", /);
+    assert.match(context, /read\(\["config", "--list", /);
+    assert.match(context, /git\(root, \["symbolic-ref", "-q", "HEAD"\]\)/);
+    assert.doesNotMatch(context, /"worktree", "(?!list)|"config", "(?!--list)/);
+
+    // src/github.mjs: every process it starts is git, but ghAttestationVerify's, which nothing above imports.
+    const github = readFileSync(new URL("../src/github.mjs", import.meta.url), "utf8");
+    const started = [...github.matchAll(/\b(?:execFileSync|spawnSync)\(([^,]*),/g)].map((match) => match[1]);
+    assert.ok(started.length >= 3);
+    for (const command of started) assert.equal(command, '"git"');
   });
 });

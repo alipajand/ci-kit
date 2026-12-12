@@ -2,9 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-draft.v1.json",
   "title": "ci-kit agent draft --json, version 1",
-  "description": "Unreleased, R16. What `ci-kit agent draft` wrote or, with --dry-run, would write: reviewable drafts of a contribution, from a ci-kit.contribution/v1 contract, in the directory --out names. It writes nothing else: no network call, no push, no pull request, nothing applied to the working tree. ok is false when the contract or the change was refused (problems, exit 1, nothing written) or a draft couldn't be written safely (error, exit 4). Additive changes stay in version 1.",
+  "description": "Unreleased, R16. What `ci-kit agent draft` wrote or, with --dry-run, would write: reviewable drafts of a contribution, from a ci-kit.contribution/v1 contract, in the directory --out names, once R15 allowed it for the token's identity against the grants on the default branch. The contract's digest only detects an edit and authorizes nothing. It writes nothing else: no network write, no push, no pull request, nothing applied to the working tree. ok is false when the contract, the change or an authorization was refused (problems, exit 1, nothing written), the grants are invalid (exit 3), the grants or the identity couldn't be read (exit 4), or a draft couldn't be written safely (error, exit 4). Additive changes stay in version 1.",
   "type": "object",
-  "required": ["version", "ok", "command", "dryRun", "contract", "head", "files", "problems", "notes"],
+  "required": [
+    "version",
+    "ok",
+    "command",
+    "dryRun",
+    "contract",
+    "head",
+    "files",
+    "authorizations",
+    "problems",
+    "notes"
+  ],
   "additionalProperties": false,
   "properties": {
     "version": { "const": "ci-kit.agent-draft/v1" },
@@ -12,7 +23,7 @@
     "command": { "const": "draft" },
     "dryRun": { "type": "boolean" },
     "contract": {
-      "description": "The contract drafted from, once it passed every check; null when it was refused.",
+      "description": "The contract drafted from, once it passed the checks on the contract itself (its schema, a digest that covers its fields, a known kind, an unambiguous scope); null when it didn't. Those checks are a precondition: the contract authorizes nothing, and authorizations says what R15 decided.",
       "anyOf": [
         {
           "type": "object",
@@ -67,8 +78,24 @@
         }
       }
     },
+    "authorizations": {
+      "description": "R15's decisions, once the contract, the grants and the identity were read: artifact.write for the drafts in --out, and with --head branch.push-draft over the change's objects. Any deny refuses the draft. Empty when nothing was decided. A record is a log, not a credential.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["contract", "action", "decision", "reason", "digest"],
+        "additionalProperties": false,
+        "properties": {
+          "contract": { "const": "ci-kit.authorization/v1" },
+          "action": { "enum": ["artifact.write", "branch.push-draft"] },
+          "decision": { "enum": ["allow", "deny"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "digest": { "$ref": "#/$defs/digest" }
+        }
+      }
+    },
     "problems": {
-      "description": "Why the contract or the change was refused: an invalid or edited contract, a denied capability, a change outside task.scope, a symbolic link, submodule or type change.",
+      "description": "Why the draft was refused: an invalid or edited contract, another repository, the token's identity not the contract's, no or unreadable grants, a denied authorization, a change outside task.scope, a binary file, a symbolic link, submodule or type change, an --out that doesn't exist.",
       "type": "array",
       "items": { "type": "string" }
     },

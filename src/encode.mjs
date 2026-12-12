@@ -11,6 +11,7 @@
  * - `outputFileText`: `$GITHUB_OUTPUT`. A value with a line break is written as a heredoc with
  *   a random delimiter, so the runner reads back the same value and no line of it starts a key.
  * - `markdownText`: inline Markdown for a job summary. `codeBlock` fences lines instead.
+ *   `postedText`: the same for a body GitHub posts, which can't mention anyone.
  * - `jsonText`: JSON, with every character a terminal or the runner could act on written as an
  *   escape. A parser reads the same value.
  *
@@ -122,6 +123,13 @@ const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
  */
 export const markdownText = (value) =>
   plainText(value).replace(MARKDOWN_SPECIAL, (char) => ENTITIES[char] ?? `\\${char}`);
+
+/**
+ * `value` as inline Markdown for a body GitHub posts (a pull request, an issue or a comment):
+ * `markdownText`, with a zero-width space after each `@`, so the text reads the same and can't
+ * mention anyone or a team. Posting it notifies nobody; a code block never mentions either.
+ */
+export const postedText = (value) => markdownText(value).replace(/@/g, "@​");
 
 /**
  * Lines as a Markdown code block. The fence is one backtick longer than the longest run of

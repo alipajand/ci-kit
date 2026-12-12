@@ -14,8 +14,11 @@
  * applicable, 1 denied or unknown, 2 usage, 3 an invalid grants file, 4 one that couldn't be read.
  *
  * `ci-kit agent draft` (src/agent/draft.mjs) writes reviewable drafts from a contract into a
- * directory the caller names, and nothing else; `ci-kit agent publish` (src/agent/publish.mjs)
- * checks what opening the draft pull request would need and always refuses the remote write.
+ * directory the caller names, and nothing else, once R15 allows it for the token's identity
+ * against the trusted grants (a contract's digest authorizes nothing): 0 drafted, 1 refused, 3 an
+ * invalid grants file, 4 one or an identity that couldn't be read. `ci-kit agent publish`
+ * (src/agent/publish.mjs) checks what opening the draft pull request would need and always
+ * refuses the remote write.
  */
 
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "../cli.mjs";
@@ -53,8 +56,8 @@ export const AGENT_USAGE = usageText(
     "[--repository <owner/name>] [--root <dir>] [--json]\n" +
     "       ci-kit agent findings import --tool <policy|diagnose|ark|context-doctor|pr-reviewer> --file <json> " +
     "[--contract <contract.json>] [--json]\n" +
-    "       ci-kit agent draft --contract <contract.json> --out <dir> [--head <rev>] [--root <dir>] [--force] " +
-    "[--dry-run] [--json]\n" +
+    "       ci-kit agent draft --contract <contract.json> --out <dir> [--head <rev>] [--repository <owner/name>] " +
+    "[--root <dir>] [--force] [--dry-run] [--json]\n" +
     "       ci-kit agent publish --contract <contract.json> --draft <dir> [--repository <owner/name>] [--root <dir>] " +
     "[--json]"
 );
@@ -86,13 +89,15 @@ function parseAgentArgs(argv, env) {
   }
   if (command === "draft") {
     const { options, error } = parseArgs(rest, {
-      values: ["contract", "out", "head", "root"],
+      values: ["contract", "out", "head", "repository", "root"],
       flags: ["force", "dry-run", "json"],
     });
     if (error) return { error };
+    const repository = options.repository ?? env.GITHUB_REPOSITORY ?? "";
+    if (!REPOSITORY.test(repository)) return { error: "needs --repository owner/name (or GITHUB_REPOSITORY)" };
     if (options.contract === undefined) return { error: "needs --contract <contract.json>" };
     if (options.out === undefined) return { error: "needs --out <dir>, the directory the drafts go in" };
-    return { options: { ...options, command } };
+    return { options: { ...options, command, repository } };
   }
   if (command === "publish") {
     const { options, error } = parseArgs(rest, {
@@ -317,8 +322,23 @@ export async function runAgent({
       err(`ci-kit agent: ${printable(read.error)}`);
       return unreadable(read.error) ? EXIT.environment : EXIT.usage;
     }
-    if (options.command === "draft") return runDraft({ options, claim: read.claim, cwd: root, out });
     const token = env.GITHUB_TOKEN ?? "";
+    const readers = {
+      grants: grantsReader ?? apiGrantsReader({ token }),
+      context: reader ?? apiContextReader({ token }),
+    };
+    if (options.command === "draft") {
+      return runDraft({
+        options,
+        claim: read.claim,
+        cwd: root,
+        out,
+        repository: options.repository,
+        env,
+        readers,
+        loadGrants,
+      });
+    }
     const paths = publishPaths(options, root);
     const result = await publishChecks({
       repository: options.repository,
@@ -326,7 +346,7 @@ export async function runAgent({
       dir: paths.dir,
       root: paths.root,
       env,
-      readers: { grants: grantsReader ?? apiGrantsReader({ token }), context: reader ?? apiContextReader({ token }) },
+      readers,
       loadGrants,
     });
     return printPublish(result, { json: options.json === true, out });

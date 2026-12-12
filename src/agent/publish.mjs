@@ -4,9 +4,9 @@
  * no network write), so this command always refuses the write itself, after it has evaluated and
  * reported every condition the write would need:
  *
- * - `contract`: the contract `agent plan` accepted, unedited (src/agent/draft.mjs
+ * - `contract`: a well-formed contract whose digest covers its fields (src/agent/draft.mjs
  *   `contractProblems`), for this repository, with a branch, and of a kind that opens a pull
- *   request;
+ *   request. The digest only detects an edit; it authorizes nothing, so `grant` decides again;
  * - `draft`: the draft directory's `pull-request.md`, a regular file, naming the contract's digest
  *   and kind;
  * - `tree`: the clone is on the contract's branch, with nothing staged, changed or untracked, and
@@ -17,7 +17,8 @@
  *   another), the token's identity, which must be the contract's, and R15's decisions for
  *   `branch.push-draft` and `pr.open-draft` over the head's actual objects. An absent, invalid or
  *   unreadable grants file, an unknown identity or any deny is a refusal;
- * - `scope`: every changed path, old and new, inside `task.scope`;
+ * - `scope`: every changed path, old and new, inside `task.scope`, and no symbolic link,
+ *   submodule or type change (as `agent draft` refuses one);
  * - `remote`: always `fail`. Nothing here pushes, opens, comments, marks anything ready, merges,
  *   approves, tags or releases.
  *
@@ -46,6 +47,7 @@ export const PUBLISH_CHECKS = Object.freeze(["contract", "draft", "tree", "base"
 /** The largest pull request body read from a draft. */
 const BODY_LIMIT = 1024 * 1024;
 const COMMIT = /^[0-9a-f]{40}$/;
+const REGULAR = new Set(["100644", "100755"]);
 
 const check = (name, reasons, unknown = false) => ({
   check: name,
@@ -256,6 +258,18 @@ export async function publishChecks({ repository, claim, dir, root, env = {}, re
       ),
     ].sort();
     if (outside.length > 0) scopeReasons.push(`paths outside task.scope: ${outside.slice(0, 20).join(", ")}`);
+    // As `agent draft` refuses one (changeOf): a link, a submodule or a type change is never
+    // published, whatever R15 decides about it.
+    const odd = [
+      ...new Set(
+        objects
+          .filter((object) => [object.mode?.old, object.mode?.new].some((mode) => mode != null && !REGULAR.has(mode)))
+          .map((object) => object.new ?? object.old)
+      ),
+    ].sort();
+    if (odd.length > 0) {
+      scopeReasons.push(`a symbolic link, submodule or type change is never published: ${odd.slice(0, 20).join(", ")}`);
+    }
   }
   checks.push(check("scope", scopeReasons, scopeUnknown));
 

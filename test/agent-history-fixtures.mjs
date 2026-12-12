@@ -132,6 +132,57 @@ export function contextReader({ protectedBranches = { main: true }, apps = {} } 
   };
 }
 
+/**
+ * The context reads, served from the clone at `root` (test/agent-publish.test.mjs,
+ * test/agent-draft.test.mjs): the token's identity, branch protection by name, ancestry in the
+ * clone, and each file at the asked commit, with its blob id.
+ */
+export function cloneContextReader(
+  root,
+  { identity = { id: USER_ID, type: "User" }, identityError = null, protectedBranches = { main: true } } = {}
+) {
+  const show = (sha, path) => {
+    try {
+      return execFileSync("git", ["show", `${sha}:${path}`], {
+        cwd: root,
+        env: GIT_ENV,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return null;
+    }
+  };
+  return {
+    async identity() {
+      if (identityError) throw identityError;
+      return identity;
+    },
+    async branch(repo, name) {
+      return { exists: true, protected: protectedBranches[name] === true };
+    },
+    async branchRules() {
+      return { items: [], complete: true };
+    },
+    async ancestor(repository, sha, tip) {
+      try {
+        execFileSync("git", ["merge-base", "--is-ancestor", sha, tip], { cwd: root, env: GIT_ENV, stdio: "ignore" });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async directory() {
+      return [{ type: "file", path: ".github/workflows/ci.yml" }];
+    },
+    async file(repo, sha, path) {
+      const found = show(sha, path);
+      if (found === null) return null;
+      const data = new Uint8Array(found);
+      return { bytes: data, blob: gitBlobId(data) };
+    },
+  };
+}
+
 export const ZERO = null;
 export const entry = (id, minute, type, before, after, actor = AGENT, ref = `refs/heads/${BRANCH}`) => ({
   id,
