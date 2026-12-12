@@ -3,7 +3,18 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mergedAndClosedSameSecond, TRIAL_ORIGIN, trialOrigin } from "../scripts/activity-trial.mjs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  failedReads,
+  failedRequests,
+  mergedAndClosedSameSecond,
+  TRIAL_ORIGIN,
+  trialOrigin,
+} from "../scripts/activity-trial.mjs";
 
 const at = (type, ms) => ({ type, time: Date.UTC(2026, 11, 1, 10, 0, 0) + ms });
 
@@ -49,5 +60,57 @@ describe("activity trial: importing it (#125 review)", () => {
     } finally {
       globalThis.fetch = fetch;
     }
+  });
+});
+
+describe("activity trial: a failed read and a linked invocation (#125 review)", () => {
+  it("names every required read that failed, and none of the deliberate error probes", () => {
+    const cases = {
+      unfiltered: { status: "unknown", reason: "the listing wasn't read to its end (read-failed, HTTP 502)" },
+      listAllUnfiltered: { complete: false, reason: "read-failed" },
+      smallPages: { complete: false, reason: "cap" },
+      mergedTimelines: [{ timeline: "complete" }, { reason: "read-failed" }],
+      // The head read's own wording, kept by headCheck (#125 review).
+      headCheckMain: { status: "unknown", reason: "a read failed (HTTP 502)" },
+      errors: { reason: "read-failed" },
+    };
+    assert.deepEqual(failedReads(cases), ["unfiltered", "listAllUnfiltered", "mergedTimelines[1]", "headCheckMain"]);
+    assert.deepEqual(failedReads({ smallPages: { reason: "cap" }, listAllUnfiltered: { reason: null } }), []);
+  });
+
+  it("stops on any failed request, whatever a case keeps of it, but not a 404 or a deliberate probe", () => {
+    // The never-used ref's case records only a status and a count: its failed read is still seen.
+    const requests = [
+      { path: "/repos/acme/app", status: 200 },
+      { path: "/repos/acme/app/activity", status: 502, items: null },
+      { path: "/repos/acme/app/git/ref/heads/<branch>", status: 404 },
+      { path: "/repos/acme/app/activity", status: 422 },
+      { path: "/repos/acme/app-does-not-exist/activity", status: 404 },
+      { path: "/repos/acme/app/issues/<number>/timeline", status: null },
+    ];
+    assert.deepEqual(failedRequests(requests, new Set([3, 4])), [
+      "/repos/acme/app/activity (502)",
+      "/repos/acme/app/issues/<number>/timeline (no answer)",
+    ]);
+    assert.deepEqual(failedRequests(requests.slice(0, 1), new Set()), []);
+  });
+
+  it("runs the trial when invoked through a linked directory, reaching the origin check", (t) => {
+    const scripts = dirname(realpathSync(fileURLToPath(new URL("../scripts/activity-trial.mjs", import.meta.url))));
+    const base = mkdtempSync(join(tmpdir(), "ci-kit-trial-"));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const linked = join(base, "scripts");
+    try {
+      symlinkSync(scripts, linked, "junction");
+    } catch (error) {
+      return t.skip(`can't make a directory link here (${error.code})`);
+    }
+    const run = spawnSync(process.execPath, [join(linked, "activity-trial.mjs")], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_API_URL: "https://ghe.example.com/api/v3", GITHUB_TOKEN: "" },
+    });
+    // The old guard compared a resolved path with the real one: it exited 0 having run nothing.
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /the activity trial reads only https:\/\/api\.github\.com/);
   });
 });
