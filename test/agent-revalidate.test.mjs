@@ -4,7 +4,8 @@
 // Each block names the design rule or #113 acceptance row it holds.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { loadGrants } from "../src/agent/grants.mjs";
@@ -52,7 +53,25 @@ function ready(options) {
   return c;
 }
 
-async function run(c, { write, activity = {}, grants = {}, assumptions = ASSUMED, actor = ACTOR } = {}) {
+/**
+ * A pull request read again answers as the listing did, unless the test says otherwise: the reads
+ * agree, as they do for a pull request that doesn't change while it is read (#127 review).
+ */
+function steady(activity) {
+  const listed = activity.pulls?.pulls;
+  if (!Array.isArray(listed) || activity.pullRequest !== undefined || activity.pullRequestOf !== undefined) {
+    return activity;
+  }
+  return {
+    ...activity,
+    pullRequestOf: (n) => {
+      const found = listed.find((item) => item.number === n);
+      return found === undefined ? undefined : { status: "complete", pull: found };
+    },
+  };
+}
+
+async function run(c, { write, activity = {}, grants = {}, assumptions = ASSUMED, actor = ACTOR, context } = {}) {
   return revalidate({
     repository: REPO,
     actor,
@@ -60,8 +79,8 @@ async function run(c, { write, activity = {}, grants = {}, assumptions = ASSUMED
     root: c.root,
     readers: {
       grants: grantsReader({ base: c.M0, ...grants }),
-      context: contextReader(),
-      activity: activityReader(c, activity),
+      context: context ?? contextReader(),
+      activity: activityReader(c, steady(activity)),
     },
     assumptions,
     loadGrants,
@@ -148,18 +167,23 @@ describe("agent revalidation: before a write (assumed retention)", () => {
     assert.deepEqual(result.blocks, []);
   });
 
-  it("allows a new branch name's first push against the current base, and an opening only as a draft", async () => {
+  it("leaves a new branch name's first push unknown, and allows an opening only as a draft", async () => {
     const c = ready();
     const fresh = {
       branchActivity: listing(),
       pulls: { status: "complete", reason: null, pulls: [] },
       heads: { [BRANCH]: { absent: true }, main: c.M0 },
     };
+    // A branch that doesn't exist has no protection to read, and an empty ruleset listing doesn't
+    // prove it unprotected: the push check is unknown, fail closed (#127 review). Whether a first
+    // push may ever be allowed is the owner's decision.
     const push = await run(c, {
       activity: fresh,
+      context: contextReader({ absent: [BRANCH] }),
       write: { type: "push", branch: BRANCH, expectedHead: null, head: c.C3, kind: "documentation" },
     });
-    assert.equal(push.decision, "allow", JSON.stringify(push.reasons));
+    assert.equal(push.decision, "unknown", JSON.stringify(push.reasons));
+    assert.equal(push.checks.find((check) => check.check === "push").decision, "unknown");
     const open = { type: "open", branch: BRANCH, base: "main", head: c.C2, draft: true, kind: "documentation" };
     assert.equal((await run(c, { write: open })).decision, "allow");
     const nonDraft = await run(c, { write: { ...open, draft: false } });
@@ -443,7 +467,7 @@ describe("agent revalidation: an opener that can't be read", () => {
       readers: {
         grants: grantsReader({ base: c.M0 }),
         context: contextReader(),
-        activity: activityReader(c, activity),
+        activity: activityReader(c, steady(activity)),
       },
       assumptions: ASSUMED,
       loadGrants,
@@ -484,7 +508,7 @@ describe("agent revalidation: after a write", () => {
       readers: {
         grants: grantsReader({ base: c.M0 }),
         context: contextReader(),
-        activity: activityReader(c, activity),
+        activity: activityReader(c, steady(activity)),
       },
       assumptions: ASSUMED,
       loadGrants,
@@ -512,21 +536,143 @@ describe("agent revalidation: after a write", () => {
     const failing = await confirmed(c, {
       activity: { timeline: { status: "unknown", reason: "HTTP 502", events: [] } },
     });
-    // The events the failed read leaves unestablished block, as any unacknowledged unknown does.
-    assert.equal(failing.decision, "deny");
+    // A timeline read that fails is a read to retry, never a permanent stop (#127 review).
+    assert.deepEqual([failing.decision, failing.retry, failing.permanent], ["unknown", true, false]);
     assert.match(failing.reasons.join("\n"), /HTTP 502/);
-    assert.ok(failing.blocks.every((block) => block.clearance.status !== "cleared"));
     const lag = await confirmed(c, { head: c.C3, activity: { heads: { [BRANCH]: c.C3, main: c.M0 } } });
     assert.equal(lag.decision, "unknown");
   });
 
   it("denies against the landed base when the base moved under the push (the base race)", async () => {
-    // main advanced to M1, which removes docs/guide.md's first line; the cumulative change against
-    // M1 now writes README.md back, outside the grant.
+    // main advanced to M1 (README.md changed) before the agent's push landed at minute 10; the
+    // cumulative change against M1 now writes README.md back, outside the grant.
     const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
-    const result = await confirmed(c);
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, c.M1, PERSON, "refs/heads/main")
+    );
+    const result = await confirmed(c, { activity: { mainActivity } });
     assert.equal(result.checks[0].base, c.M1);
     assert.equal(result.decision, "deny");
+  });
+
+  it("judges against the base at the landing, not one that moved back since (#127 review)", async () => {
+    // main moved to M1 before the push landed and back to M0 before the confirmation: the tip read
+    // now would hide the README.md change the landing carried against M1.
+    const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, c.M1, PERSON, "refs/heads/main"),
+      entry(102, 12, "force_push", c.M1, c.M0, PERSON, "refs/heads/main")
+    );
+    const result = await confirmed(c, { activity: { mainActivity, heads: { [BRANCH]: c.C2, main: c.M0 } } });
+    assert.equal(result.checks[0].base, c.M1);
+    assert.equal(result.decision, "deny");
+  });
+
+  it("keeps a base-race deny blocking after the base moves back, until it is acknowledged (#127 review)", async () => {
+    // The agent's push landed at minute 10 while main held M1 (README.md changed): out of grant
+    // at the landing. main went back to M0 at minute 12, so the tip read now is in grant.
+    const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, c.M1, PERSON, "refs/heads/main"),
+      entry(102, 12, "force_push", c.M1, c.M0, PERSON, "refs/heads/main")
+    );
+    const heads = { [BRANCH]: c.C2, main: c.M0 };
+    const next = await run(c, { activity: { mainActivity, heads } });
+    assert.equal(next.decision, "deny", JSON.stringify(next.reasons));
+    const landing = next.blocks.find((block) => block.event?.kind === "landing");
+    assert.ok(landing, JSON.stringify(next.blocks));
+    assert.deepEqual(
+      [landing.about, landing.commit, landing.clearance.status],
+      [{ type: "pull", number: 7 }, c.C2, "blocking"]
+    );
+    assert.match(landing.reason, new RegExp(c.M1));
+    // A person with write access reviews a head containing the push, after it: cleared.
+    const cleared = await run(c, {
+      activity: { mainActivity, heads, reviews: reviewsOf(review(1, 15, c.C2)), writers: { [PERSON_ID]: true } },
+    });
+    assert.equal(cleared.decision, "allow", JSON.stringify(cleared.reasons));
+  });
+
+  it("keeps the replay's permanent block beside an unattributed landing (#127 review)", async () => {
+    // The agent deleted its branch (an event with no commit: a permanent block), and a person
+    // created the name again at the expected head: the landing isn't the agent's.
+    const c = ready();
+    const branchActivity = listing(
+      entry(1, 5, "branch_creation", ZERO, c.C1),
+      entry(2, 10, "push", c.C1, c.C2),
+      entry(3, 11, "branch_deletion", c.C2, ZERO),
+      entry(4, 12, "branch_creation", ZERO, c.C2, PERSON)
+    );
+    const result = await confirmed(c, { activity: { branchActivity } });
+    assert.deepEqual([result.decision, result.retry, result.permanent], ["deny", false, true]);
+    assert.ok(result.blocks.some((block) => block.clearance.permanent === true));
+    assert.ok(result.checks.some((check) => check.check === "landing" && check.decision === "unknown"));
+  });
+
+  it("is unknown, to retry, never a block, when the base at a landing can't be read (#127 review)", async () => {
+    // main's entry before the agent's push names a commit the clone doesn't have.
+    const c = ready();
+    const missing = "f".repeat(40);
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, missing, PERSON, "refs/heads/main")
+    );
+    for (const result of [
+      await run(c, { activity: { mainActivity, heads: { [BRANCH]: c.C2, main: missing } } }),
+      await confirmed(c, { activity: { mainActivity, heads: { [BRANCH]: c.C2, main: missing } } }),
+    ]) {
+      assert.deepEqual(
+        [result.decision, result.retry, result.permanent],
+        ["unknown", true, false],
+        JSON.stringify(result.reasons)
+      );
+      assert.ok(result.blocks.every((block) => block.event?.kind !== "landing"));
+      assert.match(result.reasons.join("\n"), /couldn't be read/);
+    }
+  });
+
+  it("is unknown, to retry, never a block, when a blob of the landing comparison can't be read (#127 review)", async () => {
+    // main held M1 when the push landed; M1's README.md blob is gone from the clone, so the
+    // comparison lists the path with content it couldn't read.
+    const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
+    const blob = execFileSync("git", ["-C", c.root, "rev-parse", `${c.M1}:README.md`], { encoding: "utf8" }).trim();
+    rmSync(join(c.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, c.M1, PERSON, "refs/heads/main")
+    );
+    const result = await confirmed(c, { activity: { mainActivity } });
+    assert.deepEqual(
+      [result.decision, result.retry, result.permanent],
+      ["unknown", true, false],
+      JSON.stringify(result.reasons)
+    );
+    assert.ok(result.blocks.every((block) => block.event?.kind !== "landing"));
+    assert.ok(result.checks.some((check) => check.check === "landing" && check.decision === "unknown"));
+  });
+
+  it("confirms only a head this agent's own push left (#127 review)", async () => {
+    const c = ready();
+    // A person's creation and a person's push to the expected head, no pull request.
+    const byPerson = await confirmed(c, {
+      activity: {
+        branchActivity: listing(
+          entry(1, 5, "branch_creation", ZERO, c.C1, PERSON),
+          entry(2, 10, "push", c.C1, c.C2, PERSON)
+        ),
+        pulls: { status: "complete", reason: null, pulls: [] },
+      },
+    });
+    assert.equal(byPerson.decision, "unknown");
+    assert.match(byPerson.reasons.join("\n"), /isn't established as this agent's/);
+    // An unknown check beside the replay's blocks, never an answer that drops them.
+    assert.deepEqual(
+      byPerson.checks.map((check) => [check.check, check.decision]),
+      [["landing", "unknown"]]
+    );
   });
 });
 
@@ -604,6 +750,35 @@ describe("agent revalidation: the write's own head, kind and base (#127 review)"
     assert.notEqual(unread.decision, "allow");
     const check = unread.checks.find((one) => one.check === "cumulative");
     assert.deepEqual([check.base, check.decision], [null, "unknown"]);
+  });
+
+  it("answers a branch name the readers won't read by name, instead of throwing (#127 review)", async () => {
+    const c = ready();
+    const result = await run(c, {
+      activity: { strictBranches: true },
+      write: { type: "push", branch: "agent/docs/fix+notes", expectedHead: c.C2, head: c.C3, kind: "documentation" },
+    });
+    assert.equal(result.decision, "unknown");
+    assert.match(result.reasons[0], /isn't one ci-kit reads by name/);
+  });
+
+  it("is unknown, to retry, when a pull request changes between the listing and its detail (#127 review)", async () => {
+    const c = ready();
+    const pull = pullOf(c);
+    for (const again of [
+      { ...pull, draft: false },
+      { ...pull, base: { ...pull.base, ref: "develop" } },
+    ]) {
+      const result = await run(c, {
+        activity: {
+          pull,
+          pulls: { status: "complete", reason: null, pulls: [pull] },
+          pullRequest: { status: "complete", pull: again },
+        },
+      });
+      assert.deepEqual([result.decision, result.retry], ["unknown", true], JSON.stringify(result.reasons));
+      assert.match(result.reasons[0], /changed while it was read/);
+    }
   });
 
   it("leaves a confirmation that names no head unknown, and never throws on a base it can't read", async () => {
