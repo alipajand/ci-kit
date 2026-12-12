@@ -1687,6 +1687,28 @@ describe("ci-kit agent check: the command", () => {
     });
     assert.doesNotMatch(unconfirmed.out, /step 7 evaluated/);
     assert.match(unconfirmed.out, new RegExp(`^  step 7 not evaluated \\(the current base read was ${c.M0}\\)$`, "m"));
+    // Declarations that changed between reads stop every updater before the evaluator: the
+    // cumulative marker is set, but step 7 evaluated nothing, and the text doesn't say it did.
+    const code = { ...pullOf(c), body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] };
+    const unsteady = await capture(runAgent, {
+      argv: ["check", "--pull-request", "7", "--root", c.root, "--json"],
+      env: { GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: "t" },
+      grantsReader: grantsReader({ base: c.M0 }),
+      reader: contextReader(),
+      activityReader: activityReader(c, { pulls: { status: "complete", reason: null, pulls: [code] } }),
+    });
+    assert.equal(unsteady.json.cumulative.decision, "evaluated");
+    assert.ok(unsteady.json.decisions.filter((d) => d.step === 7).every((d) => d.decision === "unknown"));
+    const unsteadyText = await capture(runAgent, {
+      argv: ["check", "--pull-request", "7", "--root", c.root],
+      env: { GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: "t" },
+      grantsReader: grantsReader({ base: c.M0 }),
+      reader: contextReader(),
+      activityReader: activityReader(c, { pulls: { status: "complete", reason: null, pulls: [code] } }),
+    });
+    assert.equal(unsteadyText.code, unsteady.code);
+    assert.doesNotMatch(unsteadyText.out, /step 7 evaluated/);
+    assert.match(unsteadyText.out, /^  step 7 not evaluated \(the current base read was /m);
   });
 });
 
