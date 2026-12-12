@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mergedAndClosedSameSecond } from "../scripts/activity-trial.mjs";
+import { mergedAndClosedSameSecond, TRIAL_ORIGIN, trialOrigin } from "../scripts/activity-trial.mjs";
 
 const at = (type, ms) => ({ type, time: Date.UTC(2026, 11, 1, 10, 0, 0) + ms });
 
@@ -17,5 +17,22 @@ describe("activity trial: a merged pull request's close (#125 review)", () => {
     assert.equal(mergedAndClosedSameSecond([at("merged", 0), at("closed", 1_500)]), false);
     assert.equal(mergedAndClosedSameSecond([at("closed", 0)]), null);
     assert.equal(mergedAndClosedSameSecond([at("merged", 0)]), null);
+  });
+});
+
+describe("activity trial: the API origin (#125 review)", () => {
+  it("reads only GitHub.com, and refuses an inherited origin before any request", () => {
+    assert.equal(trialOrigin({}), TRIAL_ORIGIN);
+    assert.equal(trialOrigin({ GITHUB_API_URL: "" }), TRIAL_ORIGIN);
+    assert.equal(trialOrigin({ GITHUB_API_URL: "https://api.github.com/" }), TRIAL_ORIGIN);
+    for (const other of [
+      "https://ghe.example.com/api/v3",
+      "https://api.github.com.example.com",
+      "http://api.github.com",
+      "https://api.github.com/api/v3",
+      "not a url",
+    ]) {
+      assert.throws(() => trialOrigin({ GITHUB_API_URL: other }), /reads only https:\/\/api\.github\.com/, other);
+    }
   });
 });

@@ -22,6 +22,28 @@ export function mergedAndClosedSameSecond(events) {
   return Math.floor(merged.time / 1000) === Math.floor(closed.time / 1000);
 }
 
+/** The only API origin the trial reads: its record is of GitHub.com, and the token goes nowhere else. */
+export const TRIAL_ORIGIN = "https://api.github.com";
+
+/**
+ * The environment's API origin, checked before the token is sent: unset, or GitHub.com's own,
+ * else an error naming the variable (never its value's credentials) (#125 review).
+ */
+export function trialOrigin(env) {
+  const configured = env.GITHUB_API_URL;
+  if (configured === undefined || configured === "") return TRIAL_ORIGIN;
+  let origin;
+  try {
+    origin = new URL(configured).origin;
+  } catch {
+    origin = null;
+  }
+  if (origin !== TRIAL_ORIGIN || new URL(configured).pathname.replace(/\/$/, "") !== "") {
+    throw new Error(`the activity trial reads only ${TRIAL_ORIGIN}; unset GITHUB_API_URL to run it`);
+  }
+  return TRIAL_ORIGIN;
+}
+
 const invoked = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 const root = new URL("..", import.meta.url).href.replace(/\/$/, "");
 const { api, apiPage, listAll } = await import(`${root}/src/github.mjs`);
@@ -69,6 +91,8 @@ const now = Date.now();
 const days = (ms) => Math.floor(ms / DAY);
 
 if (invoked) {
+  // Pinned before the first request, so an inherited origin never receives the token.
+  process.env.GITHUB_API_URL = trialOrigin(process.env);
   const repoBody = await get(`/repos/${name}`, token);
   const repository = { name, id: repoBody.id };
   const created = Date.parse(repoBody.created_at);
