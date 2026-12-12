@@ -11,11 +11,16 @@
  *    branch, the default branch's tip otherwise);
  * 3. read every changed object between the current base and the head, in the clone;
  * 4. read the contribution kind from the body's `ci-kit-kind:` line and the `ci-kit/kind:` label,
- *    which must both be present, agree and name a known kind;
- * 5. reconstruct the draft history (src/agent/replay.mjs);
+ *    which must both be present, agree and name a known kind; each pull request's decisions use
+ *    its own declarations;
+ * 5. reconstruct the draft history (src/agent/replay.mjs), from a listing read before the
+ *    timelines and again after them;
  * 6. audit each agent event on the head branch: pushes over their own direct difference,
- *    creations against their trusted baseline, openings from their reconstructed head;
- * 7. authorize the cumulative change against the **current** base, and name it (`base.sha`);
+ *    creations against their trusted baseline, openings from their reconstructed head; an allow
+ *    needs the branch name's whole history (W1, under assumption A1);
+ * 7. authorize the cumulative change against the **current** base, and name it (`base.sha`); the
+ *    grants must have been read at the default branch's tip this step reads, or nothing is
+ *    allowed from them;
  * 8. audit the ready transitions.
  *
  * Every decision is `authorize` (src/agent/authorize.mjs) with the current grants: it reports
