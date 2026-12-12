@@ -14,7 +14,7 @@
  * `pass`. Evidence provenance (level 4) is always `unknown`.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
 import { parseConfig } from "../config.mjs";
 import { isPlainBranch } from "../github.mjs";
@@ -51,13 +51,33 @@ export const PLAN_FILE_LIMIT = 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const COMMIT = /^[0-9a-f]{40}$/;
 
-/** A file's bytes, bounded and regular, or `{ error }`. */
+/**
+ * A file's bytes, bounded and regular, or `{ error }`. Like every file named on the command line it
+ * is read where it points, but through one descriptor (#128 review): opened without blocking, so a
+ * named pipe can't hang the read; judged by that descriptor, so a path swapped after the check
+ * isn't the one read; and read to at most one byte past the limit, whatever the size said, so a
+ * file that grows, or one whose size the system reports as 0 (`/proc`), is refused, not read whole.
+ */
 export function readBounded(path) {
+  const tooLarge = { error: `${path} is larger than ${PLAN_FILE_LIMIT} bytes` };
   try {
-    const stat = statSync(path);
-    if (!stat.isFile()) return { error: `${path} isn't a regular file` };
-    if (stat.size > PLAN_FILE_LIMIT) return { error: `${path} is larger than ${PLAN_FILE_LIMIT} bytes` };
-    return { bytes: new Uint8Array(readFileSync(path)) };
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) return { error: `${path} isn't a regular file` };
+      if (stat.size > PLAN_FILE_LIMIT) return tooLarge;
+      const bytes = new Uint8Array(PLAN_FILE_LIMIT + 1);
+      let total = 0;
+      for (;;) {
+        const read = readSync(fd, bytes, total, bytes.length - total, null);
+        if (read === 0) break;
+        total += read;
+        if (total > PLAN_FILE_LIMIT) return tooLarge;
+      }
+      return { bytes: bytes.slice(0, total) };
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
     return { error: `${path} can't be read (${error.code ?? "error"})` };
   }

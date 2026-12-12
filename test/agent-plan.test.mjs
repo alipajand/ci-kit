@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -14,9 +14,11 @@ import { digestOf } from "../src/agent/contribution.mjs";
 import { importFindings } from "../src/agent/findings/index.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
 import {
+  PLAN_FILE_LIMIT,
   checkContribution,
   evidenceExpectation,
   planContribution,
+  readBounded,
   pushBinding,
   pushContent,
 } from "../src/agent/plan-command.mjs";
@@ -223,6 +225,29 @@ describe("ci-kit agent plan: the contract", () => {
   });
 });
 
+describe("readBounded: the contract and evidence files --check reads (#128 review)", () => {
+  it("reads a regular file, and refuses one over the limit, a directory and a named pipe", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-plan-read-"));
+    writeFileSync(join(dir, "ok.json"), "{}");
+    assert.deepEqual(readBounded(join(dir, "ok.json")), { bytes: new TextEncoder().encode("{}") });
+    writeFileSync(join(dir, "big.json"), Buffer.alloc(PLAN_FILE_LIMIT + 1, 0x20));
+    assert.match(readBounded(join(dir, "big.json")).error, /is larger than 1048576 bytes/);
+    assert.match(readBounded(dir).error, /isn't a regular file/);
+    if (process.platform !== "win32") {
+      execFileSync("mkfifo", [join(dir, "pipe.json")]);
+      assert.match(readBounded(join(dir, "pipe.json")).error, /isn't a regular file/);
+    }
+  });
+
+  it(
+    "reads no more than the limit from a file whose reported size is 0",
+    { skip: !existsSync("/proc/self/pagemap") && "Linux only" },
+    () => {
+      assert.match(readBounded("/proc/self/pagemap").error ?? "", /is larger than|can't be read/);
+    }
+  );
+});
+
 describe("ci-kit agent plan --check", () => {
   const check = async (r, claim, options = {}, extra = {}) =>
     checkContribution({
@@ -353,9 +378,21 @@ describe("ci-kit agent plan --check", () => {
       r,
       contract,
       { pull: { ...pull, labels: ["ci-kit/kind:code"] } },
-      { head: r.inside, number: 9 }
+      { head: r.inside, number: 9, assumptions: ASSUMED }
     );
+    // With the retention assumed, so the declaration alone fails it (#128 review).
     assert.equal(kind.exit, 1);
+    assert.deepEqual(kind.document.problems, [
+      "the pull request's kind: the body line and the label name different kinds",
+    ]);
+    const other = await check(
+      r,
+      contract,
+      { pull: { ...pull, body: "ci-kit-kind: code\n", labels: ["ci-kit/kind:code"] } },
+      { head: r.inside, number: 9, assumptions: ASSUMED }
+    );
+    assert.equal(other.exit, 1);
+    assert.deepEqual(other.document.problems, ["the pull request's declared kind isn't the contract's"]);
     const unread = await check(r, contract, {}, { head: r.inside, number: 9 });
     assert.equal(unread.document.freshness, "unknown");
   });
