@@ -540,7 +540,7 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
 
 export const POLICY_USAGE = usageText(
   "ci-kit policy check [--repository <owner/name>] [--branch <name>] [--config <path>] [--check <name>] " +
-    "[--policy <path>] [--policy-repository <owner/name> --policy-ref <sha>] [--json]"
+    "[--policy <path>] [--policy-repository <owner/name> --policy-ref <sha>] [--json | --verdict-only]"
 );
 
 const MARK = { pass: "ok  ", fail: "FAIL", unknown: "????" };
@@ -558,9 +558,12 @@ function parsePolicyArgs(argv, env) {
   }
   const { options, error } = parseArgs(rest, {
     values: ["repository", "branch", "config", "check", "policy", "policy-repository", "policy-ref"],
-    flags: ["json"],
+    flags: ["json", "verdict-only"],
   });
   if (error) return { error };
+  if (options.json && options["verdict-only"]) {
+    return { error: "--json prints the whole report, so it doesn't go with --verdict-only" };
+  }
   const repository = options.repository ?? env.GITHUB_REPOSITORY ?? "";
   if (!REPOSITORY.test(repository)) return { error: "needs --repository owner/name (or GITHUB_REPOSITORY)" };
   const branch = options.branch ?? "main";
@@ -607,6 +610,7 @@ function parsePolicyArgs(argv, env) {
       policyRepository,
       policyRef,
       json: Boolean(options.json),
+      verdictOnly: Boolean(options["verdict-only"]),
     },
   };
 }
@@ -631,7 +635,10 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
     : { source: "branch", path: policyPath };
   const head = { version: contractOf("policy"), repository, branch, commit: null };
   const stop = (code, message) => {
-    if (options.json) {
+    if (options.verdictOnly) {
+      // The reason can name a path the report read: --verdict-only says only that it stopped.
+      err("ci-kit policy: not shown compliant. The check couldn't complete; --verdict-only withholds why.");
+    } else if (options.json) {
       out(
         jsonText({ ...head, ok: false, policy: where, checks: [], failed: 0, unknown: 0, error: printable(message) })
       );
@@ -699,6 +706,8 @@ export async function runPolicy({ argv = [], env = process.env, out = STDIO.out,
         unknown: report.unknown,
       })
     );
+  } else if (options.verdictOnly) {
+    out(policyLines({ ...head, ...report }).at(-1));
   } else {
     for (const line of policyLines({ ...head, ...report })) out(line);
   }

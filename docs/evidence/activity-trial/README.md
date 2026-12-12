@@ -58,3 +58,5 @@ A later trial on a repository older than GitHub's retention window, if one exist
 ```bash
 GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > docs/evidence/activity-trial/results.json
 ```
+
+The trial reads only `https://api.github.com`. It refuses to start when `GITHUB_API_URL` names any other origin, so an inherited setting never receives the token or supplies the record.
