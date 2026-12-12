@@ -61,7 +61,8 @@ export const schemaOf = (command) => `ci-kit.${command}.v1.json`;
 
 /**
  * The commands that follow these conventions, in the order the usage line lists them. `writes`
- * marks the ones that take `--dry-run`.
+ * marks the ones that take `--dry-run`. A command with more than one `--json` contract lists them
+ * in `contracts`, and the command line each is printed for in `labels`, in the same order.
  */
 export const CONVENTION_COMMANDS = [
   { name: "init", writes: true, summary: "write the starter config and workflow where they're absent" },
@@ -72,8 +73,9 @@ export const CONVENTION_COMMANDS = [
     name: "explain",
     writes: false,
     summary: "say why each planned job runs or is skipped for a change, or for a change to one path",
-    // `explain <path>` prints its own document (#19).
+    // `explain <path>` prints its own document (#19). `labels` name each contract's command line.
     contracts: ["explain", "explain-path"],
+    labels: ["ci-kit explain", "ci-kit explain <path>"],
   },
   { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "diagnose", writes: false, summary: "say why a run failed, and what to do, from its needs or the jobs API" },
@@ -92,7 +94,10 @@ export const CONVENTION_COMMANDS = [
   {
     name: "agent",
     writes: false,
-    summary: "authorize: decide whether an agent may take one action, against the trusted grants (R15)",
+    summary: "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15)",
+    // `agent check` prints its own document.
+    contracts: ["agent", "agent-check"],
+    labels: ["ci-kit agent", "ci-kit agent check"],
   },
 ];
 

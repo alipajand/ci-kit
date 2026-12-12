@@ -419,7 +419,11 @@ export function pullsAt(pulls, intervalsOf, t) {
  * (a hard deny: `pr.merge`), each deletion by one, and each pull request an agent opened.
  * `roleOf(account)` gives an activity actor's role (`classifyIdentity`), and `openerOf(pull)`
  * the opener's. A merge or a push by a person is no agent event; its content still reaches the
- * cumulative check. An actor whose role is `unknown` makes the events `unknown`.
+ * cumulative check. An activity actor whose role is `unknown` makes the events `unknown`: a push
+ * is the branch's. An opener whose role is `unknown` is that pull request's alone: its opening is
+ * an event with that role, which `evaluations` answers `unknown`, and every other event is still
+ * built (#126 review). A caller must keep that pull request's updates off allow too, since whether
+ * the agent opened it isn't established.
  */
 export function agentEvents({ activity, pulls, roleOf, openerOf }) {
   if (activity?.status !== "complete") return unknown("the branch's activity wasn't read completely");
@@ -442,8 +446,9 @@ export function agentEvents({ activity, pulls, roleOf, openerOf }) {
   }
   for (const pull of pulls.pulls) {
     const role = openerOf(pull);
-    if (role?.role === "unknown") return unknown(`pull request #${pull.number}'s opener couldn't be classified`);
-    if (AGENT_ROLES.has(role?.role)) events.push({ kind: "opening", time: pull.createdAt, pull, role });
+    if (role?.role === "unknown" || AGENT_ROLES.has(role?.role)) {
+      events.push({ kind: "opening", time: pull.createdAt, pull, role });
+    }
   }
   events.sort((a, b) => a.time - b.time || (a.kind === "opening") - (b.kind === "opening"));
   return Object.freeze({ status: "complete", events: Object.freeze(events.map(Object.freeze)) });
@@ -461,9 +466,12 @@ export function agentEvents({ activity, pulls, roleOf, openerOf }) {
  * - A creation: as a push, over the difference from its trusted baseline (`creationBaseline`, then
  *   the merge base of `after` with that tip); never against today's base.
  * - An opening: `pr.open-draft` for its opener, over the difference from the merge base of the
- *   reconstructed opening head with the base branch, with the draft state its draft history establishes.
+ *   reconstructed opening head with the base branch, with the draft state its draft history
+ *   establishes. A non-draft opening, once established, needs no head or base: its objects are
+ *   `none`, and the caller denies it on its draft state.
  * - A merge by an agent is `pr.merge`, which no grant reaches; a deletion is `unknown`, since the
  *   taxonomy models no branch deletion.
+ * - An opening whose opener couldn't be classified is `unknown`, and only it.
  */
 export function evaluations(event, context) {
   const actor = event.role;
@@ -477,11 +485,32 @@ export function evaluations(event, context) {
   }
   if (event.kind === "opening") {
     const which = { action: "pr.open-draft", actor, pull: event.pull.number };
+    // An opener that couldn't be classified may be a person's: nothing about the opening is
+    // decided, not even a non-draft deny (#126 review).
+    if (actor?.role === "unknown") {
+      return [unknown(`pull request #${event.pull.number}'s opener couldn't be classified`, which)];
+    }
+    const history = context.draftOf?.(event.pull.number);
+    // A non-draft opening the complete draft history establishes, and the caller agrees with, is
+    // decided by its draft state alone: it needs no opening head, base or baseline, so none of
+    // those being unread can turn the established deny into an unknown (#126 review).
+    if (
+      history?.status === "complete" &&
+      history.opening === "ready" &&
+      context.openedAsDraft?.(event.pull) === false
+    ) {
+      return [
+        {
+          ...which,
+          objects: { kind: "none" },
+          target: { type: "pull-request", number: event.pull.number, draft: false, requestedDraft: false },
+        },
+      ];
+    }
     const head = openingHead(event.pull, context.activity);
     if (head.status !== "complete") return [unknown(head.reason, which)];
     // The comparison at the opening needs the base it opened against: today's base is that one
     // only when the timeline, read completely, shows no base change since (#125 review).
-    const history = context.draftOf?.(event.pull.number);
     if (history?.status !== "complete") {
       const why = history?.reason ? ` (${history.reason})` : "";
       return [
