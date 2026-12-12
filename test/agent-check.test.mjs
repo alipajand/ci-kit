@@ -23,6 +23,7 @@ import { runAgent } from "../src/agent/command.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
 import { EXIT } from "../src/cli.mjs";
 import { isPlainBranch } from "../src/github.mjs";
+import { UNESTABLISHED } from "../src/agent/replay.mjs";
 import { loadSchema, validate } from "../src/json-schema.mjs";
 import { CLI, ROOT, assertContract, assertGolden, capture, gitRepository } from "./cli-helpers.mjs";
 
@@ -260,7 +261,7 @@ function activityReader(c, overrides = {}) {
   };
 }
 
-async function check(c, { activity = {}, grants = {}, context = {}, assumptions = ASSUMED } = {}) {
+async function check(c, { activity = {}, grants = {}, context = {}, assumptions = ASSUMED, load = loadGrants } = {}) {
   const readers = {
     grants: grantsReader({ base: c.M0, ...grants }),
     context: contextReader(context),
@@ -273,7 +274,7 @@ async function check(c, { activity = {}, grants = {}, context = {}, assumptions 
     readers,
     env: {},
     assumptions,
-    loadGrants,
+    loadGrants: load,
   });
   assertContract("agent-check", result.document);
   return { ...result, reads: readers.activity.reads };
@@ -1272,5 +1273,155 @@ describe("ci-kit agent check: an incomplete grants history", () => {
     assert.ok(byStep(document, 1).some((d) => d.decision === "unknown"));
     assert.notEqual(document.verdict, "allow");
     assert.equal(exit, 1);
+  });
+});
+
+// Independent review of #126's fixes: neither allow nor not-applicable, the two exit-0 verdicts,
+// rests on evidence the audit didn't establish.
+describe("ci-kit agent check: what an exit 0 rests on", () => {
+  /** A person's pull request with complete listings: not-applicable when every witness holds. */
+  function personal(c) {
+    return {
+      pull: pullOf(c, { author: PERSON, body: "A person's change.\n", labels: [] }),
+      commits: {
+        status: "complete",
+        reason: null,
+        commits: [{ sha: c.C2, message: "two", author: PERSON, committer: PERSON }],
+      },
+      branchActivity: listing(
+        entry(1, 5, "branch_creation", ZERO, c.C1, PERSON),
+        entry(2, 10, "push", c.C1, c.C2, PERSON)
+      ),
+    };
+  }
+
+  // B1: the classification uses the grants and their history at the pull request's base commit.
+  it("is unknown, never not-applicable, for grants the default branch has moved past", async () => {
+    const c = scenario({ advance: { "docs/other.md": "# Other\n" } });
+    // The grants at M0 don't name docs-agent, a User account that authored and pushed the pull
+    // request; main is now at M1, which may name it.
+    const grants = {
+      version: 1,
+      agents: [{ ...GRANTS.agents[0], id: "other-agent", identity: { type: "user", userId: 999 } }],
+    };
+    const { exit, document, reads } = await check(c, { grants: { grants } });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit, document.ok], ["unknown", 1, false]);
+    assert.ok(
+      byStep(document, 7).some((d) =>
+        /^every identity read is a person's, but the grants were read at [0-9a-f]{40}, not at the default branch's tip/.test(
+          d.reason
+        )
+      ),
+      JSON.stringify(document.decisions, null, 2)
+    );
+    // One read of the default branch's tip serves both the classification and step 7.
+    assert.equal(reads.filter(([what, name]) => what === "head" && name === "main").length, 1);
+    // Read at the tip, the same grants leave it not-applicable.
+    const current = await check(c, { grants: { grants, base: c.M1 } });
+    assert.deepEqual([current.document.verdict, current.exit], ["not-applicable", 0]);
+  });
+
+  // I2: a gap or an age-out could hide an agent's push behind a person's.
+  it("is unknown, naming assumption A1, for a person's pull request whose branch history W1 doesn't show complete", async () => {
+    const c = scenario();
+    const { exit, document } = await check(c, { activity: personal(c), assumptions: UNESTABLISHED });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    const witness = byStep(document, 6).find((d) => /witness W1/.test(d.reason));
+    assert.match(witness.reason, /assumption A1/);
+    // Under A1, a listing whose oldest retained entry isn't the branch's creation still doesn't.
+    const truncated = await check(c, {
+      activity: { ...personal(c), branchActivity: listing(entry(2, 10, "push", c.C1, c.C2, PERSON)) },
+    });
+    assert.deepEqual([truncated.document.verdict, truncated.exit], ["unknown", 1]);
+    assert.ok(
+      byStep(truncated.document, 6).some((d) =>
+        /assumption A1\), so an agent push may be missing: the oldest retained entry/.test(d.reason)
+      )
+    );
+  });
+
+  // I1: a pull request the first listing didn't hold has no replayed events.
+  it("is unknown when a pull request is opened on the branch between the two listings", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    // The agent opens #8, non-draft, after the first listing.
+    const opened = pullOf(c, { number: 8, createdAt: T(12), draft: false });
+    const { exit, document } = await check(c, {
+      activity: { pullsAgain: { status: "complete", reason: null, pulls: [own, opened] } },
+    });
+    assert.ok(
+      byStep(document, 5).some((d) => d.reason === "a pull request was opened on the branch while it was read"),
+      JSON.stringify(document.decisions, null, 2)
+    );
+    assert.notEqual(document.verdict, "allow");
+    assert.equal(exit, 1);
+    // One that left the listing changes the set too.
+    const other = pullOf(c, { number: 8, createdAt: T(8) });
+    const left = await check(c, {
+      activity: {
+        pulls: { status: "complete", reason: null, pulls: [own, other] },
+        pullsAgain: { status: "complete", reason: null, pulls: [own] },
+      },
+    });
+    assert.ok(byStep(left.document, 5).some((d) => /pull requests changed while they were read/.test(d.reason)));
+    assert.notEqual(left.document.verdict, "allow");
+  });
+
+  // N3: a listing without the audited pull request doesn't describe it.
+  it("is unknown when the audited pull request is missing from its branch's complete listing", async () => {
+    const c = scenario();
+    const other = pullOf(c, { number: 8, createdAt: T(8) });
+    const { exit, document } = await check(c, {
+      activity: { pulls: { status: "complete", reason: null, pulls: [other] } },
+    });
+    assert.ok(byStep(document, 5).some((d) => /isn't in its head branch's listing/.test(d.reason)));
+    assert.deepEqual([document.verdict === "allow", exit], [false, 1]);
+    // Nor is a person's pull request not-applicable from it.
+    const personOther = pullOf(c, { number: 8, author: PERSON, createdAt: T(8), body: "x\n", labels: [] });
+    const person = await check(c, {
+      activity: { ...personal(c), pulls: { status: "complete", reason: null, pulls: [personOther] } },
+    });
+    assert.deepEqual([person.document.verdict, person.exit], ["unknown", 1]);
+    assert.ok(byStep(person.document, 5).some((d) => /isn't in its head branch's listing/.test(d.reason)));
+  });
+
+  // N1: what stale grants allowed isn't an allow record, and what they denied isn't "outside the
+  // current grant".
+  it("drops the allow record of a decision made unknown by stale grants, and no deny claims withinCurrentGrant", async () => {
+    const c = scenario({
+      second: { "README.md": "# app, edited by an agent\n" },
+      advance: { "docs/other.md": "# Other\n" },
+    });
+    const { document } = await check(c);
+    const converted = document.decisions.filter((d) => /allowed only by grants that may not be current/.test(d.reason));
+    assert.ok(converted.length > 0);
+    for (const d of converted)
+      assert.deepEqual([d.decision, d.withinCurrentGrant, d.authorization], ["unknown", null, null]);
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
+    assert.deepEqual(
+      [push.decision, push.withinCurrentGrant, push.authorization.reason],
+      ["deny", null, "path-not-granted"]
+    );
+    assert.ok(document.decisions.every((d) => d.withinCurrentGrant === null));
+    assert.equal(document.verdict, "deny");
+  });
+
+  // N5: the stale reason never prints "undefined".
+  it("words the stale reason without a commit when the grants' commit isn't known", async () => {
+    const c = scenario();
+    const load = async (args) => {
+      const loaded = await loadGrants(args);
+      return { ...loaded, source: { ...loaded.source, commit: undefined } };
+    };
+    const { exit, document } = await check(c, { load });
+    assert.equal(exit, 1);
+    const stale = byStep(document, 7).find((d) => /grants/.test(d.reason));
+    assert.match(
+      stale.reason,
+      /^the commit the grants were read at isn't known, so they can't be shown to be the default branch's tip [0-9a-f]{40}$/
+    );
+    assert.doesNotMatch(JSON.stringify(document), /undefined/);
   });
 });
