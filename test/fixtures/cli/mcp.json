@@ -1,0 +1,697 @@
+[
+  {
+    "name": "discover",
+    "title": "Discover the repository",
+    "description": "Static repository discovery (ci-kit discover --json, ci-kit.discovery/v1): ecosystems, components, workspaces, lockfiles, workflows and the config, from the files alone. Runs nothing and writes nothing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Discover the repository",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "explain_change",
+    "title": "Explain the plan for a change",
+    "description": "Why each planned job runs or is skipped for the change from base to head, planned as a ready pull request (ci-kit explain --base --json, ci-kit.explain/v1). Reads git, writes nothing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$",
+          "maxLength": 200,
+          "description": "The base revision (a branch, tag or commit)."
+        },
+        "head": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$",
+          "maxLength": 200,
+          "description": "The head revision (default HEAD)."
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$",
+          "maxLength": 255,
+          "description": "The pull request's base branch name."
+        },
+        "labels": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          },
+          "description": "Pull request labels, each a label name of at most 50 printable characters."
+        },
+        "config": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The config path, repository-relative (default .github/ci-kit.json)."
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Explain the plan for a change",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "explain_path",
+    "title": "Explain one path",
+    "description": "What owns one repository path, the chain of edges to each dependent and the jobs a pull request changing only that path selects (ci-kit explain <path> --json, ci-kit.explain-path/v1). Reads git, writes nothing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "A repository-relative file or directory, or . for the whole repository."
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$",
+          "maxLength": 200,
+          "description": "The revision whose graph is read (default HEAD)."
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$",
+          "maxLength": 255,
+          "description": "The pull request's base branch name."
+        },
+        "labels": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          },
+          "description": "Pull request labels, each a label name of at most 50 printable characters."
+        },
+        "config": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The config path, repository-relative (default .github/ci-kit.json)."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Explain one path",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "policy_check",
+    "title": "Check the repository's governance",
+    "description": "Whether the branch rules, CODEOWNERS, workflows and config hold what CI result relies on, with the agent governance checks (ci-kit policy check --json, ci-kit.policy/v1). Read-only GET requests to GitHub with the server's GITHUB_TOKEN, if any.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "maxLength": 255,
+          "description": "owner/name (default: the server's GITHUB_REPOSITORY)."
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$",
+          "maxLength": 255,
+          "description": "The branch (default main)."
+        },
+        "config": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The config path, repository-relative (default .github/ci-kit.json)."
+        },
+        "check": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9 _.:()/-]{1,100}$",
+          "maxLength": 100,
+          "description": "The result job's required check name."
+        },
+        "policy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The policy file's path in the repository (default .github/ci-kit-policy.json)."
+        },
+        "policyRepository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "maxLength": 255,
+          "description": "A repository to read the policy file from, with policyRef."
+        },
+        "policyRef": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$",
+          "maxLength": 64,
+          "description": "The full commit SHA of policyRepository to read it at."
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Check the repository's governance",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "diagnose",
+    "title": "Diagnose a run",
+    "description": "Why a run is in the state CI result found, and what to do (ci-kit diagnose --json, ci-kit.diagnose/v1), from a saved toJSON(needs) file in the repository, the jobs API (runId, with the server's GITHUB_TOKEN), or both. Read-only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "needs": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "A saved toJSON(needs) of the result job, repository-relative."
+        },
+        "runId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "A workflow run id, read from the jobs API."
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999,
+          "description": "The run attempt, with runId."
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "maxLength": 255,
+          "description": "owner/name, with runId (default: the server's GITHUB_REPOSITORY)."
+        },
+        "event": {
+          "type": "string",
+          "pattern": "^[a-z_]{1,40}$",
+          "maxLength": 40,
+          "description": "The event name (default pull_request, or the run's)."
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$",
+          "maxLength": 255,
+          "description": "The pull request's base branch name."
+        },
+        "draft": {
+          "type": "boolean",
+          "description": "Whether the pull request is a draft (default: the run's, else false)."
+        },
+        "labels": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          },
+          "description": "Pull request labels, each a label name of at most 50 printable characters."
+        },
+        "noLabels": {
+          "type": "boolean",
+          "description": "The pull request has no labels (instead of labels)."
+        },
+        "log": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "A saved job log, repository-relative: a redacted excerpt is added."
+        },
+        "config": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The config path, repository-relative (default .github/ci-kit.json)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Diagnose a run",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "verify_evidence",
+    "title": "Verify saved run evidence",
+    "description": "Check saved run evidence (ci-kit.evidence/v1) offline against a repository and commit (ci-kit verify-evidence --json, ci-kit.verify-evidence/v1). Reads the one file and nothing else.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The evidence file, repository-relative."
+        },
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "maxLength": 255,
+          "description": "The repository the evidence must name, owner/name."
+        },
+        "sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "maxLength": 64,
+          "description": "The commit the evidence must name (the run's GITHUB_SHA)."
+        },
+        "repoId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The repository's numeric id."
+        },
+        "base": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "maxLength": 64,
+          "description": "The base commit."
+        },
+        "event": {
+          "type": "string",
+          "pattern": "^[a-z_]{1,64}$",
+          "maxLength": 64,
+          "description": "The event name."
+        },
+        "workflow": {
+          "type": "string",
+          "pattern": "^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$",
+          "maxLength": 255,
+          "description": "The workflow path."
+        },
+        "workflowBlob": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "maxLength": 64,
+          "description": "The workflow file's blob id at the commit."
+        },
+        "configDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "maxLength": 71,
+          "description": "sha256: and the hex SHA-256 of the config file."
+        },
+        "runId": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The run id."
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The run attempt."
+        },
+        "headSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "maxLength": 64,
+          "description": "The pull request's head commit."
+        }
+      },
+      "required": [
+        "file",
+        "repo",
+        "sha"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Verify saved run evidence",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "agent_plan",
+    "title": "Plan a contribution",
+    "description": "The contribution contract for a task: what it may touch and what must be proven before review (ci-kit agent plan --json, ci-kit.agent-plan/v1 with a ci-kit.contribution/v1 contract), derived from the default branch's tip through GitHub's API with the server's GITHUB_TOKEN. Read-only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "code",
+            "bug-fix",
+            "refactor",
+            "tests",
+            "documentation",
+            "security-remediation",
+            "infrastructure",
+            "database-migration",
+            "ci",
+            "issue",
+            "review",
+            "adr",
+            "release-preparation"
+          ],
+          "description": "The task's kind."
+        },
+        "scope": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "description": "Scope entries in R15's restricted scope language (an exact path, dir/**, **/*.suffix)."
+        },
+        "issue": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999999999,
+          "description": "The issue the task is for."
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$",
+          "maxLength": 255,
+          "description": "The branch the contribution goes to."
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "maxLength": 255,
+          "description": "owner/name (default: the server's GITHUB_REPOSITORY)."
+        }
+      },
+      "required": [
+        "kind",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Plan a contribution",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "agent_plan_check",
+    "title": "Check a contribution contract",
+    "description": "Recompute a contribution contract someone hands you, and check a change and evidence against it (ci-kit agent plan --check --json, ci-kit.agent-plan/v1), through GitHub's API with the server's GITHUB_TOKEN. Read-only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The contract file (ci-kit.contribution/v1), repository-relative."
+        },
+        "head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "maxLength": 40,
+          "description": "The head commit the change is checked at."
+        },
+        "pullRequest": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9999999999,
+          "description": "The pull request the contract is for (with head)."
+        },
+        "evidence": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "An evidence file, repository-relative."
+          },
+          "description": "Evidence files (ci-kit.evidence/v1) to check."
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "maxLength": 255,
+          "description": "owner/name (default: the server's GITHUB_REPOSITORY)."
+        }
+      },
+      "required": [
+        "contract"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "exitCode",
+        "document"
+      ],
+      "properties": {
+        "exitCode": {
+          "type": "integer",
+          "description": "The command's exit code: 0 ok, 1 findings, 2 usage, 3 configuration, 4 environment or I/O."
+        },
+        "document": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The command's --json document (its version is the contract id), or null when it printed none."
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no document: the command's own message, one plain line."
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "title": "Check a contribution contract",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  }
+]
