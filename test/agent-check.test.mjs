@@ -689,6 +689,41 @@ describe("ci-kit agent check: the audit", () => {
     );
     assert.ok(byStep(partial.document, 6).some((d) => d.decision === "unknown"));
     assert.equal(partial.document.cumulative.decision, undefined);
+    // A listing that omits the pull request, or that wasn't read completely, confirms no base:
+    // step 7 doesn't judge the change against the detail's base alone.
+    const other = { ...own, number: 9 };
+    const omits = "the pull request's base isn't confirmed: a listing of its head branch's pull requests omits it";
+    for (const [name, activity, reason] of [
+      ["first listing omits it", { pull: own, pulls: { status: "complete", reason: null, pulls: [other] } }, omits],
+      [
+        "second listing omits it",
+        {
+          pull: own,
+          pulls: { status: "complete", reason: null, pulls: [own] },
+          pullsAgain: { status: "complete", reason: null, pulls: [other] },
+        },
+        omits,
+      ],
+      [
+        "second listing incomplete",
+        {
+          pull: own,
+          pulls: { status: "complete", reason: null, pulls: [own] },
+          pullsAgain: { status: "unknown", reason: "HTTP 502" },
+        },
+        "the pull request's base isn't confirmed: its head branch's pull requests weren't listed completely twice",
+      ],
+    ]) {
+      const { document } = await check(c, { activity });
+      assertContract("agent-check", document);
+      assert.deepEqual(
+        byStep(document, 7).map((d) => [d.decision, d.reason]),
+        [["unknown", reason]],
+        name
+      );
+      assert.equal(document.cumulative.decision, undefined, name);
+      assert.notEqual(document.verdict, "allow", name);
+    }
   });
 
   // #126 review: step 7 judges the head's tree with the activity's updaters only when the

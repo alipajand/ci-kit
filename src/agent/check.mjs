@@ -880,14 +880,22 @@ export async function agentCheck({
   // branch's), which it names. Grants not read at the default branch's tip allow nothing.
   const cumulative = { base: { ref: pull.base.ref, sha: baseTip.sha ?? null }, basis: "current-base" };
   if (stale !== null) unknownDecision(7, stale);
-  // The base the detail names must be the one both listings name: a pull request retargeted while
-  // it was read would be judged against a branch it no longer targets (#126 review).
-  const laterOwn = again?.status === "complete" ? again.pulls.find((p) => p.number === number) : undefined;
-  const retargeted = [listed.find((p) => p.number === number), laterOwn].some(
-    (read) => read !== undefined && read.base?.ref !== pull.base.ref
-  )
-    ? "the pull request's base branch changed while it was read"
-    : null;
+  // The base the detail names must be the one both listings name, and both must name it: a pull
+  // request retargeted while it was read would be judged against a branch it no longer targets,
+  // and one a listing omits or that wasn't listed completely isn't confirmed at all (#126 review).
+  const retargeted = (() => {
+    const readings = [pulls, again];
+    if (readings.some((reading) => reading?.status !== "complete")) {
+      return "the pull request's base isn't confirmed: its head branch's pull requests weren't listed completely twice";
+    }
+    const rows = readings.map((reading) => reading.pulls.find((p) => p.number === number));
+    if (rows.includes(undefined)) {
+      return "the pull request's base isn't confirmed: a listing of its head branch's pull requests omits it";
+    }
+    return rows.some((row) => row.base?.ref !== pull.base.ref)
+      ? "the pull request's base branch changed while it was read"
+      : null;
+  })();
   const ownKind = steadyKindOf(number);
   // Recorded whatever the activity listing's state, and before the opening's own result: which
   // base the pull request targets isn't known (#126 review).
