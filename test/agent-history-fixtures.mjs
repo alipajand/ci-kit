@@ -125,9 +125,11 @@ export function grantsReader({
 }
 
 /** The context reads: protection by branch, App mappings, and the base's workflow files. */
-export function contextReader({ protectedBranches = { main: true }, apps = {} } = {}) {
+export function contextReader({ protectedBranches = { main: true }, apps = {}, absent = [] } = {}) {
   return {
+    // A branch that doesn't exist is a 404, as the real reader answers it (#127 review).
     async branch(repository, name) {
+      if (absent.includes(name)) return { exists: false };
       return { exists: true, protected: protectedBranches[name] === true };
     },
     async branchRules() {
