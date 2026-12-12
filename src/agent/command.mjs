@@ -158,11 +158,26 @@ function parseAgentArgs(argv, env) {
 
 /**
  * What `ci-kit agent --json` prints, past `version` and `ok: false`, when it stopped on an error it
- * didn't expect (exit 4): for `check`, a `ci-kit.agent-check/v1` document whose verdict is
- * `unknown`, with nothing it didn't establish; for `authorize`, the `ci-kit.agent/v1` envelope.
- * The repository and number are the parsed arguments', never an unchecked echo.
+ * didn't expect (exit 4): each subcommand's own contract, never another's. For `check`, a
+ * `ci-kit.agent-check/v1` document whose verdict is `unknown`, with nothing it didn't establish;
+ * for `plan`, a `ci-kit.agent-plan/v1` document with the error as its one problem; for `findings`,
+ * a `ci-kit.agent-findings/v1` document with nothing imported; for `authorize`, the
+ * `ci-kit.agent/v1` envelope. The repository and number are the parsed arguments', never an
+ * unchecked echo.
  */
 export function agentFailureDocument(argv, message, env = process.env) {
+  if (argv[0] === "plan") {
+    return {
+      version: contractOf("agent-plan"),
+      ok: false,
+      command: argv.includes("--check") ? "check" : "plan",
+      problems: [message],
+      notes: [],
+    };
+  }
+  if (argv[0] === "findings") {
+    return { version: contractOf("agent-findings"), ok: false, command: "findings import", notes: [], error: message };
+  }
   if (argv[0] !== "check") return { command: "authorize", authorization: null, notes: [], error: message };
   const { options } = parseAgentArgs(argv, env);
   return {

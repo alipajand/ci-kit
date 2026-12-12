@@ -2,13 +2,28 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-findings.v1.json",
   "title": "ci-kit agent findings import --json, version 1",
-  "description": "Unreleased, R14. The document `ci-kit agent findings import` prints: one tool's JSON output as asserted findings, what they raise, and with --contract the contract with them appended. A finding can raise review or full verification, never lower either. Additive changes stay in version 1.",
+  "description": "Unreleased, R14. The document `ci-kit agent findings import` prints: one tool's JSON output as asserted findings, what they raise, and with --contract the contract with them appended. A finding can raise review or full verification, never lower either. ok is false only when the import stopped on an error ci-kit didn't expect (exit 4): then the document holds the error and nothing imported. Additive changes stay in version 1.",
   "type": "object",
-  "required": ["version", "ok", "command", "tool", "format", "digest", "findings", "raised", "notes"],
+  "required": ["version", "ok", "command", "notes"],
+  "anyOf": [
+    {
+      "description": "ok: the tool's output, imported.",
+      "properties": { "ok": { "const": true } },
+      "required": ["tool", "format", "digest", "findings", "raised"]
+    },
+    {
+      "description": "Not ok: an error ci-kit didn't expect stopped the import (exit 4).",
+      "properties": { "ok": { "const": false } },
+      "required": ["error"]
+    }
+  ],
   "additionalProperties": false,
   "properties": {
     "version": { "const": "ci-kit.agent-findings/v1" },
-    "ok": { "const": true },
+    "ok": {
+      "description": "true once the output is imported, even when it wasn't one the importer reads (an unknown finding); false only for an error ci-kit didn't expect.",
+      "type": "boolean"
+    },
     "command": { "const": "findings import" },
     "tool": { "enum": ["policy", "diagnose", "ark", "context-doctor", "pr-reviewer"] },
     "format": {
@@ -33,7 +48,11 @@
       "description": "With --contract: the ci-kit.contribution/v1 contract with these findings appended to its findings. Findings are asserted and outside the digest, which doesn't change.",
       "type": "object"
     },
-    "notes": { "type": "array", "items": { "type": "string" } }
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "error": {
+      "description": "When ok is false: the error ci-kit didn't expect, on one line.",
+      "type": "string"
+    }
   },
   "$defs": {
     "finding": {
