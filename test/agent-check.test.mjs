@@ -1870,6 +1870,18 @@ describe("ci-kit agent check: timeline-only actors (finding B)", () => {
     assert.equal(document.verdict, "not-applicable");
   });
 
+  it("a deleted account's ready transition (GitHub's ghost) is unknown, never a person's pass", async () => {
+    const c = scenario();
+    const GHOST = { id: 10137, type: "User", login: "ghost" };
+    const { exit, document } = await check(c, {
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(GHOST)]) },
+    });
+    assert.equal(exit, 1);
+    assert.equal(document.classification.classification, "unknown");
+    assert.notEqual(document.verdict, "not-applicable");
+    assert.notEqual(document.verdict, "allow");
+  });
+
   it("an incomplete timeline, or an event ci-kit doesn't recognize, is unknown, never not-applicable", async () => {
     const c = scenario();
     const incomplete = await check(c, {
