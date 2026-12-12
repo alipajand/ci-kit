@@ -24,7 +24,7 @@
  * No I/O of its own: every read goes through `reader` (`apiGrantsReader`, src/agent/grants.mjs).
  */
 
-import { parseGrants, strictJsonProblem } from "./grants.mjs";
+import { gitBlobId, parseGrants, strictJsonProblem } from "./grants.mjs";
 import { GRANTS_PATH } from "./taxonomy.mjs";
 
 /** The most versions, policy-repository sources and identities one history may hold. */
@@ -110,8 +110,10 @@ export function versionOf(bytes) {
   const redirect =
     source !== null &&
     typeof source === "object" &&
-    REPOSITORY.test(source.repository ?? "") &&
-    COMMIT.test(source.ref ?? "")
+    typeof source.repository === "string" &&
+    typeof source.ref === "string" &&
+    REPOSITORY.test(source.repository) &&
+    COMMIT.test(source.ref)
       ? { repository: source.repository, ref: source.ref }
       : null;
   return { kind: "invalid", identities, redirect };
@@ -124,13 +126,25 @@ const identityKey = (identity) => (identity.type === "app" ? `app:${identity.app
  * Merges the identities of every version: one record per user id and per App id. An App whose
  * versions disagree about its bot account or slug, or an account id that is both a user entry
  * and an App's bot account, is a conflicting mapping: recorded, and every identity it touches is
- * `unknown` to the classifier.
+ * `unknown` to the classifier. `conflictAccounts` holds every account id any conflicting record
+ * named in any version, not only the one merged, so an account a version once gave a conflicting
+ * App is never read as a person's (#122 review).
  */
 export function mergeIdentities(identities) {
   const byKey = new Map();
   const conflicts = new Set();
+  // Every account id each key named in some version, and every key each account id was named by.
+  const accountsOf = new Map();
+  const keysOf = new Map();
   for (const identity of identities) {
     const key = identityKey(identity);
+    const account = identity.type === "app" ? identity.botUserId : identity.userId;
+    if (account !== null && account !== undefined) {
+      if (!accountsOf.has(key)) accountsOf.set(key, new Set());
+      accountsOf.get(key).add(account);
+      if (!keysOf.has(account)) keysOf.set(account, new Set());
+      keysOf.get(account).add(key);
+    }
     const held = byKey.get(key);
     if (!held) {
       byKey.set(key, { ...identity });
@@ -147,22 +161,17 @@ export function mergeIdentities(identities) {
     }
   }
   const merged = [...byKey.values()];
-  const accounts = new Map();
-  for (const identity of merged) {
-    const account = identity.type === "app" ? identity.botUserId : identity.userId;
-    if (account === null) continue;
-    const owner = accounts.get(account);
-    if (owner !== undefined) {
-      conflicts.add(owner);
-      conflicts.add(identityKey(identity));
-    } else {
-      accounts.set(account, identityKey(identity));
-    }
+  // An account id two keys named, in any versions, is a conflict for both.
+  for (const keys of keysOf.values()) {
+    if (keys.size > 1) for (const key of keys) conflicts.add(key);
   }
+  const conflictAccounts = new Set();
+  for (const key of conflicts) for (const account of accountsOf.get(key) ?? []) conflictAccounts.add(account);
   const order = (identity) => `${identity.type}:${String(identity.appId ?? identity.userId).padStart(20, "0")}`;
   return {
     identities: merged.sort((a, b) => order(a).localeCompare(order(b))).map(Object.freeze),
     conflicts: [...conflicts].sort(),
+    conflictAccounts: [...conflictAccounts].sort((a, b) => a - b),
   };
 }
 
@@ -179,6 +188,8 @@ export async function loadGrantsHistory({ load, reader }) {
   const versions = [];
   const sources = [];
   const identities = [];
+  // Distinct identities: the limit is on what the history names, not on how often (#122 review).
+  const distinct = new Set();
   const finish = (status, reason = null) => {
     const merged = mergeIdentities(identities);
     return Object.freeze({
@@ -186,6 +197,7 @@ export async function loadGrantsHistory({ load, reader }) {
       reason,
       identities: Object.freeze(merged.identities),
       conflicts: Object.freeze(merged.conflicts),
+      conflictAccounts: Object.freeze(merged.conflictAccounts),
       versions: Object.freeze(versions.map(Object.freeze)),
       sources: Object.freeze(sources.map(Object.freeze)),
     });
@@ -240,13 +252,21 @@ export async function loadGrantsHistory({ load, reader }) {
         versions.push({ ...where, blob: null, kind: "absent" });
         continue;
       }
+      // The bytes must be the blob the tree named: a reply with the right id and other content is
+      // never parsed as a version (#122 review).
+      if (!(file.bytes instanceof Uint8Array) || gitBlobId(file.bytes) !== file.blob) {
+        return finish("unknown", `the grants file at ${commit} isn't the blob its tree names`);
+      }
       const version = versionOf(file.bytes);
       versions.push({ ...where, blob: file.blob, kind: version.kind });
       if (version.kind === "unreadable") {
         return finish("unknown", `the grants file at ${commit} ${version.reason}`);
       }
-      identities.push(...version.identities);
-      if (identities.length > HISTORY_LIMITS.identities) {
+      for (const identity of version.identities) {
+        identities.push(identity);
+        distinct.add(identityKey(identity));
+      }
+      if (distinct.size > HISTORY_LIMITS.identities) {
         return finish("unknown", `the history names more than ${HISTORY_LIMITS.identities} identities`);
       }
       // One redirect only: a pinned repository's own `source` was never in effect.

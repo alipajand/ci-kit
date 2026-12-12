@@ -3,10 +3,20 @@
 // one (R15, #113: "Never interpret an incomplete listing as an empty listing").
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { PAGE_LIMITS, apiPage, followPath, listAll, nextLink } from "../src/github.mjs";
 
 const API = "https://api.github.com";
+// The fixtures are api.github.com's: a GITHUB_API_URL the suite inherits must not change them.
+let inherited;
+before(() => {
+  inherited = process.env.GITHUB_API_URL;
+  delete process.env.GITHUB_API_URL;
+});
+after(() => {
+  if (inherited === undefined) delete process.env.GITHUB_API_URL;
+  else process.env.GITHUB_API_URL = inherited;
+});
 const R = "/repos/acme/app";
 
 /** A paged endpoint: `pages` maps a requested path to `{ body, next }`. Records what was asked. */
@@ -115,6 +125,31 @@ describe("followPath", () => {
   it("re-encodes a cursor, so nothing of the link but its value reaches a request", () => {
     const next = followPath(`${R}/activity`, `${API}/repos/acme/app/activity?per_page=100&after=a%2F..%2Fb+c`);
     assert.equal(next, `${R}/activity?per_page=100&after=a%2F..%2Fb%20c`);
+  });
+});
+
+describe("followPath and listAll: the independent review (#122)", () => {
+  it("compares decoded filter pairs, so one filter holding `&` isn't two", () => {
+    const path = `${R}/activity?ref=main&actor=1`;
+    assert.equal(followPath(path, `${API}/repos/acme/app/activity?actor=1%26ref%3Dmain&per_page=100&after=x`), null);
+    // The same filters in another order still pass.
+    assert.equal(
+      followPath(path, `${API}/repos/acme/app/activity?actor=1&ref=main&per_page=100&after=x`),
+      `${path}&per_page=100&after=x`
+    );
+  });
+
+  it("answers a page longer than the size asked for as malformed, keeping what came before", async () => {
+    const { get } = server({
+      [`${R}/activity?per_page=100`]: { body: [1], next: `${API}/repos/acme/app/activity?per_page=100&after=c1` },
+      [`${R}/activity?per_page=100&after=c1`]: { body: new Array(150_000).fill(null), next: null },
+    });
+    assert.deepEqual(await listAll(`${R}/activity`, { get }), {
+      items: [1],
+      complete: false,
+      pages: 2,
+      reason: "malformed-page",
+    });
   });
 });
 
