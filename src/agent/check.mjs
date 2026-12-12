@@ -547,6 +547,12 @@ export async function agentCheck({
     if (membership !== null) return membership;
     const moved = listed.find((item) => again.pulls.find((p) => p.number === item.number)?.draft !== item.draft);
     if (moved !== undefined) return `pull request #${moved.number}'s draft state changed while it was read`;
+    // A push while it was read: a person-only snapshot of an older head can't stand for the head
+    // both listings name (#126 review).
+    const rows = [listed, again.pulls].map((reading) => reading.find((p) => p.number === number));
+    if (rows.some((row) => row !== undefined && row.head?.sha !== pull.head.sha)) {
+      return "the pull request's head changed while it was read";
+    }
     // The audited pull request's detail, read before the listings, must agree with them too: one
     // read as a draft and marked ready before both listings agrees with neither (#126 review).
     const mine = listed.find((item) => item.number === number);
@@ -738,8 +744,9 @@ export async function agentCheck({
     );
   }
   const roleOf = (account) => classify({ via: "activity-actor", ...account });
-  // The opener: the App a pull request was opened through when that App is an agent's (or can't be
-  // read), else its author (#113 review).
+  // The opener: the App a pull request was opened through when that App is an agent's, one a grant
+  // links to without a confirmed mapping, or one that can't be read, else its author (#113 review,
+  // #126 review).
   const appOf = (item) => (apps.has(item.number) ? apps.get(item.number) : { unknown: "not read" });
   const openerOf = (item) => openerOfShared(item, { classify, appOf });
   const events = agentEvents({ activity, pulls, roleOf, openerOf });

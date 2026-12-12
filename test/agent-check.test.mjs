@@ -346,6 +346,22 @@ describe("ci-kit agent check: the audit", () => {
     assert.notEqual(document.verdict, "allow");
   });
 
+  it("keeps a grant-linked App whose mapping isn't confirmed as the opener, never the person (#126 review)", async () => {
+    const c = scenario();
+    const app = { appId: 55, appSlug: "docs-app", botUserId: 5500 };
+    const grants = {
+      ...GRANTS,
+      agents: [...GRANTS.agents, { ...GRANTS.agents[0], id: "docs-app", identity: { type: "app", ...app } }],
+    };
+    const pull = { ...pullOf(c, { author: PERSON, draft: false }), app: { appId: 55 } };
+    // No confirmed mapping (no `apps` in the context reader): the App is agent-unmatched, grant-linked.
+    const { document } = await check(c, { activity: { pull }, grants: { grants } });
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
+    assert.ok(opening, JSON.stringify(byStep(document, 6)));
+    assert.deepEqual([opening.decision, opening.actor.role], ["deny", "agent-unmatched"]);
+    assert.match(opening.reason, /non-draft/);
+  });
+
   it("is unknown, not deny, for an opening whose draft state can't be established (#113 review)", async () => {
     const c = scenario();
     const pull = pullOf(c, { draft: false });
@@ -922,6 +938,21 @@ describe("ci-kit agent check: the reads", () => {
     assert.match(byStep(lagging.document, 6)[0].reason, /every identity read is a person's, but the newest activity/);
     const caughtUp = await check(c, { activity: personal(c) });
     assert.deepEqual([caughtUp.document.verdict, caughtUp.exit], ["not-applicable", 0]);
+  });
+
+  it("is unknown, never not-applicable, when the head moved between the detail and a listing (#126 review)", async () => {
+    const c = scenario();
+    const mine = personal(c);
+    const moved = { ...mine.pull, head: { ...mine.pull.head, sha: "e".repeat(40) } };
+    const { exit, document } = await check(c, {
+      activity: { ...mine, pullsAgain: { status: "complete", reason: null, pulls: [moved] } },
+    });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.ok(
+      byStep(document, 5).some((d) => /the pull request's head changed while it was read/.test(d.reason)),
+      JSON.stringify(document.decisions)
+    );
   });
 
   it("reads the detail, then lists the pull requests before the timelines, and again after them", async () => {
