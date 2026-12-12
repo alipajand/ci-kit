@@ -158,7 +158,7 @@ function fixedGet(path, token) {
 }
 
 /** Sends one request to a path a gate above has already allowed. */
-async function send(method, path, token, body, { observe, signal } = {}) {
+async function send(method, path, token, body, { observe, signal, link = false } = {}) {
   const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
   if (base.protocol !== "https:") {
     throw new Error("GITHUB_API_URL must be https");
@@ -217,7 +217,9 @@ async function send(method, path, token, body, { observe, signal } = {}) {
     }
     throw httpError(response, message);
   }
-  return JSON.parse(text);
+  const parsed = JSON.parse(text);
+  // `link`: the answer with its `Link` header, the only header a caller reads (`apiPage`).
+  return link ? { body: parsed, link: response.headers.get("link") } : parsed;
 }
 
 /**
@@ -984,6 +986,188 @@ export const encodeQueryValue = (value) =>
         : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`
     )
     .join("");
+
+/**
+ * A GET like `api` that also gives the answer's `rel="next"` link: `{ body, next }`, where `next`
+ * is the link's URL as GitHub wrote it, null on a page without one, or false when the header
+ * can't be read (`nextLink`). Nothing else of the header
+ * is read, and `next` is never requested as it is: `listAll` checks it and rebuilds the path.
+ */
+export async function apiPage(path, token = process.env.GITHUB_TOKEN, options = {}) {
+  const { body, link } = await request("GET", path, token, undefined, { ...options, link: true });
+  return { body, next: nextLink(link) };
+}
+
+/**
+ * The `rel="next"` URL of a `Link` header: the URL, null when there is no header or no link in
+ * it is `next`, or false when the header can't be read (too long, a link-value or parameter that
+ * doesn't parse, more than one `next`). False isn't "no next page": `listAll` reports the listing
+ * as incomplete, so a header ci-kit misreads can never end a listing early as if it were complete.
+ * Parameters are read in any order, and `rel` quoted or as a token, as RFC 8288 allows.
+ */
+export function nextLink(header) {
+  if (header === undefined || header === null || header === "") {
+    return null;
+  }
+  if (typeof header !== "string" || header.length > 8192) {
+    return false;
+  }
+  const nexts = [];
+  for (const part of header.split(/,(?=\s*<)/)) {
+    const value =
+      /^\s*<([^<>\s]*)>((?:\s*;\s*[A-Za-z0-9!#$&+.^_`|~-]+\*?\s*=\s*(?:"[^"\\]*"|[A-Za-z0-9!#$%&'*+.^_`|~-]+))*)\s*$/.exec(
+        part
+      );
+    if (value === null) {
+      return false;
+    }
+    const params = [...value[2].matchAll(/;\s*([A-Za-z0-9!#$&+.^_`|~-]+\*?)\s*=\s*(?:"([^"]*)"|([^\s;]+))/g)];
+    const rels = params.filter(([, name]) => name.toLowerCase() === "rel");
+    if (rels.length > 1) {
+      return false;
+    }
+    const rel = rels.length === 1 ? (rels[0][2] ?? rels[0][3]) : "";
+    if (rel.toLowerCase().split(/\s+/).includes("next")) {
+      nexts.push(value[1]);
+    }
+  }
+  if (nexts.length > 1) {
+    return false;
+  }
+  return nexts.length === 1 ? nexts[0] : null;
+}
+
+/** How many pages `listAll` reads at most, and how long a cursor it follows. */
+export const PAGE_LIMITS = Object.freeze({ pages: 50, perPage: 100, cursor: 512 });
+
+// The query keys a `next` link may add to the request's own: the page size and one position.
+const POSITION_KEYS = ["page", "after", "before"];
+
+/**
+ * The path for a `next` link of a listing that began at `path`, or null when the link isn't one
+ * this listing would produce. GitHub writes a listing's `next` link either as the same
+ * `/repos/{owner}/{repo}/…` path or as `/repositories/{id}/…`; the latter counts only when `id`
+ * is the repository's numeric id (`repositoryId`), so a link can't move the listing to another
+ * repository. The rest of the path must be the request's, the query must hold the request's own
+ * filters unchanged plus the page size and exactly one position (`page`, `after` or `before`),
+ * and the URL must be on the API's own origin. The path is rebuilt from the request's path and
+ * the position, re-encoded, so nothing else of the link reaches a request.
+ */
+export function followPath(path, next, { repositoryId = null, perPage = PAGE_LIMITS.perPage } = {}) {
+  const base = new URL(process.env.GITHUB_API_URL || "https://api.github.com");
+  let url;
+  try {
+    url = new URL(next);
+  } catch {
+    return null;
+  }
+  const prefix = base.pathname.replace(/\/$/, "");
+  if (url.origin !== base.origin || url.username || url.password || url.hash || !url.pathname.startsWith(prefix)) {
+    return null;
+  }
+  const [route, query = ""] = path.split("?");
+  const own = /^\/repos\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(\/.*)?$/.exec(route);
+  if (!own) {
+    return null;
+  }
+  const rest = own[3] ?? "";
+  const linked = url.pathname.slice(prefix.length);
+  const byName = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(linked);
+  const byId = /^\/repositories\/([1-9][0-9]{0,15})(\/.*)?$/.exec(linked);
+  const sameRepository = byName
+    ? byName[1].toLowerCase() === own[1].toLowerCase() &&
+      byName[2].toLowerCase() === own[2].toLowerCase() &&
+      (byName[3] ?? "") === rest
+    : byId !== null &&
+      Number.isSafeInteger(repositoryId) &&
+      repositoryId > 0 &&
+      Number(byId[1]) === repositoryId &&
+      (byId[2] ?? "") === rest;
+  if (!sameRepository) {
+    return null;
+  }
+  // The decoded key and value pairs, sorted, compared as pairs: joining them as text would let
+  // `ref=main&actor=1` equal one filter whose value is `1&ref=main` (#122 review).
+  const filters = (params) =>
+    JSON.stringify(
+      [...params]
+        .filter(([key]) => key !== "per_page" && !POSITION_KEYS.includes(key))
+        .sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0))
+    );
+  const params = url.searchParams;
+  const positions = POSITION_KEYS.filter((key) => params.has(key));
+  if (
+    positions.length !== 1 ||
+    params.getAll(positions[0]).length !== 1 ||
+    params.getAll("per_page").join() !== String(perPage) ||
+    filters(params) !== filters(new URLSearchParams(query))
+  ) {
+    return null;
+  }
+  const [key] = positions;
+  const value = params.get(key);
+  if (key === "page" ? !/^[1-9][0-9]{0,5}$/.test(value) : value.length === 0 || value.length > PAGE_LIMITS.cursor) {
+    return null;
+  }
+  return `${route}?${query ? `${query}&` : ""}per_page=${perPage}&${key}=${encodeQueryValue(value)}`;
+}
+
+/**
+ * Every item of a list endpoint, following its `rel="next"` links (`followPath`) to the page
+ * without one, for at most `maxPages` pages. Never throws, and never turns an incomplete listing
+ * into a short one: the answer is `{ items, complete: true, pages }` only when the last page read
+ * had no `next` link, and otherwise `{ items, complete: false, pages, reason }`, where `reason` is
+ * `cap` (the page limit was reached with a `next` link still there), `read-failed` (with
+ * `status`, the HTTP status when there was one), `malformed-page` (an answer that isn't the list),
+ * `unexpected-link` (a `next` link this listing wouldn't produce) or `repeated-page` (a `next`
+ * link already followed). `key` names the array in an object answer. `get` is `apiPage`, for tests.
+ */
+export async function listAll(
+  path,
+  { token, get = apiPage, key = "", repositoryId = null, maxPages = PAGE_LIMITS.pages } = {}
+) {
+  const items = [];
+  const seen = new Set();
+  let current = `${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE_LIMITS.perPage}`;
+  for (let pages = 1; pages <= maxPages; pages++) {
+    let page;
+    try {
+      page = await get(current, token);
+    } catch (error) {
+      return {
+        items,
+        complete: false,
+        pages: pages - 1,
+        reason: "read-failed",
+        status: Number.isSafeInteger(error?.status) ? error.status : null,
+      };
+    }
+    const list = key ? page?.body?.[key] : page?.body;
+    // A page longer than the size asked for isn't the listing's: spreading a very long one would
+    // also throw outside this function's answers (#122 review).
+    if (
+      !Array.isArray(list) ||
+      list.length > PAGE_LIMITS.perPage ||
+      (page.next !== null && typeof page.next !== "string")
+    ) {
+      return { items, complete: false, pages, reason: "malformed-page" };
+    }
+    for (const item of list) items.push(item);
+    if (page.next === null) {
+      return { items, complete: true, pages };
+    }
+    const next = followPath(path, page.next, { repositoryId });
+    if (next === null) {
+      return { items, complete: false, pages, reason: "unexpected-link" };
+    }
+    if (seen.has(next)) {
+      return { items, complete: false, pages, reason: "repeated-page" };
+    }
+    seen.add(next);
+    current = next;
+  }
+  return { items, complete: false, pages: maxPages, reason: "cap" };
+}
 
 /**
  * Every item of a list endpoint, 100 per page, for at most `maxPages` pages. `key` names the
