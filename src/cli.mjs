@@ -31,7 +31,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   renameSync,
   rmSync,
@@ -39,7 +38,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { realPath, samePath } from "./adapters/reader.mjs";
+import { MAX_MANIFEST_BYTES, readCheckoutFile, realPath, samePath } from "./adapters/reader.mjs";
 import { jsonText as encodeJson, plainText } from "./encode.mjs";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -61,7 +60,8 @@ export const schemaOf = (command) => `ci-kit.${command}.v1.json`;
 
 /**
  * The commands that follow these conventions, in the order the usage line lists them. `writes`
- * marks the ones that take `--dry-run`.
+ * marks the ones that take `--dry-run`. A command with more than one `--json` contract lists them
+ * in `contracts`, and the command line each is printed for in `labels`, in the same order.
  */
 export const CONVENTION_COMMANDS = [
   { name: "init", writes: true, summary: "write the starter config and workflow where they're absent" },
@@ -72,8 +72,9 @@ export const CONVENTION_COMMANDS = [
     name: "explain",
     writes: false,
     summary: "say why each planned job runs or is skipped for a change, or for a change to one path",
-    // `explain <path>` prints its own document (#19).
+    // `explain <path>` prints its own document (#19). `labels` name each contract's command line.
     contracts: ["explain", "explain-path"],
+    labels: ["ci-kit explain", "ci-kit explain <path>"],
   },
   { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "diagnose", writes: false, summary: "say why a run failed, and what to do, from its needs or the jobs API" },
@@ -92,7 +93,10 @@ export const CONVENTION_COMMANDS = [
   {
     name: "agent",
     writes: false,
-    summary: "authorize: decide whether an agent may take one action, against the trusted grants (R15)",
+    summary: "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15)",
+    // `agent check` prints its own document.
+    contracts: ["agent", "agent-check"],
+    labels: ["ci-kit agent", "ci-kit agent check"],
   },
 ];
 
@@ -280,13 +284,21 @@ export function writeTarget(root, path) {
   return join(root, ...segments);
 }
 
-/** The text of `path` under `root`, or null when there is no such file. Other errors throw. */
+/**
+ * The text of `path` under `root`, or null when there is no such file. It reads through the bounded
+ * checkout reader (#106, P3): a symbolic link anywhere on the path, a file that isn't regular (a
+ * FIFO would block the read for good), a file larger than 1 MiB, or one replaced while it is read
+ * throws `EUNSAFE` rather than being read. The writer still re-reads every target through held
+ * directories before it publishes; this bounds what the plan reads.
+ */
 export function readTarget(root, path) {
+  writeTarget(root, path);
   try {
-    return readFileSync(writeTarget(root, path), "utf8");
+    return readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
   } catch (error) {
+    // A root that isn't there yet (the writer creates it) holds no file.
     if (error.code === "ENOENT") return null;
-    throw error;
+    throw Object.assign(new Error(error.message), { code: error.code ?? "EUNSAFE" });
   }
 }
 
@@ -302,9 +314,13 @@ export function planWrite(root, path, content, { replace = false, expect } = {})
   const current = readTarget(root, path);
   if (expect !== undefined && current !== expect) throw changedError(path);
   if (current === content) return { path, action: "unchanged", diff: "", content, before: current };
+  const action = current === null ? "create" : replace ? "overwrite" : "kept";
+  // Nothing is written that readTarget, and so the next run, would refuse to read (#134 review).
+  if (action !== "kept" && Buffer.byteLength(content, "utf8") > MAX_MANIFEST_BYTES) {
+    throw unsafe(`${printable(path)} would be larger than ${MAX_MANIFEST_BYTES} bytes, which ci-kit won't read back`);
+  }
   const diff = unifiedDiff(path, current, content);
-  if (current === null) return { path, action: "create", diff, content, before: current };
-  return { path, action: replace ? "overwrite" : "kept", diff, content, before: current };
+  return { path, action, diff, content, before: current };
 }
 
 /** The error for a file that changed after it was read: `code` ECHANGED, `path` the file. */
@@ -525,7 +541,11 @@ function readIn(tree, path) {
   }
   try {
     if (!sameFile(fstatSync(fd, EXACT), seen)) throw unsafe(`${printable(path)} was replaced while ci-kit read it`);
-    return readFileSync(fd, "utf8");
+    // Bounded as readTarget is, so a file grown since the plan isn't read whole.
+    const bytes = readWhole(fd, MAX_MANIFEST_BYTES + 1);
+    if (bytes.length > MAX_MANIFEST_BYTES)
+      throw unsafe(`${printable(path)} is larger than ${MAX_MANIFEST_BYTES} bytes`);
+    return bytes.toString("utf8");
   } finally {
     closeSync(fd);
   }

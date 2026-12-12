@@ -180,10 +180,17 @@ describe("ci-kit diff", () => {
     assertContract("diff", JSON.parse(unknown.stdout));
     assert.match(JSON.parse(unknown.stdout).error, /can't resolve --base/);
     assert.equal(cli(["diff", "--root", root, "--base", base, "--head", "no-such-ref"]).status, EXIT.environment);
-    // A directory at the config path: git can't read it as a file.
-    const directory = cli(["diff", "--root", root, "--base", base, "--head", head, "--config", "packages"]);
-    assert.equal(directory.status, EXIT.environment);
-    assert.match(directory.stderr, /^ci-kit diff: git can't read packages at the two commits$/m);
+    // A directory at the config path is each side's answer, not a failed read: the plan refuses
+    // it as it refuses an invalid config, and the document keeps both sides' statuses (#133 review).
+    const directory = cli(["diff", "--root", root, "--base", base, "--head", head, "--config", "packages", "--json"]);
+    assert.equal(directory.status, EXIT.config);
+    const refused = JSON.parse(directory.stdout);
+    assertContract("diff", refused);
+    assert.deepEqual(refused.configs, {
+      base: { status: "invalid", error: "the base's config isn't a regular file" },
+      head: { status: "invalid", error: "the head's config isn't a regular file" },
+    });
+    assert.match(refused.error, /^the base's config isn't a regular file \(the plan fails on it, so every job runs\)$/);
   });
 
   it("is a configuration error when either commit's config doesn't validate", async () => {

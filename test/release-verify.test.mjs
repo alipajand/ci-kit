@@ -294,13 +294,48 @@ describe("release verify: remote availability", () => {
     assert.match(wrong.results.sbom.detail, /lists 1 package\(s\) the lockfile has no runtime entry for/);
     const noLock = await verify({}, { lock: null });
     assert.match(noLock.results.sbom.detail, /no package-lock\.json at the tag/);
+    // The attestation checks the parsed attached SBOM, whatever the lockfile check found.
+    assert.equal(noLock.results["sbom-attestation"].status, "pass");
     const bad = await verify({}, { assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
-    assert.match(bad.results.sbom.detail, /can't be read/);
+    assert.deepEqual(
+      [bad.results.sbom.status, bad.results.sbom.detail, bad.results["sbom-attestation"].status],
+      ["fail", "the attached SBOM isn't JSON", "fail"]
+    );
 
     const { deps } = world();
     const unreadable = { ...deps, readAt: async () => Promise.reject(status(502)) };
     const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: unreadable }));
     assert.equal(report.sbom.status, "unknown");
+    // An attached SBOM that isn't JSON is a confirmed failure even when the lockfile gets no
+    // answer, and so is its attestation: neither is left unknown (#133 review).
+    const { deps: brokenDeps } = world({ assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
+    for (const readAt of [
+      async () => Promise.reject(status(502)),
+      async () => Promise.reject(Object.assign(new Error("x"), { notAFile: true })),
+    ]) {
+      const broken = byId(
+        await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: { ...brokenDeps, readAt } })
+      );
+      assert.deepEqual(
+        [broken.sbom.status, broken.sbom.detail, broken["sbom-attestation"].status, broken["sbom-attestation"].detail],
+        ["fail", "the attached SBOM isn't JSON", "fail", "the attached SBOM isn't JSON"]
+      );
+    }
+    // Before the tarball's and the tag's gates too: a tarball that got no answer, or a tag that
+    // couldn't be read, leaves the SBOM checks unknown only when the SBOM itself parsed.
+    for (const over of [
+      { "asset:r-1.4.0.tgz": new Error("fetch failed") },
+      { [`/repos/${REPO}/git/ref/tags/${TAG}`]: status(403) },
+    ]) {
+      const broken = await verify({}, { over, assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
+      assert.deepEqual(
+        [broken.results.sbom.status, broken.results.sbom.detail, broken.results["sbom-attestation"].status],
+        ["fail", "the attached SBOM isn't JSON", "fail"],
+        JSON.stringify(Object.keys(over))
+      );
+      const parsed = await verify({}, { over });
+      assert.deepEqual([parsed.results.sbom.status, parsed.results["sbom-attestation"].status], ["unknown", "unknown"]);
+    }
   });
 
   it("leaves a release without an SBOM, as before 1.4.0, not verified rather than passed", async () => {
@@ -379,11 +414,30 @@ describe("release verify: remote availability", () => {
     const offline = { ...deps, readAt: async () => Promise.reject(new Error("fetch failed")) };
     const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: offline }));
     assert.equal(report.sbom.status, "unknown");
-    assert.equal(report["sbom-attestation"].status, "unknown");
+    // The SBOM attestation checks its predicate against the attached SBOM, which was read, so
+    // the lockfile's read doesn't decide it (#133 review).
+    assert.equal(report["sbom-attestation"].status, "pass");
     const gone = { ...deps, readAt: async () => Promise.reject(status(404)) };
     assert.equal(
       byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: gone })).sbom.status,
       "fail"
+    );
+  });
+
+  it("fails the SBOM, never leaves it unknown, when the lockfile at the tag isn't a regular file", async () => {
+    const { deps } = world();
+    // A link or a submodule at the path: the reader's confirmed refusal (#133 review).
+    const refused = Object.assign(new Error("package-lock.json at 0123456789 is a symbolic link, not a file"), {
+      notAFile: true,
+    });
+    const linked = { ...deps, readAt: async () => Promise.reject(refused) };
+    const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: linked }));
+    assert.equal(report.sbom.status, "fail");
+    assert.match(report.sbom.detail, /^package-lock\.json at the tag isn't a regular file$/);
+    assert.equal(
+      report["sbom-attestation"].status,
+      "pass",
+      "the attached SBOM is still checked against its attestation"
     );
   });
 
@@ -692,6 +746,15 @@ describe("ci-kit release verify and verify-upgrade", () => {
       /EACCES/
     );
     assert.deepEqual(printed, [], "no document before a summary that failed");
+  });
+
+  it("names the repository from a package.json over 1 MiB that release check accepts (#134 review)", async () => {
+    const root = withSigners();
+    const big = { version: "1.4.0", repository: "github:o/r", description: "x".repeat(1024 * 1024 + 10) };
+    writeFileSync(join(root, "package.json"), JSON.stringify(big));
+    const { code, text } = await run(["verify", "--tag", TAG, "--signers", "signers"], { root });
+    assert.equal(code, 0, text);
+    assert.match(text, /^ci-kit release verify v1\.4\.0 of o\/r: /m);
   });
 
   it("exits 2 without a repository or a release tag", async () => {

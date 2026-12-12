@@ -22,6 +22,7 @@ import { npmSbom, packTwiceInTemp, readTarball } from "./pack.mjs";
 import { checkSbom } from "./sbom.mjs";
 import { parseSigners, signingKeyIsExpected } from "./signature.mjs";
 import { plainText } from "./encode.mjs";
+import { readCheckoutFile } from "./adapters/reader.mjs";
 
 /** Every local-readiness check, in the order the table lists them. */
 export const CHECKS = [
@@ -488,15 +489,34 @@ function checkTagAbsent(git, tag) {
   return { ok: false, detail: "git show-ref failed" };
 }
 
-function readJson(path) {
+// A checkout file release check reads: through the bounded reader, so a link, a directory, a FIFO
+// or a file past the cap is unreadable rather than followed (#106, P3).
+export const RELEASE_FILE_BYTES = 16 * 1024 * 1024;
+
+function readCheckout(root, path) {
+  const text = readCheckoutFile(root, path, { maxBytes: RELEASE_FILE_BYTES });
+  if (text === null) throw new Error(`there is no ${path}`);
+  return text;
+}
+
+function readJson(root, path) {
   try {
-    return { value: JSON.parse(readFileSync(path, "utf8")) };
+    return { value: JSON.parse(readCheckout(root, path)) };
   } catch {
     return { error: true };
   }
 }
 
-function readText(path) {
+function readText(root, path) {
+  try {
+    return readCheckout(root, path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A file the command line names: the caller chose it, so it's read where it points. */
+function readNamed(path) {
   try {
     return readFileSync(path, "utf8");
   } catch {
@@ -506,7 +526,7 @@ function readText(path) {
 
 /** The expected release signers: `--signers <file>` or .github/release-signers. Throws if unreadable. */
 export function loadSigners(root, file) {
-  const text = readText(resolve(root, file ?? SIGNERS_PATH));
+  const text = file === undefined ? readText(root, SIGNERS_PATH) : readNamed(resolve(root, file));
   if (text === undefined) throw new Error(`there is no ${file === undefined ? SIGNERS_PATH : "--signers file"}`);
   return parseSigners(text);
 }
@@ -542,7 +562,7 @@ export function releaseCheck({
   sbom = (dir) => npmSbom(dir, { offline: true }),
   readFile = (path) => readFileSync(signingKeyPath(root, path), "utf8"),
 }) {
-  const pkgRead = readJson(join(root, "package.json"));
+  const pkgRead = readJson(root, "package.json");
   const pkg = pkgRead.value;
   const version = typeof pkg?.version === "string" && VERSION.test(pkg.version) ? pkg.version : undefined;
   const tag = givenTag ?? (version === undefined ? undefined : `v${version}`);
@@ -554,7 +574,7 @@ export function releaseCheck({
 
   let changelog;
   let tested;
-  const changelogResults = () => (changelog ??= checkChangelog(readText(join(root, "CHANGELOG.md")), version));
+  const changelogResults = () => (changelog ??= checkChangelog(readText(root, "CHANGELOG.md"), version));
   let packed;
   const packedOnce = () => (packed ??= pack(root));
   const tarball = () =>
@@ -579,7 +599,7 @@ export function releaseCheck({
       const paths = listed.stdout
         .split("\0")
         .filter((path) => (/\.md$/i.test(path) && path !== "CHANGELOG.md") || path.startsWith("templates/"));
-      const files = Object.fromEntries(paths.map((path) => [path, readText(join(root, path))]));
+      const files = Object.fromEntries(paths.map((path) => [path, readText(root, path)]));
       const unread = paths.filter((path) => files[path] === undefined);
       if (unread.length > 0) {
         return { ok: false, detail: `${unread.length} tracked file(s) can't be read (${listOf(unread)})` };
@@ -620,7 +640,7 @@ export function releaseCheck({
     },
     "pack-files": () => checkPackFiles(needPackage(), tarball().paths),
     sbom() {
-      const lock = readJson(join(root, "package-lock.json"));
+      const lock = readJson(root, "package-lock.json");
       if (lock.error) return { ok: false, detail: "package-lock.json can't be read" };
       const document = sbomFile === undefined ? sbom(root) : JSON.parse(readFileSync(resolve(root, sbomFile), "utf8"));
       return checkSbom({
