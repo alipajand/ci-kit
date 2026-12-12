@@ -838,7 +838,14 @@ export async function runSettings({
   } catch {
     return stop("ci-kit settings: the config's workflow isn't a plain path inside the repository.");
   }
-  const expected = check || resultCheckName(root, config);
+  // A refused checkout read (a link, an oversized file) is reported like any other refusal, so
+  // --json still prints its document (#134 review).
+  let expected;
+  try {
+    expected = check || resultCheckName(root, config);
+  } catch (error) {
+    return stop(`ci-kit settings: ${error.message}`);
+  }
   if (!expected) {
     return stop("ci-kit settings: the result job's name is an expression; pass --check with its check name.");
   }
@@ -861,7 +868,12 @@ export async function runSettings({
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
   // Read as lint reads them (#106, P3): absent is null; a link or an oversized file throws.
   const local = (path) => readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
-  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  let files;
+  try {
+    files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  } catch (error) {
+    return stop(`ci-kit settings: ${error.message}`);
+  }
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   if (json) {

@@ -831,7 +831,7 @@ export async function runDiagnose({
       if (jobs !== null) {
         let workflowText = null;
         try {
-          workflowText = readCheckoutFile(root, config.workflow, { maxBytes: MAX_MANIFEST_BYTES });
+          workflowText = readCheckoutFile(root, repositoryPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
           if (workflowText === null) throw new Error("absent");
         } catch {
           notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
