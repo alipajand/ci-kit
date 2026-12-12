@@ -8,7 +8,13 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { failedReads, mergedAndClosedSameSecond, TRIAL_ORIGIN, trialOrigin } from "../scripts/activity-trial.mjs";
+import {
+  failedReads,
+  failedRequests,
+  mergedAndClosedSameSecond,
+  TRIAL_ORIGIN,
+  trialOrigin,
+} from "../scripts/activity-trial.mjs";
 
 const at = (type, ms) => ({ type, time: Date.UTC(2026, 11, 1, 10, 0, 0) + ms });
 
@@ -68,6 +74,23 @@ describe("activity trial: a failed read and a linked invocation (#125 review)", 
     };
     assert.deepEqual(failedReads(cases), ["unfiltered", "listAllUnfiltered", "mergedTimelines[1]"]);
     assert.deepEqual(failedReads({ smallPages: { reason: "cap" }, listAllUnfiltered: { reason: null } }), []);
+  });
+
+  it("stops on any failed request, whatever a case keeps of it, but not a 404 or a deliberate probe", () => {
+    // The never-used ref's case records only a status and a count: its failed read is still seen.
+    const requests = [
+      { path: "/repos/acme/app", status: 200 },
+      { path: "/repos/acme/app/activity", status: 502, items: null },
+      { path: "/repos/acme/app/git/ref/heads/<branch>", status: 404 },
+      { path: "/repos/acme/app/activity", status: 422 },
+      { path: "/repos/acme/app-does-not-exist/activity", status: 404 },
+      { path: "/repos/acme/app/issues/<number>/timeline", status: null },
+    ];
+    assert.deepEqual(failedRequests(requests, new Set([3, 4])), [
+      "/repos/acme/app/activity (502)",
+      "/repos/acme/app/issues/<number>/timeline (no answer)",
+    ]);
+    assert.deepEqual(failedRequests(requests.slice(0, 1), new Set()), []);
   });
 
   it("runs the trial when invoked through a linked directory, reaching the origin check", (t) => {

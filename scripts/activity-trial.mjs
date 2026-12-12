@@ -71,6 +71,18 @@ export function failedReads(cases) {
   return failed;
 }
 
+/**
+ * The required requests that failed, from the trial's own request log: every read goes through
+ * its `get` and `page`, so a failure there is seen whatever a case records of it (#125 review).
+ * A 404 is an answer the readers interpret (an absent branch, no file), and a request made by the
+ * deliberate error probes is expected to fail; anything else that isn't 200 is a failed read.
+ */
+export function failedRequests(requests, probes) {
+  return requests
+    .filter((request, at) => !probes.has(at) && request.status !== 200 && request.status !== 404)
+    .map((request) => `${request.path} (${request.status ?? "no answer"})`);
+}
+
 const invoked = process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 const root = new URL("..", import.meta.url).href.replace(/\/$/, "");
 const { api, apiPage, listAll } = await import(`${root}/src/github.mjs`);
@@ -80,6 +92,8 @@ const { headCheck, openIntervals, draftHistory } = await import(`${root}/src/age
 const token = process.env.GITHUB_TOKEN;
 const name = "alipajand/ci-kit";
 const requests = [];
+// The indexes of the requests the deliberate error probes make (case 7).
+const probes = new Set();
 const scrub = (path) =>
   path
     .split("?")[0]
@@ -215,6 +229,7 @@ if (invoked) {
 
   // 7. Errors: an activity type GitHub doesn't know, and a repository that doesn't exist.
   const status = async (path) => {
+    probes.add(requests.length);
     try {
       await get(path, token);
       return 200;
@@ -265,7 +280,10 @@ if (invoked) {
   }
 
   // A read that failed is no observation: print nothing, so the staged rerun keeps the last record.
-  const failed = failedReads({ ...cases, pullsListing: { reason: pulls.reason ?? null } });
+  const failed = [
+    ...failedRequests(requests, probes),
+    ...failedReads({ ...cases, pullsListing: { reason: pulls.reason ?? null } }),
+  ];
   if (failed.length > 0) {
     console.error(`the activity trial stopped: a read failed (${failed.join(", ")})`);
     process.exit(1);
