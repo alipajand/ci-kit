@@ -148,6 +148,52 @@ export async function acknowledgement(block, { reviewsOf, branchPulls, roleOf, w
 }
 
 /** The decision over checks and blocks: deny over unknown over allow. */
+/** A branch's head, or null when it can't be read (a name that isn't plain included): never throws. */
+async function headOf(readers, repo, ref) {
+  try {
+    const found = await readers.activity.head(repo, ref);
+    return typeof found?.sha === "string" ? found.sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The kind the write's own checks use (#127 review): the declared kind every pull request open on
+ * the branch agrees on, as the replay binds a landed push to it, so the write path and the audit
+ * judge alike. The write's kind only while no pull request is open. `{ status, kind, reason }`.
+ */
+function writeKindOf(open, kind) {
+  if (open.length === 0) return { status: "complete", kind, reason: null };
+  const each = open.map((item) => ({ n: item.number, declared: declaredKind(item) }));
+  const decided =
+    each.find((one) => one.declared.status === "deny") ?? each.find((one) => one.declared.status !== "complete");
+  if (decided !== undefined) {
+    return { status: decided.declared.status, kind: null, reason: `#${decided.n}: ${decided.declared.reason}` };
+  }
+  const kinds = new Set(each.map((one) => one.declared.kind));
+  if (kinds.size > 1) {
+    const which = each.map((one) => `#${one.n}`).join(", ");
+    return {
+      status: "unknown",
+      kind: null,
+      reason: `the pull requests open on the branch (${which}) declare different kinds`,
+    };
+  }
+  return each[0].declared;
+}
+
+/** A check that the declarations decided before the evaluator was asked. */
+const declarationCheck = (name, action, declared, extra = {}) => ({
+  ...extra,
+  check: name,
+  action,
+  decision: declared.status === "deny" ? "deny" : "unknown",
+  withinCurrentGrant: declared.status === "deny" ? false : null,
+  reason: `the declared kind: ${declared.reason}`,
+  authorization: null,
+});
+
 function overall(checks, blocks) {
   if (checks.some((c) => c.decision === "deny") || blocks.some((b) => b.clearance.status === "blocking")) return "deny";
   if (checks.some((c) => c.decision === "unknown") || blocks.some((b) => b.clearance.status === "unknown")) {
@@ -391,7 +437,10 @@ function checkOf(name, action, record) {
  * Before a write: may `actor` (the evaluator's actor, authenticated by the caller) make `write`?
  * `write` is `{ type: "push", branch, expectedHead, head, kind }` (expectedHead null for a new
  * branch) or `{ type: "open", branch, base, head, draft, kind }`. `root` is the clone holding the
- * write's commits. Never throws for a failed read.
+ * write's commits. An opening is judged at the branch's head as read now, never one the caller
+ * names in its place: `head` must be it (#127 review). The push, update and cumulative checks use
+ * the kind the open pull requests declare, and each cumulative check that pull request's own base.
+ * Never throws for a failed read.
  */
 export async function revalidate({
   repository,
@@ -403,7 +452,18 @@ export async function revalidate({
   assumptions = UNESTABLISHED,
   loadGrants,
 }) {
-  const expectedHead = write.type === "push" ? write.expectedHead : undefined;
+  if (write.type === "open" && (typeof write.head !== "string" || write.head === "")) {
+    return {
+      decision: "unknown",
+      retry: false,
+      permanent: false,
+      reasons: ["an opening names no head"],
+      blocks: [],
+      checks: [],
+    };
+  }
+  // An opening expects the head it names: a branch that moved, or doesn't exist, is unknown.
+  const expectedHead = write.type === "push" ? write.expectedHead : write.head;
   const state = await assess({
     repository,
     branch: write.branch,
@@ -429,11 +489,15 @@ export async function revalidate({
   const objectsFor = state.objectReaderOf(root);
   const checks = [];
   const baseRef = write.type === "open" ? write.base : state.defaultBranch;
-  const baseTip = await readers.activity.head(repo, baseRef);
-  const tip = typeof baseTip?.sha === "string" ? baseTip.sha : null;
+  const tip = await headOf(readers, repo, baseRef);
   const fromBase = async (head) => {
     if (tip === null) return "unknown";
-    const merged = await readers.activity.mergeBase(repo, head, tip);
+    let merged;
+    try {
+      merged = await readers.activity.mergeBase(repo, head, tip);
+    } catch {
+      return "unknown";
+    }
     if (typeof merged?.sha !== "string") return "unknown";
     const found = objectsFor(merged.sha, head);
     return Array.isArray(found) && found.length === 0 ? "unknown" : found;
@@ -459,20 +523,24 @@ export async function revalidate({
     const protectedBranch = await protectionOf(readers.context, repository, write.branch);
     // A new branch is a creation judged on its own: its difference from the current base.
     const own = write.expectedHead === null ? await fromBase(write.head) : objectsFor(write.expectedHead, write.head);
+    const open = pulls.pulls.filter((p) => p.state === "open");
+    const kind = writeKindOf(open, write.kind);
     checks.push(
-      checkOf(
-        "push",
-        "branch.push-draft",
-        evaluate(
-          "branch.push-draft",
-          actor,
-          { type: "branch", branch: write.branch, protected: protectedBranch },
-          own,
-          write.kind
-        )
-      )
+      kind.status !== "complete"
+        ? declarationCheck("push", "branch.push-draft", kind)
+        : checkOf(
+            "push",
+            "branch.push-draft",
+            evaluate(
+              "branch.push-draft",
+              actor,
+              { type: "branch", branch: write.branch, protected: protectedBranch },
+              own,
+              kind.kind
+            )
+          )
     );
-    for (const item of pulls.pulls.filter((p) => p.state === "open")) {
+    for (const item of open) {
       const target = {
         type: "pull-request",
         number: item.number,
@@ -484,16 +552,29 @@ export async function revalidate({
           state.appOf(item)
         ),
       };
+      // Each pull request's checks use its own declared kind.
+      const declared = declaredKind(item);
+      // The cumulative check, a write precondition: the pull request's own base tip to the
+      // resulting head, as `confirm` judges it (#127 review).
+      const itemTip = await headOf(readers, repo, item.base?.ref);
+      if (declared.status !== "complete") {
+        checks.push(declarationCheck("update", "pr.update-draft", declared, { pull: item.number }));
+        checks.push(declarationCheck("cumulative", "pr.update-draft", declared, { pull: item.number, base: itemTip }));
+        continue;
+      }
       checks.push({
         pull: item.number,
-        ...checkOf("update", "pr.update-draft", evaluate("pr.update-draft", actor, target, own, write.kind)),
+        ...checkOf("update", "pr.update-draft", evaluate("pr.update-draft", actor, target, own, declared.kind)),
       });
-      // The cumulative check, a write precondition: base tip to the resulting head.
-      const cumulative = tip === null ? "unknown" : objectsFor(tip, write.head);
+      const cumulative = itemTip === null ? "unknown" : objectsFor(itemTip, write.head);
       checks.push({
         pull: item.number,
-        base: tip,
-        ...checkOf("cumulative", "pr.update-draft", evaluate("pr.update-draft", actor, target, cumulative, write.kind)),
+        base: itemTip,
+        ...checkOf(
+          "cumulative",
+          "pr.update-draft",
+          evaluate("pr.update-draft", actor, target, cumulative, declared.kind)
+        ),
       });
     }
   }
@@ -531,6 +612,17 @@ export async function confirm({
   assumptions = UNESTABLISHED,
   loadGrants,
 }) {
+  if (typeof head !== "string" || head === "") {
+    // Without the head the push should have left, a moved branch can't be told apart (#127 review).
+    return {
+      decision: "unknown",
+      retry: false,
+      permanent: false,
+      reasons: ["the write names no head"],
+      blocks: [],
+      checks: [],
+    };
+  }
   const state = await assess({ repository, branch, expectedHead: head, readers, env, assumptions, loadGrants });
   if (state.done) return state.done;
   const replay = await replayBlocks(state, { readers, repository, branch, root, kind, assumptions });
@@ -553,8 +645,7 @@ export async function confirm({
       });
       continue;
     }
-    const landed = await readers.activity.head(repo, item.base.ref);
-    const tip = typeof landed?.sha === "string" ? landed.sha : null;
+    const tip = await headOf(readers, repo, item.base?.ref);
     const target = {
       type: "pull-request",
       number: item.number,
@@ -566,15 +657,27 @@ export async function confirm({
         state.appOf(item)
       ),
     };
-    checks.push({
-      pull: item.number,
-      base: tip,
-      ...checkOf(
-        "cumulative",
-        "pr.update-draft",
-        evaluate("pr.update-draft", actor, target, tip === null ? "unknown" : objectsFor(tip, head), kind)
-      ),
-    });
+    // The pull request's own declared kind, as `revalidate` judges it (#127 review).
+    const declared = declaredKind(item);
+    checks.push(
+      declared.status !== "complete"
+        ? declarationCheck("cumulative", "pr.update-draft", declared, { pull: item.number, base: tip })
+        : {
+            pull: item.number,
+            base: tip,
+            ...checkOf(
+              "cumulative",
+              "pr.update-draft",
+              evaluate(
+                "pr.update-draft",
+                actor,
+                target,
+                tip === null ? "unknown" : objectsFor(tip, head),
+                declared.kind
+              )
+            ),
+          }
+    );
   }
   const decision = overall(checks, replay.blocks);
   return {
