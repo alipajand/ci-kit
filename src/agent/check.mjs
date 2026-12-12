@@ -403,6 +403,9 @@ export async function agentCheck({
   const capped = listed.length > CHECK_LIMITS.pulls;
   const apps = new Map([[number, pull.app]]);
   const timelines = new Map([[number, ownTimeline]]);
+  // Each other pull request's detail, kept for its declarations: a response that carries them is
+  // held to the listings like the audited one's (#126 review).
+  const details = new Map();
   let again = null;
   if (!capped) {
     for (const item of listed) {
@@ -412,6 +415,7 @@ export async function agentCheck({
       // doesn't carry it.
       const one = await readers.activity.pullRequest(repo, item.number);
       apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
+      if (one.status === "complete") details.set(item.number, one.pull);
     }
     again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
   }
@@ -562,16 +566,19 @@ export async function agentCheck({
   // pull request's kind, a conditional judgement its decisions mark with
   // `kindFrom: "audited-pull-request"`. Its open pull requests' declarations must have held across
   // the reads (`unsteadyKind`).
-  // Whether a pull request's declarations read the same in every response that carried them: the
-  // audited one's detail and both listings, another's two listings. A push's agreed kind comes
-  // from declarations that held across the reads, never an older response's mixed with a newer
-  // one's (#126 review). null when they did, else why not.
+  // Whether a pull request's declarations read the same in every response that carried them: its
+  // detail, when read, and both listings, for the audited pull request and every other alike. A
+  // push's agreed kind comes from declarations that held across the reads, never an older
+  // response's mixed with a newer one's (#126 review). null when they did, else why not.
   const unsteadyKind = (n) => {
     const later = again?.status === "complete" ? again.pulls.find((p) => p.number === n) : undefined;
-    const reads = [listed.find((p) => p.number === n), later, ...(n === number ? [pull] : [])];
+    // A detail that wasn't read carried no declarations (its opener is unknown on its own).
+    const detail = n === number ? pull : details.get(n);
+    const reads = [listed.find((p) => p.number === n), later];
     if (reads.includes(undefined)) {
       return `pull request #${n}'s declarations weren't read in both listings, so a change while they were read can't be ruled out`;
     }
+    if (detail !== undefined) reads.push(detail);
     const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
     return seen.size === 1 ? null : `pull request #${n}'s declarations changed while they were read`;
   };
