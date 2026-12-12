@@ -507,12 +507,15 @@ describe("agent revalidation: after a write", () => {
     assert.match(result.reasons.join("\n"), /hand-off/);
   });
 
-  it("leaves the push unconfirmed (unknown) while the reads fail or the listing lags", async () => {
+  it("leaves the push unconfirmed while the reads fail or the listing lags", async () => {
     const c = ready();
     const failing = await confirmed(c, {
       activity: { timeline: { status: "unknown", reason: "HTTP 502", events: [] } },
     });
-    assert.notEqual(failing.decision, "allow");
+    // The events the failed read leaves unestablished block, as any unacknowledged unknown does.
+    assert.equal(failing.decision, "deny");
+    assert.match(failing.reasons.join("\n"), /HTTP 502/);
+    assert.ok(failing.blocks.every((block) => block.clearance.status !== "cleared"));
     const lag = await confirmed(c, { head: c.C3, activity: { heads: { [BRANCH]: c.C3, main: c.M0 } } });
     assert.equal(lag.decision, "unknown");
   });
@@ -524,6 +527,100 @@ describe("agent revalidation: after a write", () => {
     const result = await confirmed(c);
     assert.equal(result.checks[0].base, c.M1);
     assert.equal(result.decision, "deny");
+  });
+});
+
+describe("agent revalidation: the write's own head, kind and base (#127 review)", () => {
+  it("judges an opening at the branch's head, never at an earlier head the caller names", async () => {
+    // A person pushed C2, which adds README.md (outside the grant), over the agent's C1.
+    const c = scenario({ second: { "README.md": "# app, by a person\n" } });
+    const activity = {
+      branchActivity: listing(entry(1, 5, "branch_creation", ZERO, c.C1), entry(2, 10, "push", c.C1, c.C2, PERSON)),
+      pulls: { status: "complete", reason: null, pulls: [] },
+    };
+    const open = { type: "open", branch: BRANCH, base: "main", draft: true, kind: "documentation" };
+    assert.equal((await run(c, { activity, write: { ...open, head: c.C2 } })).decision, "deny");
+    const stale = await run(c, { activity, write: { ...open, head: c.C1 } });
+    assert.equal(stale.decision, "unknown");
+    assert.match(stale.reasons[0], /moved/);
+    const absent = await run(c, {
+      activity: { ...activity, branchActivity: listing(), heads: { [BRANCH]: { absent: true }, main: c.M0 } },
+      write: { ...open, head: c.C1 },
+    });
+    assert.equal(absent.decision, "unknown");
+    const headless = await run(c, { activity, write: open });
+    assert.equal(headless.decision, "unknown");
+    assert.match(headless.reasons[0], /names no head/);
+  });
+
+  it("judges a push by the open pull request's declared kind, not the kind the write claims", async () => {
+    const c = scenario();
+    git(c.root, "switch", "-q", BRANCH);
+    const C3 = commit(c.root, { "src/x.js": "x\n" }, "three");
+    const wide = structuredClone(GRANTS);
+    wide.agents[0].kinds = ["documentation", "code"];
+    wide.agents[0].remote.allow = ["docs/**", "src/**"];
+    // #7 declares documentation: a push of src/x.js claiming code is still judged as documentation.
+    const claimed = await run(c, {
+      grants: { grants: wide },
+      write: { type: "push", branch: BRANCH, expectedHead: c.C2, head: C3, kind: "code" },
+    });
+    assert.equal(claimed.decision, "deny", JSON.stringify(claimed.reasons));
+    assert.ok(
+      claimed.checks.every((check) => check.decision === "deny"),
+      JSON.stringify(claimed.checks)
+    );
+    // A pull request whose declaration is malformed decides the push before the evaluator is asked.
+    const two = pullOf(c, { body: "ci-kit-kind: documentation\nci-kit-kind: code\n" });
+    const malformed = await run(c, {
+      grants: { grants: wide },
+      activity: { pulls: { status: "complete", reason: null, pulls: [two] } },
+      write: { type: "push", branch: BRANCH, expectedHead: c.C2, head: C3, kind: "code" },
+    });
+    assert.equal(malformed.decision, "deny");
+    assert.ok(
+      malformed.checks.some((check) => /the declared kind: #7/.test(check.reason)),
+      JSON.stringify(malformed.checks)
+    );
+  });
+
+  it("checks the cumulative change against each pull request's own base, not the default branch", async () => {
+    const c = ready();
+    const pull = { ...pullOf(c), base: { ...pullOf(c).base, ref: "release" } };
+    const result = await run(c, {
+      activity: {
+        pull,
+        pulls: { status: "complete", reason: null, pulls: [pull] },
+        heads: { [BRANCH]: c.C2, main: c.C1, release: c.M0 },
+      },
+    });
+    const cumulative = result.checks.find((check) => check.check === "cumulative");
+    assert.equal(cumulative.base, c.M0, JSON.stringify(result.checks));
+    // A base that can't be read is unknown, never a throw.
+    const lost = { ...pullOf(c), base: { ...pullOf(c).base, ref: undefined } };
+    const unread = await run(c, {
+      activity: { pull: lost, pulls: { status: "complete", reason: null, pulls: [lost] } },
+    });
+    assert.notEqual(unread.decision, "allow");
+    const check = unread.checks.find((one) => one.check === "cumulative");
+    assert.deepEqual([check.base, check.decision], [null, "unknown"]);
+  });
+
+  it("leaves a confirmation that names no head unknown, and never throws on a base it can't read", async () => {
+    const c = ready();
+    const headless = await confirm({
+      repository: REPO,
+      actor: ACTOR,
+      branch: BRANCH,
+      head: undefined,
+      kind: "documentation",
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: activityReader(c, {}) },
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assert.equal(headless.decision, "unknown");
+    assert.match(headless.reasons[0], /names no head/);
   });
 });
 
@@ -597,6 +694,13 @@ describe("agent revalidation: blocks", () => {
   it("has no writer: it imports no network code and names no mutation", () => {
     const source = readFileSync(join(ROOT, "src/agent/revalidate.mjs"), "utf8");
     assert.doesNotMatch(source, /github\.mjs|fetch\(|method:|child_process/);
+    // judge.mjs, which it imports, takes only the branch-name check from github.mjs (#127 review).
+    const judge = readFileSync(join(ROOT, "src/agent/judge.mjs"), "utf8");
+    assert.deepEqual(
+      [...judge.matchAll(/^import .* from "\.\.\/github\.mjs";$/gm)].map((m) => m[0]),
+      ['import { isPlainBranch } from "../github.mjs";']
+    );
+    assert.doesNotMatch(judge, /fetch\(|method:|child_process/);
     for (const name of ["push(", "createPull", "merge(", "markReady", "comment("]) {
       assert.ok(!source.includes(`readers.activity.${name}`), name);
     }
