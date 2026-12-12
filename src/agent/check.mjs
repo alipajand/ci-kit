@@ -329,14 +329,25 @@ export async function agentCheck({
   }
   const classify = (subject) => classifyIdentity(subject, { current, history, mappings });
   const read = await readers.activity.pullRequest(repo, number);
-  if (read.status !== "complete") {
+  // A validated detail whose App couldn't be read beside it is still the pull request: its App is
+  // unknown, so its opener and author are never taken for the person's and the classification stays
+  // incomplete, while decisions that don't rest on the opener (an agent's approval) still stand
+  // (#126 review).
+  if (read.status !== "complete" && read.detail === undefined) {
     notes.push(`the pull request: ${read.reason}`);
     return {
       exit: 1,
       document: document({ ok: false, verdict: "unknown", grants, history: historyOf(history), decisions: [] }),
     };
   }
-  const pull = read.pull;
+  if (read.status !== "complete") notes.push(`the App the pull request was opened through: ${read.reason}`);
+  const pull =
+    read.status === "complete"
+      ? read.pull
+      : {
+          ...read.detail,
+          app: { unknown: `the App the pull request was opened through wasn't read (${read.reason})` },
+        };
   const branch = pull.head.ref;
   const sameRepository = pull.sameRepository === true;
   // A head or base branch whose name isn't plain is never read by name: the readers refuse one, so
