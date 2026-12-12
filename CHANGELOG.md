@@ -4,7 +4,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
-## 1.8.0 (2026-12-11)
+## 1.8.0 (unreleased: dated on the owner's acceptance)
 
 A feature release: R15's agent capability engine and R14's contribution planning, as optional CLI commands that no action imports ([#27](https://github.com/alipajand/ci-kit/issues/27), [#28](https://github.com/alipajand/ci-kit/issues/28), [#113](https://github.com/alipajand/ci-kit/issues/113)); release tags bound to `main`'s first-parent history ([#110](https://github.com/alipajand/ci-kit/issues/110)); and the protected verifier's recorded base ([#112](https://github.com/alipajand/ci-kit/issues/112)). It activates nothing: no ci-kit command writes for an agent, no new check is required, and the protected verifier stays off.
 

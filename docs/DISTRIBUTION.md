@@ -9,7 +9,7 @@ How ci-kit reaches its users. ci-kit is meant to ship through two more channels:
 | GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.8.0` (also `result`, `merge-conflict`, `lint`, `verify`, `policy`)                                                                                                                     |
 | CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
 | Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
-| npm: `@alipajand/ci-kit`          | Not published yet    | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
+| npm: `@alipajand/ci-kit`          | Not published        | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
 | GitHub Marketplace                | Not listed yet       | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
 
 The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](INSTALL.md#install-and-verify) section has the commands that check each channel.
@@ -76,11 +76,11 @@ The docs don't settle whether the first version of a new package can be publishe
 - The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
 - Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
 
-v1.7.0 is the proposed first npm release (v1.5.0 and v1.6.0 were released on GitHub only). It is a proposal, not an authorized publication: publishing it to npm waits for the owner's separate decision. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists. Otherwise the owner publishes v1.7.0 once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
+No version is on npm, v1.7.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-12. v1.7.0 was released on GitHub on 2026-12-05 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped, as v1.5.0 and v1.6.0 were released on GitHub only. Publishing any version to npm waits for the owner's separate decision; preparing 1.8.0 doesn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; v1.7.0's tag is already pushed, so that path can start only with 1.8.0 or a later release. Otherwise the owner publishes one version (v1.7.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
-Done once, before the first version is published to npm (proposed: v1.7.0):
+Done once, before the first version is published to npm (none is; which one goes first is the owner's decision):
 
 1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
 2. In the repository settings, create an environment named `npm`:
@@ -96,14 +96,14 @@ Done once, before the first version is published to npm (proposed: v1.7.0):
 
 **Path A: npm lets you add it before the package exists.**
 
-Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. If v1.7.0 is tagged before the npm decision, it can reach npm only through Path B.
+Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. v1.7.0 was tagged before the npm decision, so it can reach npm only through Path B; Path A starts with 1.8.0 or a later release.
 
-4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed `v1.7.0` tag.
+4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed tag of the release to publish (1.8.0 or later: v1.7.0's tag is already pushed).
 5. Approve the `npm` environment when the release workflow's "Publish to npm" job asks. If the two days pass first, delete the trusted publisher and add it again.
 
 **Path B: it needs the package to exist first.**
 
-4. Leave `NPM_PUBLISH` unset and push the signed `v1.7.0` tag. The GitHub release is created as before, and the npm job is skipped.
+4. Leave `NPM_PUBLISH` unset and push the signed tag of the version to publish. The GitHub release is created as before, and the npm job is skipped. For v1.7.0 this step is done: its tag was pushed on 2026-12-05 and the job was skipped.
 5. Download and verify the tarball with the release-tarball commands in [INSTALL.md](INSTALL.md#install-and-verify), then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
 
    <!-- doctest: skip owner: the manual first publication, path B -->
