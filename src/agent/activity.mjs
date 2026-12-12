@@ -256,7 +256,11 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
         key,
         get(`/repos/${segments(repo.name)}`, token).then(
           (body) => (body?.id === repo.id ? null : "the repository's id isn't the one the evidence is bound to"),
-          (error) => `the repository wasn't read (${failure(error)})`
+          (error) => {
+            // A failed read isn't an answer: a later read asks again (a concurrent one shares it).
+            confirmations.delete(key);
+            return `the repository wasn't read (${failure(error)})`;
+          }
         )
       );
     }
@@ -423,8 +427,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
           answer.unrecognized.push(event.name);
           continue;
         }
-        if (event.id !== undefined) {
-          const key = `${event.type}:${event.id}`;
+        // A committed event has no id: its commit is its key (#124 review).
+        const id = event.type === "committed" ? event.commit : event.id;
+        if (id !== undefined) {
+          const key = `${event.type}:${id}`;
           if (ids.has(key)) return { ...answer, status: "unknown", reason: "a timeline event is listed twice" };
           ids.add(key);
         }
@@ -516,8 +522,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
         if (["read", "none"].includes(base) && (role === null || ["read", "triage", "none"].includes(role)))
           return false;
         return "unknown";
-      } catch (error) {
-        return error?.status === 404 ? false : "unknown";
+      } catch {
+        // GitHub answers 404 for a repository the token can't see as for a missing account:
+        // it establishes nothing, so it is unknown, never "no access" (#124 review).
+        return "unknown";
       }
     },
 
@@ -532,8 +540,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
         const body = await get(`/repos/${segments(repo.name)}/compare/${sha}...${tip}?per_page=1`, token);
         if (!["ahead", "identical", "behind", "diverged"].includes(body?.status)) return "unknown";
         return (body.status === "ahead" || body.status === "identical") && body.merge_base_commit?.sha === sha;
-      } catch (error) {
-        return error?.status === 404 ? false : "unknown";
+      } catch {
+        // A 404 can mean a commit the repository lacks or a repository the token can't see: a
+        // failed read stays unknown (#124 review; the design's rule for failed reads).
+        return "unknown";
       }
     },
 
