@@ -620,7 +620,8 @@ export function readBlobAtCommit(root, sha, path) {
   if (gitRead(root, ["cat-file", "-e", object]).status !== 0) {
     return null;
   }
-  const entry = gitRead(root, ["ls-tree", "-z", "--full-tree", sha, "--", path]);
+  // Literal, as cat-file reads it: a leading ":" or a "*" in a workspace path isn't pathspec magic.
+  const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path]);
   const [mode, type] = entry.status === 0 ? entry.stdout.split("\t")[0].split(" ") : [];
   if (mode === "120000") {
     throw new Error(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);

@@ -285,6 +285,22 @@ describe("github", () => {
     assert.equal(readBlobAtCommit(root, sha, "missing.json"), null);
   });
 
+  // CodeRabbit on #133: the mode lookup reads the path literally, as cat-file does.
+  it("reads a regular file whose path has pathspec magic in it, and still refuses a link there", () => {
+    const { root } = repository({ "package.json": "{}" });
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const blob = (text) =>
+      execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: text, encoding: "utf8" }).trim();
+    git("update-index", "--add", "--cacheinfo", `100644,${blob('{"name":"colon"}')},:x/package.json`);
+    git("update-index", "--add", "--cacheinfo", `100644,${blob('{"name":"star"}')},a*/package.json`);
+    git("update-index", "--add", "--cacheinfo", `120000,${blob("../package.json")},:l/package.json`);
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "magic");
+    const sha = git("rev-parse", "HEAD");
+    assert.equal(readBlobAtCommit(root, sha, ":x/package.json"), '{"name":"colon"}');
+    assert.equal(readBlobAtCommit(root, sha, "a*/package.json"), '{"name":"star"}');
+    assert.throws(() => readBlobAtCommit(root, sha, ":l/package.json"), /is a symbolic link/);
+  });
+
   it("ignores replace refs, so nothing written to the clone can swap the config git reads (#15)", async () => {
     const { root, sha } = repository({ ".github/ci-kit.json": '{"jobs":{"a":{}}}' });
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
