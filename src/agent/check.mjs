@@ -487,12 +487,20 @@ export async function agentCheck({
     }
     again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
   }
-  // The other pull requests on the head branch: an agent that marks one of them ready, or approves
-  // or merges it, acts on the same branch, so their timelines classify this one too, and step 8
-  // judges them (#126 review). One that wasn't read completely leaves the classification incomplete.
+  // The other pull requests on the head branch: an agent that opened one of them, or marks one
+  // ready, or approves or merges it, acts on the same branch, so their openers and timelines classify
+  // this one too, as the audited pull request's own do, and steps 6 and 8 judge them (#126 review).
+  // One whose timeline wasn't read completely leaves the classification incomplete, and an App that
+  // couldn't be read is an unknown role.
   const otherTimelines = [...timelines].filter(([n]) => n !== number);
   if (otherTimelines.length > 0) {
     for (const [n, timeline] of otherTimelines) {
+      const item = listed.find((p) => p.number === n);
+      if (item !== undefined) {
+        roles.push(classify({ via: "pull-request-author", ...item.author }));
+        const app = apps.get(n);
+        if (app !== null && app !== undefined) roles.push(classify({ via: "pull-request-app", ...app }));
+      }
       roles.push(...timelineRoles(timeline, classify, `pull request #${n}'s timeline`));
       if (timeline.status !== "complete") notes.push(`pull request #${n}'s timeline: ${timeline.reason}`);
     }

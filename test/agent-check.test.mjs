@@ -252,7 +252,7 @@ function activityReader(c, overrides = {}) {
       reads.push(["pullRequest", number]);
       // Each pull request's own detail: the audited one's, or another's as the listing has it.
       const listedOne = number === pull.number ? undefined : answers.pulls?.pulls?.find((p) => p.number === number);
-      return answers.pullRequest ?? { status: "complete", pull: listedOne ?? pull };
+      return answers.pullRequestOf?.(number) ?? answers.pullRequest ?? { status: "complete", pull: listedOne ?? pull };
     },
     async timeline(repository, number) {
       reads.push(["timeline", number]);
@@ -2009,6 +2009,43 @@ describe("ci-kit agent check: hard-denied timeline actions and the branch's othe
     assert.ok(step8(document).some(([a, d, n]) => a === "pr.mark-ready" && d === "deny" && n === 8));
   });
 
+  it("an agent that only opened another pull request on the head: never not-applicable", async () => {
+    const c = scenario();
+    const p = personal(c);
+    const other = pullOf(c, { number: 8, author: AGENT, draft: true, createdAt: T(11) });
+    const { exit, document } = await check(c, {
+      activity: {
+        ...p,
+        pulls: { status: "complete", reason: null, pulls: [p.pull, other] },
+        timelines: { 7: tl([ready(PERSON)]), 8: tl([]) },
+      },
+    });
+    // The agent's draft opening of #8 is judged at step 6; within its grant, it is allowed.
+    assert.equal(document.classification.classification, "agent");
+    assert.notEqual(document.verdict, "not-applicable");
+    assert.ok(
+      byStep(document, 6).some((d) => d.action === "pr.open-draft" && d.event?.pull === 8),
+      JSON.stringify(document.decisions)
+    );
+    assert.equal(exit, document.verdict === "allow" ? 0 : 1);
+  });
+
+  it("another pull request's App that couldn't be read leaves a person's pull request unknown", async () => {
+    const c = scenario();
+    const p = personal(c);
+    const other = pullOf(c, { number: 8, author: PERSON, draft: false, createdAt: T(8) });
+    const { exit, document } = await check(c, {
+      activity: {
+        ...p,
+        pulls: { status: "complete", reason: null, pulls: [p.pull, other] },
+        timelines: { 7: tl([ready(PERSON)]), 8: tl([]) },
+        pullRequestOf: (n) => (n === 8 ? { status: "unknown", reason: "HTTP 502" } : undefined),
+      },
+    });
+    assert.notEqual(document.verdict, "not-applicable");
+    assert.equal(exit, 1);
+  });
+
   it("another pull request's timeline that wasn't read completely leaves a person's pull request unknown", async () => {
     const c = scenario();
     const p = personal(c);
@@ -2240,8 +2277,11 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
       { status: "unknown", reason: "HTTP 502", detail: { ...other, draft: false } },
     ]) {
       const { exit, document } = await run(detail);
-      assert.equal(document.classification.classification, "not-applicable");
+      // An App that couldn't be read beside the detail is an unknown opener role (#126 review).
+      assert.equal(document.classification.classification, detail.status === "complete" ? "not-applicable" : "unknown");
       assert.deepEqual([document.verdict, exit], ["unknown", 1], detail.status);
+      // With its App unread, the classification is already unknown at step 1, before step 5.
+      if (detail.status !== "complete") continue;
       assert.ok(
         byStep(document, 5).some(
           (d) =>
