@@ -861,6 +861,28 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(push.decision, "deny");
     assert.equal(push.authorization.reason, "no-grant");
     assert.equal(document.verdict, "deny");
+    // Declarations that changed between reads leave the kind unestablished, but the no-grant deny
+    // needs no kind: it stands in steps 6 and 7, without choosing a declaration (#126 review).
+    const code = { ...pullOf(c), body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] };
+    const changed = await check(c, {
+      grants: { older },
+      activity: { branchActivity, pullsAgain: { status: "complete", reason: null, pulls: [code] } },
+    });
+    assertContract("agent-check", changed.document);
+    const formers = changed.document.decisions.filter((d) => d.actor?.role === "former-agent" && d.step >= 6);
+    assert.deepEqual(
+      formers.map((d) => [d.step, d.action, d.decision, d.reason, d.authorization?.kind ?? null]),
+      [
+        [6, "branch.push-draft", "deny", "no-grant", null],
+        [6, "pr.update-draft", "deny", "no-grant", null],
+        [7, "pr.update-draft", "deny", "no-grant", null],
+      ]
+    );
+    assert.equal(changed.document.cumulative.decision, "evaluated");
+    assert.equal(changed.document.verdict, "deny");
+    // The current agent's opening, bound to the kind, stays unknown.
+    const opening = byStep(changed.document, 6).find((d) => d.action === "pr.open-draft");
+    assert.match(opening.reason, /declarations changed while they were read/);
   });
 
   it("audits an agent's push to a person's pull request: the activity actor, not the author, decides", async () => {

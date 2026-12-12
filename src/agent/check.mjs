@@ -191,6 +191,15 @@ function authorFact(pull, role, current) {
  * (`context-unknown`, after the hard denials) is `unknown`: the audit can't say the change was
  * outside the grant, only that it couldn't establish it. Both exit 1.
  */
+/**
+ * A deny the evaluator reached before its kind step (no grant, a capability not granted, a
+ * never-grantable action), which no kind could change. Asked with no kind when the declarations
+ * aren't established, it stands; anything else from that call doesn't (#126 review).
+ */
+export function kindFreeDeny(record) {
+  return record.decision !== "allow" && record.reason !== "context-unknown" && record.step < 7;
+}
+
 export function decisionOf(record) {
   if (record.decision === "allow") return { decision: "allow", withinCurrentGrant: true };
   if (record.reason === "context-unknown") return { decision: "unknown", withinCurrentGrant: null };
@@ -852,6 +861,27 @@ export async function agentCheck({
           continue;
         }
         if (declared !== null && declared.status !== "complete" && declared.status !== "deny") {
+          // A deny the evaluator reaches before any kind (a former agent's no-grant) stands; the
+          // kind-bound judgement is unknown, and no declaration is chosen (#126 review).
+          const item =
+            evaluation.action === "pr.update-draft" ? listed.find((p) => p.number === evaluation.pull) : null;
+          const opener = item === null || item === undefined ? null : openerOf(item);
+          const probe =
+            evaluation.action !== "pr.update-draft" || (opener !== null && opener.role !== "unknown")
+              ? evaluate(
+                  evaluation.action,
+                  actor,
+                  evaluation.action === "pr.update-draft"
+                    ? { ...evaluation.target, author: authorFact(item, opener, current) }
+                    : evaluation.target,
+                  await objectsOf(evaluation.objects),
+                  { kind: null }
+                )
+              : null;
+          if (probe !== null && kindFreeDeny(probe)) {
+            decisions.push({ ...shown, ...decisionOf(probe), reason: probe.reason, authorization: probe });
+            continue;
+          }
           unknownDecision(
             6,
             whose === null
@@ -969,16 +999,23 @@ export async function agentCheck({
                 : ownKind.status !== "complete" && ownKind.status !== "deny"
                   ? `the pull request's declared kind isn't established: ${ownKind.reason}`
                   : null;
+        const ownTarget = { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) };
+        // Only the kind unestablished: a deny the evaluator reaches before any kind stands, as in
+        // step 6 (#126 review).
+        if (unestablished !== null && unestablished.startsWith("the pull request's declared kind isn't established")) {
+          const probe = evaluate("pr.update-draft", actor, ownTarget, objects, { kind: null });
+          if (kindFreeDeny(probe)) {
+            // Its deny is the decision, so step 7 evaluated; a result set aside doesn't count.
+            ran = true;
+            decisions.push({ ...shown, ...decisionOf(probe), reason: probe.reason, authorization: probe });
+            continue;
+          }
+        }
         if (unestablished !== null) {
           unknownDecision(7, unestablished, shown);
           continue;
         }
-        const record = evaluate(
-          "pr.update-draft",
-          actor,
-          { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) },
-          objects
-        );
+        const record = evaluate("pr.update-draft", actor, ownTarget, objects);
         ran = true;
         decisions.push({
           ...shown,
