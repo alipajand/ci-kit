@@ -269,7 +269,7 @@ With `--pull-request`, the contract's identity must be the pull request's opener
 
 `--check` also reports what the contract's asserted `findings` raise (`findings`: review, or full verification over the derived requirement). Findings never change consistency or the verdict, and a finding that isn't as an importer writes it raises review.
 
-Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check (including a contract that isn't a JSON object); `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file or contract file that couldn't be read.
+Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check (including a contract that isn't a JSON object); `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file or contract file that couldn't be read, or an error ci-kit didn't expect. With `--json`, an error ci-kit didn't expect still prints a `ci-kit.agent-plan/v1` document, command `plan` or `check`: `ok: false`, with the error as its one problem.
 
 ### Agent findings
 
@@ -292,7 +292,7 @@ Each importer reads one pinned version of its tool's output:
 
 ci-kit's own reports are additive within version 1, so a newer 1.x report is read: a check id, class or property this version doesn't know is kept, and a diagnosis class it doesn't know raises review and full verification. The three outside tools carry no version in their output, so the importer matches exactly the pinned version's keys. Output in another version or shape is never dropped. The same goes for output that isn't strict UTF-8 JSON, or is larger than 1 MiB: each becomes one `unknown` finding that raises review. An import keeps at most 1,000 findings, plus one more that raises review for the rest. Imported text is untrusted, because a tool can quote repository content. It is redacted as `diagnose` redacts a log, kept to one line, cut to 500 characters, and never parsed. A finding can raise review or full verification and never lowers either. The code owners to ask always come from the base's CODEOWNERS, never from a finding (agent-pr-reviewer-lite's `owners` are dropped).
 
-Exit codes: `0` imported (output it couldn't read is an `unknown` finding, not an error); `2` a usage error, or a contract that isn't a strict JSON object; `4` a file that couldn't be read.
+Exit codes: `0` imported (output it couldn't read is an `unknown` finding, not an error); `2` a usage error, or a contract that isn't a strict JSON object; `4` a file that couldn't be read, or an error ci-kit didn't expect. With `--json`, an error ci-kit didn't expect still prints a `ci-kit.agent-findings/v1` document: `ok: false`, nothing imported, and the `error`.
 
 ## Run evidence
 
