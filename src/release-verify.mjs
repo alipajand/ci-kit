@@ -262,9 +262,24 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
   const tarballName = [...downloaded.keys()].find((name) => name.endsWith(".tgz"));
   const sbomName = [...attached].find((name) => name.endsWith(".cdx.json"));
   const tarballBytes = tarballName && downloaded.get(tarballName);
+  // The attached SBOM, parsed before any other gate: one that downloaded and isn't JSON is a
+  // confirmed failure of both SBOM checks, whatever else couldn't be read (the tarball, the
+  // commit, the lockfile), and the SBOM attestation checks its predicate against a parsed one
+  // whatever the lockfile check finds (#133 review).
+  const sbomBytes = sbomName ? downloaded.get(sbomName) : undefined;
   let sbomDocument;
+  let sbomBroken = false;
+  if (sbomBytes) {
+    try {
+      sbomDocument = JSON.parse(sbomBytes.toString("utf8"));
+    } catch {
+      sbomBroken = true;
+    }
+  }
 
-  if (!tarballBytes) {
+  if (sbomBroken) {
+    results.sbom = fail("the attached SBOM isn't JSON");
+  } else if (!tarballBytes) {
     results.sbom = results.assets.status === "unknown" ? unknown("no tarball read") : fail("no verified tarball");
   } else if (!sbomName) {
     results.sbom = unknown("the release has no SBOM asset (releases before 1.4.0 don't)");
@@ -277,14 +292,16 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     try {
       lockFile = await readAt({ sha: commit, path: "package-lock.json", repository });
     } catch (error) {
-      // A 404 is a missing file; anything else (no answer, a 5xx) leaves the check unknown.
-      results.sbom = requestFailed(error, "package-lock.json at the tag");
+      // A link or a submodule at the path is a confirmed failure; a 404 is a missing file;
+      // anything else (no answer, a 5xx) leaves the check unknown.
+      results.sbom = error?.notAFile
+        ? fail("package-lock.json at the tag isn't a regular file")
+        : requestFailed(error, "package-lock.json at the tag");
     }
     if (!results.sbom) {
       try {
         if (!lockFile) throw Object.assign(new Error("missing"), { missing: true });
         const tarball = readTarball(tarballBytes);
-        sbomDocument = JSON.parse(downloaded.get(sbomName).toString("utf8"));
         const check = checkSbom({
           sbom: sbomDocument,
           pkg: tarball.manifest,
@@ -307,6 +324,11 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     ["attestation", SLSA, ".sigstore.json"],
     ["sbom-attestation", CYCLONEDX, ".sbom.sigstore.json"],
   ]) {
+    if (predicateType === CYCLONEDX && sbomBroken) {
+      // Downloaded but not JSON: nothing for the predicate to match (#133 review).
+      results[id] = fail("the attached SBOM isn't JSON");
+      continue;
+    }
     if (!tarballBytes) {
       results[id] = results.assets.status === "unknown" ? unknown("no tarball read") : fail("no verified tarball");
       continue;
@@ -321,11 +343,6 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
     }
     if (predicateType === CYCLONEDX && !downloaded.has(sbomName)) {
       results[id] = unverified(sbomName);
-      continue;
-    }
-    if (predicateType === CYCLONEDX && sbomDocument === undefined) {
-      results[id] =
-        results.sbom.status === "unknown" ? unknown("the SBOM wasn't read") : fail("the SBOM can't be read");
       continue;
     }
     const bundleName = `${tarballName}${bundleSuffix}`;

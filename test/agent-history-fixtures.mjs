@@ -241,7 +241,8 @@ export function activityReader(c, overrides = {}) {
     },
     async timeline(repository, number) {
       reads.push(["timeline", number]);
-      return answers.timeline;
+      // `timelines`, when given, answers per pull request (#126 review).
+      return answers.timelines?.[number] ?? answers.timeline;
     },
     async pullCommits() {
       return answers.commits;
