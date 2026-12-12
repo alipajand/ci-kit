@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -470,22 +470,36 @@ describe("ci-kit agent check: the audit", () => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const marker = join(dir, "pull-request-code-ran");
     const script = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "");\n`;
+    const hook = ".githooks/post-checkout";
     const c = scenario({
       second: {
         "docs/guide.md": "# Guide\n",
         "scripts/postinstall.mjs": script,
         "package.json": `${JSON.stringify({ name: "app", scripts: { postinstall: "node scripts/postinstall.mjs", test: "node scripts/postinstall.mjs" } })}\n`,
-        ".githooks/post-checkout": "#!/bin/sh\nnode scripts/postinstall.mjs\n",
+        [hook]: `#!/bin/sh\n${JSON.stringify(process.execPath)} scripts/postinstall.mjs\n`,
       },
+      // Committed executable, so a checkout restores a hook Git would run (CodeRabbit, #126).
+      executable: [hook],
     });
-    chmodSync(join(c.root, ".githooks/post-checkout"), 0o755);
+    assert.match(git(c.root, "ls-tree", c.C2, "--", hook), /^100755 blob /);
     git(c.root, "config", "core.hooksPath", ".githooks");
     const { document } = await check(c);
     assert.equal(existsSync(marker), false, "the pull request's code ran");
     // The script is judged as a path outside the grant; nothing ran it.
     const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
-    // The marker is where the script writes it: running it would have made it.
+    // The control: Git itself runs the committed hook on a checkout. In a copy, switching away
+    // from the branch and back writes the marker.
+    const copy = mkdtempSync(join(tmpdir(), "ci-kit-agent-check-copy-"));
+    t.after(() => rmSync(copy, { recursive: true, force: true }));
+    git(copy, "clone", "-q", "--no-checkout", c.root, ".");
+    git(copy, "config", "core.hooksPath", ".githooks");
+    git(copy, "switch", "-q", "main");
+    assert.equal(existsSync(marker), false, "main has no hook");
+    git(copy, "switch", "-q", BRANCH);
+    assert.equal(existsSync(marker), true, "Git ran the committed post-checkout hook");
+    rmSync(marker);
+    // The marker is where the script writes it: running it by hand makes it too.
     execFileSync(process.execPath, [join(c.root, "scripts/postinstall.mjs")]);
     assert.equal(existsSync(marker), true);
   });
@@ -577,6 +591,54 @@ describe("ci-kit agent check: step 4, the declared kind", () => {
       assert.deepEqual(declaredKind(pull(body, label)), { status: "complete", kind: "documentation", reason: null });
     }
     assert.equal(declaredKind({ body: "", labels: null }).status, "unknown");
+  });
+
+  // #126 review: an unread declaration isn't a malformed one. It is unknown in steps 6 and 7, for
+  // the audited pull request too, never the evaluator's unknown-kind deny.
+  it("is unknown, never deny, in steps 6 and 7 when the audited pull request's declaration wasn't read", async () => {
+    const c = scenario();
+    const pull = { ...pullOf(c), body: null };
+    const { exit, document } = await check(c, { activity: { pull } });
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.equal(byStep(document, 4)[0].decision, "unknown");
+    const update = byStep(document, 6).find(
+      (d) => d.action === "pr.update-draft" && d.event?.kind === "push" && /#7's/.test(d.reason)
+    );
+    assert.deepEqual(
+      [update.decision, update.withinCurrentGrant, update.authorization],
+      ["unknown", null, null],
+      JSON.stringify(document.decisions, null, 2)
+    );
+    assert.equal(
+      update.reason,
+      "pull request #7's declared kind isn't established: the pull request's body or labels weren't read"
+    );
+    const cumulative = byStep(document, 7);
+    assert.deepEqual(
+      cumulative.map((d) => [d.decision, d.withinCurrentGrant, d.reason]),
+      [
+        [
+          "unknown",
+          null,
+          "the pull request's declared kind isn't established: the pull request's body or labels weren't read",
+        ],
+      ]
+    );
+    assert.ok(document.decisions.every((d) => d.decision !== "deny" && d.authorization?.reason !== "unknown-kind"));
+  });
+
+  it("still denies an agent's merge into the head when the audited declaration wasn't read", async () => {
+    const c = scenario();
+    const pull = { ...pullOf(c), body: null };
+    const branchActivity = listing(
+      entry(1, 5, "branch_creation", ZERO, c.C1),
+      entry(2, 10, "push", c.C1, c.C2),
+      entry(3, 12, "pr_merge", c.C2, c.C2)
+    );
+    const { document } = await check(c, { activity: { pull, branchActivity } });
+    const merge = byStep(document, 6).find((d) => d.action === "pr.merge");
+    assert.deepEqual([merge.decision, merge.authorization.reason], ["deny", "never-grantable"]);
+    assert.equal(document.verdict, "deny");
   });
 
   it("denies a missing kind in the audit, exit 1", async () => {
@@ -734,6 +796,239 @@ describe("ci-kit agent check: each pull request's own kind", () => {
       assert.match(theirs.reason, /#8's declared kind is denied: no ci-kit-kind: line/);
     }
     assert.deepEqual([document.verdict, exit], ["deny", 1]);
+  });
+
+  // #126 review: a push to the branch takes the kind of the pull requests open on the head when it
+  // landed, never the audited one's by default.
+  const pushOf = (document, kind = "push") =>
+    byStep(document, 6).find((d) => d.event?.kind === kind && d.action === "branch.push-draft");
+
+  it("is unknown for a push while pull requests with different kinds were open on the head", async () => {
+    const c = scenario();
+    const { document, exit } = await check(c, {
+      activity: shared(c, { body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] }),
+    });
+    const push = pushOf(document);
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization, push.reason],
+      [
+        "unknown",
+        "open-pull-requests",
+        null,
+        "the push's kind isn't established: the pull requests open on the head when it landed (#7, #8) declare different kinds",
+      ]
+    );
+    assert.notEqual(document.verdict, "allow");
+    assert.equal(exit, 1);
+  });
+
+  it("marks a push that preceded every pull request as judged by the audited pull request's kind", async () => {
+    const c = scenario();
+    const { document } = await check(c);
+    const creation = pushOf(document, "creation");
+    assert.deepEqual(
+      [creation.decision, creation.kindFrom, creation.authorization.kind],
+      ["allow", "audited-pull-request", "documentation"]
+    );
+    // The push after the opening takes the one open pull request's kind.
+    const push = pushOf(document);
+    assert.deepEqual([push.decision, push.kindFrom], ["allow", "open-pull-requests"]);
+    // Only branch pushes carry it.
+    assert.ok(
+      document.decisions.filter((d) => d.action !== "branch.push-draft").every((d) => d.kindFrom === undefined)
+    );
+  });
+
+  it("judges a push by the one pull request open on the head when it landed, not the audited one", async () => {
+    const c = scenario();
+    // #8, a code pull request, was open when the push landed at minute 10; the audited #7 opened
+    // after it, at minute 12.
+    const own = pullOf(c, { createdAt: T(12) });
+    const second = pullOf(c, {
+      number: 8,
+      createdAt: T(8),
+      body: "Code.\n\nci-kit-kind: code\n",
+      labels: ["ci-kit/kind:code"],
+    });
+    const { document } = await check(c, {
+      activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [own, second] } },
+    });
+    const push = pushOf(document);
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization.reason, push.authorization.kind],
+      ["deny", "open-pull-requests", "kind-not-granted", "code"]
+    );
+  });
+
+  it("denies a push while an open pull request's declaration is malformed, and is unknown while one wasn't read", async () => {
+    const c = scenario();
+    const malformed = await check(c, { activity: shared(c, { body: "No kind.\n", labels: [] }) });
+    const denied = pushOf(malformed.document);
+    assert.deepEqual(
+      [denied.decision, denied.kindFrom, denied.withinCurrentGrant, denied.authorization],
+      ["deny", "open-pull-requests", null, null]
+    );
+    assert.equal(denied.reason, "pull request #8's declared kind is denied: no ci-kit-kind: line in the body");
+    const unread = shared(c, {});
+    unread.pulls.pulls[1] = { ...unread.pulls.pulls[1], labels: null };
+    const { document } = await check(c, { activity: unread });
+    const unknown = pushOf(document);
+    assert.deepEqual([unknown.decision, unknown.kindFrom], ["unknown", "open-pull-requests"]);
+    assert.match(unknown.reason, /^pull request #8's declared kind isn't established/);
+  });
+
+  it("is unknown for a push whose open pull requests' declarations changed while they were read", async () => {
+    const c = scenario();
+    // The audited #7's detail declares documentation, but both listings, read later, show it
+    // declaring code, beside #8's documentation: the two never agreed at one moment.
+    const own = pullOf(c);
+    const code = { ...own, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] };
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const { document, exit } = await check(c, {
+      activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [code, second] } },
+    });
+    const push = pushOf(document);
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization, push.reason],
+      [
+        "unknown",
+        "open-pull-requests",
+        null,
+        "the push's kind isn't established: pull request #7's declarations changed while they were read",
+      ]
+    );
+    assert.notEqual(document.verdict, "allow");
+    assert.equal(exit, 1);
+    // Another pull request's declaration that changed between the two listings does the same.
+    const changed = await check(c, {
+      activity: {
+        ...shared(c, {}),
+        pullsAgain: {
+          status: "complete",
+          reason: null,
+          pulls: [own, { ...second, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] }],
+        },
+      },
+    });
+    assert.equal(
+      pushOf(changed.document).reason,
+      "the push's kind isn't established: pull request #8's declarations changed while they were read"
+    );
+    // Declarations that held across the reads still decide it.
+    assert.deepEqual([pushOf((await check(c, { activity: shared(c, {}) })).document).decision], ["allow"]);
+  });
+
+  // #126 review: an opener that can't be read hides only its own pull request's decisions.
+  it("keeps judging the branch when another pull request's opener can't be read", async () => {
+    const c = scenario();
+    // The audited agent opened #7 as a non-draft: a deny that must stay visible. #8's opener, the
+    // App it was opened through, couldn't be read.
+    const own = pullOf(c, { draft: false });
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const reader = activityReader(c, { pull: own, pulls: { status: "complete", reason: null, pulls: [own, second] } });
+    const pullRequest = reader.pullRequest;
+    reader.pullRequest = async (repository, n) =>
+      n === 8 ? { status: "unknown", reason: "HTTP 502" } : pullRequest.call(reader, repository, n);
+    const result = await agentCheck({
+      repository: REPO,
+      number: 7,
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+      env: {},
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    const { document } = result;
+    assertContract("agent-check", document);
+    const step6 = byStep(document, 6);
+    // The audited pull request's opening is still judged, and denied.
+    const opening = step6.find((d) => d.event?.kind === "opening" && d.event.pull === 7);
+    assert.deepEqual([opening.decision, opening.reason], ["deny", "an agent opened the pull request as a non-draft"]);
+    // #8's opening and its update are unknown, naming it; the branch's pushes are still judged.
+    const theirs = step6.find((d) => d.event?.kind === "opening" && d.event.pull === 8);
+    assert.deepEqual(
+      [theirs.decision, theirs.actor.role, theirs.reason],
+      ["unknown", "unknown", "pull request #8's opener couldn't be classified"]
+    );
+    const update = step6.find((d) => d.action === "pr.update-draft" && /#8's opener/.test(d.reason));
+    assert.equal(update.decision, "unknown");
+    const push = step6.find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
+    assert.equal(push.decision, "allow");
+    assert.equal(
+      step6.some((d) => /couldn't be classified$/.test(d.reason) && d.event === undefined),
+      false
+    );
+    assert.deepEqual([document.verdict, result.exit], ["deny", 1]);
+  });
+
+  it("keeps an unreadable opener's own decisions off allow, exit 1, when nothing else denies", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const reader = activityReader(c, { pulls: { status: "complete", reason: null, pulls: [own, second] } });
+    const pullRequest = reader.pullRequest;
+    reader.pullRequest = async (repository, n) =>
+      n === 8 ? { status: "unknown", reason: "HTTP 502" } : pullRequest.call(reader, repository, n);
+    const result = await agentCheck({
+      repository: REPO,
+      number: 7,
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+      env: {},
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assert.deepEqual([result.document.verdict, result.exit], ["unknown", 1]);
+    // The audited pull request's own update is still judged and allowed.
+    const ours = byStep(result.document, 6).find(
+      (d) => d.action === "pr.update-draft" && d.authorization?.target?.number === 7
+    );
+    assert.equal(ours.decision, "allow");
+  });
+
+  it("keeps step 7 off allow when the audited pull request's opener can't be classified", async () => {
+    const c = scenario();
+    const pull = { ...pullOf(c), app: { unknown: "the App wasn't read" } };
+    const { document, exit } = await check(c, { activity: { pull } });
+    assert.equal(exit, 1);
+    const cumulative = byStep(document, 7);
+    assert.ok(
+      cumulative.some(
+        (d) =>
+          d.decision === "unknown" &&
+          d.reason ===
+            "the pull request's opener couldn't be classified, so whether this agent opened it isn't established"
+      ),
+      JSON.stringify(document, null, 2)
+    );
+    assert.ok(cumulative.every((d) => d.decision !== "allow"));
+  });
+
+  // #126 review: one event's evaluations name one set of objects, resolved once.
+  it("resolves a push's objects once, however many pull requests were open on the head", async () => {
+    const c = scenario();
+    // Two pull requests open when the agent's creation landed: its branch.push-draft and both
+    // pr.update-draft decisions compare the same merge base, which GitHub is asked for once.
+    const first = pullOf(c, { createdAt: T(3) });
+    const second = pullOf(c, { number: 8, createdAt: T(4) });
+    const { document, reads } = await check(c, {
+      activity: { pull: first, pulls: { status: "complete", reason: null, pulls: [first, second] } },
+    });
+    const creation = byStep(document, 6).filter((d) => d.event?.kind === "creation");
+    assert.deepEqual(
+      creation.map((d) => [d.action, d.authorization?.target?.number ?? null]),
+      [
+        ["branch.push-draft", null],
+        ["pr.update-draft", 7],
+        ["pr.update-draft", 8],
+      ],
+      JSON.stringify(document.decisions, null, 2)
+    );
+    // Each is its own evaluator call, with its own record.
+    assert.ok(creation.every((d) => d.authorization !== null));
+    assert.equal(new Set(creation.map((d) => d.authorization)).size, 3);
+    const comparisons = reads.filter(([what, head]) => what === "mergeBase" && head === c.C1);
+    assert.equal(comparisons.length, 1, JSON.stringify(reads));
   });
 
   it("is unknown for another pull request whose declarations weren't read", async () => {
@@ -1094,6 +1389,61 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
     assert.notEqual(left.document.verdict, "allow");
   });
 
+  // #126 review: not-applicable rests on the same two listings step 5 does, read before it returns.
+  it("is unknown, never not-applicable, when the person's branch's listing changes between the two reads", async () => {
+    const c = scenario();
+    const own = personal(c).pull;
+    // An agent opens #8 on the person's branch after the first listing.
+    const opened = pullOf(c, { number: 8, createdAt: T(12), draft: false });
+    const { exit, document, reads } = await check(c, {
+      activity: { ...personal(c), pullsAgain: { status: "complete", reason: null, pulls: [own, opened] } },
+    });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.deepEqual(
+      byStep(document, 5).map((d) => d.reason),
+      ["every identity read is a person's, but a pull request was opened on the branch while it was read"]
+    );
+    // The branch's pull requests are listed twice, and no more.
+    assert.equal(reads.filter(([what]) => what === "pulls").length, 2);
+    // A draft state that changed between the listings, or a second listing that isn't complete,
+    // leaves it unknown too.
+    for (const [pullsAgain, reason] of [
+      [{ status: "complete", reason: null, pulls: [{ ...own, draft: false }] }, /#7's draft state changed/],
+      [{ status: "unknown", reason: "HTTP 502", pulls: [] }, /weren't listed again completely/],
+      [{ status: "complete", reason: null, pulls: [] }, /pull requests changed while they were read/],
+    ]) {
+      const changed = await check(c, { activity: { ...personal(c), pullsAgain } });
+      assert.deepEqual([changed.document.verdict, changed.exit], ["unknown", 1]);
+      assert.ok(
+        byStep(changed.document, 5).some((d) => reason.test(d.reason)),
+        JSON.stringify(changed.document.decisions)
+      );
+    }
+  });
+
+  // #126 review: and on the audited pull request's detail agreeing with both listings.
+  it("is unknown, never not-applicable, when the detail disagrees with both listings on the draft state", async () => {
+    const c = scenario();
+    const own = personal(c).pull;
+    // Read as a draft, then marked ready by a person before either listing.
+    const ready = { status: "complete", reason: null, pulls: [{ ...own, draft: false }] };
+    const { exit, document } = await check(c, {
+      activity: { ...personal(c), pull: { ...own, draft: true }, pulls: ready },
+    });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.deepEqual(
+      byStep(document, 5).map((d) => d.reason),
+      [
+        "every identity read is a person's, but the pull request's detail and the branch's listing disagree on its draft state",
+      ]
+    );
+    // Reads that agree stay eligible.
+    const agreed = await check(c, { activity: { ...personal(c), pull: { ...own, draft: false }, pulls: ready } });
+    assert.deepEqual([agreed.document.verdict, agreed.exit], ["not-applicable", 0]);
+  });
+
   // N3: a listing without the audited pull request doesn't describe it.
   it("is unknown when the audited pull request is missing from its branch's complete listing", async () => {
     const c = scenario();
@@ -1131,6 +1481,59 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
     );
     assert.ok(document.decisions.every((d) => d.withinCurrentGrant === null));
     assert.equal(document.verdict, "deny");
+  });
+
+  // #126 review: a default branch renamed after the grants were loaded keeps its commit, so an
+  // unchanged tip alone doesn't show the grants are the current default branch's.
+  it("is unknown when the default branch was renamed after the grants were loaded, though its tip is unchanged", async () => {
+    const c = scenario();
+    let renamed = false;
+    const load = async (args) => {
+      const loaded = await loadGrants(args);
+      renamed = true;
+      return loaded;
+    };
+    const { exit, document, reads } = await check(c, {
+      load,
+      grants: { defaultBranch: () => (renamed ? "stable" : "main") },
+    });
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.ok(
+      byStep(document, 7).some(
+        (d) =>
+          d.reason === "the grants were read from main, which is no longer the repository's default branch (stable)"
+      ),
+      JSON.stringify(document.decisions, null, 2)
+    );
+    assert.ok(document.decisions.every((d) => d.decision !== "allow" && d.withinCurrentGrant === null));
+    // A person's pull request isn't not-applicable from those grants either.
+    renamed = false;
+    const person = await check(c, {
+      load,
+      grants: { defaultBranch: () => (renamed ? "stable" : "main") },
+      activity: personal(c),
+    });
+    assert.deepEqual([person.document.verdict, person.exit], ["unknown", 1]);
+    assert.ok(byStep(person.document, 7).some((d) => /no longer the repository's default branch/.test(d.reason)));
+    // main's tip is read once, and stable's not at all: the one extra read is the repository's.
+    assert.equal(person.reads.filter(([what, name]) => what === "head" && name === "main").length, 1);
+    assert.equal(
+      person.reads.some(([what, name]) => what === "head" && name === "stable"),
+      false
+    );
+    // A repository read that fails is unknown too, never the loaded branch assumed current.
+    renamed = false;
+    const failed = await check(c, {
+      load,
+      grants: {
+        defaultBranch: () => {
+          if (renamed) throw Object.assign(new Error("HTTP 502"), { status: 502 });
+          return "main";
+        },
+      },
+    });
+    assert.deepEqual([failed.document.verdict, failed.exit], ["unknown", 1]);
+    assert.ok(byStep(failed.document, 7).some((d) => /current default branch wasn't read \(HTTP 502\)/.test(d.reason)));
   });
 
   // N5: the stale reason never prints "undefined".

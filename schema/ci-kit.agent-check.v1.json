@@ -51,7 +51,7 @@
       "items": { "type": "string" }
     },
     "verdict": {
-      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. allow also needs the head branch's activity shown complete (witness W1, which needs assumption A1) and the grants read at the default branch's current tip; otherwise a step 6 or step 7 decision is unknown, and so is every decision that would have allowed from grants a newer tip may have changed. not-applicable only when every authenticated identity is a person's, every listing was complete and the branch's listing holds the pull request, the head ref's activity has caught up with the pull request's head, witness W1 shows the head branch's history complete (assumption A1), the grants were read at the default branch's current tip, and no attribution names an agent; otherwise a step 5, 6 or 7 decision says which is missing and the verdict is unknown.",
+      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. allow also needs the head branch's activity shown complete (witness W1, which needs assumption A1) and the grants read at the default branch's current tip, from a branch that is still the repository's default; otherwise a step 6 or step 7 decision is unknown, and so is every decision that would have allowed from grants a newer tip may have changed. not-applicable only when every authenticated identity is a person's, every listing was complete and the branch's listing holds the pull request, a second listing of the branch's pull requests, read after the timelines, holds the same pull requests in the same draft states, the head ref's activity has caught up with the pull request's head, witness W1 shows the head branch's history complete (assumption A1), the grants were read at the default branch's current tip, and no attribution names an agent; otherwise a step 5, 6 or 7 decision says which is missing and the verdict is unknown.",
       "enum": ["allow", "deny", "unknown", "not-applicable"]
     },
     "grants": {
@@ -123,7 +123,7 @@
       }
     },
     "kind": {
-      "description": "Step 4: the contribution kind, from one ci-kit-kind: body line and one ci-kit/kind: label that agree on a kind the taxonomy knows.",
+      "description": "Step 4: the contribution kind, from one ci-kit-kind: body line and one ci-kit/kind: label that agree on a kind the taxonomy knows. deny for a malformed declaration; unknown when the body or labels weren't read, and then every step 6 and step 7 decision that needs the kind is unknown, never a deny.",
       "type": "object",
       "required": ["status", "kind", "reason"],
       "properties": {
@@ -170,6 +170,10 @@
             }
           },
           "action": { "type": ["string", "null"] },
+          "kindFrom": {
+            "description": "On a branch.push-draft decision for a push or a creation: where its kind came from. open-pull-requests: the agreed declared kind of the pull requests open on the head when it landed (pull requests that disagree, or one whose declaration wasn't read, make the decision unknown; a malformed one denies). audited-pull-request: no pull request was open then, so the audited pull request's kind stands in, and the decision is conditional on it.",
+            "enum": ["open-pull-requests", "audited-pull-request"]
+          },
           "actor": {
             "type": "object",
             "required": ["role", "entry"],
