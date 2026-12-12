@@ -77,7 +77,7 @@ export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, ad
 }
 
 /** The grants reads: the repository, the pull request's base, the file, and its history. */
-export function grantsReader({ base, grants = GRANTS, fileError = null, older = {} }) {
+export function grantsReader({ base, grants = GRANTS, fileError = null, older = {}, listing = null }) {
   const data = bytes(JSON.stringify(grants));
   return {
     async repository(name) {
@@ -99,7 +99,7 @@ export function grantsReader({ base, grants = GRANTS, fileError = null, older = 
       return grants === null ? null : { bytes: data, blob: gitBlobId(data) };
     },
     async fileCommits() {
-      return { items: [base, ...Object.keys(older)], complete: true, pages: 1 };
+      return listing ?? { items: [base, ...Object.keys(older)], complete: true, pages: 1 };
     },
   };
 }
