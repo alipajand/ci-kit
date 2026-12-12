@@ -17,6 +17,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { LEGACY_CONFIG_NOTICE } from "../src/config.mjs";
 import { changesOf, parseEvidence } from "../src/evidence.mjs";
 import { run } from "./cli.mjs";
 import { outputFileText, plainText } from "../src/encode.mjs";
@@ -145,6 +146,8 @@ const ACTIVE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028
  */
 const OWN_COMMANDS = [
   { name: "warning", data: /^"remerge" is disabled since ci-kit / },
+  // The fixture's config has no version key: the 1.x deprecation notice (#44), word for word.
+  { name: "notice", data: new RegExp(`^${LEGACY_CONFIG_NOTICE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) },
   {
     name: "warning",
     data: /^Couldn't tell whether the pull request conflicts \(not a pull request\); planning as usual\.$/,

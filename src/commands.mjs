@@ -8,7 +8,14 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import {
+  DEFAULT_CONFIG_PATH,
+  LEGACY_CONFIG_NOTICE,
+  isLegacyConfig,
+  knownJobs,
+  loadConfig,
+  repositoryPath,
+} from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
@@ -297,6 +304,10 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
           "The plan uses the base's copy, but once this merges, a plan, result or lint that reads the checkout fails on it."
       )
     );
+  }
+  if (isLegacyConfig(config)) {
+    // The 1.x deprecation notice (#44): a notice, never a failure, and the plan is unchanged.
+    log(workflowCommand("notice", LEGACY_CONFIG_NOTICE));
   }
   if (config.remerge) {
     // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key

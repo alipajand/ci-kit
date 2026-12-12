@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, normalizeConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, LEGACY_CONFIG_NOTICE, normalizeConfig, repositoryPath } from "./config.mjs";
 import { workflowCommand } from "./encode.mjs";
 import { loadSchema, validate as checkSchema } from "./json-schema.mjs";
 
@@ -220,6 +220,8 @@ export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.
           ? ""
           : `; ${verdict.warnings.length} schema warning(s), which "version": 1 would make errors`;
       out(printable(`validate: ${path} is valid (${which}${warned}).`));
+      // The 1.x deprecation notice (#44), in the text output only: the JSON document is unchanged.
+      if (verdict.declaredVersion === null) out(printable(`validate: ${LEGACY_CONFIG_NOTICE}`));
     }
   }
 }
