@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-draft.v1.json",
+  "title": "ci-kit agent draft --json, version 1",
+  "description": "Unreleased, R16. What `ci-kit agent draft` wrote or, with --dry-run, would write: reviewable drafts of a contribution, from a ci-kit.contribution/v1 contract, in the directory --out names. It writes nothing else: no network call, no push, no pull request, nothing applied to the working tree. ok is false when the contract or the change was refused (problems, exit 1, nothing written) or a draft couldn't be written safely (error, exit 4). Additive changes stay in version 1.",
+  "type": "object",
+  "required": ["version", "ok", "command", "dryRun", "contract", "head", "files", "problems", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": "ci-kit.agent-draft/v1" },
+    "ok": { "type": "boolean" },
+    "command": { "const": "draft" },
+    "dryRun": { "type": "boolean" },
+    "contract": {
+      "description": "The contract drafted from, once it passed every check; null when it was refused.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["digest", "kind", "repository", "base"],
+          "additionalProperties": false,
+          "properties": {
+            "digest": { "$ref": "#/$defs/digest" },
+            "kind": { "type": "string", "minLength": 1 },
+            "repository": { "type": "string", "minLength": 1 },
+            "base": {
+              "type": "object",
+              "required": ["ref", "sha"],
+              "additionalProperties": false,
+              "properties": {
+                "ref": { "type": "string", "minLength": 1 },
+                "sha": { "$ref": "#/$defs/commit" }
+              }
+            }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "head": {
+      "description": "With --head: the commit the patch and the changed paths were read at. Otherwise null.",
+      "anyOf": [{ "$ref": "#/$defs/commit" }, { "type": "null" }]
+    },
+    "files": {
+      "description": "One entry per draft, sorted by path; empty when refused.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "action", "written", "digest"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Relative to --out: one of the fixed draft names.",
+            "enum": ["pull-request.md", "comment.md", "change-summary.md", "change.patch", "adr.md", "release-notes.md"]
+          },
+          "action": {
+            "description": "create: absent, written. unchanged: already these bytes. overwrite: different, replaced (--force). kept: different, left alone.",
+            "enum": ["create", "unchanged", "overwrite", "kept"]
+          },
+          "written": {
+            "description": "Whether this run wrote the file (never with --dry-run).",
+            "type": "boolean"
+          },
+          "digest": {
+            "description": "The SHA-256 of the draft's bytes as this run rendered them.",
+            "$ref": "#/$defs/digest"
+          }
+        }
+      }
+    },
+    "problems": {
+      "description": "Why the contract or the change was refused: an invalid or edited contract, a denied capability, a change outside task.scope, a symbolic link, submodule or type change.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "error": {
+      "description": "Why a draft couldn't be written: a symbolic link on the way, a path that isn't plain, a file changed while it was written, or an I/O error.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "commit": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+  }
+}

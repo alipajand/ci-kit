@@ -61,7 +61,8 @@ export const schemaOf = (command) => `ci-kit.${command}.v1.json`;
 
 /**
  * The commands that follow these conventions, in the order the usage line lists them. `writes`
- * marks the ones that take `--dry-run`.
+ * marks the ones that take `--dry-run`: true, or for a command with subcommands the contracts of
+ * the ones that do.
  */
 export const CONVENTION_COMMANDS = [
   { name: "init", writes: true, summary: "write the starter config and workflow where they're absent" },
@@ -91,11 +92,13 @@ export const CONVENTION_COMMANDS = [
   },
   {
     name: "agent",
-    writes: false,
+    // Only `agent draft` writes (its drafts) and takes `--dry-run`: `writes` names its contract.
+    writes: ["agent-draft"],
     summary:
-      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14)",
-    // `agent check`, `agent plan` and `agent findings import` print their own documents.
-    contracts: ["agent", "agent-check", "agent-plan", "agent-findings"],
+      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14); draft: reviewable drafts from a contract; publish: what opening a draft pull request needs, then a refusal (R16)",
+    // `agent check`, `agent plan`, `agent findings import`, `agent draft` and `agent publish` print
+    // their own documents.
+    contracts: ["agent", "agent-check", "agent-plan", "agent-findings", "agent-draft", "agent-publish"],
   },
 ];
 
