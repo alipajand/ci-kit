@@ -3,7 +3,7 @@
 import { resolve } from "node:path";
 import { runLint, runMergeConflict, runPlan, runPolicyStep, runResult, runVerify } from "./commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
-import { errorText, escapeData, eventPayload, input } from "./github.mjs";
+import { errorText, escapeData, eventPayload, input, presentInput } from "./github.mjs";
 
 export function runAction(command) {
   const root = resolve(process.env.GITHUB_WORKSPACE || process.cwd());
@@ -53,6 +53,8 @@ export function runAction(command) {
           policyPath: input("policy"),
           policyRepository: input("policy-repository"),
           policyRef: input("policy-ref"),
+          // An empty value from the workflow is refused, never read as the default (full).
+          details: presentInput("details", "full"),
           payload: eventPayload(),
         });
       default:
