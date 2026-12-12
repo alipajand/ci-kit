@@ -4,7 +4,7 @@
 // `UPDATE_GOLDEN=1 node --test test/migrate-upgrade.test.mjs` rewrites the golden files.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
@@ -264,6 +264,22 @@ describe("ci-kit upgrade", () => {
     );
     assert.equal(workflowText(root), WORKFLOW);
   });
+
+  it(
+    "names a linked workflow instead of skipping it, even with no other pin (#134 review)",
+    { skip: process.platform === "win32" },
+    async () => {
+      const root = temp();
+      mkdirSync(join(root, ".github/workflows"), { recursive: true });
+      const away = temp();
+      writeFileSync(join(away, "ci.yml"), WORKFLOW);
+      symlinkSync(join(away, "ci.yml"), join(root, ".github/workflows/linked.yml"));
+      const result = await capture(runUpgrade, { argv: ["--to", TAG, "--json"], root, deps: world().deps, env: {} });
+      assert.equal(result.code, EXIT.environment);
+      assert.match(JSON.parse(result.out).error, /linked\.yml/);
+      assert.equal(readFileSync(join(away, "ci.yml"), "utf8"), WORKFLOW, "nothing is written through the link");
+    }
+  );
 
   it("refuses a repin that would grow a workflow past 1 MiB, writing nothing (#134 review)", async () => {
     const head = ["jobs:", "  changes:", "    steps:", `      - uses: o/ci-kit/plan@${OLD}`, "# "].join("\n");
