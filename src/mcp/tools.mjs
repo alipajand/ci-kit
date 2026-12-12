@@ -339,7 +339,7 @@ function explain(argv, args, ctx) {
 
 /**
  * The tools a later version may add that change the repository (R16's local drafting). This
- * version ships none: a call to one is refused, with "mutation is disabled" unless the server was
- * started with `--allow-mutation`, and with "no mutation tool in this version" when it was.
+ * version ships none, and no flag enables mutation: a call to one is refused with "mutation is
+ * disabled".
  */
 export const RESERVED_MUTATIONS = Object.freeze(["agent_draft"]);

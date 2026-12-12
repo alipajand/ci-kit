@@ -49,7 +49,7 @@
  *                          [--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>]
  *                          [--issue <n>] [--artifact <file>] [--config <path>] [--root <dir>] [--json]
  *                                     (GITHUB_TOKEN; read-only: decides, never writes; R15)
- *   ci-kit mcp [--root <dir>] [--allow-mutation]
+ *   ci-kit mcp [--root <dir>]
  *                                     (an MCP server on stdin and stdout: read-only tools, R17)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]

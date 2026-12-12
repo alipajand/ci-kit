@@ -381,18 +381,16 @@ describe("ci-kit mcp: tools/list", () => {
     }
   });
 
-  it("with --allow-mutation lists the same tools: this version has no mutation tool", () => {
-    const root = temp();
-    const plain = transcript(root, [INIT, { jsonrpc: "2.0", id: 1, method: "tools/list" }]).responses;
-    const allowed = transcript(root, [INIT, { jsonrpc: "2.0", id: 1, method: "tools/list" }], {
-      args: ["--allow-mutation"],
-    }).responses;
-    assert.deepEqual(allowed, plain);
+  it("has no --allow-mutation flag: passing it is a usage error, and nothing is served (#136 review)", async () => {
+    const errors = [];
+    assert.equal(await runMcp({ argv: ["--allow-mutation"], err: (line) => errors.push(line) }), EXIT.usage);
+    assert.match(errors[0], /unknown argument "--allow-mutation"/);
+    assert.doesNotMatch(MCP_USAGE, /allow-mutation/);
   });
 });
 
 describe("ci-kit mcp: every mutation tool is unavailable without flags", () => {
-  it("refuses each reserved mutation tool: disabled without --allow-mutation, absent with it", () => {
+  it("refuses each reserved mutation tool as disabled", () => {
     const root = temp();
     for (const name of RESERVED_MUTATIONS) {
       const off = transcript(root, [INIT, call(1, name, { path: "x" })]).responses[1];
@@ -400,16 +398,9 @@ describe("ci-kit mcp: every mutation tool is unavailable without flags", () => {
         off,
         invalidParams(
           1,
-          `mutation is disabled: ${name} changes the repository, and this server was started without --allow-mutation`,
+          `mutation is disabled: ${name} changes the repository, and this version of the server serves no mutation tool`,
           { reason: "mutation-disabled" }
         )
-      );
-      const on = transcript(root, [INIT, call(1, name, {})], { args: ["--allow-mutation"] }).responses[1];
-      assert.deepEqual(
-        on,
-        invalidParams(1, `${name} isn't in this version: it exposes no mutation tool`, {
-          reason: "no-mutation-tool",
-        })
       );
     }
   });
@@ -967,7 +958,7 @@ describe("the dispatcher", () => {
       [INIT_RESULT(), { jsonrpc: "2.0", id: 1, result: {} }]
     );
     const errors = [];
-    assert.equal(await runMcp({ argv: ["--allow-mutation", "x"], err: (line) => errors.push(line) }), EXIT.usage);
+    assert.equal(await runMcp({ argv: ["x"], err: (line) => errors.push(line) }), EXIT.usage);
     assert.match(errors[0], /unknown argument "x"/);
   });
 });
@@ -1015,7 +1006,7 @@ describe("the mutation gate", () => {
     return response.error.message;
   };
 
-  it("without --allow-mutation lists no mutation tool and refuses a call to one before anything else", async () => {
+  it("with mutation not enabled lists no mutation tool and refuses a call to one before anything else", async () => {
     const server = await serverWith({ state: assert.fail, authorize: assert.fail });
     const listed = await server.handle(message({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
     assert.ok(!listed.result.tools.some((tool) => tool.name === "fake_write"));
@@ -1023,7 +1014,7 @@ describe("the mutation gate", () => {
     assert.match(await refusal(server, { bogus: true }, "mutation-disabled"), /^mutation is disabled: fake_write/);
   });
 
-  it("with --allow-mutation lists it, and runs it only when every check passes", async () => {
+  it("with mutation enabled (tests only) lists it, and runs it only when every check passes", async () => {
     const server = await serverWith({ allowMutation: true, state: clean, authorize: allow });
     const listed = await server.handle(message({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
     const tool = listed.result.tools.find((item) => item.name === "fake_write");

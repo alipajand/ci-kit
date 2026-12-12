@@ -10,8 +10,9 @@
  *
  * The root is fixed when the server starts (`--root`, default the working directory) and every
  * tool path is resolved inside it (src/mcp/paths.mjs). Every tool reads; there is no shell or
- * command tool and no remote publication. Mutation tools are listed and callable only with
- * `--allow-mutation`, through the gate in src/mcp/gate.mjs; this version ships none.
+ * command tool and no remote publication. This version ships no mutation tool and has no flag that
+ * enables one: `createServer`'s `allowMutation` exists so the gate in src/mcp/gate.mjs is tested
+ * before a later version's first mutation tool, and nothing outside the tests sets it.
  */
 
 import { resolve as resolvePath } from "node:path";
@@ -26,7 +27,7 @@ import { OUTPUT_SCHEMA, RESERVED_MUTATIONS, TOOLS } from "./tools.mjs";
 /** The protocol versions the server speaks, newest first. */
 export const PROTOCOL_VERSIONS = Object.freeze(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 
-export const MCP_USAGE = usageText("ci-kit mcp [--root <dir>] [--allow-mutation]");
+export const MCP_USAGE = usageText("ci-kit mcp [--root <dir>]");
 
 /** The variables a tool sees: the token and the repository, from the server's own environment. */
 const TOOL_ENV = ["GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_API_URL"];
@@ -285,7 +286,7 @@ export async function runMcp({
   output = process.stdout,
   err = STDIO.err,
 } = {}) {
-  const { options, error } = parseArgs(argv, { values: ["root"], flags: ["allow-mutation"] });
+  const { options, error } = parseArgs(argv, { values: ["root"] });
   if (error) {
     err(`ci-kit mcp: ${printable(error)}`);
     err(MCP_USAGE);
@@ -295,7 +296,6 @@ export async function runMcp({
   try {
     server = createServer({
       root: options.root === undefined ? cwd : resolvePath(cwd, options.root),
-      allowMutation: options["allow-mutation"] === true,
       env,
     });
   } catch (problem) {

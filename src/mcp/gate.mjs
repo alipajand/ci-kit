@@ -2,8 +2,9 @@
  * The mutation gate of the MCP server (R17, #30). A tool that changes the repository runs only
  * when every one of these holds, checked in this order, and is refused at the first that doesn't:
  *
- * 1. The server was started with `--allow-mutation`. Without it, no mutation tool is listed, and a
- *    call to one is refused with "mutation is disabled".
+ * 1. Mutation is enabled on the server. No command-line flag enables it in this version, so no
+ *    mutation tool is listed and a call to one is refused with "mutation is disabled"; only the
+ *    tests construct a server with it enabled.
  * 2. The tool names an R15 capability (src/agent/taxonomy.mjs) whose mutation is `local`: the
  *    working tree. A remote mutation (a push, a pull request) and a write outside the tree are
  *    never served, and neither is a hard-denied capability.
@@ -37,11 +38,11 @@ export class GateError extends Error {
   }
 }
 
-/** The message for a mutation tool called on a server started without `--allow-mutation`. */
+/** The message for a mutation tool called on a server where mutation isn't enabled. */
 export const mutationDisabled = (name) =>
   new GateError(
     "mutation-disabled",
-    `mutation is disabled: ${name} changes the repository, and this server was started without --allow-mutation`
+    `mutation is disabled: ${name} changes the repository, and this version of the server serves no mutation tool`
   );
 
 /**
