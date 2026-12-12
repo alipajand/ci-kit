@@ -819,8 +819,9 @@ export function readConfigFile(root, path, { between = () => {} } = {}) {
     }
     return new GenerateError(`can't read ${path} (${error.code ?? "error"})`, EXIT.environment);
   };
+  // Identity is compared as bigints: a file id past 2^53 loses precision as a number (#106, P4).
   const check = () => {
-    const stat = lstatSync(writeTarget(root, path));
+    const stat = lstatSync(writeTarget(root, path), { bigint: true });
     if (!stat.isFile()) {
       throw new GenerateError(`${path} isn't a regular file`, EXIT.environment);
     }
@@ -844,9 +845,10 @@ export function readConfigFile(root, path, { between = () => {} } = {}) {
   }
   try {
     const opened = fstatSync(handle);
+    const id = fstatSync(handle, { bigint: true });
     const after = check();
     const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
-    if (!opened.isFile() || !same(opened, before) || !same(opened, after)) {
+    if (!opened.isFile() || !same(id, before) || !same(id, after)) {
       throw new GenerateError(`${path} changed while generate read it; run it again`, EXIT.environment);
     }
     // The plan, result and lint read the checkout's config to at most MAX_CONFIG_BYTES: one
