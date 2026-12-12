@@ -40,6 +40,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { jsonText as encodeJson, plainText } from "./encode.mjs";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -280,13 +281,21 @@ export function writeTarget(root, path) {
   return join(root, ...segments);
 }
 
-/** The text of `path` under `root`, or null when there is no such file. Other errors throw. */
+/**
+ * The text of `path` under `root`, or null when there is no such file. It reads through the bounded
+ * checkout reader (#106, P3): a symbolic link anywhere on the path, a file that isn't regular (a
+ * FIFO would block the read for good), a file larger than 1 MiB, or one replaced while it is read
+ * throws `EUNSAFE` rather than being read. The writer still re-reads every target through held
+ * directories before it publishes; this bounds what the plan reads.
+ */
 export function readTarget(root, path) {
+  writeTarget(root, path);
   try {
-    return readFileSync(writeTarget(root, path), "utf8");
+    return readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
   } catch (error) {
+    // A root that isn't there yet (the writer creates it) holds no file.
     if (error.code === "ENOENT") return null;
-    throw error;
+    throw Object.assign(new Error(error.message), { code: error.code ?? "EUNSAFE" });
   }
 }
 

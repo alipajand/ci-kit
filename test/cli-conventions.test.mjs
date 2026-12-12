@@ -17,6 +17,7 @@ import {
   jsonText,
   parseArgs,
   planWrite,
+  readTarget,
   schemaOf,
   unifiedDiff,
   writeTarget,
@@ -1032,6 +1033,34 @@ describe("the CLI commands' checkout reads (#106, P3)", () => {
     writeFileSync(join(root, "plain.json"), LEGACY);
     assert.equal(cli(["validate", "--root", root, "--config", "plain.json"]).status, EXIT.ok);
     assert.equal(cli(["validate", "--root", root, "--config", "none.json"]).status, EXIT.config);
+  });
+
+  // readTarget, the read migrate, upgrade, init and generate plan from: bounded like every other
+  // checkout read, so a FIFO can't hang a command and a huge file isn't read whole.
+  it("readTarget refuses a link, a directory, a FIFO and an oversized file, and reads a missing one as null", () => {
+    const outside = temp();
+    writeFileSync(join(outside, "x.json"), "{}");
+    const root = temp();
+    symlinkSync(join(outside, "x.json"), join(root, "linked.json"));
+    mkdirSync(join(root, "dir.json"));
+    writeFileSync(join(root, "big.json"), " ".repeat(1024 * 1024 + 1));
+    writeFileSync(join(root, "plain.json"), "{}\n");
+    for (const path of ["linked.json", "dir.json", "big.json"]) {
+      assert.throws(() => readTarget(root, path), { code: "EUNSAFE" }, path);
+    }
+    assert.equal(readTarget(root, "plain.json"), "{}\n");
+    assert.equal(readTarget(root, "none.json"), null);
+    assert.equal(readTarget(root, "none/deeper.json"), null);
+    assert.equal(readTarget(join(root, "not-yet"), "a.json"), null);
+    if (process.platform !== "win32") {
+      execFileSync("mkfifo", [join(root, "fifo.json")]);
+      assert.throws(() => readTarget(root, "fifo.json"), { code: "EUNSAFE" });
+      // migrate stops with an I/O error on a FIFO config instead of blocking on it.
+      mkdirSync(join(root, ".github"));
+      execFileSync("mkfifo", [join(root, ".github", "ci-kit.json")]);
+      const migrated = cli(["migrate", "--root", root], { timeout: 20000 });
+      assert.equal(migrated.status, EXIT.environment, migrated.stderr);
+    }
   });
 
   it("explain refuses a linked config as an I/O error", () => {

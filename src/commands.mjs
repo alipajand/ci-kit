@@ -5,7 +5,7 @@
  * require every job).
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
@@ -1071,7 +1071,8 @@ export async function runRelease({
   } else {
     let pkg;
     try {
-      pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+      // Through the bounded checkout reader (#106, P3): no link, nothing but a regular file, 1 MiB.
+      pkg = JSON.parse(readCheckoutFile(root, "package.json", { maxBytes: MAX_MANIFEST_BYTES }) ?? "");
     } catch {
       pkg = undefined;
     }
