@@ -229,7 +229,7 @@ The decision runs the evaluator's twelve checks ([the design](design/R15-agent-c
 
 ### Agent check
 
-`ci-kit agent check` (unreleased, [R15](design/R15-agent-capability-engine.md#ci-kit-agent-check-an-optional-ci-integration), [#113](https://github.com/alipajand/ci-kit/issues/113)) audits whether an agent-authored pull request stayed inside its grant, and prints a `ci-kit.agent-check/v1` document ([`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json)). It is optional and read-only: it reads GitHub's API and the git objects of a local clone, runs no code from the pull request, writes nothing, isn't a required check, and isn't connected to the protected verifier. Run it from a trusted checkout, never on `pull_request_target`.
+`ci-kit agent check` (unreleased, [R15](design/R15-agent-capability-engine.md#ci-kit-agent-check-an-optional-ci-integration), [#113](https://github.com/alipajand/ci-kit/issues/113)) audits whether an agent-authored pull request stayed inside its grant, and prints a `ci-kit.agent-check/v1` document ([`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json)). It is optional and read-only: it reads GitHub's API and the git objects of a local clone, runs no code from the pull request, writes nothing, isn't a required check, and isn't connected to the protected verifier. Run it from a trusted checkout, never on `pull_request_target`. Its token needs `contents: read`, `pull-requests: read` and `issues: read` (the timelines come from the issues API); a read the token can't make is `unknown`.
 
 <!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
 ```bash

@@ -3,8 +3,9 @@
 // with the shapes src/agent/grants.mjs, src/agent/context.mjs and src/agent/activity.mjs give.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { after } from "node:test";
 import { gitBlobId } from "../src/agent/grants.mjs";
 import { isPlainBranch } from "../src/github.mjs";
 import { gitRepository } from "./cli-helpers.mjs";
@@ -63,12 +64,19 @@ export function commit(root, files, message, executable = []) {
  * is what C2 writes, with the paths in `executable` committed as executable; `advance`, when
  * given, is a later main commit (M1) on top of M0.
  */
+// Every scenario's clone, removed when the importing file's tests end, whatever they did (#126 review).
+const clones = [];
+after(() => {
+  for (const root of clones) rmSync(root, { recursive: true, force: true });
+});
+
 export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null, executable = [] } = {}) {
   const root = gitRepository({
     "README.md": "# app\n",
     "docs/guide.md": "# Guide\n",
     ".github/workflows/ci.yml": WORKFLOW,
   });
+  clones.push(root);
   const M0 = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-qc", BRANCH);
   const C1 = commit(root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "one");
