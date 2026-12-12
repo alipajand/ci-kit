@@ -621,6 +621,13 @@ export function pathAtCommit(root, sha, path) {
 }
 
 /**
+ * The refusal of an entry at a path that isn't a regular file (a symbolic link, a submodule, a
+ * directory): a confirmed answer about the commit, not a failed read, so `notAFile` is set for a
+ * caller that reports the two apart (`ci-kit diff`, `release verify`).
+ */
+const notAFile = (message) => Object.assign(new Error(message), { notAFile: true });
+
+/**
  * The text of `path` at commit `sha`, or null when the commit has no such file. A symbolic link
  * (mode 120000) or a submodule there throws: its blob is a target path, not the file's text (#106,
  * P5).
@@ -639,10 +646,10 @@ export function readBlobAtCommit(root, sha, path) {
   }
   const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
   if (mode === "120000") {
-    throw new Error(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
+    throw notAFile(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
   }
   if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
-    throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file`);
+    throw notAFile(`${path} at ${sha.slice(0, 9)} isn't a file`);
   }
   const blob = gitRead(root, ["cat-file", "blob", oid]);
   if (blob.status !== 0) {
@@ -680,10 +687,10 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
     const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
     // A symbolic link's blob is its target path, not the file's text (#106, P5).
     if (mode === "120000") {
-      throw new Error(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
+      throw notAFile(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
     }
     if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
-      throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+      throw notAFile(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
     }
     const blob = git("cat-file", "blob", oid);
     if (blob.status !== 0) {
@@ -732,6 +739,11 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
     await get(`/repos/${repository}/commits/${sha}`, token);
     return null;
   }
+  // A directory (a listing) or an entry the API names as something else isn't a file; a file it
+  // won't return inline (too large) is no answer.
+  if (Array.isArray(body) || (typeof body?.type === "string" && body.type !== "file")) {
+    throw notAFile(`the contents API says ${path} at ${sha.slice(0, 9)} isn't a file`);
+  }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
   }
@@ -739,7 +751,7 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
   // target as a "file": an answer for another path is that, and is refused (#133 review). The git
   // reader refuses the link entry itself; this API can't show it when it reports the asked path.
   if (body.path !== undefined && body.path !== path) {
-    throw new Error(`the contents API answered for another path than ${path} at ${sha.slice(0, 9)} (a symbolic link)`);
+    throw notAFile(`the contents API answered for another path than ${path} at ${sha.slice(0, 9)} (a symbolic link)`);
   }
   const blob = typeof body.sha === "string" && /^[0-9a-f]{40,64}$/.test(body.sha) ? body.sha : "";
   // `bytes` too, for a caller that must check the encoding or the blob id itself (R15's grants).

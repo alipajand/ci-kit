@@ -379,11 +379,30 @@ describe("release verify: remote availability", () => {
     const offline = { ...deps, readAt: async () => Promise.reject(new Error("fetch failed")) };
     const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: offline }));
     assert.equal(report.sbom.status, "unknown");
-    assert.equal(report["sbom-attestation"].status, "unknown");
+    // The SBOM attestation checks its predicate against the attached SBOM, which was read, so
+    // the lockfile's read doesn't decide it (#133 review).
+    assert.equal(report["sbom-attestation"].status, "pass");
     const gone = { ...deps, readAt: async () => Promise.reject(status(404)) };
     assert.equal(
       byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: gone })).sbom.status,
       "fail"
+    );
+  });
+
+  it("fails the SBOM, never leaves it unknown, when the lockfile at the tag isn't a regular file", async () => {
+    const { deps } = world();
+    // A link or a submodule at the path: the reader's confirmed refusal (#133 review).
+    const refused = Object.assign(new Error("package-lock.json at 0123456789 is a symbolic link, not a file"), {
+      notAFile: true,
+    });
+    const linked = { ...deps, readAt: async () => Promise.reject(refused) };
+    const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: linked }));
+    assert.equal(report.sbom.status, "fail");
+    assert.match(report.sbom.detail, /^package-lock\.json at the tag isn't a regular file$/);
+    assert.equal(
+      report["sbom-attestation"].status,
+      "pass",
+      "the attached SBOM is still checked against its attestation"
     );
   });
 

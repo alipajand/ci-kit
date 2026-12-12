@@ -273,18 +273,28 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
   } else if (!commit) {
     results.sbom = noCommit();
   } else {
+    // The attached SBOM is parsed first: the SBOM attestation checks its predicate against it
+    // whatever the lockfile check finds (#133 review).
+    try {
+      sbomDocument = JSON.parse(downloaded.get(sbomName).toString("utf8"));
+    } catch {
+      sbomDocument = undefined;
+    }
     let lockFile;
     try {
       lockFile = await readAt({ sha: commit, path: "package-lock.json", repository });
     } catch (error) {
-      // A 404 is a missing file; anything else (no answer, a 5xx) leaves the check unknown.
-      results.sbom = requestFailed(error, "package-lock.json at the tag");
+      // A link or a submodule at the path is a confirmed failure; a 404 is a missing file;
+      // anything else (no answer, a 5xx) leaves the check unknown.
+      results.sbom = error?.notAFile
+        ? fail("package-lock.json at the tag isn't a regular file")
+        : requestFailed(error, "package-lock.json at the tag");
     }
     if (!results.sbom) {
       try {
         if (!lockFile) throw Object.assign(new Error("missing"), { missing: true });
+        if (sbomDocument === undefined) throw new Error("the SBOM isn't JSON");
         const tarball = readTarball(tarballBytes);
-        sbomDocument = JSON.parse(downloaded.get(sbomName).toString("utf8"));
         const check = checkSbom({
           sbom: sbomDocument,
           pkg: tarball.manifest,

@@ -279,8 +279,10 @@ describe("github", () => {
     }
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "links");
     const sha = git("rev-parse", "HEAD");
-    await assert.rejects(readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), /is a symbolic link/);
-    assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), /is a symbolic link/);
+    // `notAFile` marks the refusal as a confirmed answer, apart from a read that failed.
+    const link = (error) => /is a symbolic link/.test(error.message) && error.notAFile === true;
+    await assert.rejects(readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), link);
+    assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), link);
     assert.equal(readBlobAtCommit(root, sha, "package.json"), "{}");
     assert.equal(readBlobAtCommit(root, sha, "missing.json"), null);
   });
@@ -322,8 +324,9 @@ describe("github", () => {
       "gitlinks"
     );
     const sha = git("rev-parse", "HEAD");
-    assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), /isn't a file/);
-    assert.throws(() => readBlobAtCommit(root, sha, "web/package.json"), /isn't a file/);
+    const submodule = (error) => /isn't a file/.test(error.message) && error.notAFile === true;
+    assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), submodule);
+    assert.throws(() => readBlobAtCommit(root, sha, "web/package.json"), submodule);
     assert.equal(readBlobAtCommit(root, sha, "app/other.json"), null);
     assert.equal(readBlobAtCommit(root, sha, "package.json/x"), null);
   });
@@ -474,7 +477,7 @@ describe("github", () => {
     const args = { sha: "b".repeat(40), path: ".github/ci-kit.json", repository: "o/r" };
     await assert.rejects(
       readFileViaApi({ ...args, get: answer("other.json") }),
-      /another path than \.github\/ci-kit\.json/
+      (error) => /another path than \.github\/ci-kit\.json/.test(error.message) && error.notAFile === true
     );
     assert.equal((await readFileViaApi({ ...args, get: answer(".github/ci-kit.json") })).text, "{}");
   });
@@ -746,10 +749,28 @@ describe("github", () => {
         async () => assert.rejects(readFileAtCommit(args), pattern)
       );
     }
-    for (const body of [{ type: "dir" }, { type: "file", encoding: "none", content: "" }, [], null]) {
+    // An entry the API names as no file is a confirmed refusal (`notAFile`); a file it won't
+    // return inline, or no body, is no answer.
+    for (const body of [{ type: "dir" }, { type: "symlink" }, { type: "submodule" }, []]) {
       await withFetch(
         () => Response.json(body),
-        async () => assert.rejects(readFileAtCommit(args), /didn't return .* as a base64 file/, JSON.stringify(body))
+        async () =>
+          assert.rejects(
+            readFileAtCommit(args),
+            (error) => /isn't a file/.test(error.message) && error.notAFile === true,
+            JSON.stringify(body)
+          )
+      );
+    }
+    for (const body of [{ type: "file", encoding: "none", content: "" }, null]) {
+      await withFetch(
+        () => Response.json(body),
+        async () =>
+          assert.rejects(
+            readFileAtCommit(args),
+            (error) => /didn't return .* as a base64 file/.test(error.message) && error.notAFile === undefined,
+            JSON.stringify(body)
+          )
       );
     }
     await assert.rejects(readFileAtCommit({ ...args, repository: "" }), /no repository to ask the API/);
