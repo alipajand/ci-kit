@@ -4,6 +4,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+- **Reader hardening, P4 and P5 of [#106](https://github.com/alipajand/ci-kit/issues/106).** `readFileAtCommit` and `readBlobAtCommit` refuse a symbolic link entry (mode `120000`) explicitly, where its target path used to be read as text and failed only as JSON. `discover`'s file reads and `generate`'s config read compare file identity as bigints, as the writer does, so a device or inode number past 2^53 can't make two files compare equal. No test can make such an id; the change follows `cli.mjs`'s exact stats.
 - **Release tags must target the accepted commit on `main`'s first-parent history** ([#110](https://github.com/alipajand/ci-kit/issues/110)). v1.7.0 was tagged on the head of its release pull request (`48957f2`) instead of the merge commit the owner accepted (`09bf481`), with the same tree; nothing caught it, because every check accepted a commit merely contained in `main`.
   - `release check`'s `branch` check, and so the release workflow's check of the pushed tag, now requires HEAD to be on the branch's first-parent history.
   - The new `--commit <sha>` makes it require HEAD to be the commit you accepted.

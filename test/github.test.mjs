@@ -17,6 +17,7 @@ import {
   ghAttestationVerify,
   isTransient,
   meteredApi,
+  readBlobAtCommit,
   readFileAtCommit,
   readFileViaApi,
   runContext,
@@ -259,6 +260,29 @@ describe("github", () => {
     const head = git("rev-parse", "HEAD");
     assert.deepEqual(changedFilesBetween(root, base, head).sort(), [...names].sort());
     assert.deepEqual(changedFilesBetween(root, base, head, { threeDot: true }).sort(), [...names].sort());
+  });
+
+  // #106, P5: a symbolic link's blob is its target path. Both git readers refuse it by its mode.
+  it("refuses a symbolic link at the path in both git readers, never reading its target as text", async () => {
+    const { root } = repository({ "package.json": "{}" });
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    for (const [path, target] of [
+      [".github/ci-kit.json", '{"jobs":{}}'],
+      ["app/package.json", "../package.json"],
+    ]) {
+      const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+        cwd: root,
+        input: target,
+        encoding: "utf8",
+      }).trim();
+      git("update-index", "--add", "--cacheinfo", `120000,${blob},${path}`);
+    }
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "links");
+    const sha = git("rev-parse", "HEAD");
+    await assert.rejects(readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), /is a symbolic link/);
+    assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), /is a symbolic link/);
+    assert.equal(readBlobAtCommit(root, sha, "package.json"), "{}");
+    assert.equal(readBlobAtCommit(root, sha, "missing.json"), null);
   });
 
   it("ignores replace refs, so nothing written to the clone can swap the config git reads (#15)", async () => {

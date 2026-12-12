@@ -609,12 +609,24 @@ export function pathAtCommit(root, sha, path) {
   return { kind, files: files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
 }
 
-/** The text of `path` at commit `sha`, or null when the commit has no such file. */
+/**
+ * The text of `path` at commit `sha`, or null when the commit has no such file. A symbolic link
+ * (mode 120000) or a submodule there throws: its blob is a target path, not the file's text (#106,
+ * P5).
+ */
 export function readBlobAtCommit(root, sha, path) {
   requireCommit(root, sha);
   const object = `${sha}:${path}`;
   if (gitRead(root, ["cat-file", "-e", object]).status !== 0) {
     return null;
+  }
+  const entry = gitRead(root, ["ls-tree", "-z", "--full-tree", sha, "--", path]);
+  const [mode, type] = entry.status === 0 ? entry.stdout.split("\t")[0].split(" ") : [];
+  if (mode === "120000") {
+    throw new Error(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
+  }
+  if (type !== "blob") {
+    throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file`);
   }
   const blob = gitRead(root, ["cat-file", "blob", object]);
   if (blob.status !== 0) {
@@ -650,6 +662,10 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
       return null;
     }
     const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
+    // A symbolic link's blob is its target path, not the file's text (#106, P5).
+    if (mode === "120000") {
+      throw new Error(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
+    }
     if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
       throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
     }
