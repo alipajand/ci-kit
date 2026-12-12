@@ -56,10 +56,11 @@ A later trial on a repository older than GitHub's retention window, if one exist
 
 <!-- doctest: skip network: reads GitHub's API with a token -->
 ```bash
+token=$(gh auth token --hostname github.com) || exit 1
 staged=$(mktemp docs/evidence/activity-trial/results.XXXXXX)
-GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > "$staged" && node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$staged" && mv "$staged" docs/evidence/activity-trial/results.json || rm -f "$staged"
+GITHUB_TOKEN=$token node scripts/activity-trial.mjs > "$staged" && node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$staged" && mv "$staged" docs/evidence/activity-trial/results.json || rm -f "$staged"
 ```
 
-Each run writes its own staged file, so two runs never share one, and the run replaces the record only when the trial succeeded and its output parses as JSON. A refused, failed or interrupted run leaves the last `results.json` as it was and removes its staged file.
+Each run writes its own staged file, so two runs never share one, and the run replaces the record only when the trial succeeded and its output parses as JSON. A refused, failed or interrupted run leaves the last `results.json` as it was and removes its staged file. So does a run in which a required read failed: the trial prints nothing and exits 1, so a partial record never replaces a complete one. The token is GitHub.com's by name (`--hostname github.com`), never the default host's, which could be a GitHub Enterprise Server's, and the procedure stops when there is none.
 
 The trial reads only `https://api.github.com`. It refuses to start when `GITHUB_API_URL` names any other origin, so an inherited setting never receives the token or supplies the record.

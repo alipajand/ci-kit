@@ -5,7 +5,7 @@
 // orders, types, statuses and page shapes; no id, login, commit, branch name other than `main`,
 // or absolute time: times are kept only as differences and ages in whole days.
 //
-//   GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > "$(mktemp docs/evidence/activity-trial/results.XXXXXX)"
+//   GITHUB_TOKEN=$(gh auth token --hostname github.com) node scripts/activity-trial.mjs > "$(mktemp docs/evidence/activity-trial/results.XXXXXX)"
 //
 // then replace results.json only after a successful run (docs/evidence/activity-trial/README.md):
 // redirecting straight into the record would empty it before a refused or failed run.
@@ -49,6 +49,28 @@ export function trialOrigin(env) {
 
 // Node runs the main module from its real path, so compare real paths: a run through a linked
 // directory (macOS's /tmp, say) must still run the trial, never exit 0 having read nothing.
+/**
+ * The recorded cases whose read failed, by path: a listing `reason` of `read-failed`, as `listAll`
+ * gives it or as the activity reader words it. A cap or an anomaly is an observation the record
+ * keeps; a failed read isn't, so the trial stops before printing a record that would replace a
+ * complete one (#125 review). `errors` holds the deliberate error probes and isn't checked.
+ */
+export function failedReads(cases) {
+  const failed = [];
+  const walk = (value, path) => {
+    if (Array.isArray(value)) return value.forEach((item, at) => walk(item, `${path}[${at}]`));
+    if (value === null || typeof value !== "object") return;
+    for (const [key, item] of Object.entries(value)) {
+      if (path === "" && key === "errors") continue;
+      const where = path ? `${path}.${key}` : key;
+      if (key === "reason" && typeof item === "string" && /(^|\()read-failed\b/.test(item)) failed.push(path);
+      else walk(item, where);
+    }
+  };
+  walk(cases, "");
+  return failed;
+}
+
 const invoked = process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 const root = new URL("..", import.meta.url).href.replace(/\/$/, "");
 const { api, apiPage, listAll } = await import(`${root}/src/github.mjs`);
@@ -242,13 +264,19 @@ if (invoked) {
     cases.pullsForDeletedHead = { status: forHead.status, reason: forHead.reason, pulls: forHead.pulls.length };
   }
 
+  // A read that failed is no observation: print nothing, so the staged rerun keeps the last record.
+  const failed = failedReads({ ...cases, pullsListing: { reason: pulls.reason ?? null } });
+  if (failed.length > 0) {
+    console.error(`the activity trial stopped: a read failed (${failed.join(", ")})`);
+    process.exit(1);
+  }
   console.log(
     JSON.stringify(
       {
         recorded: new Date(now).toISOString().slice(0, 10),
         repository: name,
         repositoryAgeDays: days(now - created),
-        tokenKind: "a user token (gh auth token)",
+        tokenKind: "a user token (gh auth token --hostname github.com)",
         cases,
         requests,
       },

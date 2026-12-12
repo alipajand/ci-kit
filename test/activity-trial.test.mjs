@@ -3,7 +3,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mergedAndClosedSameSecond, TRIAL_ORIGIN, trialOrigin } from "../scripts/activity-trial.mjs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { failedReads, mergedAndClosedSameSecond, TRIAL_ORIGIN, trialOrigin } from "../scripts/activity-trial.mjs";
 
 const at = (type, ms) => ({ type, time: Date.UTC(2026, 11, 1, 10, 0, 0) + ms });
 
@@ -49,5 +54,38 @@ describe("activity trial: importing it (#125 review)", () => {
     } finally {
       globalThis.fetch = fetch;
     }
+  });
+});
+
+describe("activity trial: a failed read and a linked invocation (#125 review)", () => {
+  it("names every required read that failed, and none of the deliberate error probes", () => {
+    const cases = {
+      unfiltered: { status: "unknown", reason: "the listing wasn't read to its end (read-failed, HTTP 502)" },
+      listAllUnfiltered: { complete: false, reason: "read-failed" },
+      smallPages: { complete: false, reason: "cap" },
+      mergedTimelines: [{ timeline: "complete" }, { reason: "read-failed" }],
+      errors: { reason: "read-failed" },
+    };
+    assert.deepEqual(failedReads(cases), ["unfiltered", "listAllUnfiltered", "mergedTimelines[1]"]);
+    assert.deepEqual(failedReads({ smallPages: { reason: "cap" }, listAllUnfiltered: { reason: null } }), []);
+  });
+
+  it("runs the trial when invoked through a linked directory, reaching the origin check", (t) => {
+    const scripts = dirname(realpathSync(fileURLToPath(new URL("../scripts/activity-trial.mjs", import.meta.url))));
+    const base = mkdtempSync(join(tmpdir(), "ci-kit-trial-"));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const linked = join(base, "scripts");
+    try {
+      symlinkSync(scripts, linked, "junction");
+    } catch (error) {
+      return t.skip(`can't make a directory link here (${error.code})`);
+    }
+    const run = spawnSync(process.execPath, [join(linked, "activity-trial.mjs")], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_API_URL: "https://ghe.example.com/api/v3", GITHUB_TOKEN: "" },
+    });
+    // The old guard compared a resolved path with the real one: it exited 0 having run nothing.
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /the activity trial reads only https:\/\/api\.github\.com/);
   });
 });
