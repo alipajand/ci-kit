@@ -34,9 +34,11 @@
  * whether a historical change falls within the current grant (`withinCurrentGrant`), never whether
  * it was authorized when it happened. Anything that can't be read or ordered is `unknown`.
  *
- * Step 7 reports the current-base verdict. The landing-base verdict is enforced on the write path
- * (revalidation's post-push check), not preserved in this audit, so after the base moves the two
- * can differ.
+ * Step 7 reports its own check, against the base branch's tip when the audit runs. The verdict
+ * against the base a push landed on is the write path's (revalidation's post-push confirmation),
+ * which reports it; this audit doesn't preserve it, so after the base moves the two can differ: an
+ * out-of-grant path that later lands on the base can make step 7 allow while step 6 still denies
+ * the push that carried it.
  */
 
 import { verifierImplementation } from "../implementation.mjs";
