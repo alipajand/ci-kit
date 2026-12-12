@@ -527,6 +527,51 @@ describe("agent revalidation: after a write", () => {
   });
 });
 
+describe("agent revalidation: an out-of-grant landing, then a base advance (#113 finding 3)", () => {
+  // The agent's push C1..C2 adds README.md, outside its documentation grant. A person later lands
+  // the same README.md on main (M1), so against the current base the cumulative change no longer
+  // holds it: agent check's step 7 then allows against M1 and names it (test/agent-check.test.mjs,
+  // "reports the current-base verdict…"). The write path decided at landing and keeps that decision.
+  const agentReadme = { "README.md": "# app, edited by an agent\n" };
+
+  it("stops at landing, judged against the base the push landed on", async () => {
+    const c = ready({ second: agentReadme });
+    const atLanding = await confirm({
+      repository: REPO,
+      actor: ACTOR,
+      branch: BRANCH,
+      head: c.C2,
+      kind: "documentation",
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: activityReader(c) },
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assert.equal(atLanding.checks[0].base, c.M0);
+    assert.equal(atLanding.decision, "deny", JSON.stringify(atLanding.reasons));
+  });
+
+  it("allows no further write once the base has advanced to include the path", async () => {
+    const c = ready({ second: agentReadme, advance: agentReadme });
+    const next = await run(c, { grants: { base: c.M1 } });
+    // Against M1 the cumulative change no longer holds README.md, and the next push's own objects
+    // are inside the grant: neither stops it.
+    const byCheck = Object.fromEntries(next.checks.map((check) => [check.check, check.decision]));
+    assert.deepEqual(byCheck, { push: "allow", update: "allow", cumulative: "allow" });
+    assert.equal(next.checks.find((check) => check.check === "cumulative").base, c.M1);
+    // The landed push's deny is still a block until a person acknowledges it.
+    assert.equal(next.decision, "deny");
+    const landed = next.blocks.filter((block) => block.event.kind === "push" && block.event.entry === 2);
+    assert.deepEqual(
+      landed.map((block) => [block.action, block.reason, block.clearance.status]),
+      [
+        ["branch.push-draft", "path-not-granted", "blocking"],
+        ["pr.update-draft", "path-not-granted", "blocking"],
+      ]
+    );
+  });
+});
+
 describe("agent revalidation: blocks", () => {
   it("says what a block is about, and whether its event is established", () => {
     const pushEvent = { kind: "push", time: T(10), entry: { id: 2, after: "c".repeat(40) } };

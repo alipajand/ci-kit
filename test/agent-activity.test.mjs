@@ -412,6 +412,17 @@ describe("agent activity: one pull request", () => {
       pages: { [path]: { body: [], next: `${API}/repositories/4242/issues/3/timeline?per_page=100&page=2` } },
     }).reader.timeline(REPO, 3);
     assert.equal(capped.status, "unknown");
+    // A later page that fails leaves the timeline unknown, with the events already read kept and
+    // validated, so an agent's action on them is still judged (#126 review).
+    const partial = await reader({
+      pages: { [path]: { body: events, next: `${API}/repositories/4242/issues/3/timeline?per_page=100&page=2` } },
+    }).reader.timeline(REPO, 3);
+    assert.equal(partial.status, "unknown");
+    assert.deepEqual(
+      partial.events.map((event) => event.type),
+      ["ready_for_review", "committed"]
+    );
+    assert.deepEqual(partial.unrecognized, ["copilot_magic"]);
     const twice = await reader({ pages: { [path]: { body: [events[1], events[1]], next: null } } }).reader.timeline(
       REPO,
       3

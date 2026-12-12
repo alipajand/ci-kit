@@ -432,7 +432,8 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
       const mismatch = await confirm(repo);
       if (mismatch) return { ...answer, status: "unknown", reason: mismatch };
       const listing = await list(`/repos/${segments(repo.name)}/issues/${number}/timeline`, repo);
-      if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
+      // The pages read before a later one failed are still validated and kept, so an agent's
+      // approval on them is judged; the timeline stays unknown (#126 review).
       const ids = new Set();
       for (const raw of listing.items) {
         const event = timelineEvent(raw);
@@ -452,6 +453,7 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
         answer.events.push(event);
       }
       answer.unrecognized = [...new Set(answer.unrecognized)].sort();
+      if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
       return { ...answer, status: "complete", reason: null };
     },
 

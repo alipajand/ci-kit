@@ -1,0 +1,126 @@
+{
+  "version": "ci-kit.contribution/v1",
+  "repository": {
+    "name": "acme/app",
+    "id": 42
+  },
+  "base": {
+    "ref": "main",
+    "sha": "3c5ac5c32ac879a3ec56032bcefe92b49ada6f7a"
+  },
+  "ciKit": {
+    "version": "<ci-kit version>",
+    "commit": null
+  },
+  "taxonomy": {
+    "version": "ci-kit.agent-taxonomy/v1",
+    "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+  },
+  "policies": [
+    {
+      "kind": "agent-grants",
+      "path": ".github/ci-kit-agents.json",
+      "source": "base",
+      "digest": "sha256:1b4990d0400cb1611b88a3a227e2db2329e53c9859d4bba95bf9787a075bba53"
+    },
+    {
+      "kind": "config",
+      "path": ".github/ci-kit.json",
+      "source": "base",
+      "digest": "sha256:7ce7ce57611abd92f00233413dca370a1429d467d933183d2bde9292eb469478"
+    },
+    {
+      "kind": "codeowners",
+      "path": ".github/CODEOWNERS",
+      "source": "base",
+      "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
+    }
+  ],
+  "agent": {
+    "identity": {
+      "type": "user",
+      "id": 1234567,
+      "authenticated": true
+    },
+    "attribution": []
+  },
+  "capabilities": [
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "draft.local",
+      "decision": "allow",
+      "digest": "sha256:cd8a8537b5ce76c38a076ba94987a78f11a8e550d7afcdafaf2e048eb6856760"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "branch.push-draft",
+      "decision": "allow",
+      "digest": "sha256:fd8fd9194975dea4d9fa5d4e0e4211e601c3def24761c3c7597a362e1caaced2"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "pr.open-draft",
+      "decision": "allow",
+      "digest": "sha256:e392de9d6d2c1ab6a0b4f5167d2325c24538c735d97cc8e342922ec45c5c02a1"
+    }
+  ],
+  "task": {
+    "issue": {
+      "number": 27
+    },
+    "kind": "release-preparation",
+    "scope": [
+      "CHANGELOG.md"
+    ],
+    "branch": "agent/release-preparation"
+  },
+  "affected": {
+    "workspaces": [],
+    "components": [],
+    "uncertain": false
+  },
+  "exclusions": [],
+  "verification": {
+    "required": {
+      "mode": "full",
+      "basis": "full",
+      "jobs": [
+        "db",
+        "docs",
+        "infra",
+        "test"
+      ],
+      "alwaysRun": [],
+      "kindFloor": "full"
+    },
+    "evidence": [],
+    "recomputation": "not-active"
+  },
+  "review": {
+    "required": [
+      {
+        "path": "CHANGELOG.md",
+        "owners": [
+          "@acme/maintainers"
+        ]
+      }
+    ],
+    "independent": {
+      "required": true,
+      "excluded": [
+        "author",
+        "known-agents",
+        "dispatcher"
+      ]
+    },
+    "ownerReview": null,
+    "policyChange": false
+  },
+  "plan": {
+    "provenance": "agent",
+    "steps": []
+  },
+  "findings": [],
+  "drafts": [],
+  "digest": "sha256:d15cfb882880bb703c04de23fdb476e2bab8d2a4e950982b01334c90d0e74a2b"
+}
