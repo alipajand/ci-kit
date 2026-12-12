@@ -5,7 +5,10 @@
 // orders, types, statuses and page shapes; no id, login, commit, branch name other than `main`,
 // or absolute time: times are kept only as differences and ages in whole days.
 //
-//   GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > docs/evidence/activity-trial/results.json
+//   GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > docs/evidence/activity-trial/results.json.new
+//
+// then replace results.json only after a successful run (docs/evidence/activity-trial/README.md):
+// redirecting straight into the record would empty it before a refused or failed run.
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 

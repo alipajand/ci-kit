@@ -56,7 +56,9 @@ A later trial on a repository older than GitHub's retention window, if one exist
 
 <!-- doctest: skip network: reads GitHub's API with a token -->
 ```bash
-GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > docs/evidence/activity-trial/results.json
+GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > docs/evidence/activity-trial/results.json.new && node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' docs/evidence/activity-trial/results.json.new && mv docs/evidence/activity-trial/results.json.new docs/evidence/activity-trial/results.json
 ```
+
+Each run writes a staged copy and replaces the record only when the trial succeeded and its output parses as JSON. A refused, failed or interrupted run leaves the last `results.json` as it was. Delete the leftover `results.json.new` afterwards.
 
 The trial reads only `https://api.github.com`. It refuses to start when `GITHUB_API_URL` names any other origin, so an inherited setting never receives the token or supplies the record.
