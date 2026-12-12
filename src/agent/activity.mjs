@@ -42,6 +42,10 @@ export const TIMELINE_EVENTS = Object.freeze([
   // the replay must see, whether or not a `base_ref_changed` comes with it (#125 review).
   "automatic_base_change_succeeded",
   "review_dismissed",
+  // Enabling auto-merge and adding to a merge queue are pr.merge, hard-denied: their actors are read
+  // so `agent check` can judge them (#126 review).
+  "auto_merge_enabled",
+  "added_to_merge_queue",
 ]);
 
 /**
@@ -50,12 +54,10 @@ export const TIMELINE_EVENTS = Object.freeze([
  * `unknown` wherever the draft or open state matters, since a new event could be a transition.
  */
 export const TIMELINE_IGNORED = Object.freeze([
-  "added_to_merge_queue",
   "added_to_project",
   "added_to_project_v2",
   "assigned",
   "auto_merge_disabled",
-  "auto_merge_enabled",
   "auto_rebase_enabled",
   "auto_squash_enabled",
   "automatic_base_change_failed",

@@ -70,6 +70,55 @@ import { isKnownKind } from "./taxonomy.mjs";
 /** The timeline events step 8 judges, whose actors step 1 classifies. */
 const DRAFT_TRANSITIONS = new Set(["ready_for_review", "convert_to_draft"]);
 
+/** The roles a hard-denied timeline action counts for: an agent's, current or former. */
+const AGENT_ACTOR_ROLES = new Set(["current-agent", "former-agent"]);
+/** The roles whose ready transition is a deny, as replay's readyTransitions judges them. */
+const READY_AGENT_ROLES = new Set(["current-agent", "former-agent", "agent-unmatched"]);
+
+/**
+ * The hard-denied capability a timeline event exercises, or null: an approving review is
+ * `pr.approve`; a merge, enabling auto-merge and adding to a merge queue are `pr.merge` (#126
+ * review). No grant enables either, so an agent's is a deny whatever its kind.
+ */
+export function hardDeniedAction(event) {
+  if (event?.type === "reviewed") return String(event.state ?? "").toLowerCase() === "approved" ? "pr.approve" : null;
+  if (event?.type === "merged" || event?.type === "auto_merge_enabled" || event?.type === "added_to_merge_queue")
+    return "pr.merge";
+  return null;
+}
+
+/**
+ * The roles one timeline adds to step 1 (#113 review, finding B; #126 review): every draft
+ * transition's actor, whoever it is, and the actor of each hard-denied action when it is an agent's
+ * (current or former) or can't be classified. A review bot no grant names, or a person, reviewing
+ * or merging doesn't classify the pull request: such bots are on many people's pull requests. A
+ * relevant event without an actor, or an event ci-kit doesn't recognize, is an unknown role.
+ */
+function timelineRoles(timeline, classify, label) {
+  const roles = [];
+  if (timeline?.status !== "complete") return roles;
+  for (const event of timeline.events) {
+    const transition = DRAFT_TRANSITIONS.has(event.type);
+    const denied = hardDeniedAction(event) !== null;
+    if (!transition && !denied) continue;
+    if (event.actor === undefined) {
+      roles.push(classify({ via: "timeline-actor", unknown: `${label}: a ${event.type} event without an actor` }));
+      continue;
+    }
+    const role = classify({ via: "timeline-actor", ...event.actor });
+    if (transition || AGENT_ACTOR_ROLES.has(role.role) || role.role === "unknown") roles.push(role);
+  }
+  for (const name of timeline.unrecognized) {
+    roles.push(
+      classify({
+        via: "timeline-actor",
+        unknown: `${label}: the actor of an unrecognized timeline event (${name}) isn't read`,
+      })
+    );
+  }
+  return roles;
+}
+
 export const CHECK_CONTRACT = "ci-kit.agent-check/v1";
 
 /** The most pull requests one head branch may have before the audit is `unknown`. */
@@ -324,19 +373,13 @@ export async function agentCheck({
   for (const entry of activity.entries ?? []) roles.push(classify({ via: "activity-actor", ...entry.actor }));
   // The actors of the timeline's draft transitions: whoever marked it ready or converted it to a
   // draft. An agent that acts only there is still on the pull request, so step 8 must judge it
-  // (#113 review, finding B). Reviews, closes and reopens aren't transitions step 8 judges, and a
-  // review bot no grant names is on many people's pull requests, so their actors don't classify it.
-  // An event ci-kit doesn't recognize may be an agent's transition, and its actor isn't read, so it
-  // leaves the classification unknown.
-  for (const event of ownTimeline.status === "complete" ? ownTimeline.events : []) {
-    if (!DRAFT_TRANSITIONS.has(event.type) || event.actor === undefined) continue;
-    roles.push(classify({ via: "timeline-actor", ...event.actor }));
-  }
-  for (const name of ownTimeline.status === "complete" ? ownTimeline.unrecognized : []) {
-    roles.push(
-      classify({ via: "timeline-actor", unknown: `the actor of an unrecognized timeline event (${name}) isn't read` })
-    );
-  }
+  // (#113 review, finding B). So is an agent that approves or merges it, or enables auto-merge or
+  // adds it to a merge queue: those are hard-denied (#126 review). A person's or an unnamed review
+  // bot's review, and closes and reopens, don't classify it: such bots are on many people's pull
+  // requests. An event ci-kit doesn't recognize may be an agent's transition, and its actor isn't
+  // read, so it leaves the classification unknown. The other pull requests on the branch add their
+  // timelines' roles once those are read, below.
+  roles.push(...timelineRoles(ownTimeline, classify, "the pull request's timeline"));
   const slugs = history.identities.filter((identity) => identity.type === "app").map((identity) => identity.appSlug);
   const attribution = attributionOf({
     messages: commits.status === "complete" ? commits.commits.map((commit) => commit.message) : null,
@@ -344,7 +387,7 @@ export async function agentCheck({
     body: pull.body,
     slugs,
   });
-  const classification = classifyPullRequest({
+  let classification = classifyPullRequest({
     roles,
     // The branch's pull requests too: one a fork may hold, unlisted, can't leave it not-applicable
     // (#126 review).
@@ -443,6 +486,31 @@ export async function agentCheck({
       if (detail !== undefined) details.set(item.number, detail);
     }
     again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
+  }
+  // The other pull requests on the head branch: an agent that marks one of them ready, or approves
+  // or merges it, acts on the same branch, so their timelines classify this one too, and step 8
+  // judges them (#126 review). One that wasn't read completely leaves the classification incomplete.
+  const otherTimelines = [...timelines].filter(([n]) => n !== number);
+  if (otherTimelines.length > 0) {
+    for (const [n, timeline] of otherTimelines) {
+      roles.push(...timelineRoles(timeline, classify, `pull request #${n}'s timeline`));
+      if (timeline.status !== "complete") notes.push(`pull request #${n}'s timeline: ${timeline.reason}`);
+    }
+    classification = classifyPullRequest({
+      roles,
+      complete:
+        activity.status === "complete" &&
+        pulls.status === "complete" &&
+        commits.status === "complete" &&
+        ownTimeline.status === "complete" &&
+        otherTimelines.every(([, timeline]) => timeline.status === "complete"),
+      history,
+      attribution,
+    });
+    summary.classification = {
+      ...classification,
+      attribution: { claimed: attribution.claimed, claims: attribution.claims },
+    };
   }
   // Whether the second listing holds the same pull requests as the first: null when it does or
   // wasn't read completely, else what changed.
@@ -1028,19 +1096,54 @@ export async function agentCheck({
     }
   }
 
-  // Step 8: the ready transitions.
+  // Step 8: the ready transitions, and the hard-denied actions in the timelines (#126 review).
+  const denyAt = (action, reason, event, pullNumber) =>
+    decisions.push({
+      step: 8,
+      action,
+      decision: "deny",
+      reason,
+      withinCurrentGrant: false,
+      authorization: null,
+      event: { kind: "timeline", timelineEvent: event, pull: pullNumber },
+    });
   for (const result of readyTransitions(pull, own.draft, roleOf)) {
     if (result.status === "unknown") {
       unknownDecision(8, result.reason);
     } else if (result.decision === "deny") {
-      decisions.push({
-        step: 8,
-        action: "pr.mark-ready",
-        decision: "deny",
-        reason: result.reason,
-        withinCurrentGrant: false,
-        authorization: null,
-      });
+      denyAt("pr.mark-ready", result.reason, result.event, number);
+    }
+  }
+  // An agent's ready transition is a deny whatever the draft history's alternation: when that
+  // history couldn't be established, the timeline's own events still show it (#126 review).
+  const ownJudged = own.draft.status === "complete";
+  for (const [n, timeline] of timelines) {
+    if (timeline?.status !== "complete") {
+      if (n !== number) unknownDecision(8, `pull request #${n}'s timeline wasn't read completely`);
+      continue;
+    }
+    for (const event of timeline.events) {
+      // The audited pull request's ready transitions were judged above from its draft history,
+      // when that history was established.
+      const ready = event.type === "ready_for_review";
+      const action = ready ? (n !== number || !ownJudged ? "pr.mark-ready" : null) : hardDeniedAction(event);
+      if (action === null) continue;
+      const role = event.actor === undefined ? { role: "unknown" } : roleOf(event.actor);
+      const where = n === number ? "the pull request" : `pull request #${n}`;
+      // A ready transition by any agent identity, as readyTransitions judges it; an approval or a
+      // merge by a current or former agent, so an unnamed review bot's approval isn't one.
+      if ((ready ? READY_AGENT_ROLES : AGENT_ACTOR_ROLES).has(role.role)) {
+        denyAt(
+          action,
+          `an agent identity's ${event.type} on ${where} (${action}, which no grant enables)`,
+          event.id,
+          n
+        );
+      } else if (role.role === "unknown") {
+        unknownDecision(8, `the actor of a ${event.type} on ${where} couldn't be classified`, {
+          event: { kind: "timeline", timelineEvent: event.id, pull: n },
+        });
+      }
     }
   }
 
