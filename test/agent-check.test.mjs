@@ -663,3 +663,18 @@ describe("ci-kit agent check: timeline-only actors (finding B)", () => {
     assert.equal(reads.filter(([what, number]) => what === "timeline" && number === 7).length, 1);
   });
 });
+
+// #122 review: the classification takes the grants file's history. An agent pull request whose
+// history wasn't read completely is still an agent's, and can't end allowed.
+describe("ci-kit agent check: an incomplete grants history", () => {
+  it("classifies the agent's pull request as agent, incomplete, and never allows it", async () => {
+    const c = scenario();
+    const listing = { items: [c.M0], complete: false, pages: 1, reason: "cap" };
+    const { exit, document } = await check(c, { grants: { listing } });
+    assert.equal(document.history.status, "unknown");
+    assert.deepEqual([document.classification.classification, document.classification.complete], ["agent", false]);
+    assert.ok(byStep(document, 1).some((d) => d.decision === "unknown"));
+    assert.notEqual(document.verdict, "allow");
+    assert.equal(exit, 1);
+  });
+});

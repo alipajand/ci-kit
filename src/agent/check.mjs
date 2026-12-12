@@ -265,6 +265,7 @@ export async function agentCheck({
   const classification = classifyPullRequest({
     roles,
     complete: activity.status === "complete" && commits.status === "complete" && ownTimeline.status === "complete",
+    history,
     attribution,
   });
   for (const [what, answer] of [

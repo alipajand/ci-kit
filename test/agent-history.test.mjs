@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { apiGrantsReader, gitBlobId } from "../src/agent/grants.mjs";
 import { HISTORY_LIMITS, identitiesIn, loadGrantsHistory, mergeIdentities, versionOf } from "../src/agent/history.mjs";
 import { DOCS_BOT, GRANTS, SHA, TRIAGE, bytes } from "./agent-fixtures.mjs";
@@ -81,12 +81,28 @@ describe("agent grants history: versions", () => {
 
   it("merges identities and records conflicting mappings", () => {
     const app = { type: "app", appId: 1, appSlug: "a", botUserId: 10 };
-    assert.deepEqual(mergeIdentities([app, { ...app, botUserId: null }]), { identities: [app], conflicts: [] });
+    assert.deepEqual(mergeIdentities([app, { ...app, botUserId: null }]), {
+      identities: [app],
+      conflicts: [],
+      conflictAccounts: [],
+    });
     assert.deepEqual(mergeIdentities([{ ...app, botUserId: null }, app]).identities, [app]);
     assert.deepEqual(mergeIdentities([app, { ...app, botUserId: 11 }]).conflicts, ["app:1"]);
     assert.deepEqual(mergeIdentities([app, { ...app, appSlug: "b" }]).conflicts, ["app:1"]);
     // One account id that is both a person's entry and an App's bot account.
     assert.deepEqual(mergeIdentities([app, { type: "user", userId: 10 }]).conflicts, ["app:1", "user:10"]);
+  });
+
+  // #122 review: every account a conflicting record named is kept, not only the merged one.
+  it("keeps every account id a conflicting App named, and checks collisions against all of them", () => {
+    const app = { type: "app", appId: 1, appSlug: "a", botUserId: 10 };
+    const moved = mergeIdentities([app, { ...app, botUserId: 11 }]);
+    assert.deepEqual(moved.identities, [app]);
+    assert.deepEqual(moved.conflictAccounts, [10, 11]);
+    // Account 11 was the App's only in a later version; a user entry with it collides too.
+    const shared = mergeIdentities([app, { ...app, botUserId: 11 }, { type: "user", userId: 11 }]);
+    assert.deepEqual(shared.conflicts, ["app:1", "user:11"]);
+    assert.deepEqual(shared.conflictAccounts, [10, 11]);
   });
 });
 
@@ -272,6 +288,17 @@ describe("agent grants history: the trusted source", () => {
 });
 
 describe("agent grants history: the API reader", () => {
+  // The fixtures are api.github.com's: a GITHUB_API_URL the suite inherits must not change them.
+  let inherited;
+  before(() => {
+    inherited = process.env.GITHUB_API_URL;
+    delete process.env.GITHUB_API_URL;
+  });
+  after(() => {
+    if (inherited === undefined) delete process.env.GITHUB_API_URL;
+    else process.env.GITHUB_API_URL = inherited;
+  });
+
   it("lists the file's commits from the trusted commit, every page, bound to the repository's id", async () => {
     const asked = [];
     const r = apiGrantsReader({
@@ -303,5 +330,46 @@ describe("agent grants history: no other source", () => {
       code,
       /process\.env|node:fs|node:http|node:https|node:net|fetch\(|node:child_process|github\.mjs/
     );
+  });
+});
+
+describe("agent grants history: the independent review (#122)", () => {
+  it("reads a redirect's fields as strings only, and never throws on another type", () => {
+    const odd = versionOf(bytes({ version: 1, agents: [], source: { repository: { toString: 0 }, ref: SHA("a") } }));
+    assert.equal(odd.kind, "invalid");
+    assert.equal(odd.redirect, null);
+    const ref = versionOf(bytes({ version: 1, agents: [], source: { repository: "acme/policy", ref: [SHA("a")] } }));
+    assert.equal(ref.redirect, null);
+    // A well-formed redirect in an otherwise invalid file is still followed.
+    const kept = versionOf(bytes({ version: 1, agents: [], source: { repository: "acme/policy", ref: SHA("a") } }));
+    assert.deepEqual(kept.redirect, { repository: "acme/policy", ref: SHA("a") });
+  });
+
+  it("is unknown for a version whose bytes aren't the blob its tree names", async () => {
+    const r = reader({
+      "acme/app": { id: BASE.id, history: { [SHA("1")]: [SHA("1")] }, files: { [SHA("1")]: withAgents(DOCS_BOT) } },
+    });
+    const file = r.file;
+    r.file = async (...args) => {
+      const answer = await file(...args);
+      return { ...answer, bytes: bytes(withAgents(DOCS_BOT, TRIAGE)) };
+    };
+    const history = await loadGrantsHistory({ load: load(), reader: r });
+    assert.equal(history.status, "unknown");
+    assert.match(history.reason, /isn't the blob its tree names/);
+  });
+
+  it("limits distinct identities, so versions that keep naming the same ones stay readable", async () => {
+    const many = Array.from({ length: 60 }, (_, n) => ({
+      ...TRIAGE,
+      id: `agent-${n}`,
+      identity: { type: "user", userId: 1000 + n },
+    }));
+    const commits = Array.from({ length: 17 }, (_, n) => (n + 1).toString(16).padStart(40, "0"));
+    const files = Object.fromEntries(commits.map((sha) => [sha, withAgents(...many)]));
+    const r = reader({ "acme/app": { id: BASE.id, history: { [commits[0]]: commits }, files } });
+    const history = await loadGrantsHistory({ load: load(commits[0]), reader: r });
+    assert.equal(history.status, "complete", history.reason);
+    assert.equal(history.identities.length, 60);
   });
 });
