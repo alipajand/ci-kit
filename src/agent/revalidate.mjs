@@ -524,7 +524,9 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
       const objects = tip === null ? "unknown" : objectsFor(tip, event.entry.after);
       // A comparison that couldn't be read is a check to retry, never a block: only a deny from a
       // base that was read stops the branch until it is acknowledged (#127 review).
-      if (objects === "unknown") {
+      const unreadable =
+        objects === "unknown" || (Array.isArray(objects) && objects.some((o) => o?.content?.encoding === "unknown"));
+      if (unreadable) {
         unreadLandings.push({
           check: "landing",
           pull: number,
