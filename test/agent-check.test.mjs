@@ -829,17 +829,42 @@ describe("ci-kit agent check: timeline-only actors (finding B)", () => {
     assert.equal(byStep(document, 8)[0]?.decision, "deny");
   });
 
-  it("an agent that only converted the pull request to a draft, or reviewed it, still makes it an agent pull request", async () => {
+  it("an agent that only converted the pull request to a draft still makes it an agent pull request", async () => {
     const c = scenario();
     const convert = { type: "convert_to_draft", id: 4, time: T(14), actor: AGENT, commit: null };
-    const reviewed = { type: "reviewed", id: 9, time: T(14), actor: AGENT, commit: c.C2, state: "approved" };
-    for (const event of [convert, reviewed]) {
-      const { document } = await check(c, {
-        activity: { ...personal(c, { draft: event.type === "convert_to_draft" }), timeline: timeline([event]) },
-      });
-      assert.equal(document.classification.classification, "agent", event.type);
-      assert.notEqual(document.verdict, "not-applicable", event.type);
-    }
+    const { document } = await check(c, {
+      activity: { ...personal(c, { draft: true }), timeline: timeline([convert]) },
+    });
+    assert.equal(document.classification.classification, "agent");
+    assert.notEqual(document.verdict, "not-applicable");
+  });
+
+  // Independent review: a review bot or a stale bot no grant names is on many people's pull
+  // requests. Reviewing, closing or reopening isn't a transition step 8 judges, so it never makes
+  // a person's pull request an agent's.
+  it("a review bot's review, or a bot's close and reopen, leaves a person's pull request not-applicable", async () => {
+    const c = scenario();
+    const BOT = { id: 136622811, type: "Bot", login: "coderabbitai[bot]" };
+    const events = [
+      { type: "reviewed", id: 5, time: T(12), actor: BOT, commit: c.C2, state: "commented" },
+      { type: "closed", id: 6, time: T(13), actor: BOT, commit: null },
+      { type: "reopened", id: 7, time: T(14), actor: BOT, commit: null },
+      { type: "reviewed", id: 8, time: T(15), actor: AGENT, commit: c.C2, state: "commented" },
+    ];
+    const { exit, document } = await check(c, {
+      activity: { ...personal(c, { draft: false }), timeline: timeline(events) },
+    });
+    assert.equal(document.verdict, "not-applicable", JSON.stringify(document.classification));
+    assert.equal(exit, 0);
+  });
+
+  it("an ungranted bot that marks a person's pull request ready is still scrutinized, never not-applicable", async () => {
+    const c = scenario();
+    const BOT = { id: 9900, type: "Bot", login: "stranger[bot]" };
+    const { document } = await check(c, {
+      activity: { ...personal(c, { draft: false }), timeline: timeline([ready(BOT)]) },
+    });
+    assert.notEqual(document.verdict, "not-applicable");
   });
 
   it("a person's ready transition on a person's pull request stays not-applicable", async () => {
