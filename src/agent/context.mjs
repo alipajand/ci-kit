@@ -468,8 +468,11 @@ export function resultJobOf(config) {
   }
 }
 
-/** Runs read-only git in `root`, giving its stdout as bytes, or null when it fails. */
-function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined) {
+/**
+ * Runs read-only git in `root`, giving its stdout as bytes, or null when it fails (with `strict`,
+ * the failure is thrown, with git's exit `status`).
+ */
+function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined, { strict = false } = {}) {
   // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
   // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
   // A partial clone never fetches a missing object either: that object is unknown, not read.
@@ -485,7 +488,8 @@ function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined
       input,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
     });
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }
@@ -651,10 +655,7 @@ export function objectsBetween(root, base, head, { configPath, resultJob }) {
   const between = changesBetween(root, base, head);
   if (between.unknown) return between;
   const objects = [];
-  const blobOf = (sha) => {
-    const bytes = git(root, ["cat-file", "blob", sha]);
-    return bytes !== null && gitBlobId(bytes, sha.length) === sha ? new Uint8Array(bytes) : undefined;
-  };
+  const blobOf = (sha) => blobAt(root, sha);
   const configKey = pathKey(configPath);
   const defaultKey = pathKey(".github/ci-kit.json");
   for (const { path, oldMode, newMode, oldId, newId } of between.changes) {
@@ -694,6 +695,57 @@ export function objectsBetween(root, base, head, { configPath, resultJob }) {
     objects.push({ old, new: now, mode, content });
   }
   return { objects };
+}
+
+/** The bytes of blob `sha` in the clone at `root`, checked against its id, or undefined. */
+export function blobAt(root, sha) {
+  const bytes = git(root, ["cat-file", "blob", sha]);
+  return bytes !== null && gitBlobId(bytes, sha.length) === sha ? new Uint8Array(bytes) : undefined;
+}
+
+/** Whether commit `ancestor` is in the history of commit `head` in the clone: true, false or "unknown". */
+export function isAncestorOf(root, ancestor, head) {
+  if (!COMMIT.test(ancestor ?? "") || !COMMIT.test(head ?? "")) return "unknown";
+  // `merge-base --is-ancestor` exits 0 for yes and 1 for no; anything else (a missing object, a
+  // git that fails) is unknown, never no.
+  try {
+    git(root, ["merge-base", "--is-ancestor", ancestor, head], undefined, undefined, { strict: true });
+    return true;
+  } catch (error) {
+    return error?.status === 1 ? false : "unknown";
+  }
+}
+
+/**
+ * The clone's working state, read-only: `{ head, branch, clean, changes }`. `head` is HEAD's full
+ * commit (null when it can't be read), `branch` the branch HEAD is on (null when detached),
+ * `clean` true when nothing is staged, changed or untracked (ignored files don't count), false
+ * otherwise, and "unknown" when git can't say; `changes` counts the entries `git status` listed.
+ * Git takes no optional lock and runs no file-system monitor, so reading writes nothing.
+ */
+export function worktreeOf(root) {
+  const head = commitOf(root, "HEAD");
+  const ref = git(root, ["symbolic-ref", "-q", "HEAD"])?.toString("utf8").trim();
+  const branch = typeof ref === "string" && ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+  const status = git(root, [
+    "-c",
+    "core.fsmonitor=false",
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+  ]);
+  if (status === null) return { head, branch, clean: "unknown", changes: 0 };
+  // With -z a rename or copy carries its old path as one more field, which isn't an entry.
+  const fields = status.toString("utf8").split("\0").filter(Boolean);
+  let changes = 0;
+  for (let i = 0; i < fields.length; i++) {
+    changes++;
+    if (/^[RC]/.test(fields[i])) i++;
+  }
+  return { head, branch, clean: changes === 0, changes };
 }
 
 /**

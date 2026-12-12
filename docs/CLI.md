@@ -303,6 +303,53 @@ ci-kit's own reports are additive within version 1, so a newer 1.x report is rea
 
 Exit codes: `0` imported (output it couldn't read is an `unknown` finding, not an error); `2` a usage error, or a contract that isn't a strict JSON object; `4` a file that couldn't be read.
 
+### Agent draft
+
+`ci-kit agent draft` ([R16](https://github.com/alipajand/ci-kit/issues/29)) writes reviewable drafts of a contribution from a `ci-kit.contribution/v1` contract, the one `ci-kit agent plan` prints, into a directory you name. It prints a `ci-kit.agent-draft/v1` document ([`schema/ci-kit.agent-draft.v1.json`](../schema/ci-kit.agent-draft.v1.json)). It is local only: it reads the contract file and, with `--head`, the clone's git objects, and writes nothing but the drafts. It makes no network call, pushes nothing, opens nothing, needs no token and never applies a draft to the working tree.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit agent draft --contract <contract.json> --out <dir> [--head <rev>] [--root .] [--force] [--dry-run] [--json]
+```
+
+`--contract` is the bare contract: the `contract` property of `agent plan --json`'s document. The drafts are templates for a person, or the agent, to fill in and review. Each kind gets its own (`src/agent/templates.mjs`):
+
+| File | Kinds | What it holds |
+| --- | --- | --- |
+| `pull-request.md` | Every kind but `issue` and `review` | The body of a draft pull request: one `ci-kit-kind: <kind>` line (what `agent check` and `agent plan --check --pull-request` read) and one `ci-kit-contract: <digest>` line, the scope, the required verification, the code owners (in a code block, so nobody is mentioned), the capabilities the contract records, the kind's review checklist, and the contract's asserted plan, encoded so it can't add a link or markup |
+| `comment.md` | `issue`, `review` | A comment for a person to post. A review comment never approves: `pr.approve` is hard-denied |
+| `change-summary.md` | Every kind but `issue` and `review` | What the scope reaches, what must run and who reviews, and with `--head` every changed path |
+| `change.patch` | With `--head` | The change from the contract's base to `--head`, as a patch `git apply` reads. ci-kit builds it from blobs checked against their ids, so git's diff settings and attributes can't change it. A binary file is named, not included |
+| `adr.md` | `adr`, `ci`, `infrastructure`, `database-migration` | An architecture decision record, status proposed |
+| `release-notes.md` | Every kind but `issue` and `review` | An entry for CHANGELOG.md's Unreleased section, or for `release-preparation` a release's notes. ci-kit never tags or publishes |
+
+Before it writes anything, it checks the contract: it must hold to its schema, its digest must cover its derived and declared fields (so a field edited by hand is refused), its kind must be one the taxonomy knows, its scope unambiguous, its branch plain, its plan within bounds, its identity known, and every capability it records allowed. With `--head`, the commit must descend from the contract's base, change something, and change only regular files inside `task.scope`: a path outside it, a symbolic link, a submodule or a type change refuses the draft. A refusal writes nothing and exits 1.
+
+The same contract and head always give the same bytes: no clock, no absolute path, no environment. The file names are fixed, and nothing in a contract names one. Writes follow the [onboarding commands](#onboarding-commands)' writer: idempotent, staged in full before any file is published, never through a symbolic link (`--out` itself included), and a draft you edited is kept unless you pass `--force`, which replaces it. `--dry-run` writes nothing. Name a directory outside the clone: drafts inside it leave the working tree dirty, and `agent publish` refuses a dirty tree. A contract file doesn't belong in the repository either ([R14](design/R14-ai-contribution-planning.md#fields)).
+
+Exit codes: `0` drafted (or, with `--dry-run`, would be; a kept file is a note); `1` a contract or change that was refused, nothing written; `2` a usage error, or a contract file that isn't strict JSON; `4` a contract file that couldn't be read, or a draft that couldn't be written safely (a symbolic link on the way, a file changed while it was written).
+
+### Agent publish
+
+`ci-kit agent publish` (R16) is the separate step that would open the draft's pull request. **Remote publication is disabled in this release**: ci-kit holds no credential of its own and makes no network write, so `publish` checks everything opening a draft pull request would need, reports every blocking reason, and then always refuses the write. It prints a `ci-kit.agent-publish/v1` document ([`schema/ci-kit.agent-publish.v1.json`](../schema/ci-kit.agent-publish.v1.json)) whose `ok` and `published` are always `false`. Nothing in it pushes, opens, comments, marks a pull request ready, merges, approves, tags or releases.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> ci-kit agent publish --contract <contract.json> --draft <dir> [--repository owner/name] [--root .] [--json]
+```
+
+Each check is `pass`, `fail`, or `unknown` when a read it needed failed, and `unknown` is never a pass:
+
+- **contract**: as `agent draft` checks it, for this repository, with a `task.branch`, and of a kind that opens a pull request;
+- **draft**: `pull-request.md` in `--draft`, a regular file reached through no symbolic link, with one `ci-kit-contract:` line naming this contract's digest and one `ci-kit-kind:` line naming its kind;
+- **tree**: the clone is on the contract's branch, nothing is staged, changed or untracked (ignored files don't count), and HEAD descends from the contract's base and changes something;
+- **base**: the contract's base is still the tip of its branch, read through the API, so a local ref never counts (a moved base is `stale`), and the grants' digest is the one the contract recorded;
+- **grant**: the grants from their trusted source (the default branch's tip; no option names another), the token's identity, which must be the contract's, and R15's decisions for `branch.push-draft` and `pr.open-draft` over HEAD's actual objects (`authorizations`). No grants file, an invalid or unreadable one, an unknown identity or any deny refuses;
+- **scope**: every changed path, old and new, inside `task.scope`;
+- **remote**: always `fail`: remote publication is disabled in this release.
+
+The reads are GET requests through `src/github.mjs` and read-only git in the clone. Exit codes: never `0`; `1` refused; `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file or contract file that couldn't be read.
+
 ## Run evidence
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->

@@ -191,7 +191,7 @@ export function generate() {
         code(contract === name ? `ci-kit ${name}` : `ci-kit ${name} <path>`),
         code(contractOf(contract)),
         `[${code(`schema/${schemaOf(contract)}`)}](../schema/${schemaOf(contract)})`,
-        writes ? "yes" : "no (writes nothing)",
+        (Array.isArray(writes) ? writes.includes(contract) : writes) ? "yes" : "no (writes nothing)",
       ])
     )
   );
