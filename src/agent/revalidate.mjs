@@ -33,7 +33,7 @@
 
 import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
-import { evaluatorActor } from "./check.mjs";
+import { declaredKind, evaluatorActor } from "./check.mjs";
 import { classifyIdentity } from "./classify.mjs";
 import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
@@ -304,7 +304,17 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
     const judged = await judgeEvent(event, {
       context,
       resolve,
-      evaluate: (action, actor, target, objects) => evaluate(action, actor, target, objects, kind),
+      // A pull request's events are bound to that pull request's declared kind, read from the
+      // listing, never the write's; a push is bound to the write's (#126 review).
+      evaluate: (action, actor, target, objects, declared) =>
+        evaluate(action, actor, target, objects, declared === undefined ? kind : declared.kind),
+      kindOf: (n) => {
+        if (n === undefined) return null;
+        const item = pulls.pulls.find((p) => p.number === n);
+        return item === undefined
+          ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
+          : declaredKind(item);
+      },
       actorOf: (e) => evaluatorActor(e.role, subjectOf(e, appOf), current),
       authorOf: (n) =>
         authorOf(

@@ -54,7 +54,7 @@ The action paths and their inputs and outputs, as each action.yml declares them.
 | `alipajand/ci-kit/merge-conflict@<sha>` | `fail`, `token` | `conflict` |
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
 | `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |
-| `alipajand/ci-kit/policy@<sha>` | `repository`, `branch`, `config`, `check`, `policy`, `policy-repository`, `policy-ref`, `token` | `ok`, `report` |
+| `alipajand/ci-kit/policy@<sha>` | `repository`, `branch`, `config`, `check`, `policy`, `policy-repository`, `policy-ref`, `details`, `token` | `ok`, `report` |
 
 ## Plan evidence across releases
 
@@ -88,9 +88,9 @@ The convention commands parse their arguments strictly, print one document with 
 | `ci-kit policy` | `ci-kit.policy/v1` | [`schema/ci-kit.policy.v1.json`](../schema/ci-kit.policy.v1.json) | no (writes nothing) |
 | `ci-kit verify-evidence` | `ci-kit.verify-evidence/v1` | [`schema/ci-kit.verify-evidence.v1.json`](../schema/ci-kit.verify-evidence.v1.json) | no (writes nothing) |
 | `ci-kit agent` | `ci-kit.agent/v1` | [`schema/ci-kit.agent.v1.json`](../schema/ci-kit.agent.v1.json) | no (writes nothing) |
-| `ci-kit agent <path>` | `ci-kit.agent-check/v1` | [`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json) | no (writes nothing) |
-| `ci-kit agent <path>` | `ci-kit.agent-plan/v1` | [`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json) | no (writes nothing) |
-| `ci-kit agent <path>` | `ci-kit.agent-findings/v1` | [`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json) | no (writes nothing) |
+| `ci-kit agent check` | `ci-kit.agent-check/v1` | [`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json) | no (writes nothing) |
+| `ci-kit agent plan` | `ci-kit.agent-plan/v1` | [`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json) | no (writes nothing) |
+| `ci-kit agent findings import` | `ci-kit.agent-findings/v1` | [`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json) | no (writes nothing) |
 
 | Exit code | Meaning |
 | --- | --- |

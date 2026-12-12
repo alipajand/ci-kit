@@ -218,6 +218,30 @@ describe("agent revalidation: blocking events and their acknowledgements", () =>
     assert.equal(containment.decision, "unknown");
   });
 
+  it("judges a pull request's events by its own declared kind, never the write's", async () => {
+    // #126 review: the replay judged #7's opening with the write's kind, documentation, and allowed
+    // it, though #7 declares a kind its grant doesn't name.
+    const c = ready();
+    const code = pullOf(c, { body: "Fixes the guide.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] });
+    const result = await run(c, { activity: { pulls: { status: "complete", reason: null, pulls: [code] } } });
+    assert.equal(result.decision, "deny", JSON.stringify(result.reasons));
+    assert.ok(
+      result.blocks.some((block) => block.action === "pr.open-draft"),
+      JSON.stringify(result.blocks)
+    );
+    // A malformed declaration is a deny, as the write's own would be.
+    const two = pullOf(c, {
+      body: "ci-kit-kind: documentation\nci-kit-kind: code\n",
+      labels: ["ci-kit/kind:documentation"],
+    });
+    const malformed = await run(c, { activity: { pulls: { status: "complete", reason: null, pulls: [two] } } });
+    assert.equal(malformed.decision, "deny");
+    assert.ok(
+      malformed.blocks.some((block) => /declared kind is denied/.test(block.reason ?? "")),
+      JSON.stringify(malformed.blocks)
+    );
+  });
+
   it("doesn't clear a late update on P with a review on another pull request with the same head", async () => {
     const c = ready();
     const other = pullOf(c, { number: 8, author: PERSON, createdAt: T(20) });
