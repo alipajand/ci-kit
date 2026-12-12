@@ -30,8 +30,9 @@
  * not-applicable (step 1) needs the same evidence an allow does: complete listings that include
  * the audited pull request, a second listing of the branch's pull requests, read after the
  * timelines and before any verdict, that agrees with the first, an activity listing caught up with
- * its head, W1, and grants read at the default branch's tip. With assumptions A1 and A2 unestablished, as in production, W1 is
- * never complete, so a production audit ends `unknown` or `deny`, never exit 0.
+ * its head, W1, and grants read at the default branch's tip. With assumptions A1 and A2
+ * unestablished, as in production, W1 is never complete, so a production audit ends `unknown` or
+ * `deny`, never exit 0.
  *
  * Every decision is `authorize` (src/agent/authorize.mjs) with the current grants: it reports
  * whether a historical change falls within the current grant (`withinCurrentGrant`), never whether
