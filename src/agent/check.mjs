@@ -72,6 +72,13 @@ const DRAFT_TRANSITIONS = new Set(["ready_for_review", "convert_to_draft"]);
 
 /** The roles a hard-denied timeline action counts for: an agent's, current or former. */
 const AGENT_ACTOR_ROLES = new Set(["current-agent", "former-agent"]);
+/**
+ * Whether a hard-denied timeline action counts as an agent's: a current or former agent, or an
+ * unmatched one a grant names (an App entry's bot whose mapping isn't confirmed, a shared id), but
+ * not a Bot or App no grant names, such as a review bot (#126 review).
+ */
+const countsAsAgent = (role) =>
+  AGENT_ACTOR_ROLES.has(role?.role) || (role?.role === "agent-unmatched" && role.grantLinked === true);
 /** The roles whose ready transition is a deny, as replay's readyTransitions judges them. */
 const READY_AGENT_ROLES = new Set(["current-agent", "former-agent", "agent-unmatched"]);
 
@@ -96,8 +103,9 @@ export function hardDeniedAction(event) {
  */
 function timelineRoles(timeline, classify, label) {
   const roles = [];
-  if (timeline?.status !== "complete") return roles;
-  for (const event of timeline.events) {
+  // A timeline that wasn't read completely still keeps the events it validated: they classify the
+  // pull request, while its incompleteness leaves the classification incomplete (#126 review).
+  for (const event of Array.isArray(timeline?.events) ? timeline.events : []) {
     const transition = DRAFT_TRANSITIONS.has(event.type);
     const denied = hardDeniedAction(event) !== null;
     if (!transition && !denied) continue;
@@ -106,9 +114,9 @@ function timelineRoles(timeline, classify, label) {
       continue;
     }
     const role = classify({ via: "timeline-actor", ...event.actor });
-    if (transition || AGENT_ACTOR_ROLES.has(role.role) || role.role === "unknown") roles.push(role);
+    if (transition || countsAsAgent(role) || role.role === "unknown") roles.push(role);
   }
-  for (const name of timeline.unrecognized) {
+  for (const name of Array.isArray(timeline?.unrecognized) ? timeline.unrecognized : []) {
     roles.push(
       classify({
         via: "timeline-actor",
@@ -227,8 +235,14 @@ export function evaluatorActor(role, subject, current) {
  * The evaluator's form of a pull request's opener, for `pr.update-draft`'s target: `"unknown"`
  * when the opener couldn't be classified, never its author in its place (#126 review).
  */
-function authorFact(pull, role, current) {
+export function authorFact(pull, role, current, app = pull.app) {
   if (role?.role === "unknown") return "unknown";
+  // An opener through an App is that App, never its author in its place: a former App's id stays an
+  // App's, and an App that can't be represented is unknown (#126 review).
+  if (role?.via === "pull-request-app") {
+    const viaApp = evaluatorActor(role, app, current);
+    return viaApp?.type === "app" ? { type: "app", appId: viaApp.appId, botUserId: viaApp.botUserId } : "unknown";
+  }
   const actor = evaluatorActor(role, pull.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
@@ -948,7 +962,7 @@ export async function agentCheck({
                   evaluation.action,
                   actor,
                   evaluation.action === "pr.update-draft"
-                    ? { ...evaluation.target, author: authorFact(item, opener, current) }
+                    ? { ...evaluation.target, author: authorFact(item, opener, current, appOf(item)) }
                     : evaluation.target,
                   await objectsOf(evaluation.objects),
                   { kind: null }
@@ -982,7 +996,7 @@ export async function agentCheck({
             );
             continue;
           }
-          target = { ...target, author: authorFact(item, opener, current) };
+          target = { ...target, author: authorFact(item, opener, current, appOf(item)) };
         }
         const record = evaluate(evaluation.action, actor, target, objects, declared ?? { kind: null });
         decisions.push({
@@ -1011,8 +1025,12 @@ export async function agentCheck({
     if (rows.includes(undefined)) {
       return "the pull request's base isn't confirmed: a listing of its head branch's pull requests omits it";
     }
-    return rows.some((row) => row.base?.ref !== pull.base.ref)
-      ? "the pull request's base branch changed while it was read"
+    if (rows.some((row) => row.base?.ref !== pull.base.ref)) {
+      return "the pull request's base branch changed while it was read";
+    }
+    // A push while it was read: step 7 would judge the older head the detail named (#126 review).
+    return rows.some((row) => row.head?.sha !== pull.head.sha)
+      ? "the pull request's head changed while it was read"
       : null;
   })();
   const ownKind = steadyKindOf(number);
@@ -1126,11 +1144,11 @@ export async function agentCheck({
   // history couldn't be established, the timeline's own events still show it (#126 review).
   const ownJudged = own.draft.status === "complete";
   for (const [n, timeline] of timelines) {
-    if (timeline?.status !== "complete") {
-      if (n !== number) unknownDecision(8, `pull request #${n}'s timeline wasn't read completely`);
-      continue;
+    // An incomplete timeline is unknown, and the events it did validate are still judged (#126 review).
+    if (timeline?.status !== "complete" && n !== number) {
+      unknownDecision(8, `pull request #${n}'s timeline wasn't read completely`);
     }
-    for (const event of timeline.events) {
+    for (const event of Array.isArray(timeline?.events) ? timeline.events : []) {
       // The audited pull request's ready transitions were judged above from its draft history,
       // when that history was established.
       const ready = event.type === "ready_for_review";
@@ -1140,7 +1158,7 @@ export async function agentCheck({
       const where = n === number ? "the pull request" : `pull request #${n}`;
       // A ready transition by any agent identity, as readyTransitions judges it; an approval or a
       // merge by a current or former agent, so an unnamed review bot's approval isn't one.
-      if ((ready ? READY_AGENT_ROLES : AGENT_ACTOR_ROLES).has(role.role)) {
+      if (ready ? READY_AGENT_ROLES.has(role.role) : countsAsAgent(role)) {
         denyAt(
           action,
           `an agent identity's ${event.type} on ${where} (${action}, which no grant enables)`,

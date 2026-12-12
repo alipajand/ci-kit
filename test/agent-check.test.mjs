@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
   CHECK_CONTRACT,
@@ -16,6 +16,7 @@ import {
   agentCheck,
   decisionOf,
   declaredKind,
+  authorFact,
   evaluatorActor,
   verdictOf,
 } from "../src/agent/check.mjs";
@@ -81,12 +82,19 @@ function commit(root, files, message, executable = []) {
  * is what C2 writes, with the paths in `executable` committed as executable; `advance`, when
  * given, is a later main commit (M1) on top of M0.
  */
+// Every scenario's clone, removed when the file's tests end, whatever they did (#126 review).
+const clones = [];
+after(() => {
+  for (const root of clones) rmSync(root, { recursive: true, force: true });
+});
+
 function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null, executable = [] } = {}) {
   const root = gitRepository({
     "README.md": "# app\n",
     "docs/guide.md": "# Guide\n",
     ".github/workflows/ci.yml": WORKFLOW,
   });
+  clones.push(root);
   const M0 = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-qc", BRANCH);
   const C1 = commit(root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "one");
@@ -2076,6 +2084,44 @@ describe("ci-kit agent check: hard-denied timeline actions and the branch's othe
     );
   });
 
+  it("an approval by an App's bot a grant names, its mapping unconfirmed, is still an agent's: denied", async () => {
+    const c = scenario();
+    const app = { appId: 55, appSlug: "docs-app", botUserId: 5500 };
+    const grants = {
+      ...GRANTS,
+      agents: [...GRANTS.agents, { ...GRANTS.agents[0], id: "docs-app", identity: { type: "app", ...app } }],
+    };
+    const BOT = { id: 5500, type: "Bot", login: "docs-app[bot]" };
+    const approve = { type: "reviewed", id: 5, time: T(16), actor: BOT, commit: c.C2, state: "approved" };
+    // No confirmed mapping (no `apps` in the context reader): the bot is agent-unmatched, grant-linked.
+    const { exit, document } = await check(c, {
+      grants: { grants },
+      activity: { ...personal(c), timeline: tl([ready(PERSON), approve]) },
+    });
+    assert.equal(document.classification.classification, "agent");
+    assert.equal(exit, 1);
+    assert.deepEqual(step8(document), [["pr.approve", "deny", 7]]);
+  });
+
+  it("judges the actions an incomplete timeline did validate, and stays incomplete", async () => {
+    const c = scenario();
+    const approve = { type: "reviewed", id: 5, time: T(16), actor: AGENT, commit: c.C2, state: "approved" };
+    const partial = {
+      status: "unknown",
+      reason: "a timeline event is malformed",
+      events: [ready(PERSON), approve],
+      unrecognized: [],
+    };
+    const { exit, document } = await check(c, { activity: { ...personal(c), timeline: partial } });
+    assert.equal(exit, 1);
+    assert.equal(document.classification.classification, "agent");
+    assert.equal(document.classification.complete, false);
+    assert.ok(
+      step8(document).some(([a, d]) => a === "pr.approve" && d === "deny"),
+      JSON.stringify(document.decisions)
+    );
+  });
+
   it("a draft transition without an actor is unknown, never not-applicable", async () => {
     const c = scenario();
     const { exit, document } = await check(c, {
@@ -2083,6 +2129,33 @@ describe("ci-kit agent check: hard-denied timeline actions and the branch's othe
     });
     assert.equal(document.classification.classification, "unknown");
     assert.equal(exit, 1);
+  });
+});
+
+describe("ci-kit agent check: the opener and the head step 7 judges (#126 review)", () => {
+  it("authorFact keeps an opener through an App as that App, never its author", () => {
+    const pull = { author: AGENT, app: { appId: 5000 } };
+    const former = { via: "pull-request-app", role: "former-agent", entry: null };
+    assert.deepEqual(authorFact(pull, former, GRANTS), { type: "app", appId: 5000, botUserId: null });
+    assert.equal(authorFact({ author: AGENT, app: null }, former, GRANTS), "unknown");
+    assert.equal(authorFact(pull, former, GRANTS, { unknown: "not read" }), "unknown");
+    // A pull request opened without an App keeps its author.
+    const person = { via: "pull-request-author", role: "person", entry: null };
+    assert.deepEqual(authorFact({ author: PERSON, app: null }, person, GRANTS), { type: "user", id: PERSON.id });
+  });
+
+  it("step 7 is unknown when the pull request's head moved between the detail and a listing", async () => {
+    const c = scenario();
+    const pull = pullOf(c);
+    const moved = { ...pull, head: { ...pull.head, sha: c.C1 } };
+    const { exit, document } = await check(c, {
+      activity: { pull, pullsAgain: { status: "complete", reason: null, pulls: [moved] } },
+    });
+    assert.equal(exit, 1);
+    assert.ok(
+      byStep(document, 7).some((d) => /the pull request's head changed while it was read/.test(d.reason)),
+      JSON.stringify(byStep(document, 7))
+    );
   });
 });
 
