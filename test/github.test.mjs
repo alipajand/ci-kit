@@ -463,6 +463,22 @@ describe("github", () => {
     );
   });
 
+  it("refuses a contents answer for another path: a symbolic link the API followed (#133 review)", async () => {
+    const answer = (path) => async () => ({
+      type: "file",
+      encoding: "base64",
+      content: "e30=",
+      path,
+      sha: "e".repeat(40),
+    });
+    const args = { sha: "b".repeat(40), path: ".github/ci-kit.json", repository: "o/r" };
+    await assert.rejects(
+      readFileViaApi({ ...args, get: answer("other.json") }),
+      /another path than \.github\/ci-kit\.json/
+    );
+    assert.equal((await readFileViaApi({ ...args, get: answer(".github/ci-kit.json") })).text, "{}");
+  });
+
   it("gives readFileViaApi's caller the exact bytes, which text decoding can't keep (R15)", async () => {
     const raw = Buffer.from([0x7b, 0xff, 0x7d]);
     const read = await readFileViaApi({

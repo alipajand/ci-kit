@@ -735,6 +735,12 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
   }
+  // The contents API follows a symbolic link to a file in the repository and answers with the
+  // target as a "file": an answer for another path is that, and is refused (#133 review). The git
+  // reader refuses the link entry itself; this API can't show it when it reports the asked path.
+  if (body.path !== undefined && body.path !== path) {
+    throw new Error(`the contents API answered for another path than ${path} at ${sha.slice(0, 9)} (a symbolic link)`);
+  }
   const blob = typeof body.sha === "string" && /^[0-9a-f]{40,64}$/.test(body.sha) ? body.sha : "";
   // `bytes` too, for a caller that must check the encoding or the blob id itself (R15's grants).
   const bytes = Buffer.from(body.content, "base64");
