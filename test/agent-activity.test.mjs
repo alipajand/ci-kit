@@ -396,8 +396,16 @@ describe("agent activity: one pull request", () => {
     }).reader.pullCommits(REPO, 3);
     assert.deepEqual(answer.commits[0].author, { id: 9, type: "User", login: "p" });
     assert.deepEqual(answer.commits[0].committer, { unknown: "not linked to an account" });
+    // GitHub's cap, served as GitHub serves it: pages of at most 100.
     const many = Array.from({ length: PULL_COMMITS_CAP }, () => commit(SHA("d"), null));
-    const capped = await reader({ pages: { [path]: { body: many, next: null } } }).reader.pullCommits(REPO, 3);
+    const page = (n) => `https://api.github.com/repos/acme/app/pulls/3/commits?per_page=100&page=${n}`;
+    const capped = await reader({
+      pages: {
+        [path]: { body: many.slice(0, 100), next: page(2) },
+        [`${path}&page=2`]: { body: many.slice(100, 200), next: page(3) },
+        [`${path}&page=3`]: { body: many.slice(200), next: null },
+      },
+    }).reader.pullCommits(REPO, 3);
     assert.match(capped.reason, /at most 250/);
     const malformed = await reader({ pages: { [path]: { body: [{ sha: "x" }], next: null } } }).reader.pullCommits(
       REPO,

@@ -12,6 +12,10 @@ import { mergeIdentities } from "../src/agent/history.mjs";
 import { DOCS_BOT, TRIAGE, loaded } from "./agent-fixtures.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
+// CI pins FC_SEED; a failing property replays with FC_SEED=<seed> npm test (as properties.test.js).
+const SEED = process.env.FC_SEED;
+if (SEED !== undefined && SEED !== "" && !/^-?[0-9]{1,10}$/.test(SEED)) throw new Error("FC_SEED must be an integer");
+const RUNS = SEED === undefined || SEED === "" ? {} : { seed: Number(SEED) };
 const current = loaded().policy;
 const mapped = new Map([["docs-bot", true]]);
 const REVOKED_USER = { type: "user", userId: 777 };
@@ -20,12 +24,26 @@ const REVOKED_APP = { type: "app", appId: 5000, appSlug: "old-bot", botUserId: 5
 /** A complete history naming the current entries and the revoked ones. */
 const history = (extra = [], status = "complete") => {
   const merged = mergeIdentities([DOCS_BOT.identity, TRIAGE.identity, REVOKED_USER, REVOKED_APP, ...extra]);
-  return { status, identities: merged.identities, conflicts: merged.conflicts };
+  return {
+    status,
+    identities: merged.identities,
+    conflicts: merged.conflicts,
+    conflictAccounts: merged.conflictAccounts,
+  };
 };
 const role = (subject, options = {}) =>
   classifyIdentity(subject, { current, history: history(), mappings: mapped, ...options }).role;
 
 describe("agent classify: one identity", () => {
+  // #122 review: an account a conflicting App named only in some version is never a person's.
+  it("never classifies an account a conflicting App named in any version as a person's", () => {
+    const app = { type: "app", appId: 6000, appSlug: "moved-bot", botUserId: 60001 };
+    const h = history([app, { ...app, botUserId: 60002 }]);
+    for (const id of [60001, 60002]) {
+      assert.equal(role({ via: "activity-actor", type: "User", id }, { history: h }), "agent-unmatched", String(id));
+    }
+  });
+
   it("matches a current user or App entry by its numeric id", () => {
     const triage = classifyIdentity(
       { via: "activity-actor", type: "User", id: TRIAGE.identity.userId },
@@ -114,7 +132,8 @@ describe("agent classify: one identity", () => {
           const answer = classifyIdentity({ via, type, id }, { current, history: h, mappings: new Map() });
           return answer.role !== "person";
         }
-      )
+      ),
+      RUNS
     );
   });
 });
@@ -175,15 +194,43 @@ describe("agent classify: attribution", () => {
 describe("agent classify: the pull request", () => {
   const person = { role: "person" };
   const none = { claimed: false, claims: [] };
+  const read = { status: "complete" };
+  const classify = (input) => classifyPullRequest({ history: read, ...input });
 
   it("is agent when any identity is a current, former or unmatched agent", () => {
     for (const agent of ["current-agent", "former-agent", "agent-unmatched"]) {
-      const answer = classifyPullRequest({ roles: [person, { role: agent }], complete: true, attribution: none });
+      const answer = classify({ roles: [person, { role: agent }], complete: true, attribution: none });
       assert.equal(answer.classification, "agent");
     }
     // An agent found while a listing is incomplete is still an agent, and not complete.
-    const partial = classifyPullRequest({ roles: [{ role: "former-agent" }], complete: false, attribution: none });
+    const partial = classify({ roles: [{ role: "former-agent" }], complete: false, attribution: none });
     assert.deepEqual([partial.classification, partial.complete], ["agent", false]);
+  });
+
+  // #122 review: an agent found in a history that wasn't read completely stays an agent, and the
+  // result isn't complete, so a later step reports unknown.
+  it("is not complete when the grants file's history wasn't read completely, or wasn't given", () => {
+    for (const history of [{ status: "unknown" }, undefined]) {
+      const agent = classifyPullRequest({
+        roles: [{ role: "former-agent" }],
+        complete: true,
+        attribution: none,
+        history,
+      });
+      assert.deepEqual([agent.classification, agent.complete], ["agent", false]);
+      const people = classifyPullRequest({ roles: [person], complete: true, attribution: none, history });
+      assert.deepEqual([people.classification, people.complete], ["unknown", false]);
+    }
+  });
+
+  it("never reports no authenticated identity as complete, even with a claim", () => {
+    for (const attribution of [none, { claimed: true, claims: [] }]) {
+      const answer = classify({ roles: [], complete: true, attribution });
+      assert.deepEqual(
+        [answer.classification, answer.complete, answer.reason],
+        ["unknown", false, "no authenticated identity was read"]
+      );
+    }
   });
 
   it("is unknown, never not-applicable, when an identity, a listing or attribution can't be read", () => {
@@ -195,14 +242,14 @@ describe("agent classify: the pull request", () => {
       { roles: [], complete: true, attribution: none },
     ];
     for (const input of cases) {
-      assert.equal(classifyPullRequest(input).classification, "unknown", JSON.stringify(input));
+      assert.equal(classify(input).classification, "unknown", JSON.stringify(input));
     }
   });
 
   it("is agent-claimed when only attribution names an agent, and not-applicable otherwise", () => {
-    const claimed = classifyPullRequest({ roles: [person], complete: true, attribution: { claimed: true } });
+    const claimed = classify({ roles: [person], complete: true, attribution: { claimed: true } });
     assert.deepEqual([claimed.classification, claimed.attribution], ["agent-claimed", "agent-claimed"]);
-    const clear = classifyPullRequest({ roles: [person, person], complete: true, attribution: none });
+    const clear = classify({ roles: [person, person], complete: true, attribution: none });
     assert.deepEqual([clear.classification, clear.complete], ["not-applicable", true]);
   });
 });
