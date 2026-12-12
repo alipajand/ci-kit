@@ -13,7 +13,13 @@ import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
 import { importFindings } from "../src/agent/findings/index.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
-import { checkContribution, planContribution, pushBinding, pushContent } from "../src/agent/plan-command.mjs";
+import {
+  checkContribution,
+  evidenceExpectation,
+  planContribution,
+  pushBinding,
+  pushContent,
+} from "../src/agent/plan-command.mjs";
 import { verifiedBaseId } from "../src/verify.mjs";
 import {
   AGENT,
@@ -525,6 +531,99 @@ describe("ci-kit agent plan: the command", () => {
 // #113 review, finding A: a push after the pull request opened is bound to the contract. The
 // content check judges what the head holds, never who pushed it, so --check with a pull request
 // binds every push to the head to the contract's identity, and never passes what it can't show.
+// #128 review: the after-change requirement reads the base's and the head's graphs together, as
+// the plan action does, so a component root only the head adds raises its kind's floor.
+describe("ci-kit agent plan --check: the change's own graph", () => {
+  const TF_CONFIG = JSON.stringify({
+    workflow: ".github/workflows/ci.yml",
+    fullBranches: ["release"],
+    components: [{ adapter: "terraform", include: ["infra/*"] }],
+    jobs: { infra: { paths: ["infra/**"] }, test: { paths: ["src/**"] } },
+  });
+  const TF_GRANTS = {
+    ...PLAN_GRANTS,
+    agents: [
+      {
+        ...PLAN_GRANTS.agents[0],
+        kinds: ["code"],
+        remote: { allow: ["infra/**"] },
+        local: { allow: ["infra/**"] },
+      },
+    ],
+  };
+  for (const existing of [false, true]) {
+    it(`a change to ${existing ? "an existing" : "a new"} Terraform root needs full verification`, async () => {
+      const files = {
+        "README.md": "# a\n",
+        "src/app.js": "x\n",
+        ".github/workflows/ci.yml": WORKFLOW,
+        ".github/ci-kit.json": TF_CONFIG,
+        ".github/CODEOWNERS": "* @acme\n",
+        "infra/README": "x\n",
+      };
+      if (existing) files["infra/old/main.tf"] = 'resource "null_resource" "a" {}\n';
+      const root = gitRepository(files);
+      const M0 = git(root, "rev-parse", "HEAD");
+      git(root, "switch", "-qc", BRANCH);
+      const path = existing ? "infra/old/main.tf" : "infra/new/main.tf";
+      const head = commit(root, { [path]: 'resource "null_resource" "b" {}\n' }, "change");
+      const r = { root, M0, inside: head };
+      const task = { issue: 1, kind: "code", scope: [path], branch: BRANCH };
+      const planned = await plan(r, { grants: TF_GRANTS }, task);
+      assert.equal(planned.exit, 0, planned.document.problems.join("; "));
+      const { exit, document } = await checkContribution({
+        repository: REPO,
+        claim: planned.document.contract,
+        root,
+        env: {},
+        readers: readers(r, { grants: TF_GRANTS }),
+        loadGrants,
+        head,
+      });
+      assert.ok(document.after.floors.includes("full"), JSON.stringify(document.after));
+      assert.equal(document.after.mode, "full");
+      if (planned.document.contract.verification.required.basis !== "full") {
+        assert.equal(exit, 1);
+        assert.ok(
+          document.problems.some((p) => /needs full verification/.test(p)),
+          document.problems.join("\n")
+        );
+      }
+    });
+  }
+});
+
+describe("ci-kit agent plan --check: what evidence must say (#128 review)", () => {
+  const claim = {
+    base: { ref: "main", sha: "b".repeat(40) },
+    policies: [{ kind: "config", path: ".github/ci-kit.json", source: "base", digest: `sha256:${"c".repeat(64)}` }],
+  };
+  const head = "d".repeat(40);
+  const bytes = (document) => new TextEncoder().encode(JSON.stringify(document));
+  it("binds a pull_request run to the head through its pull request's head, and to the contract's base", () => {
+    const expected = evidenceExpectation(
+      bytes({ event: "pull_request", commit: "e".repeat(40) }),
+      { repository: REPO },
+      { claim, head }
+    );
+    assert.deepEqual(expected, {
+      repository: REPO,
+      configDigest: `sha256:${"c".repeat(64)}`,
+      sha: "e".repeat(40),
+      headSha: head,
+      base: "b".repeat(40),
+    });
+  });
+  it("holds any other run's commit, or an unreadable document's, to the head itself", () => {
+    for (const document of [bytes({ event: "push", commit: "e".repeat(40) }), new Uint8Array([0xff, 0xfe])]) {
+      const expected = evidenceExpectation(document, { repository: REPO }, { claim, head });
+      assert.equal(expected.sha, head);
+      assert.equal(expected.headSha, undefined);
+      assert.equal(expected.configDigest, `sha256:${"c".repeat(64)}`);
+    }
+  });
+});
+
 describe("ci-kit agent plan --check: pushes after the pull request opened (finding A)", () => {
   const OTHER = { id: 4242, type: "User", login: "other-agent" };
   const TWO = {
@@ -722,6 +821,34 @@ describe("ci-kit agent plan --check: pushes after the pull request opened (findi
       assert.equal(document.pushes.status, "unknown", JSON.stringify(actor));
       assert.equal(exit, 1);
     }
+  });
+
+  it("returns the contract identity's own pushes oldest first", () => {
+    const r = repository();
+    const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside));
+    const current = { agents: PLAN_GRANTS.agents };
+    const identity = { type: "user", id: PLAN_GRANTS.agents[0].identity.userId };
+    const answer = pushBinding({
+      identity,
+      current,
+      history: {
+        status: "complete",
+        identities: [PLAN_GRANTS.agents[0].identity],
+        conflicts: [],
+        conflictAccounts: [],
+      },
+      mappings: new Map(),
+      activity: pushes,
+      branchHead: { sha: r.inside },
+      pulls: { status: "complete", reason: null, pulls: [] },
+      head: r.inside,
+      assumptions: ASSUMED,
+    });
+    assert.equal(answer.status, "bound", JSON.stringify(answer));
+    assert.deepEqual(
+      answer.own.map((push) => push.id),
+      [1, 2]
+    );
   });
 
   it("is unknown when the grants file's history wasn't read completely, even for the identity's own pushes", () => {

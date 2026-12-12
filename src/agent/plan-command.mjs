@@ -549,13 +549,22 @@ export async function checkContribution({
             objects.objects.flatMap((object) => [object.old, object.new]).filter((p) => typeof p === "string")
           ),
         ].sort();
+        // The change's plan reads the base's and the head's graphs together, as the plan action
+        // does: a component root or an unreadable manifest only the head adds counts (#128 review).
+        let changed;
+        try {
+          changed = changeGraph(root, context.config, context.commit, head);
+        } catch (error) {
+          changed = { error: error.message };
+          problems.push(`the change's graph can't be read at --head (${error.message})`);
+        }
         const computed = postChange(context.config, {
           required: context.pre,
           kind: task.kind,
           changedFiles,
           baseRef: context.ref,
-          workspaces: context.graph,
-          unknown: context.unknown,
+          workspaces: changed.error ? context.graph : changed.graph,
+          unknown: changed.error ? context.unknown : changed.unknown,
         });
         const selected = (plan) =>
           Object.keys(plan.jobs ?? {})
@@ -628,7 +637,11 @@ export async function checkContribution({
       problems.push(read.error);
       continue;
     }
-    levels.push(evidenceLevels(read.bytes, item.expected ?? {}, { execution: "unknown" }));
+    levels.push(
+      evidenceLevels(read.bytes, evidenceExpectation(read.bytes, item.expected, { claim, head }), {
+        execution: "unknown",
+      })
+    );
   }
 
   // The verifier's recomputation on the head: no App is pinned in trusted policy in this version.
@@ -833,10 +846,38 @@ export function pushBinding({ identity, current, history, mappings, activity, br
   }
   // The contract identity's own pushes, oldest first: `--check` holds each one's own difference to
   // the contract (#128 review). They are returned beside the binding, never printed.
-  const mine = Object.freeze(own.reverse());
+  const mine = Object.freeze(own);
   if (denies.length > 0) return Object.freeze({ status: "deny", reasons: [...denies, ...unknowns], own: mine });
   if (unknowns.length > 0) return Object.freeze({ status: "unknown", reasons: unknowns, own: mine });
   return Object.freeze({ status: "bound", reasons: [], own: mine });
+}
+
+/**
+ * What an evidence document must say to be evidence for this contract's change at `head` (#128
+ * review): the repository, the contract's config digest, and the head. A `pull_request` run's
+ * commit is GitHub's merge commit, which ci-kit can't recompute offline, so such a document binds
+ * to the head through its pull request's head, and to the contract's base; any other run's commit
+ * must be the head itself. The checks are consistency only (level 2): nothing here authenticates
+ * who wrote the document.
+ */
+export function evidenceExpectation(bytes, expected = {}, { claim, head }) {
+  let document = null;
+  try {
+    document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    document = null;
+  }
+  const config = (Array.isArray(claim?.policies) ? claim.policies : []).find((p) => p?.kind === "config")?.digest;
+  const common = { ...expected, ...(typeof config === "string" ? { configDigest: config } : {}) };
+  if (document?.event === "pull_request") {
+    return {
+      ...common,
+      sha: typeof document.commit === "string" ? document.commit : "",
+      headSha: head,
+      ...(typeof claim?.base?.sha === "string" ? { base: claim.base.sha } : {}),
+    };
+  }
+  return { ...common, sha: head };
 }
 
 /** Whether the base's config path is known, so the change's objects can be read. */
