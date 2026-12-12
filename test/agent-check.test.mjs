@@ -249,7 +249,8 @@ describe("ci-kit agent check: the audit", () => {
     });
     const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
     assert.equal(opening.decision, "unknown");
-    assert.match(opening.reason, /draft state at its opening/);
+    // replay names the draft history it couldn't establish (#125 review).
+    assert.match(opening.reason, /draft history isn't established/);
   });
 
   it("never allows an agent pull request whose identities weren't all read (#113 review)", async () => {

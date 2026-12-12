@@ -268,7 +268,8 @@ describe("agent replay: the head check reads every activity type (#113 finding 5
     assert.deepEqual({ ...headCheck(activity(), { absent: true }) }, { status: "complete", head: null, empty: true });
     const tie = {
       status: "complete",
-      entries: [entry(2, 5, "push", SHA("c")), { ...entry(1, 5, "push", SHA("b")), time: T(5) + 10 }],
+      // Newest first, as the reader lists them, within one second.
+      entries: [{ ...entry(2, 5, "push", SHA("c")), time: T(5) + 10 }, entry(1, 5, "push", SHA("b"))],
     };
     assert.match(headCheck(tie, { sha: SHA("c") }).reason, /one second/);
   });
@@ -606,8 +607,11 @@ describe("agent replay: events and evaluations", () => {
       events.map((item) => item.kind),
       ["opening"]
     );
-    const [opening] = evaluations(events[0], { activity: listed, pulls });
+    const opened = draftHistory(pull(7, { createdAt: T(5) }), timeline());
+    const context = { activity: listed, pulls, draftOf: () => opened, openedAsDraft: () => true };
+    const [opening] = evaluations(events[0], context);
     assert.deepEqual(opening.objects, { kind: "merge-base", head: SHA("b"), baseRef: "main", at: T(5) });
+    assert.deepEqual(opening.target, { type: "pull-request", number: 7, draft: true, requestedDraft: true });
     // A person's opening isn't an agent event: an earlier agent pusher isn't judged for it.
     const personal = agentEvents({
       activity: listed,
@@ -701,5 +705,137 @@ describe("agent replay: no other source", () => {
   it("is pure: no I/O, environment, clock or randomness", () => {
     const code = readFileSync(join(ROOT, "src/agent/replay.mjs"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     assert.doesNotMatch(code, /process\.env|node:|fetch\(|Date\.now|new Date|Math\.random|^import /m);
+  });
+});
+
+describe("agent replay: the review of #125", () => {
+  const roleOf = (actor) => ({ role: actor.id === AGENT.id ? "current-agent" : "person" });
+  const listed = activity(
+    entry(1, 1, "branch_creation", SHA("a"), { actor: PERSON }),
+    entry(2, 3, "push", SHA("b"), { before: SHA("a"), actor: PERSON })
+  );
+  const opening = (draftOf, openedAsDraft) => {
+    const pulls = { status: "complete", pulls: [pull(7, { createdAt: T(5) })] };
+    const { events } = agentEvents({ activity: listed, pulls, roleOf, openerOf: (p) => roleOf(p.author) });
+    return evaluations(events[0], { activity: listed, pulls, draftOf, openedAsDraft })[0];
+  };
+
+  it("keeps a non-draft opening false, and an unestablished one unknown, never a draft", () => {
+    const history = draftHistory(pull(7, { createdAt: T(5), draft: false }), timeline());
+    const ready = opening(
+      () => history,
+      () => false
+    );
+    assert.deepEqual(ready.target, { type: "pull-request", number: 7, draft: false, requestedDraft: false });
+    for (const openedAsDraft of [() => "unknown", undefined]) {
+      const unread = opening(() => history, openedAsDraft);
+      assert.equal(unread.status, "unknown");
+      assert.match(unread.reason, /opened as a draft wasn't established/);
+    }
+  });
+
+  it("is unknown when the base changed after the opening, or the timeline wasn't read", () => {
+    const changed = draftHistory(pull(7, { createdAt: T(5) }), timeline(event("base_ref_changed", 6)));
+    assert.equal(changed.baseChanged, true);
+    const moved = opening(
+      () => changed,
+      () => true
+    );
+    assert.equal(moved.status, "unknown");
+    assert.match(moved.reason, /base branch changed after it opened/);
+    for (const draftOf of [() => ({ status: "unknown", reason: "x" }), undefined]) {
+      assert.match(opening(draftOf, () => true).reason, /draft history isn't established/);
+    }
+  });
+
+  it("judges every entry in the newest second alike, whatever their order", () => {
+    const at = (id, after) => ({ ...entry(id, 9, "push", after, { before: SHA("0") }) });
+    const ordered = (...entries) => ({ status: "complete", entries, unrecognized: 0 });
+    for (const entries of [
+      [at(3, SHA("a")), at(2, SHA("a")), at(1, SHA("b"))],
+      [at(3, SHA("a")), at(2, SHA("b")), at(1, SHA("a"))],
+    ]) {
+      const check = headCheck(ordered(...entries), { sha: SHA("a") });
+      assert.equal(check.status, "unknown");
+      assert.match(check.reason, /one second/);
+    }
+    const agreeing = ordered(at(3, SHA("a")), at(2, SHA("a")), at(1, SHA("a")));
+    assert.equal(headCheck(agreeing, { sha: SHA("a") }).status, "complete");
+  });
+});
+
+describe("agent replay: the independent review of #125", () => {
+  const roleOf = (actor) => ({ role: actor.id === AGENT.id ? "current-agent" : "person" });
+  const listed = activity(
+    entry(1, 1, "branch_creation", SHA("a"), { actor: PERSON }),
+    entry(2, 3, "push", SHA("b"), { before: SHA("a"), actor: PERSON })
+  );
+  const opening = (draftOf, openedAsDraft) => {
+    const pulls = { status: "complete", pulls: [pull(7, { createdAt: T(5) })] };
+    const { events } = agentEvents({ activity: listed, pulls, roleOf, openerOf: (p) => roleOf(p.author) });
+    return evaluations(events[0], { activity: listed, pulls, draftOf, openedAsDraft })[0];
+  };
+
+  it("counts GitHub's automatic retarget as a base change", () => {
+    const retargeted = draftHistory(
+      pull(7, { createdAt: T(5) }),
+      timeline(event("automatic_base_change_succeeded", 6))
+    );
+    assert.equal(retargeted.baseChanged, true);
+    assert.match(
+      opening(
+        () => retargeted,
+        () => true
+      ).reason,
+      /base branch changed after it opened/
+    );
+  });
+
+  it("reads a history without baseChanged as unestablished, not as no change", () => {
+    const partial = { status: "complete", opening: "draft" };
+    assert.equal(
+      opening(
+        () => partial,
+        () => true
+      ).status,
+      "unknown"
+    );
+  });
+
+  it("takes the draft state from the history, and refuses a caller that disagrees", () => {
+    const ready = draftHistory(pull(7, { createdAt: T(5), draft: false }), timeline());
+    const disagreeing = opening(
+      () => ready,
+      () => true
+    );
+    assert.equal(disagreeing.status, "unknown");
+    assert.match(disagreeing.reason, /opened as a draft wasn't established/);
+    assert.equal(
+      opening(
+        () => ready,
+        () => false
+      ).target.draft,
+      false
+    );
+  });
+
+  it("is unknown for activity without finite times, or not newest first", () => {
+    const at = (time, after) => ({ ...entry(1, 0, "push", after), time });
+    const ordered = (...entries) => ({ status: "complete", entries, unrecognized: 0 });
+    for (const entries of [
+      [at(Number.NaN, SHA("a")), at(Number.NaN, SHA("b"))],
+      [at(T(9), SHA("a")), at(Number.NaN, SHA("b"))],
+      [at(T(9), SHA("a")), at(T(12), SHA("b"))],
+    ]) {
+      assert.equal(headCheck(ordered(...entries), { sha: SHA("a") }).status, "unknown");
+    }
+  });
+
+  it("is unknown when a deletion shares the newest second with a push", () => {
+    const tied = {
+      status: "complete",
+      entries: [{ ...entry(2, 9, "push", SHA("a")), time: T(9) + 10 }, entry(1, 9, "branch_deletion", null)],
+    };
+    assert.match(headCheck(tied, { sha: SHA("a") }).reason, /one second/);
   });
 });

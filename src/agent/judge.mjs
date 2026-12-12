@@ -52,7 +52,9 @@ export async function judgeEvent(event, { context, resolve, evaluate, actorOf, a
       });
       continue;
     }
-    if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft === "unknown") {
+    // replay establishes the opening's draft state from its draft history and is unknown
+    // otherwise; anything but a boolean here is still unknown, never a deny or an allow.
+    if (evaluation.action === "pr.open-draft" && typeof evaluation.target.requestedDraft !== "boolean") {
       push({
         decision: "unknown",
         reason: "the pull request's draft state at its opening can't be established",
