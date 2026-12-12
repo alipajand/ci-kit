@@ -4,7 +4,7 @@ Designs for roadmap items that aren't implemented yet. A design here describes a
 
 | Design | Issue | Target | Status |
 | --- | --- | --- | --- |
-| [R15: Agent capability and authorization engine](R15-agent-capability-engine.md) | [#28](https://github.com/alipajand/ci-kit/issues/28) | v1.8.0, optional extension | Owner decisions recorded; stages 2 and 3 (the taxonomy, the grants file and the scope language), the evaluator and `ci-kit agent authorize` implemented; `agent check` not yet |
+| [R15: Agent capability and authorization engine](R15-agent-capability-engine.md) | [#28](https://github.com/alipajand/ci-kit/issues/28) | v1.8.0, optional extension | Owner decisions recorded; stages 2 and 3 (the taxonomy, the grants file and the scope language), the evaluator and `ci-kit agent authorize` implemented; for `agent check`, the grants history and identity classification implemented, the rest not yet |
 | [R14: AI contribution planning](R14-ai-contribution-planning.md) | [#27](https://github.com/alipajand/ci-kit/issues/27) | v1.8.0, optional extension | Owner decisions recorded; not implemented |
 
 Both follow the invariants in [ROADMAP.md](../../ROADMAP.md): the planner stays deterministic, the result judge stays fail-closed, published 1.x interfaces keep working, the core has no runtime dependencies, and no LLM is needed for normal CI.
