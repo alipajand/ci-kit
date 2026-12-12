@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-check.v1.json",
   "title": "ci-kit agent check --json, version 1",
-  "description": "An audit of whether an agent-authored pull request stayed inside its grant (R15, src/agent/check.mjs). Optional and read-only: it is not a required check and isn't connected to the protected verifier. Every decision is src/agent/authorize.mjs against the current grants, so it reports whether a change falls within the current grant (withinCurrentGrant), never whether it was authorized when it happened. verdict is allow or not-applicable only with exit 0; deny and unknown exit 1; an invalid grants file exits 3, and one that couldn't be read, or an error ci-kit didn't expect, exits 4. An unknown classification is never not-applicable. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
+  "description": "An audit of whether an agent-authored pull request stayed inside its grant (R15, src/agent/check.mjs). Optional and read-only: it is not a required check and isn't connected to the protected verifier. Every decision is src/agent/authorize.mjs against the current grants, so it reports whether a change falls within the current grant (withinCurrentGrant), never whether it was authorized when it happened. verdict is allow or not-applicable only with exit 0; deny and unknown exit 1; an invalid grants file exits 3, and one that couldn't be read, or an error ci-kit didn't expect, exits 4. An unknown classification is never not-applicable. With the retention assumptions unestablished, as in production, neither allow nor not-applicable is reachable: the audit ends unknown or deny. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
   "type": "object",
   "required": [
     "version",
@@ -51,7 +51,7 @@
       "items": { "type": "string" }
     },
     "verdict": {
-      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. allow also needs the head branch's activity shown complete (witness W1, which needs assumption A1) and the grants read at the default branch's current tip; otherwise a step 6 or step 7 decision is unknown, and so is every decision that would have allowed from grants a newer tip may have changed. not-applicable only when every authenticated identity is a person's, every listing was complete, the head ref's activity has caught up with the pull request's head, and no attribution names an agent.",
+      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. allow also needs the head branch's activity shown complete (witness W1, which needs assumption A1) and the grants read at the default branch's current tip; otherwise a step 6 or step 7 decision is unknown, and so is every decision that would have allowed from grants a newer tip may have changed. not-applicable only when every authenticated identity is a person's, every listing was complete and the branch's listing holds the pull request, the head ref's activity has caught up with the pull request's head, witness W1 shows the head branch's history complete (assumption A1), the grants were read at the default branch's current tip, and no attribution names an agent; otherwise a step 5, 6 or 7 decision says which is missing and the verdict is unknown.",
       "enum": ["allow", "deny", "unknown", "not-applicable"]
     },
     "grants": {
@@ -183,9 +183,12 @@
           },
           "decision": { "enum": ["allow", "deny", "unknown"] },
           "reason": { "type": "string" },
-          "withinCurrentGrant": { "type": ["boolean", "null"] },
+          "withinCurrentGrant": {
+            "description": "true for an allow, false for a deny judged against the current grants, and null for an unknown decision, a deny that isn't the evaluator's judgement of a grant (a malformed kind declaration), or any deny made from grants not read at the default branch's current tip.",
+            "type": ["boolean", "null"]
+          },
           "authorization": {
-            "description": "The ci-kit.authorization/v1 record (schema/ci-kit.authorization.v1.json) when the evaluator decided; null otherwise.",
+            "description": "The ci-kit.authorization/v1 record (schema/ci-kit.authorization.v1.json) when the evaluator decided; null otherwise, and null for a decision the evaluator allowed but that is unknown because the grants weren't read at the default branch's current tip.",
             "type": ["object", "null"]
           }
         }
