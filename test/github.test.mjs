@@ -291,9 +291,12 @@ describe("github", () => {
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
     const blob = (text) =>
       execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: text, encoding: "utf8" }).trim();
-    git("update-index", "--add", "--cacheinfo", `100644,${blob('{"name":"colon"}')},:x/package.json`);
-    git("update-index", "--add", "--cacheinfo", `100644,${blob('{"name":"star"}')},a*/package.json`);
-    git("update-index", "--add", "--cacheinfo", `120000,${blob("../package.json")},:l/package.json`);
+    // Git for Windows refuses these names in its own index (core.protectNTFS), but a commit made
+    // elsewhere holds them, and the reader only reads the tree.
+    const add = (entry) => git("-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", entry);
+    add(`100644,${blob('{"name":"colon"}')},:x/package.json`);
+    add(`100644,${blob('{"name":"star"}')},a*/package.json`);
+    add(`120000,${blob("../package.json")},:l/package.json`);
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "magic");
     const sha = git("rev-parse", "HEAD");
     assert.equal(readBlobAtCommit(root, sha, ":x/package.json"), '{"name":"colon"}');
