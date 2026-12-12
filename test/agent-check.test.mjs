@@ -962,6 +962,92 @@ describe("ci-kit agent check: each pull request's own kind", () => {
     assert.deepEqual([document.verdict, exit], ["deny", 1]);
   });
 
+  // #126 review: an opener that can't be read hides only its own pull request's decisions.
+  it("keeps judging the branch when another pull request's opener can't be read", async () => {
+    const c = scenario();
+    // The audited agent opened #7 as a non-draft: a deny that must stay visible. #8's opener, the
+    // App it was opened through, couldn't be read.
+    const own = pullOf(c, { draft: false });
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const reader = activityReader(c, { pull: own, pulls: { status: "complete", reason: null, pulls: [own, second] } });
+    const pullRequest = reader.pullRequest;
+    reader.pullRequest = async (repository, n) =>
+      n === 8 ? { status: "unknown", reason: "HTTP 502" } : pullRequest.call(reader, repository, n);
+    const result = await agentCheck({
+      repository: REPO,
+      number: 7,
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+      env: {},
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    const { document } = result;
+    assertContract("agent-check", document);
+    const step6 = byStep(document, 6);
+    // The audited pull request's opening is still judged, and denied.
+    const opening = step6.find((d) => d.event?.kind === "opening" && d.event.pull === 7);
+    assert.deepEqual([opening.decision, opening.reason], ["deny", "an agent opened the pull request as a non-draft"]);
+    // #8's opening and its update are unknown, naming it; the branch's pushes are still judged.
+    const theirs = step6.find((d) => d.event?.kind === "opening" && d.event.pull === 8);
+    assert.deepEqual(
+      [theirs.decision, theirs.actor.role, theirs.reason],
+      ["unknown", "unknown", "pull request #8's opener couldn't be classified"]
+    );
+    const update = step6.find((d) => d.action === "pr.update-draft" && /#8's opener/.test(d.reason));
+    assert.equal(update.decision, "unknown");
+    const push = step6.find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
+    assert.equal(push.decision, "allow");
+    assert.equal(
+      step6.some((d) => /couldn't be classified$/.test(d.reason) && d.event === undefined),
+      false
+    );
+    assert.deepEqual([document.verdict, result.exit], ["deny", 1]);
+  });
+
+  it("keeps an unreadable opener's own decisions off allow, exit 1, when nothing else denies", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const reader = activityReader(c, { pulls: { status: "complete", reason: null, pulls: [own, second] } });
+    const pullRequest = reader.pullRequest;
+    reader.pullRequest = async (repository, n) =>
+      n === 8 ? { status: "unknown", reason: "HTTP 502" } : pullRequest.call(reader, repository, n);
+    const result = await agentCheck({
+      repository: REPO,
+      number: 7,
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+      env: {},
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assert.deepEqual([result.document.verdict, result.exit], ["unknown", 1]);
+    // The audited pull request's own update is still judged and allowed.
+    const ours = byStep(result.document, 6).find(
+      (d) => d.action === "pr.update-draft" && d.authorization?.target?.number === 7
+    );
+    assert.equal(ours.decision, "allow");
+  });
+
+  it("keeps step 7 off allow when the audited pull request's opener can't be classified", async () => {
+    const c = scenario();
+    const pull = { ...pullOf(c), app: { unknown: "the App wasn't read" } };
+    const { document, exit } = await check(c, { activity: { pull } });
+    assert.equal(exit, 1);
+    const cumulative = byStep(document, 7);
+    assert.ok(
+      cumulative.some(
+        (d) =>
+          d.decision === "unknown" &&
+          d.reason ===
+            "the pull request's opener couldn't be classified, so whether this agent opened it isn't established"
+      ),
+      JSON.stringify(document, null, 2)
+    );
+    assert.ok(cumulative.every((d) => d.decision !== "allow"));
+  });
+
   it("is unknown for another pull request whose declarations weren't read", async () => {
     const c = scenario();
     const activity = shared(c, {});

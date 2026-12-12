@@ -117,7 +117,7 @@ Ways an agent's history on a pull request could try to pass `ci-kit agent check`
 | Leave the head where the activity listing doesn't end, for instance after a force push | The head check reads every activity type on the head ref; a mismatch is `unknown` | — | `agent-check.test.mjs`, `agent-replay.test.mjs` |
 | Mark the pull request ready, or open it as a non-draft | An agent's `ready_for_review` is `pr.mark-ready`, a deny; an agent's non-draft opening is a deny | — | `agent-check.test.mjs` |
 | Declare a kind the grant allows in only one place, or two disagreeing kinds | The kind needs exactly one body line and one label, agreeing on a known kind; otherwise step 4 denies | The kind authenticates nothing; the grant still bounds paths and capabilities | `agent-check.test.mjs` |
-| Rely on an unread fact being read as an allow | A decision that needed an unread fact is `unknown`, and any `unknown` exits 1; a creation's or an opening's baseline is `unknown` until the retention assumptions are accepted | — | `agent-check.test.mjs` |
+| Rely on an unread fact being read as an allow | A decision that needed an unread fact is `unknown`, and any `unknown` exits 1; a creation's or an opening's baseline is `unknown` until the retention assumptions are accepted; a sibling pull request's unreadable opener makes only its own opening and updates `unknown`, never the whole branch's, so it can't hide another decision's deny | — | `agent-check.test.mjs` |
 
 ## Evidence
 

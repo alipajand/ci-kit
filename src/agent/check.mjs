@@ -158,8 +158,12 @@ export function evaluatorActor(role, subject, current) {
   return null;
 }
 
-/** The evaluator's form of a pull request's opener, for `pr.update-draft`'s target. */
+/**
+ * The evaluator's form of a pull request's opener, for `pr.update-draft`'s target: `"unknown"`
+ * when the opener couldn't be classified, never its author in its place (#126 review).
+ */
 function authorFact(pull, role, current) {
+  if (role?.role === "unknown") return "unknown";
   const actor = evaluatorActor(role, pull.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
@@ -723,8 +727,19 @@ export async function agentCheck({
         const objects = await resolve(evaluation.objects);
         let target = evaluation.target;
         if (evaluation.action === "pr.update-draft") {
+          // Whether this agent opened the pull request: unknown for that pull request alone when
+          // its opener couldn't be classified (#126 review).
           const item = listed.find((p) => p.number === evaluation.pull);
-          target = { ...target, author: authorFact(item, openerOf(item), current) };
+          const opener = item === undefined ? null : openerOf(item);
+          if (opener === null || opener.role === "unknown") {
+            unknownDecision(
+              6,
+              `pull request #${evaluation.pull}'s opener couldn't be classified, so whether this agent opened it isn't established`,
+              shown
+            );
+            continue;
+          }
+          target = { ...target, author: authorFact(item, opener, current) };
         }
         const record = evaluate(evaluation.action, actor, target, objects, declared);
         decisions.push({
@@ -766,6 +781,7 @@ export async function agentCheck({
     } else {
       const draft = draftAt(own.draft, lastPush.time);
       const objects = objectsFor(baseTip.sha, pull.head.sha);
+      const ownOpener = openerOf(pull);
       for (const event of updaters.values()) {
         const actor = evaluatorActor(event.role, event.entry.actor, current);
         const shown = {
@@ -774,12 +790,14 @@ export async function agentCheck({
           action: "pr.update-draft",
           actor: { role: event.role.role, entry: event.role.entry ?? null },
         };
-        if (actor === null || draft === "unknown") {
+        if (actor === null || draft === "unknown" || ownOpener.role === "unknown") {
           unknownDecision(
             7,
             actor === null
               ? "the agent identity matches no single entry"
-              : "the draft state at the last agent push can't be established",
+              : draft === "unknown"
+                ? "the draft state at the last agent push can't be established"
+                : "the pull request's opener couldn't be classified, so whether this agent opened it isn't established",
             shown
           );
           continue;
@@ -787,7 +805,7 @@ export async function agentCheck({
         const record = evaluate(
           "pr.update-draft",
           actor,
-          { type: "pull-request", number, draft, author: authorFact(pull, openerOf(pull), current) },
+          { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) },
           objects
         );
         decisions.push({
