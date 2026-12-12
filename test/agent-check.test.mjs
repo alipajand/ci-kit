@@ -1176,8 +1176,60 @@ describe("ci-kit agent check: each pull request's own kind", () => {
       "the push's kind isn't established: pull request #8's declarations changed while they were read"
     );
     assert.notEqual(detailed.document.verdict, "allow");
+    // A detail kept beside an unknown answer (the App's read failed) is held to them as well.
+    reader.pullRequest = async (repository, n) =>
+      n === 8
+        ? {
+            status: "unknown",
+            reason: "HTTP 502",
+            detail: { ...second, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] },
+          }
+        : pullRequest.call(reader, repository, n);
+    const halfRead = await agentCheck({
+      repository: REPO,
+      number: 7,
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+      env: {},
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assert.equal(
+      pushOf(halfRead.document).reason,
+      "the push's kind isn't established: pull request #8's declarations changed while they were read"
+    );
     // Declarations that held across the reads still decide it.
     assert.deepEqual([pushOf((await check(c, { activity: shared(c, {}) })).document).decision], ["allow"]);
+  });
+
+  // #126 review: another pull request's detail is held to the listing on its draft state too.
+  it("leaves another pull request's draft history unknown when its detail disagrees with the listing", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const reader = activityReader(c, { pull: own, pulls: { status: "complete", reason: null, pulls: [own, second] } });
+    const pullRequest = reader.pullRequest;
+    const run = async (detail) => {
+      reader.pullRequest = async (repository, n) =>
+        n === 8 ? { status: "complete", pull: detail } : pullRequest.call(reader, repository, n);
+      const { document } = await agentCheck({
+        repository: REPO,
+        number: 7,
+        root: c.root,
+        readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+        env: {},
+        assumptions: ASSUMED,
+        loadGrants,
+      });
+      assertContract("agent-check", document);
+      return byStep(document, 6).find((d) => d.event?.kind === "opening" && d.event.pull === 8);
+    };
+    // Both listings show #8 as a draft; its detail, read between them, says ready.
+    const disagrees = await run({ ...second, draft: false });
+    assert.equal(disagrees.decision, "unknown");
+    assert.match(disagrees.reason, /draft/);
+    // The agreeing detail judges its opening from the history.
+    assert.equal((await run(second)).decision, "allow");
   });
 
   // #126 review: an opener that can't be read hides only its own pull request's decisions.
@@ -1397,6 +1449,17 @@ describe("ci-kit agent check: the command", () => {
     });
     assert.equal(text.code, EXIT.findings);
     assert.match(text.out, /^unknown: /m);
+    // The text says what the JSON's `kindFrom` says: a push made while no pull request was open
+    // was judged by this pull request's kind (#126 review).
+    const fallback = result.json.decisions.filter((d) => d.kindFrom === "audited-pull-request");
+    assert.ok(fallback.length > 0);
+    const basis = text.out
+      .split("\n")
+      .filter((line) =>
+        line.endsWith("(judged by this pull request's kind: no pull request was open on the head when it landed)")
+      );
+    assert.equal(basis.length, fallback.length);
+    assert.ok(result.json.decisions.some((d) => d.kindFrom === "open-pull-requests"));
   });
 });
 
