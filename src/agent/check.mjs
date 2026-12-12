@@ -445,9 +445,16 @@ export async function agentCheck({
     // The audited pull request's detail, read before the listings, must agree with them too: one
     // read as a draft and marked ready before both listings agrees with neither (#126 review).
     const mine = listed.find((item) => item.number === number);
-    return mine !== undefined && mine.draft !== pull.draft
-      ? "the pull request's detail and the branch's listing disagree on its draft state"
-      : null;
+    if (mine !== undefined && mine.draft !== pull.draft) {
+      return "the pull request's detail and the branch's listing disagree on its draft state";
+    }
+    // Every other pull request's detail, when read, is held to the listing the same way (#126 review).
+    const other = listed.find(
+      (item) => item.number !== number && details.has(item.number) && details.get(item.number).draft !== item.draft
+    );
+    return other === undefined
+      ? null
+      : `pull request #${other.number}'s detail and the branch's listing disagree on its draft state`;
   })();
   if (classification.classification === "not-applicable") {
     // Only from a listing that has caught up with the pull request's head (one that lags may not
