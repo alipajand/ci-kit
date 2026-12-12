@@ -398,6 +398,13 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(exit, 1);
     assert.equal(document.verdict, "unknown");
     assert.match(document.notes.join("\n"), /HTTP 502/);
+    // A validated detail kept beside an unknown answer (only its App's read failed) doesn't make
+    // the audited pull request read (#126 review).
+    const half = await check(c, {
+      activity: { pullRequest: { status: "unknown", reason: "HTTP 502", detail: pullOf(c) } },
+    });
+    assert.deepEqual([half.exit, half.document.verdict], [1, "unknown"]);
+    assert.match(half.document.notes.join("\n"), /HTTP 502/);
   });
 
   it("is unknown for a head branch in another repository", async () => {
@@ -1534,6 +1541,52 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
     );
     // Reads that agree stay eligible.
     const agreed = await check(c, { activity: { ...personal(c), pull: { ...own, draft: false }, pulls: ready } });
+    assert.deepEqual([agreed.document.verdict, agreed.exit], ["not-applicable", 0]);
+  });
+
+  it("is unknown, never not-applicable, when another pull request's detail disagrees with the listing", async () => {
+    const c = scenario();
+    const own = personal(c).pull;
+    const other = pullOf(c, { number: 8, author: PERSON, createdAt: T(8), body: "x\n", labels: [] });
+    const reader = activityReader(c, {
+      ...personal(c),
+      pulls: { status: "complete", reason: null, pulls: [own, other] },
+    });
+    const pullRequest = reader.pullRequest;
+    const run = async (detail) => {
+      // #8 reads as a draft in both listings; its detail, read between them, as `detail` has it,
+      // beside its App or without it.
+      reader.pullRequest = async (repository, n) => (n === 8 ? detail : pullRequest.call(reader, repository, n));
+      const result = await agentCheck({
+        repository: REPO,
+        number: 7,
+        root: c.root,
+        readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+        env: {},
+        assumptions: ASSUMED,
+        loadGrants,
+      });
+      assertContract("agent-check", result.document);
+      return result;
+    };
+    for (const detail of [
+      { status: "complete", pull: { ...other, draft: false, app: null } },
+      { status: "unknown", reason: "HTTP 502", detail: { ...other, draft: false } },
+    ]) {
+      const { exit, document } = await run(detail);
+      assert.equal(document.classification.classification, "not-applicable");
+      assert.deepEqual([document.verdict, exit], ["unknown", 1], detail.status);
+      assert.ok(
+        byStep(document, 5).some(
+          (d) =>
+            d.reason ===
+            "every identity read is a person's, but pull request #8's detail and the branch's listing disagree on its draft state"
+        ),
+        detail.status
+      );
+    }
+    // A detail that agrees leaves it eligible.
+    const agreed = await run({ status: "complete", pull: { ...other, app: null } });
     assert.deepEqual([agreed.document.verdict, agreed.exit], ["not-applicable", 0]);
   });
 
