@@ -63,7 +63,7 @@ A later trial on a repository older than GitHub's retention window, if one exist
     node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$staged" &&
     mv "$staged" docs/evidence/activity-trial/results.json
   code=$?
-  rm -f "$staged"
+  rm -f "$staged" || [ "$code" -ne 0 ] || code=1
   exit "$code"
 )
 ```

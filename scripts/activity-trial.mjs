@@ -51,9 +51,10 @@ export function trialOrigin(env) {
 // directory (macOS's /tmp, say) must still run the trial, never exit 0 having read nothing.
 /**
  * The recorded cases whose read failed, by path: a listing `reason` of `read-failed`, as `listAll`
- * gives it or as the activity reader words it. A cap or an anomaly is an observation the record
- * keeps; a failed read isn't, so the trial stops before printing a record that would replace a
- * complete one (#125 review). `errors` holds the deliberate error probes and isn't checked.
+ * gives it or as the activity reader words it, or a single read's "a read failed (HTTP …)". A cap
+ * or an anomaly is an observation the record keeps; a failed read isn't, so the trial stops before
+ * printing a record that would replace a complete one (#125 review). `errors` holds the deliberate
+ * error probes and isn't checked.
  */
 export function failedReads(cases) {
   const failed = [];
@@ -63,7 +64,8 @@ export function failedReads(cases) {
     for (const [key, item] of Object.entries(value)) {
       if (path === "" && key === "errors") continue;
       const where = path ? `${path}.${key}` : key;
-      if (key === "reason" && typeof item === "string" && /(^|\()read-failed\b/.test(item)) failed.push(path);
+      if (key === "reason" && typeof item === "string" && /(^|\()read-failed\b|^a read failed\b/.test(item))
+        failed.push(path);
       else walk(item, where);
     }
   };
