@@ -23,6 +23,15 @@ export function decisionOf(record) {
   return { decision: "deny", withinCurrentGrant: false };
 }
 
+/**
+ * A deny the evaluator reached before its kind step (no grant, a capability not granted, a
+ * never-grantable action), which no kind could change. Asked with no kind when the declarations
+ * aren't established, it stands; anything else from that call doesn't (#126 review).
+ */
+export function kindFreeDeny(record) {
+  return record.decision !== "allow" && record.reason !== "context-unknown" && record.step < 7;
+}
+
 /** The kind an agent's merge is evaluated with: none, since `pr.merge` is a hard deny no kind changes. */
 const NO_KIND = Object.freeze({ status: "complete", kind: null, reason: null });
 
@@ -142,6 +151,18 @@ export async function judgeEvent(
       continue;
     }
     if (declared !== null && declared.status !== "complete") {
+      // A deny the evaluator reaches before any kind (a former agent's no-grant) stands; the
+      // kind-bound judgement is unknown, and no declaration is chosen (#126 review).
+      const update = evaluation.action === "pr.update-draft";
+      const opener = update && openerRoleOf !== undefined ? openerRoleOf(evaluation.pull) : undefined;
+      if (!update || (opener !== null && opener?.role !== "unknown")) {
+        const target = update ? { ...evaluation.target, author: authorOf(evaluation.pull) } : evaluation.target;
+        const probe = evaluate(evaluation.action, actor, target, await objectsOf(evaluation.objects), NO_KIND);
+        if (kindFreeDeny(probe)) {
+          push({ ...decisionOf(probe), reason: probe.reason, authorization: probe });
+          continue;
+        }
+      }
       push({
         decision: "unknown",
         reason: `${which} isn't established: ${declared.reason}`,

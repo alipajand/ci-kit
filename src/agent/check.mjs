@@ -66,6 +66,7 @@ import {
   creationBaselineOf,
   decisionOf,
   judgeEvent,
+  kindFreeDeny,
   objectReader,
   openedAsDraftOf,
   openerOf as openerOfShared,
@@ -76,7 +77,7 @@ import {
 } from "./judge.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
 
-export { decisionOf };
+export { decisionOf, kindFreeDeny };
 
 /** The timeline events step 8 judges, whose actors step 1 classifies. */
 const DRAFT_TRANSITIONS = new Set(["ready_for_review", "convert_to_draft"]);
@@ -790,16 +791,23 @@ export async function agentCheck({
                 : ownKind.status !== "complete" && ownKind.status !== "deny"
                   ? `the pull request's declared kind isn't established: ${ownKind.reason}`
                   : null;
+        const ownTarget = { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) };
+        // Only the kind unestablished: a deny the evaluator reaches before any kind stands, as in
+        // step 6 (#126 review).
+        if (unestablished !== null && unestablished.startsWith("the pull request's declared kind isn't established")) {
+          const probe = evaluate("pr.update-draft", actor, ownTarget, objects, { kind: null });
+          if (kindFreeDeny(probe)) {
+            // Its deny is the decision, so step 7 evaluated; a result set aside doesn't count.
+            ran = true;
+            decisions.push({ ...shown, ...decisionOf(probe), reason: probe.reason, authorization: probe });
+            continue;
+          }
+        }
         if (unestablished !== null) {
           unknownDecision(7, unestablished, shown);
           continue;
         }
-        const record = evaluate(
-          "pr.update-draft",
-          actor,
-          { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) },
-          objects
-        );
+        const record = evaluate("pr.update-draft", actor, ownTarget, objects);
         ran = true;
         decisions.push({
           ...shown,
