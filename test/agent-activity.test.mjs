@@ -149,6 +149,47 @@ describe("agent activity: normalizing", () => {
       }
     );
     assert.deepEqual(timelineEvent({ event: "labeled" }), { type: "ignored" });
+    // Enabling auto-merge and adding to a merge queue are pr.merge, read with their actors (#126 review).
+    for (const name of ["auto_merge_enabled", "added_to_merge_queue"]) {
+      assert.deepEqual(
+        timelineEvent({ event: name, id: 6, created_at: "2026-12-01T11:00:00Z", actor: { id: 9, type: "User" } }),
+        {
+          type: name,
+          id: 6,
+          time: Date.UTC(2026, 11, 1, 11),
+          actor: { id: 9, type: "User", login: null },
+          commit: null,
+        },
+        name
+      );
+      assert.equal(timelineEvent({ event: name, id: 6, created_at: "2026-12-01T11:00:00Z" }), null, name);
+    }
+    // GitHub's retarget of a stacked pull request is a base change the replay sees (#125 review);
+    // one with no actor is malformed, so the timeline is unknown.
+    assert.deepEqual(
+      timelineEvent({
+        event: "automatic_base_change_succeeded",
+        id: 10,
+        created_at: "2026-12-01T11:00:00Z",
+        actor: { id: 9, type: "User" },
+      }),
+      {
+        type: "automatic_base_change_succeeded",
+        id: 10,
+        time: Date.UTC(2026, 11, 1, 11),
+        actor: { id: 9, type: "User", login: null },
+        commit: null,
+      }
+    );
+    assert.equal(
+      timelineEvent({
+        event: "automatic_base_change_succeeded",
+        id: 11,
+        created_at: "2026-12-01T11:00:00Z",
+        actor: null,
+      }),
+      null
+    );
     assert.deepEqual(timelineEvent({ event: "draft_teleported" }), { type: "unrecognized", name: "draft_teleported" });
     assert.deepEqual(timelineEvent({ event: "<script>" }), { type: "unrecognized", name: "unrecognized" });
     assert.equal(timelineEvent({ event: "closed", id: 6, created_at: "bad", actor: { id: 9, type: "User" } }), null);
@@ -330,6 +371,28 @@ describe("agent activity: one pull request", () => {
     await assert.rejects(reader().reader.pullRequest(REPO, 0), /positive/);
   });
 
+  // #126 review: an issue read that fails doesn't discard the validated pull request detail.
+  it("keeps the pull request's detail beside an unknown answer when only the App's read fails", async () => {
+    const noIssue = await reader({ answers: { "/repos/acme/app/pulls/3": pull(3) } }).reader.pullRequest(REPO, 3);
+    assert.equal(noIssue.status, "unknown");
+    assert.equal(noIssue.pull, undefined);
+    assert.equal(noIssue.detail.number, 3);
+    const otherIssue = await reader({
+      answers: { "/repos/acme/app/pulls/3": pull(3), "/repos/acme/app/issues/3": { number: 4 } },
+    }).reader.pullRequest(REPO, 3);
+    assert.deepEqual(
+      [otherIssue.status, otherIssue.reason, otherIssue.detail.number],
+      ["unknown", "the pull request is malformed", 3]
+    );
+    // A detail that didn't read, or didn't validate, is no evidence: nothing is kept.
+    const noPull = await reader({ answers: { "/repos/acme/app/issues/3": { number: 3 } } }).reader.pullRequest(REPO, 3);
+    assert.deepEqual([noPull.status, noPull.detail], ["unknown", undefined]);
+    const badPull = await reader({
+      answers: { "/repos/acme/app/pulls/3": { number: 3 }, "/repos/acme/app/issues/3": { number: 3 } },
+    }).reader.pullRequest(REPO, 3);
+    assert.deepEqual([badPull.status, badPull.detail], ["unknown", undefined]);
+  });
+
   it("reads the timeline to its end, dropping documented events that change nothing", async () => {
     const path = "/repos/acme/app/issues/3/timeline?per_page=100";
     const events = [
@@ -349,6 +412,17 @@ describe("agent activity: one pull request", () => {
       pages: { [path]: { body: [], next: `${API}/repositories/4242/issues/3/timeline?per_page=100&page=2` } },
     }).reader.timeline(REPO, 3);
     assert.equal(capped.status, "unknown");
+    // A later page that fails leaves the timeline unknown, with the events already read kept and
+    // validated, so an agent's action on them is still judged (#126 review).
+    const partial = await reader({
+      pages: { [path]: { body: events, next: `${API}/repositories/4242/issues/3/timeline?per_page=100&page=2` } },
+    }).reader.timeline(REPO, 3);
+    assert.equal(partial.status, "unknown");
+    assert.deepEqual(
+      partial.events.map((event) => event.type),
+      ["ready_for_review", "committed"]
+    );
+    assert.deepEqual(partial.unrecognized, ["copilot_magic"]);
     const twice = await reader({ pages: { [path]: { body: [events[1], events[1]], next: null } } }).reader.timeline(
       REPO,
       3
@@ -359,6 +433,25 @@ describe("agent activity: one pull request", () => {
       3
     );
     assert.match(malformed.reason, /malformed/);
+    // A malformed or repeated event leaves the timeline unknown, and the valid events after it
+    // are still validated and kept (#126 review).
+    const approval = {
+      event: "reviewed",
+      id: 8,
+      state: "approved",
+      submitted_at: "2026-12-01T12:00:00Z",
+      user: { id: 9, type: "User" },
+      commit_id: SHA("e"),
+    };
+    const after = await reader({
+      pages: { [path]: { body: [{ event: "closed" }, events[1], events[1], approval], next: null } },
+    }).reader.timeline(REPO, 3);
+    assert.equal(after.status, "unknown");
+    assert.match(after.reason, /malformed/);
+    assert.deepEqual(
+      after.events.map((event) => event.type),
+      ["ready_for_review", "reviewed"]
+    );
   });
 
   it("reads submitted reviews, skipping pending ones", async () => {
