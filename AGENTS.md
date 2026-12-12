@@ -40,6 +40,7 @@ CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium 
 - Every fenced code block in a Markdown file needs a `<!-- doctest: … -->` line above it (`test/doctest.mjs`); guide samples must run, not skip. Regenerate docs/COMPATIBILITY.md after changing what it reads, and keep links relative and offline-checkable (`test/links.test.mjs`).
 - Add or update tests next to the change; a bug fix gets a regression test. `npm run test:coverage`, `npm run format:check` and `node bin/ci-kit.mjs lint` must pass before a commit.
 - Commits are signed (`-S`) and signed off (`-s`, the [DCO](CONTRIBUTING.md#developer-certificate-of-origin)). Don't rewrite pushed history or move a release tag unless the owner asks.
+- Stage explicit paths and read `git diff --cached --stat` before committing; never stage `node_modules` or a link to it. A separate worktree gets its own `npm ci --ignore-scripts`: never link its `node_modules` to another checkout's, since `npm ci` through the link empties the other checkout.
 
 ## Safety boundaries
 
