@@ -44,12 +44,22 @@ import {
   objectReader,
   openedAsDraftOf,
   openerOf,
+  plainBranch,
   pushKind,
   readBaselines,
   resolver,
   subjectOf,
 } from "./judge.mjs";
-import { UNESTABLISHED, agentEvents, draftHistory, earlier, headCheck, nameWitness, openIntervals } from "./replay.mjs";
+import {
+  UNESTABLISHED,
+  agentEvents,
+  creationBaseline,
+  draftHistory,
+  earlier,
+  headCheck,
+  nameWitness,
+  openIntervals,
+} from "./replay.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
 
@@ -194,6 +204,48 @@ const declarationCheck = (name, action, declared, extra = {}) => ({
   authorization: null,
 });
 
+/** What differs between a pull request as listed and as read again, or null. */
+function driftOf(listed, again) {
+  if (!again || typeof again !== "object") return "no answer";
+  const labels = (pull) => (Array.isArray(pull?.labels) ? [...pull.labels].sort().join("\n") : null);
+  const facts = [
+    ["its state", (pull) => pull?.state],
+    ["its draft state", (pull) => pull?.draft],
+    ["its base", (pull) => pull?.base?.ref],
+    ["its head", (pull) => pull?.head?.sha],
+    ["its body", (pull) => pull?.body],
+    ["its labels", labels],
+  ];
+  const changed = facts.filter(([, of]) => of(listed) !== of(again)).map(([name]) => name);
+  return changed.length > 0 ? changed.join(", ") : null;
+}
+
+const LANDING_TYPES = ["push", "force_push", "branch_creation"];
+
+/**
+ * The entry that left the branch at its head, established as `actor`'s own push (#127 review):
+ * the newest entry, alone in its second, a push, force push or creation whose actor is the
+ * authenticated actor. `{ status: "complete", entry }` or `{ status: "unknown", reason }`.
+ */
+function landingOf(state, actor) {
+  const entries = state.activity?.entries ?? [];
+  const newest = entries[0];
+  if (!newest || newest.after !== state.head) return { status: "unknown", reason: "no entry ends at the head" };
+  if (entries.slice(1).some((entry) => earlier(entry.time, newest.time) === "unknown")) {
+    return { status: "unknown", reason: "another entry shares the second the head landed in" };
+  }
+  if (!LANDING_TYPES.includes(newest.type)) {
+    return { status: "unknown", reason: `the head landed by ${newest.type}, not a push` };
+  }
+  const role = state.classify({ via: "activity-actor", ...newest.actor });
+  const who = evaluatorActor(role, newest.actor, state.current);
+  const same =
+    who?.type === actor?.type &&
+    (who?.type === "user" ? who.id === actor.id : who?.type === "app" && who.appId === actor.appId);
+  if (!same) return { status: "unknown", reason: "the push that left the head isn't established as this agent's" };
+  return { status: "complete", entry: newest };
+}
+
 function overall(checks, blocks) {
   if (checks.some((c) => c.decision === "deny") || blocks.some((b) => b.clearance.status === "blocking")) return "deny";
   if (checks.some((c) => c.decision === "unknown") || blocks.some((b) => b.clearance.status === "unknown")) {
@@ -229,12 +281,23 @@ async function assess({ repository, branch, expectedHead, readers, env, assumpti
   }
   const classify = (subject) => classifyIdentity(subject, { current, history, mappings });
 
-  // 2. The branch name's whole retained history.
-  const [head, activity, pulls] = await Promise.all([
-    readers.activity.head(repo, branch),
-    readers.activity.activity(repo, { ref: `refs/heads/${branch}` }),
-    readers.activity.pullsForHead(repo, branch),
-  ]);
+  // 2. The branch name's whole retained history. A name the readers don't read by name is
+  // answered here, as the audit answers it, never by a read that throws (#127 review).
+  if (typeof branch !== "string" || !plainBranch(branch)) {
+    return answer("unknown", "the branch name isn't one ci-kit reads by name");
+  }
+  let head, activity, pulls;
+  try {
+    [head, activity, pulls] = await Promise.all([
+      readers.activity.head(repo, branch),
+      readers.activity.activity(repo, { ref: `refs/heads/${branch}` }),
+      readers.activity.pullsForHead(repo, branch),
+    ]);
+  } catch (error) {
+    return answer("unknown", `the branch couldn't be read (${error?.status ? `HTTP ${error.status}` : "no answer"})`, {
+      retry: true,
+    });
+  }
   for (const [what, read] of [
     ["the branch's activity", activity],
     ["the branch's pull requests", pulls],
@@ -271,11 +334,34 @@ async function assess({ repository, branch, expectedHead, readers, env, assumpti
   const reviews = new Map();
   const apps = new Map();
   for (const item of pulls.pulls) {
-    const [timeline, listed, one] = await Promise.all([
-      readers.activity.timeline(repo, item.number),
-      readers.activity.reviews(repo, item.number),
-      readers.activity.pullRequest(repo, item.number),
-    ]);
+    let timeline, listed, one;
+    try {
+      [timeline, listed, one] = await Promise.all([
+        readers.activity.timeline(repo, item.number),
+        readers.activity.reviews(repo, item.number),
+        readers.activity.pullRequest(repo, item.number),
+      ]);
+    } catch (error) {
+      const why = error?.status ? `HTTP ${error.status}` : "no answer";
+      return answer("unknown", `pull request #${item.number} couldn't be read (${why})`, { retry: true });
+    }
+    // A timeline that wasn't read completely is a read to retry, never an event whose identity
+    // complete evidence can't establish, which would stop the branch name for good (#127 review).
+    if (timeline?.status !== "complete") {
+      const why = timeline?.reason ?? "not read";
+      return answer("unknown", `pull request #${item.number}'s timeline wasn't read completely (${why})`, {
+        retry: true,
+      });
+    }
+    // The pull request as read last must be the one the listing gave the replay: a hand-off, a
+    // retarget, a new head or a changed declaration between the reads is a state the replay
+    // didn't judge (#127 review).
+    if (one?.status === "complete") {
+      const drift = driftOf(item, one.pull);
+      if (drift !== null) {
+        return answer("unknown", `pull request #${item.number} changed while it was read (${drift})`, { retry: true });
+      }
+    }
     histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
     reviews.set(item.number, listed);
     // The App each was opened through: an authenticated opener (#113 review).
@@ -630,9 +716,36 @@ export async function confirm({
     return { decision: "unknown", retry: true, permanent: false, reasons: [replay.reason], blocks: [], checks: [] };
   }
   const { repo, pulls, evaluate } = state;
+  // The branch state confirms the write only through the entry for this agent's push (#127 review).
+  const landing = landingOf(state, actor);
+  if (landing.status !== "complete") {
+    return { decision: "unknown", retry: true, permanent: false, reasons: [landing.reason], blocks: [], checks: [] };
+  }
   const objectsFor = state.objectReaderOf(root);
   const checks = [];
-  for (const item of pulls.pulls.filter((p) => p.state === "open")) {
+  const open = pulls.pulls.filter((p) => p.state === "open");
+  // Each base as it was when the push landed, by the same rule as a creation's baseline (rule (a),
+  // which needs A1), never the tip read now: a base that moved and moved back between the landing
+  // and this call would hide what the landing brought in (#127 review).
+  const baselineFor = await readBaselines({
+    readers,
+    repo,
+    repository,
+    refs: open.map((item) => item.base?.ref),
+    assumptions,
+  });
+  const landedOn = (ref) => {
+    const read = baselineFor(ref);
+    if (read.status !== "complete") return null;
+    const found = creationBaseline({
+      creation: { time: landing.entry.time },
+      baseline: read.evidence.baseline,
+      repositoryActivity: read.evidence.repositoryActivity,
+      assumptions,
+    });
+    return found.status === "complete" && typeof found.tip === "string" ? found.tip : null;
+  };
+  for (const item of open) {
     if (item.draft !== true) {
       checks.push({
         check: "hand-off",
@@ -645,7 +758,7 @@ export async function confirm({
       });
       continue;
     }
-    const tip = await headOf(readers, repo, item.base?.ref);
+    const tip = landedOn(item.base?.ref);
     const target = {
       type: "pull-request",
       number: item.number,

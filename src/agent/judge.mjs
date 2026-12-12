@@ -9,6 +9,9 @@
  */
 
 import { isPlainBranch } from "../github.mjs";
+
+/** Whether a branch name is one the readers read by name (src/github.mjs `isPlainBranch`). */
+export const plainBranch = (name) => isPlainBranch(name);
 import { commitOf, objectsBetween, protectionOf } from "./context.mjs";
 import { creationBaseline, evaluations, pullsAt } from "./replay.mjs";
 
