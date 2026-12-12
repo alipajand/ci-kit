@@ -15,11 +15,13 @@ export const GOLDEN = join(import.meta.dirname, "fixtures/cli");
 export const temp = () => mkdtempSync(join(tmpdir(), "ci-kit-conv-"));
 
 /** Runs the CLI: { status, stdout, stderr }. */
-export function cli(args, { cwd = ROOT, env = {} } = {}) {
+export function cli(args, { cwd = ROOT, env = {}, timeout } = {}) {
+  // `timeout` (ms), when given, kills a run that blocks: its status is then null.
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd,
     encoding: "utf8",
     env: { PATH: process.env.PATH, ...env },
+    ...(timeout === undefined ? {} : { timeout }),
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }

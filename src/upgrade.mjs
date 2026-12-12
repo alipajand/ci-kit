@@ -128,9 +128,22 @@ export async function runUpgrade({
   // 1. The pins.
   let texts;
   try {
-    texts = new Map(workflowFiles(root).map((path) => [path, readTarget(root, path)]));
+    texts = new Map(
+      workflowFiles(root).map((path) => {
+        try {
+          return [path, readTarget(root, path)];
+        } catch (problem) {
+          throw Object.assign(problem, { workflow: path });
+        }
+      })
+    );
   } catch (problem) {
-    return stop(EXIT.environment, `the workflows can't be read (${problem.code ?? "error"})`);
+    // The reader's message names the file; any other error is named here.
+    const where = problem.workflow ?? "the workflows";
+    return stop(
+      EXIT.environment,
+      problem.code === "EUNSAFE" ? problem.message : `${where} can't be read (${problem.code ?? "error"})`
+    );
   }
   const pins = [...texts].flatMap(([path, text]) => findPins(text, isCiKitRepository).map((pin) => ({ ...pin, path })));
   const named = [...new Set(pins.map((pin) => pin.repository.toLowerCase()))];

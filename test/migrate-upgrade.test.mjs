@@ -4,7 +4,7 @@
 // `UPDATE_GOLDEN=1 node --test test/migrate-upgrade.test.mjs` rewrites the golden files.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
@@ -79,7 +79,16 @@ describe("ci-kit migrate", () => {
     assert.match(missing.err, /there is no \.github\/ci-kit\.json/);
     const unreadable = temp();
     mkdirSync(join(unreadable, ".github/ci-kit.json"), { recursive: true });
-    assert.equal((await capture(runMigrate, { argv: [], root: unreadable })).code, EXIT.environment);
+    const refused = await capture(runMigrate, { argv: [], root: unreadable });
+    assert.equal(refused.code, EXIT.environment);
+    // The reader's reason, not only its code (#134 review).
+    assert.match(refused.err, /\.github\/ci-kit\.json isn't a regular file/);
+    const big = temp();
+    mkdirSync(join(big, ".github"));
+    writeFileSync(join(big, ".github/ci-kit.json"), " ".repeat(1024 * 1024 + 1));
+    const oversized = await capture(runMigrate, { argv: [], root: big });
+    assert.equal(oversized.code, EXIT.environment);
+    assert.match(oversized.err, /\.github\/ci-kit\.json is larger than 1048576 bytes/);
   });
 
   describe("chains steps (a fake version 2 and 3)", () => {
@@ -242,6 +251,45 @@ describe("ci-kit upgrade", () => {
     assert.equal(code, EXIT.usage);
     assert.match(err, /from 2 repositories: pass --repository/);
     assert.equal(cli(["upgrade", "--to", TAG, "--skip-verify"]).status, EXIT.usage, "there is no way to skip it");
+  });
+
+  it("names the workflow it can't read, and why (#134 review)", async () => {
+    const root = upgradeRoot(WORKFLOW, { ".github/workflows/big.yml": " ".repeat(1024 * 1024 + 1) });
+    const result = await upgrade(root, ["--to", TAG, "--json"]);
+    assert.equal(result.code, EXIT.environment);
+    assert.match(result.json.error, /^\.github\/workflows\/big\.yml is larger than 1048576 bytes$/);
+    assert.ok(
+      Object.values(result.calls).every((list) => list.length === 0),
+      "nothing is read from GitHub"
+    );
+    assert.equal(workflowText(root), WORKFLOW);
+  });
+
+  it(
+    "names a linked workflow instead of skipping it, even with no other pin (#134 review)",
+    { skip: process.platform === "win32" },
+    async () => {
+      const root = temp();
+      mkdirSync(join(root, ".github/workflows"), { recursive: true });
+      const away = temp();
+      writeFileSync(join(away, "ci.yml"), WORKFLOW);
+      symlinkSync(join(away, "ci.yml"), join(root, ".github/workflows/linked.yml"));
+      const result = await capture(runUpgrade, { argv: ["--to", TAG, "--json"], root, deps: world().deps, env: {} });
+      assert.equal(result.code, EXIT.environment);
+      assert.match(JSON.parse(result.out).error, /linked\.yml/);
+      assert.equal(readFileSync(join(away, "ci.yml"), "utf8"), WORKFLOW, "nothing is written through the link");
+    }
+  );
+
+  it("refuses a repin that would grow a workflow past 1 MiB, writing nothing (#134 review)", async () => {
+    const head = ["jobs:", "  changes:", "    steps:", `      - uses: o/ci-kit/plan@${OLD}`, "# "].join("\n");
+    const text = head + "x".repeat(1024 * 1024 - head.length - 1) + "\n";
+    assert.equal(Buffer.byteLength(text), 1024 * 1024);
+    const root = upgradeRoot(text);
+    const result = await upgrade(root, ["--to", TAG, "--json"]);
+    assert.equal(result.code, EXIT.environment);
+    assert.match(result.json.error, /would be larger than 1048576 bytes/);
+    assert.equal(workflowText(root), text, "the workflow is unchanged");
   });
 
   it("does nothing, exit 0, when no workflow pins the repository", async () => {
