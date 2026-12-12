@@ -119,6 +119,15 @@ describe("the writer's temporary files (#82)", () => {
     assert.deepEqual(readdirSync(join(root, "b")), ["c.txt"]);
   });
 
+  it("re-reads a target with the plan's cap, so a file grown past it isn't read whole (#134 review)", () => {
+    const root = temp();
+    writeFileSync(join(root, "a.json"), "{}\n");
+    const plans = [planWrite(root, "a.json", "[]\n", { replace: true })];
+    writeFileSync(join(root, "a.json"), " ".repeat(1024 * 1024 + 1));
+    assert.throws(() => applyWrites(root, plans), { code: "EUNSAFE", message: /a\.json is larger than 1048576 bytes/ });
+    assert.equal(readFileSync(join(root, "a.json"), "utf8").length, 1024 * 1024 + 1, "nothing was written");
+  });
+
   it("stages a target whose name is as long as the file system allows", (t) => {
     // The temporary name doesn't grow with the target's, so a 250-byte name still stages, as a
     // new file and over an existing one. The file system must take such a name first.

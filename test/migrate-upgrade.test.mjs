@@ -79,7 +79,16 @@ describe("ci-kit migrate", () => {
     assert.match(missing.err, /there is no \.github\/ci-kit\.json/);
     const unreadable = temp();
     mkdirSync(join(unreadable, ".github/ci-kit.json"), { recursive: true });
-    assert.equal((await capture(runMigrate, { argv: [], root: unreadable })).code, EXIT.environment);
+    const refused = await capture(runMigrate, { argv: [], root: unreadable });
+    assert.equal(refused.code, EXIT.environment);
+    // The reader's reason, not only its code (#134 review).
+    assert.match(refused.err, /\.github\/ci-kit\.json isn't a regular file/);
+    const big = temp();
+    mkdirSync(join(big, ".github"));
+    writeFileSync(join(big, ".github/ci-kit.json"), " ".repeat(1024 * 1024 + 1));
+    const oversized = await capture(runMigrate, { argv: [], root: big });
+    assert.equal(oversized.code, EXIT.environment);
+    assert.match(oversized.err, /\.github\/ci-kit\.json is larger than 1048576 bytes/);
   });
 
   describe("chains steps (a fake version 2 and 3)", () => {
@@ -242,6 +251,18 @@ describe("ci-kit upgrade", () => {
     assert.equal(code, EXIT.usage);
     assert.match(err, /from 2 repositories: pass --repository/);
     assert.equal(cli(["upgrade", "--to", TAG, "--skip-verify"]).status, EXIT.usage, "there is no way to skip it");
+  });
+
+  it("names the workflow it can't read, and why (#134 review)", async () => {
+    const root = upgradeRoot(WORKFLOW, { ".github/workflows/big.yml": " ".repeat(1024 * 1024 + 1) });
+    const result = await upgrade(root, ["--to", TAG, "--json"]);
+    assert.equal(result.code, EXIT.environment);
+    assert.match(result.json.error, /^\.github\/workflows\/big\.yml is larger than 1048576 bytes$/);
+    assert.ok(
+      Object.values(result.calls).every((list) => list.length === 0),
+      "nothing is read from GitHub"
+    );
+    assert.equal(workflowText(root), WORKFLOW);
   });
 
   it("does nothing, exit 0, when no workflow pins the repository", async () => {

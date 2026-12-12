@@ -31,7 +31,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -538,7 +537,11 @@ function readIn(tree, path) {
   }
   try {
     if (!sameFile(fstatSync(fd, EXACT), seen)) throw unsafe(`${printable(path)} was replaced while ci-kit read it`);
-    return readFileSync(fd, "utf8");
+    // Bounded as readTarget is, so a file grown since the plan isn't read whole.
+    const bytes = readWhole(fd, MAX_MANIFEST_BYTES + 1);
+    if (bytes.length > MAX_MANIFEST_BYTES)
+      throw unsafe(`${printable(path)} is larger than ${MAX_MANIFEST_BYTES} bytes`);
+    return bytes.toString("utf8");
   } finally {
     closeSync(fd);
   }

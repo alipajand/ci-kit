@@ -1049,6 +1049,9 @@ describe("the CLI commands' checkout reads (#106, P3)", () => {
       assert.throws(() => readTarget(root, path), { code: "EUNSAFE" }, path);
     }
     assert.equal(readTarget(root, "plain.json"), "{}\n");
+    // The cap is inclusive: exactly 1 MiB is read (#134 review).
+    writeFileSync(join(root, "edge.json"), " ".repeat(1024 * 1024));
+    assert.equal(readTarget(root, "edge.json").length, 1024 * 1024);
     assert.equal(readTarget(root, "none.json"), null);
     assert.equal(readTarget(root, "none/deeper.json"), null);
     assert.equal(readTarget(join(root, "not-yet"), "a.json"), null);
