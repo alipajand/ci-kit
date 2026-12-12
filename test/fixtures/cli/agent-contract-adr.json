@@ -1,0 +1,142 @@
+{
+  "expected": "rejection",
+  "exit": 1,
+  "problems": [
+    "draft.local is denied: outside-kind-envelope (step 7): a path is outside the envelope of the kind adr",
+    "branch.push-draft is denied: outside-kind-envelope (step 7): a path is outside the envelope of the kind adr",
+    "pr.open-draft is denied: outside-kind-envelope (step 7): a path is outside the envelope of the kind adr"
+  ],
+  "contract": {
+    "version": "ci-kit.contribution/v1",
+    "repository": {
+      "name": "acme/app",
+      "id": 42
+    },
+    "base": {
+      "ref": "main",
+      "sha": "3c5ac5c32ac879a3ec56032bcefe92b49ada6f7a"
+    },
+    "ciKit": {
+      "version": "<ci-kit version>",
+      "commit": null
+    },
+    "taxonomy": {
+      "version": "ci-kit.agent-taxonomy/v1",
+      "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+    },
+    "policies": [
+      {
+        "kind": "agent-grants",
+        "path": ".github/ci-kit-agents.json",
+        "source": "base",
+        "digest": "sha256:9f6b895ae3669754bf25c417e58419d2ed51f4b229d561b38294028c1faafeed"
+      },
+      {
+        "kind": "config",
+        "path": ".github/ci-kit.json",
+        "source": "base",
+        "digest": "sha256:7ce7ce57611abd92f00233413dca370a1429d467d933183d2bde9292eb469478"
+      },
+      {
+        "kind": "codeowners",
+        "path": ".github/CODEOWNERS",
+        "source": "base",
+        "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
+      }
+    ],
+    "agent": {
+      "identity": {
+        "type": "user",
+        "id": 1234567,
+        "authenticated": true
+      },
+      "attribution": []
+    },
+    "capabilities": [
+      {
+        "contract": "ci-kit.authorization/v1",
+        "action": "draft.local",
+        "decision": "deny",
+        "digest": "sha256:d9a1048c4a61f33548fb88acf3cef2058ca213dcb6d8d24d7592bdad2b28635b"
+      },
+      {
+        "contract": "ci-kit.authorization/v1",
+        "action": "branch.push-draft",
+        "decision": "deny",
+        "digest": "sha256:b8db2c5e62263446eaef4c230e3f64a3661aaa122d1054fba784dee4405be346"
+      },
+      {
+        "contract": "ci-kit.authorization/v1",
+        "action": "pr.open-draft",
+        "decision": "deny",
+        "digest": "sha256:93afd546d146ccad2580fe43ca81c45cbd04dd0cec11b49de960bfec28aeca73"
+      }
+    ],
+    "task": {
+      "issue": {
+        "number": 27
+      },
+      "kind": "adr",
+      "scope": [
+        "docs/adr/**"
+      ],
+      "branch": "agent/adr"
+    },
+    "affected": {
+      "workspaces": [],
+      "components": [],
+      "uncertain": false
+    },
+    "exclusions": [
+      "**/action.yaml",
+      "**/action.yml",
+      "**/agent.md",
+      "**/agents.md",
+      "**/claude.local.md",
+      "**/claude.md",
+      "**/gemini.md"
+    ],
+    "verification": {
+      "required": {
+        "mode": "impact",
+        "basis": "proven",
+        "jobs": [
+          "docs"
+        ],
+        "alwaysRun": [],
+        "kindFloor": "plan"
+      },
+      "evidence": [],
+      "recomputation": "not-active"
+    },
+    "review": {
+      "required": [
+        {
+          "path": "docs/adr/**",
+          "owners": [
+            "@acme/docs",
+            "@acme/maintainers",
+            "@acme/platform"
+          ]
+        }
+      ],
+      "independent": {
+        "required": true,
+        "excluded": [
+          "author",
+          "known-agents",
+          "dispatcher"
+        ]
+      },
+      "ownerReview": null,
+      "policyChange": false
+    },
+    "plan": {
+      "provenance": "agent",
+      "steps": []
+    },
+    "findings": [],
+    "drafts": [],
+    "digest": "sha256:8a5ad84b9bb08b3bba5ed0d454384e6465dda461fb5dac58cd27eb90324cc24f"
+  }
+}

@@ -94,10 +94,12 @@ export const CONVENTION_COMMANDS = [
   {
     name: "agent",
     writes: false,
-    summary: "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15)",
-    // `agent check` prints its own document.
-    contracts: ["agent", "agent-check"],
-    labels: ["ci-kit agent", "ci-kit agent check"],
+    summary:
+      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14)",
+    // `agent check`, `agent plan` and `agent findings import` print their own documents; `labels`
+    // name each contract's command line.
+    contracts: ["agent", "agent-check", "agent-plan", "agent-findings"],
+    labels: ["ci-kit agent", "ci-kit agent check", "ci-kit agent plan", "ci-kit agent findings import"],
   },
 ];
 

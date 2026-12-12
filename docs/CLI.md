@@ -242,6 +242,59 @@ Every decision is the evaluator's, with the current grants, so it reports whethe
 
 Exit codes: `0` allow, or not-applicable (every authenticated identity is a person's, every listing was complete and the branch's holds the pull request, the branch's pull requests listed again after the timelines show the same pull requests in the same draft states, the pull request's detail agrees with them on its draft state, the head ref's activity has caught up with the pull request's head and W1 shows its history complete, the grants were read at the default branch's tip, and nothing claims an agent); `1` deny or unknown; `2` a usage error; `3` an invalid grants file; `4` a grants file that couldn't be read, or an error ci-kit didn't expect. With `--json`, an error ci-kit didn't expect still prints a `ci-kit.agent-check/v1` document: `ok: false`, verdict `unknown`, `grants: null`, no decisions, and the `error`.
 
+### Agent plan
+
+`ci-kit agent plan` (unreleased, [R14](design/R14-ai-contribution-planning.md), [#27](https://github.com/alipajand/ci-kit/issues/27)) prints the contribution contract for a task: what it may touch and what must be proven before review, as a `ci-kit.contribution/v1` contract ([`schema/ci-kit.contribution.v1.json`](../schema/ci-kit.contribution.v1.json)) inside a `ci-kit.agent-plan/v1` document ([`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json)). `--check` recomputes a contract someone hands you. Both are read-only and write nothing; a contract is a local artifact or a pull request attachment, never committed.
+
+<!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
+```bash
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> agent plan --kind <kind> --scope <entry>... [--issue <n>] [--branch <name>] [--repository owner/name] [--root .] [--json]
+GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> agent plan --check <contract.json> [--head <sha>] [--pull-request <n>] [--evidence <file>]... [--repository owner/name] [--root .] [--json]
+```
+
+Every derived field comes from the default branch's tip, read through the API, and from the clone at that commit: the repository and base, the grants, config and CODEOWNERS digests, the token's identity, R15's decision for each action the task needs (`draft.local`, and `branch.push-draft` and `pr.open-draft` with `--branch`), the workspaces and components the scope can reach, the verification requirement, and the code owners to review. No option names a grants file, an identity or a base. The scope uses R15's restricted language; an entry outside the grant, or any deny, rejects the contract (exit 1).
+
+A directory or suffix entry can't hold an always-denied or grantable-policy path however it is granted: `exclusions` names every such glob the entry could reach, and a path matching one is denied at every write. An exact grantable-policy path (kind `ci`) sets `review.policyChange`. A contract carries no check's result: `verification.evidence` is empty, `verification.recomputation` is `not-active` and independent review is required, and `--check` compares them like every derived field.
+
+The verification requirement plans exact paths with the planner itself, as a ready pull request into the base. An exact path another kind owns (a lockfile, an infrastructure root) brings that kind's floor. A directory or suffix entry gets a sound over-approximation, and `full` wherever it can't decide. The kind's floor raises it, and nothing narrower than the changed paths' plan is ever accepted after the change.
+
+`--check` recomputes every derived and declared field and reports, as independent results:
+
+- **consistency**: every field equals the recomputed one (`unknown` once the base has moved, since no option names an older base to recompute at);
+- **freshness**: the base is still the remote tip of its branch and the policy digests still match; with `--pull-request`, the pull request's base ref is still the contract's and `--head` is its head. `stale` or `unknown` exits 1;
+- **the change** at `--head`: every changed path, old and new, is inside `task.scope`, the evaluator allows its actual objects, and the after-change requirement (`after`: the union of the contract's requirement, the floors of every kind the change touches, such as a lockfile's, and the change's own plan) needs nothing the contract doesn't plan;
+- **evidence** (`--evidence`): each document's consistency (level 2), execution (level 3, `unknown` here) and provenance (level 4, always `unknown`: ci-kit verifies no authenticated binding of a document's bytes);
+- **recomputation** (level 5): the protected verifier's check run on the head, counted only when it is the pinned verifier App's and its `external_id` records exactly the contract's base (#112). No verifier App is pinned in trusted policy in this version, so it is `not-active` without a verifier check run and `unknown` with one: never `pass`.
+
+With `--pull-request`, the contract's identity must be the pull request's opener (its author's user id, or the App it was opened through). The pull request's head must be the contract's `task.branch` in this repository, not a fork. The kind must agree with the body's `ci-kit-kind:` line and the `ci-kit/kind:` label. Every push to the head branch is bound too (`pushes`), before and after the pull request opened: each authenticated push actor in the head ref's retained activity must be the contract's entry, or a person. Another current entry's push, or a revoked agent's, is `deny`. A grants history that wasn't read completely, a Bot no entry names, an actor that can't be classified, a listing that doesn't end at `--head`, or a branch whose retained history doesn't start at its creation is `unknown`. A complete push history needs assumption A1 (gap-free retained activity), which production doesn't establish, so `pushes` is `unknown` and `--check --pull-request` exits 1 until it is. No consumer passes evidence for a head it didn't read: freshness is `stale` when `--head` isn't the pull request's head, the change and `after` are computed from `--head`'s objects, and `ci-kit agent check` judges every agent push, and the cumulative change against the current base, on its own. The contract identity's own pushes are each held to the contract over their own difference (`before` to `after`, a creation from the base): every old and new path must be inside `task.scope`, and the evaluator must allow the push as `branch.push-draft` for the contract's kind, so a push outside the scope fails `--check` even when a later push took it back out of the head. A push whose commits aren't in the clone, a force-push's discarded commit included, fails as unreadable; a deletion, or a push that changes nothing, writes no content. Every `--check` document names what it evaluated in `checked` (`base`, `head`, `pullRequest`, null for what it didn't check): a report is point-in-time and holds for that head only. `--evidence` needs `--head`, and a document is checked against `--head` alone. The change's plan reads the base's and the head's component graphs together, as the plan action does, so a component root or an unreadable manifest only the head adds counts. An evidence document is checked against the contract's config digest and the head: a `pull_request` run through its pull request's head and the contract's base (its commit is GitHub's merge commit), any other run's commit must be the head. Evidence results are reported, never required, so they don't change `ok`. Without `--pull-request`, `--head` is any commit the caller names: an `ok: true` then says nothing about what is on `task.branch`, only about the commit `checked.head` names. Each own push is diffed from its own `before`, and a creation from the current base, so a branch created at an older base, rebased, or with the base merged in shows the base's changes as the push's and fails the check; that fails closed, and needs a new branch from the current base.
+
+`--check` also reports what the contract's asserted `findings` raise (`findings`: review, or full verification over the derived requirement). Findings never change consistency or the verdict, and a finding that isn't as an importer writes it raises review.
+
+Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected contract or a failed check (including a contract that isn't a JSON object); `2` a usage error, or a contract file that isn't strict JSON; `3` an invalid grants file; `4` a grants file or contract file that couldn't be read, or an error ci-kit didn't expect. With `--json`, an error ci-kit didn't expect still prints a `ci-kit.agent-plan/v1` document, command `plan` or `check`: `ok: false`, with the error as its one problem.
+
+### Agent findings
+
+`ci-kit agent findings import` (unreleased, [R14](design/R14-ai-contribution-planning.md#integrations)) reads one tool's JSON output and prints it as asserted findings, in a `ci-kit.agent-findings/v1` document ([`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json)). With `--contract`, it also prints the contract with the findings appended. Findings sit outside the contract's digest, so the digest doesn't change. It reads the two files and nothing else: no network, no environment, no repository.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit agent findings import --tool <policy|diagnose|ark|context-doctor|pr-reviewer> --file <json> [--contract <contract.json>] [--json]
+```
+
+Each importer reads one pinned version of its tool's output:
+
+| `--tool` | Output | Raises review | Raises full verification |
+| --- | --- | --- | --- |
+| `policy` | `ci-kit policy check --json`, `ci-kit.policy/v1` | A required check that fails, or any check that is unknown | Never |
+| `diagnose` | `ci-kit diagnose --json`, `ci-kit.diagnose/v1` | Every diagnosis, and a diagnosis that couldn't be made | An unusable plan, broken wiring, a required job skipped |
+| `ark` | `ark audit --json`, agent-readiness-kit 1.0.0 | A finding that fails | Never |
+| `context-doctor` | agent-context-doctor 1.0.0's JSON report | An issue of high or medium severity, baseline or not | Never |
+| `pr-reviewer` | `agent-pr-reviewer-lite --format json`, 1.0.0 | Every finding | Never |
+
+ci-kit's own reports are additive within version 1, so a newer 1.x report is read: a check id, class or property this version doesn't know is kept, and a diagnosis class it doesn't know raises review and full verification. The three outside tools carry no version in their output, so the importer matches exactly the pinned version's keys. Output in another version or shape is never dropped. The same goes for output that isn't strict UTF-8 JSON, or is larger than 1 MiB: each becomes one `unknown` finding that raises review. An import keeps at most 1,000 findings, plus one more that raises review for the rest. Imported text is untrusted, because a tool can quote repository content. It is redacted as `diagnose` redacts a log, kept to one line, cut to 500 characters, and never parsed. A finding can raise review or full verification and never lowers either. The code owners to ask always come from the base's CODEOWNERS, never from a finding (agent-pr-reviewer-lite's `owners` are dropped).
+
+Exit codes: `0` imported (output it couldn't read is an `unknown` finding, not an error); `2` a usage error, or a contract that isn't a strict JSON object; `4` a file that couldn't be read, or an error ci-kit didn't expect. With `--json`, an error ci-kit didn't expect still prints a `ci-kit.agent-findings/v1` document: `ok: false`, nothing imported, and the `error`.
+
 ## Run evidence
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->

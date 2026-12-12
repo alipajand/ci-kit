@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-plan.v1.json",
+  "title": "ci-kit agent plan --json, version 1",
+  "description": "Unreleased, R14. The document `ci-kit agent plan` prints: the contribution contract for a task (command plan), or the results of `--check` on a submitted contract (command check), with consistency, freshness, the verifier's recomputation and each evidence document's levels as independent results. ok is false on any problem; for --check it is false when freshness is stale or unknown. Additive changes stay in version 1.",
+  "type": "object",
+  "required": ["version", "ok", "command", "problems", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": "ci-kit.agent-plan/v1" },
+    "ok": { "type": "boolean" },
+    "command": { "enum": ["plan", "check"] },
+    "contract": {
+      "description": "command plan: the ci-kit.contribution/v1 contract (schema/ci-kit.contribution.v1.json), or null when the grants couldn't be read.",
+      "anyOf": [{ "type": "object" }, { "type": "null" }]
+    },
+    "consistency": {
+      "description": "command check: whether every derived and declared field equals the recomputed one. unknown when the contract's base isn't the current tip, where no trusted source recomputes it.",
+      "enum": ["consistent", "inconsistent", "unknown"]
+    },
+    "freshness": { "enum": ["fresh", "stale", "unknown"] },
+    "recomputation": { "enum": ["pass", "fail", "unknown", "not-active"] },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["contract", "digest", "consistency", "execution", "provenance", "problems"],
+        "additionalProperties": false,
+        "properties": {
+          "contract": { "const": "ci-kit.evidence/v1" },
+          "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "consistency": { "enum": ["pass", "fail", "unknown"] },
+          "execution": { "enum": ["observed", "not-observed", "unknown"] },
+          "provenance": { "enum": ["authenticated", "unknown"] },
+          "problems": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "after": {
+      "description": "command check with --head: the after-change requirement, the union of the contract's requirement, the floors of every kind the change touches and the change's own plan. More than the contract planned fails the check.",
+      "type": "object",
+      "required": ["mode", "jobs", "floors"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string" },
+        "jobs": { "type": "array", "items": { "type": "string" } },
+        "floors": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "checked": {
+      "description": "command check: what this report evaluated, so a consumer can bind it (#128 review). A report is point-in-time: it holds only for this base (the default branch's tip it read), this head (--head, null without one, where no change was checked) and this pull request (--pull-request, null without one, where no push was bound). A consumer rejects it for any other head.",
+      "type": "object",
+      "required": ["base", "head", "pullRequest"],
+      "additionalProperties": false,
+      "properties": {
+        "base": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "head": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "pullRequest": { "anyOf": [{ "type": "integer" }, { "type": "null" }] }
+      }
+    },
+    "pushes": {
+      "description": "With --check --pull-request: whether every push to the head branch is the contract's identity's or a person's. `bound`, `deny` (another current entry pushed) or `unknown` (the listing isn't current or complete, which needs assumption A1, or an actor isn't matched).",
+      "type": "object",
+      "required": ["status", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": ["bound", "deny", "unknown"]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "findings": {
+      "description": "command check: what the contract's asserted findings raise (schema/ci-kit.agent-findings.v1.json, raised). Findings only add: review, or full verification over the contract's derived requirement.",
+      "type": "object",
+      "required": ["count", "review", "verification", "malformed"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer" },
+        "review": { "type": "boolean" },
+        "verification": { "enum": ["full", "none"] },
+        "malformed": { "type": "integer" }
+      }
+    },
+    "problems": { "type": "array", "items": { "type": "string" } },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  }
+}

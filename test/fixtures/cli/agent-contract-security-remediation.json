@@ -1,0 +1,133 @@
+{
+  "version": "ci-kit.contribution/v1",
+  "repository": {
+    "name": "acme/app",
+    "id": 42
+  },
+  "base": {
+    "ref": "main",
+    "sha": "3c5ac5c32ac879a3ec56032bcefe92b49ada6f7a"
+  },
+  "ciKit": {
+    "version": "<ci-kit version>",
+    "commit": null
+  },
+  "taxonomy": {
+    "version": "ci-kit.agent-taxonomy/v1",
+    "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+  },
+  "policies": [
+    {
+      "kind": "agent-grants",
+      "path": ".github/ci-kit-agents.json",
+      "source": "base",
+      "digest": "sha256:ad3b3d2545950ca543ade7271c4cc2a2844b5f50fe6d1b7d6cf1164e5781df77"
+    },
+    {
+      "kind": "config",
+      "path": ".github/ci-kit.json",
+      "source": "base",
+      "digest": "sha256:7ce7ce57611abd92f00233413dca370a1429d467d933183d2bde9292eb469478"
+    },
+    {
+      "kind": "codeowners",
+      "path": ".github/CODEOWNERS",
+      "source": "base",
+      "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
+    }
+  ],
+  "agent": {
+    "identity": {
+      "type": "user",
+      "id": 1234567,
+      "authenticated": true
+    },
+    "attribution": []
+  },
+  "capabilities": [
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "draft.local",
+      "decision": "allow",
+      "digest": "sha256:0c7f1763ba7177f290e7a439679ff8cac12b4167fb2f0a1dd60607bce6f328eb"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "branch.push-draft",
+      "decision": "allow",
+      "digest": "sha256:122a890909ab3d0ed11ba692909cef6a2637addc59a649048d31a128d421851e"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "pr.open-draft",
+      "decision": "allow",
+      "digest": "sha256:da16cf050e836e2b588ee2aff72364f4be5e4f81a68577c1a33b217cd7192b6e"
+    }
+  ],
+  "task": {
+    "issue": {
+      "number": 27
+    },
+    "kind": "security-remediation",
+    "scope": [
+      "package.json",
+      "package-lock.json"
+    ],
+    "branch": "agent/security-remediation"
+  },
+  "affected": {
+    "workspaces": [],
+    "components": [],
+    "uncertain": false
+  },
+  "exclusions": [],
+  "verification": {
+    "required": {
+      "mode": "full",
+      "basis": "full",
+      "jobs": [
+        "db",
+        "docs",
+        "infra",
+        "test"
+      ],
+      "alwaysRun": [],
+      "kindFloor": "full"
+    },
+    "evidence": [],
+    "recomputation": "not-active"
+  },
+  "review": {
+    "required": [
+      {
+        "path": "package-lock.json",
+        "owners": [
+          "@acme/maintainers"
+        ]
+      },
+      {
+        "path": "package.json",
+        "owners": [
+          "@acme/maintainers"
+        ]
+      }
+    ],
+    "independent": {
+      "required": true,
+      "excluded": [
+        "author",
+        "known-agents",
+        "dispatcher"
+      ]
+    },
+    "ownerReview": null,
+    "policyChange": false
+  },
+  "plan": {
+    "provenance": "agent",
+    "steps": []
+  },
+  "findings": [],
+  "drafts": [],
+  "digest": "sha256:1a2b6ea014d2b7ab2adc5138b9af82d7ca599b34752e7b8d0275530c4ffb3bac"
+}

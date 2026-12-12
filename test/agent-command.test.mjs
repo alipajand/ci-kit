@@ -549,6 +549,26 @@ describe("ci-kit agent authorize", () => {
     await assert.rejects(broken.directory(REPO, MAIN, ".github/workflows"));
     await assert.rejects(broken.branch(REPO, "main"));
     assert.equal(await apiContextReader({ token: "t", get: async () => ({}) }).directory(REPO, MAIN, "x"), null);
+    // A head's check runs of one name: a listing that isn't complete, or whose total disagrees, is
+    // unknown (null), and so is a head that isn't a full commit id; only the fields --check reads.
+    const run = {
+      name: "ci-kit verify",
+      app: { id: 7, slug: "x" },
+      status: "completed",
+      conclusion: "success",
+      external_id: "e",
+      output: {},
+    };
+    const runs = (body) => apiContextReader({ token: "t", get: async (path) => (seen.push(path), body) });
+    assert.deepEqual(await runs({ total_count: 1, check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), [
+      { name: "ci-kit verify", app: { id: 7 }, status: "completed", conclusion: "success", external_id: "e" },
+    ]);
+    assert.ok(seen.at(-1).includes("check_name=ci-kit%20verify&filter=all"));
+    assert.equal(await runs({ total_count: 2, check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    const full = { total_count: 0, check_runs: Array.from({ length: 100 }, () => run) };
+    assert.equal(await runs(full).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(await runs({ check_runs: [] }).checkRuns(REPO, "main", "ci-kit verify"), null);
+    await assert.rejects(broken.checkRuns(REPO, MAIN, "ci-kit verify"));
     // Branch protection: a failed read, or a listing that isn't one, is unknown.
     assert.equal(await protectionOf(broken, REPO, "main"), "unknown");
     const odd = {
