@@ -695,9 +695,10 @@ async function bindPushes({ claim, loaded, repo, branch, head, readers, assumpti
  * - It must be the branch name's whole history: W1, which needs assumption A1. Without A1, which
  *   production doesn't establish, the binding is `unknown`: an aged-out push can't be shown to be
  *   the identity's.
+ * - The grants file's history must be complete: a conflict in an unread version can't be seen.
  * - Each entry's actor is classified with the grants history. The contract's entry passes, and so
- *   does a person (R15 audits a person's push). Another current entry is a deny. A former or
- *   unmatched agent, or an actor that can't be classified, is `unknown`.
+ *   does a person (R15 audits a person's push). Another current entry, or a revoked one, is a deny.
+ *   An unmatched agent, or an actor that can't be classified, is `unknown`.
  */
 export function pushBinding({ identity, current, history, mappings, activity, branchHead, pulls, head, assumptions }) {
   const unknown = (reason) => Object.freeze({ status: "unknown", reasons: [reason] });
@@ -707,6 +708,8 @@ export function pushBinding({ identity, current, history, mappings, activity, br
       : identity?.type === "app" && agent.identity.type === "app" && agent.identity.appId === identity.id
   );
   if (entries.length !== 1) return unknown("the contract's identity isn't exactly one entry of the current grants");
+  // A conflict in a version that wasn't read can't be seen, so no push can be shown bound.
+  if (history?.status !== "complete") return unknown("the grants file's history wasn't read completely");
   const consistent = headCheck(activity, branchHead);
   if (consistent.status !== "complete") return unknown(consistent.reason);
   if (consistent.head !== head) return unknown("the head ref's newest activity doesn't end at --head");
@@ -720,8 +723,11 @@ export function pushBinding({ identity, current, history, mappings, activity, br
     if (role.role === "person") continue;
     if (role.role === "current-agent") {
       if (role.entry !== entries[0].id) denies.push(`activity ${entry.id} is entry ${role.entry}'s`);
-    } else if (role.role === "former-agent" || role.role === "agent-unmatched") {
-      unknowns.push(`activity ${entry.id} is an agent identity no single current entry matches (${role.role})`);
+    } else if (role.role === "former-agent") {
+      // Revocation removes authorization, not scrutiny (R15): a revoked identity's push is a deny.
+      denies.push(`activity ${entry.id} is a revoked agent identity's`);
+    } else if (role.role === "agent-unmatched") {
+      unknowns.push(`activity ${entry.id} is an agent identity no single current entry matches`);
     } else {
       unknowns.push(`activity ${entry.id}'s actor couldn't be classified: ${role.reason}`);
     }
