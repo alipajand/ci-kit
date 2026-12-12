@@ -38,6 +38,9 @@ export const TIMELINE_EVENTS = Object.freeze([
   "head_ref_deleted",
   "head_ref_restored",
   "base_ref_changed",
+  // GitHub's own retarget of a stacked pull request when its base branch is deleted: a base change
+  // the replay must see, whether or not a `base_ref_changed` comes with it (#125 review).
+  "automatic_base_change_succeeded",
   "review_dismissed",
 ]);
 
@@ -56,7 +59,6 @@ export const TIMELINE_IGNORED = Object.freeze([
   "auto_rebase_enabled",
   "auto_squash_enabled",
   "automatic_base_change_failed",
-  "automatic_base_change_succeeded",
   "base_ref_deleted",
   "base_ref_force_pushed",
   "comment_deleted",

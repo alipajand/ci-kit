@@ -149,6 +149,32 @@ describe("agent activity: normalizing", () => {
       }
     );
     assert.deepEqual(timelineEvent({ event: "labeled" }), { type: "ignored" });
+    // GitHub's retarget of a stacked pull request is a base change the replay sees (#125 review);
+    // one with no actor is malformed, so the timeline is unknown.
+    assert.deepEqual(
+      timelineEvent({
+        event: "automatic_base_change_succeeded",
+        id: 10,
+        created_at: "2026-12-01T11:00:00Z",
+        actor: { id: 9, type: "User" },
+      }),
+      {
+        type: "automatic_base_change_succeeded",
+        id: 10,
+        time: Date.UTC(2026, 11, 1, 11),
+        actor: { id: 9, type: "User", login: null },
+        commit: null,
+      }
+    );
+    assert.equal(
+      timelineEvent({
+        event: "automatic_base_change_succeeded",
+        id: 11,
+        created_at: "2026-12-01T11:00:00Z",
+        actor: null,
+      }),
+      null
+    );
     assert.deepEqual(timelineEvent({ event: "draft_teleported" }), { type: "unrecognized", name: "draft_teleported" });
     assert.deepEqual(timelineEvent({ event: "<script>" }), { type: "unrecognized", name: "unrecognized" });
     assert.equal(timelineEvent({ event: "closed", id: 6, created_at: "bad", actor: { id: 9, type: "User" } }), null);
