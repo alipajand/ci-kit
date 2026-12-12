@@ -3,11 +3,12 @@
  * A configuration error always throws: the plan then fails, and the result judge requires every
  * job, so a broken configuration can never skip one.
  *
- * `version` names the configuration contract. A config without one is legacy version 1 and is
- * read exactly as before. A config that says `"version": 1` is also held to the published schema
- * (schema/ci-kit.config.v1.json) where the legacy reading is lenient: no unknown keys inside
- * `markdownOnly`, `remerge`, `release`, `manual` or `lint`, and no null or wrong-typed nested
- * values. Any other version is an error, so a config written for a newer ci-kit fails closed.
+ * `version` names the configuration contract, and from 2.0.0 every config must give it (#44): a
+ * config without one, which 1.x read leniently as legacy version 1, is an error that points to
+ * `ci-kit migrate`, so the plan fails closed. A config is held to the published schema
+ * (schema/ci-kit.config.v1.json): no unknown keys inside `markdownOnly`, `remerge`, `release`,
+ * `manual` or `lint`, and no null or wrong-typed nested values. Any other version is an error,
+ * so a config written for a newer ci-kit fails closed.
  */
 
 import { ADAPTER_IDS, parsePattern } from "./adapters/patterns.mjs";
@@ -103,10 +104,18 @@ const onlyKeys = (object, allowed, where) => {
   }
 };
 
-/** The config's version: 1 when it has none (legacy), or a thrown error for any unsupported one. */
+/**
+ * What a config without `version` is told. 1.x read it as legacy version 1; 2.0 reads only a config
+ * that names its contract, so the plan fails closed until the migration adds the key.
+ */
+export const MISSING_VERSION =
+  'version is required: ci-kit 2.0 no longer reads a config without it as legacy version 1. Add "version": 1 ' +
+  "(ci-kit migrate adds it; docs/MIGRATING-2.0.md)";
+
+/** The config's version, or a thrown error when it has none or one this ci-kit doesn't read. */
 function configVersion(raw) {
   if (!Object.hasOwn(raw, "version")) {
-    return 1;
+    fail(MISSING_VERSION);
   }
   if (!CONFIG_VERSIONS.includes(raw.version)) {
     const given = typeof raw.version === "number" ? String(raw.version) : JSON.stringify(raw.version);
@@ -115,14 +124,10 @@ function configVersion(raw) {
   return raw.version;
 }
 
-/**
- * `object[key]` as a list, or `[]` when it's absent. The legacy reading also takes null for
- * absent; a versioned config doesn't.
- */
-const optionalList = (object, key, strict) =>
-  strict && Object.hasOwn(object, key) ? object[key] : (object[key] ?? []);
+/** `object[key]` as a list, or `[]` when it's absent (null is not absent). */
+const optionalList = (object, key) => (Object.hasOwn(object, key) ? object[key] : []);
 
-/** `object[key]` when it's given, else `{}`: a versioned config's optional nested object. */
+/** `object[key]` when it's given, else `{}`: an optional nested object. */
 const optionalObject = (object, key) => (Object.hasOwn(object, key) ? object[key] : {});
 
 /**
@@ -130,7 +135,7 @@ const optionalObject = (object, key) => (Object.hasOwn(object, key) ? object[key
  * (`"python"`) or `{ "adapter": "python", "include": [directory patterns] }`. Normalized to
  * `[{ adapter, include }]`, in the config's order.
  */
-function componentList(value, strict) {
+function componentList(value) {
   if (!Array.isArray(value)) {
     fail(`components must be a list of adapters (${ADAPTER_IDS.join(", ")})`);
   }
@@ -148,7 +153,7 @@ function componentList(value, strict) {
     if (!ADAPTER_IDS.includes(item.adapter)) {
       fail(`${where} isn't an adapter: use ${ADAPTER_IDS.join(", ")}`);
     }
-    return { adapter: item.adapter, include: stringList(optionalList(item, "include", strict), `${where}.include`) };
+    return { adapter: item.adapter, include: stringList(optionalList(item, "include"), `${where}.include`) };
   });
 }
 
@@ -207,10 +212,8 @@ export function normalizeConfigShape(raw) {
       fail(`unknown key "${key}"`);
     }
   }
-  // A versioned config is held to the schema where the legacy reading is lenient.
-  const strict = Object.hasOwn(raw, "version");
   const version = configVersion(raw);
-  if (strict && Object.hasOwn(raw, "$schema") && typeof raw.$schema !== "string") {
+  if (Object.hasOwn(raw, "$schema") && typeof raw.$schema !== "string") {
     fail("$schema must be a string");
   }
   const config = { ...DEFAULTS, ...raw, version };
@@ -255,7 +258,7 @@ export function normalizeConfigShape(raw) {
         fail(`jobs.${job} has unknown key "${key}"`);
       }
     }
-    const given = (key) => (strict ? Object.hasOwn(selector, key) : Boolean(selector[key]));
+    const given = (key) => Object.hasOwn(selector, key);
     const workspaces = given("workspaces") ? stringList(selector.workspaces, `jobs.${job}.workspaces`) : [];
     const paths = given("paths") ? globList(selector.paths, `jobs.${job}.paths`) : [];
     if (workspaces.length === 0 && paths.length === 0) {
@@ -268,7 +271,7 @@ export function normalizeConfigShape(raw) {
   }
   config.jobs = jobs;
 
-  config.components = componentList(config.components, strict);
+  config.components = componentList(config.components);
 
   if (!isObject(config.workspaceInputs)) {
     fail("workspaceInputs must be an object of workspace name → globs");
@@ -277,7 +280,6 @@ export function normalizeConfigShape(raw) {
     globList(patterns, `workspaceInputs.${name}`);
   }
 
-  // New in 1.6.0, so held to the schema whether or not the config has a version.
   config.workspaceDependencies = declaredDependencies(config.workspaceDependencies);
   if (typeof config.crossEcosystemEdges !== "boolean") {
     fail("crossEcosystemEdges must be a boolean");
@@ -289,11 +291,9 @@ export function normalizeConfigShape(raw) {
     } else if (!isObject(config.markdownOnly)) {
       fail("markdownOnly must be false, true or { exclude: [globs] }");
     } else {
-      if (strict) {
-        onlyKeys(config.markdownOnly, ["exclude"], "markdownOnly");
-      }
+      onlyKeys(config.markdownOnly, ["exclude"], "markdownOnly");
       config.markdownOnly = {
-        exclude: globList(optionalList(config.markdownOnly, "exclude", strict), "markdownOnly.exclude"),
+        exclude: globList(optionalList(config.markdownOnly, "exclude"), "markdownOnly.exclude"),
       };
     }
   }
@@ -307,13 +307,10 @@ export function normalizeConfigShape(raw) {
     ) {
       fail('remerge must be false or { "workflow": "<file name>.yml" }');
     }
-    if (strict) {
-      onlyKeys(config.remerge, ["workflow"], "remerge");
-    }
+    onlyKeys(config.remerge, ["workflow"], "remerge");
   }
 
   if (config.mergeQueue !== false) {
-    // New in 1.5.0, so held to the schema whether or not the config has a version.
     const queue = config.mergeQueue;
     if (!isObject(queue) || !MERGE_QUEUE_PLANS.includes(queue.plan)) {
       fail(`mergeQueue must be false or { "plan": ${MERGE_QUEUE_PLANS.map((p) => `"${p}"`).join(" or ")} }`);
@@ -323,7 +320,6 @@ export function normalizeConfigShape(raw) {
   }
 
   if (config.draft !== false) {
-    // New in 1.6.0, so held to the schema whether or not the config has a version.
     const draft = config.draft;
     if (!isObject(draft) || !Object.hasOwn(draft, "jobs")) {
       fail('draft must be false or { "jobs": [planned job ids] }');
@@ -335,42 +331,36 @@ export function normalizeConfigShape(raw) {
     config.draft = { jobs: [...draft.jobs] };
   }
 
-  if (!config.release || typeof config.release !== "object" || (strict && Array.isArray(config.release))) {
+  if (!config.release || typeof config.release !== "object" || Array.isArray(config.release)) {
     fail("release must be { jobs: [job ids] }");
   }
-  if (strict) {
-    onlyKeys(config.release, ["jobs"], "release");
-  }
-  config.release = { jobs: jobIdList(optionalList(config.release, "jobs", strict), "release.jobs") };
+  onlyKeys(config.release, ["jobs"], "release");
+  config.release = { jobs: jobIdList(optionalList(config.release, "jobs"), "release.jobs") };
 
   if (config.manual !== false) {
     const manual = config.manual;
     if (!isObject(manual)) {
       fail("manual must be false or an object");
     }
-    if (strict) {
-      onlyKeys(manual, ["event", "jobs", "pinnedSha"], "manual");
-      if (Object.hasOwn(manual, "pinnedSha") && typeof manual.pinnedSha !== "boolean") {
-        fail("manual.pinnedSha must be a boolean");
-      }
+    onlyKeys(manual, ["event", "jobs", "pinnedSha"], "manual");
+    if (Object.hasOwn(manual, "pinnedSha") && typeof manual.pinnedSha !== "boolean") {
+      fail("manual.pinnedSha must be a boolean");
     }
     config.manual = {
-      event: strict && Object.hasOwn(manual, "event") ? manual.event : (manual.event ?? "workflow_dispatch"),
-      jobs: jobIdList(optionalList(manual, "jobs", strict), "manual.jobs"),
+      event: Object.hasOwn(manual, "event") ? manual.event : "workflow_dispatch",
+      jobs: jobIdList(optionalList(manual, "jobs"), "manual.jobs"),
       pinnedSha: manual.pinnedSha === true,
     };
-    if (typeof config.manual.event !== "string" || (strict && config.manual.event === "")) {
+    if (typeof config.manual.event !== "string" || config.manual.event === "") {
       fail("manual.event must be an event name");
     }
   }
 
-  if (strict) {
-    if (!isObject(config.lint)) {
-      fail("lint must be { ignore: { rule: [workflow globs] } }");
-    }
-    onlyKeys(config.lint, ["ignore"], "lint");
+  if (!isObject(config.lint)) {
+    fail("lint must be { ignore: { rule: [workflow globs] } }");
   }
-  const ignore = strict ? optionalObject(config.lint, "ignore") : (config.lint?.ignore ?? {});
+  onlyKeys(config.lint, ["ignore"], "lint");
+  const ignore = optionalObject(config.lint, "ignore");
   if (!isObject(ignore)) {
     fail("lint.ignore must be an object of rule → workflow globs");
   }

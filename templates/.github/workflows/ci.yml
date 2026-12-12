@@ -15,6 +15,9 @@ name: CI
 # - A merge queue's run (merge_group) runs every planned job, or with `mergeQueue: { "plan":
 #   "impact" }` in the base's config the jobs its changes need, unless it merges into main. The
 #   trigger does nothing until a ruleset turns the merge queue on.
+# - The plan and CI result read the config from a pull request's base commit (config-source:
+#   base, the default from ci-kit 2.0.0, set here so a 1.x pin reads it too). ci-kit lint
+#   reports config-source: workspace, which lets a pull request plan itself with its own config.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]

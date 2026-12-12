@@ -11,6 +11,7 @@ Without `mergeQueue`, nothing in the config is specific to merge queues:
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "jobs": { "test": { "paths": ["src/**", "test/**", "package.json", "package-lock.json"] } },
@@ -171,6 +172,7 @@ With `mergeQueue: { "plan": "impact" }`, a merge group is planned like a ready p
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": [],
   "jobs": { "test": { "paths": ["src/**", "test/**", "package.json", "package-lock.json"] } },

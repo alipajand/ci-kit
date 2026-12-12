@@ -19,11 +19,18 @@
  *    else on the line. A check that failed exits 1, one that couldn't run exits 4, and neither
  *    writes anything. `--dry-run` runs the verification and shows the diff without writing.
  *
+ * Before step 2, an upgrade from 1.x to 2.0 or later is checked offline for what 2.0 changes (#44,
+ * `majorUpgradeCheck`): a config without `version`, which 2.0 refuses, stops the upgrade (exit 3)
+ * until `ci-kit migrate`'s change is merged, and each plan or result step that omits
+ * `config-source` (now `base`) or sets `workspace` (now a lint finding) gets a note.
+ *
  * Network: GET requests through src/github.mjs (`api`, `downloadAsset`, `readFileAtCommit`) and
  * `gh attestation verify`, with GITHUB_TOKEN when it's set. The token is never printed.
  */
 
 import { resolve } from "node:path";
+import { DEFAULT_CONFIG_PATH, repositoryPath } from "./config.mjs";
+import { configSourceSteps } from "./lint.mjs";
 import {
   EXIT,
   STDIO,
@@ -41,12 +48,76 @@ import { SIGNERS_PATH, isReleaseTag, loadSigners, renderReport, verdictOf } from
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 
 export const UPGRADE_USAGE = usageText(
-  "ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--root <dir>] [--dry-run] [--json]"
+  "ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--config <path>] [--root <dir>] [--dry-run] [--json]"
 );
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+/** The major version of release tag `tag` (`v2.0.0` → 2), or null when `text` names none. */
+const majorOf = (text) => {
+  const match = /(?:^|[^\w.])v(\d+)\.\d+\.\d+(?![\w.])/.exec(text ?? "");
+  return match ? Number(match[1]) : null;
+};
+
+/**
+ * What 2.0 changes for a repository upgrading from 1.x (#44): `{ blocking, notes }`. Only when
+ * `tag` is 2.0 or later and some pin's `# vX.Y.Z` comment is a 1.x release or names none (a pin
+ * that may be 1.x). `blocking` is why the upgrade must wait: the config at `configPath` has no
+ * `version`, which 2.0 refuses. With `config-source: base`, now the default, the pull request
+ * that moves the pins is planned and judged by the base's copy of the config, so the migration
+ * must be merged first, while CI still runs 1.x. `notes` names each plan or result step whose
+ * meaning changes: one that omits `config-source` (2.0 reads the base's config) and one that sets
+ * `workspace` (2.0's lint reports it, `workspace-config`). Reads files only.
+ */
+export function majorUpgradeCheck({ root, tag, pins, texts, configPath = DEFAULT_CONFIG_PATH }) {
+  const major = majorOf(tag);
+  if (major === null || major < 2 || !pins.some((pin) => (majorOf(pin.comment) ?? 1) < 2)) {
+    return { blocking: null, notes: [] };
+  }
+  const notes = [];
+  let blocking = null;
+  let text = null;
+  try {
+    text = readTarget(root, configPath);
+  } catch (problem) {
+    notes.push(`${configPath} can't be read (${problem.code ?? "error"}): 2.0 needs its "version" key, so check it`);
+  }
+  if (text !== null) {
+    let raw;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      notes.push(`${configPath} is not valid JSON: ci-kit validate says where`);
+    }
+    if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && !Object.hasOwn(raw, "version")) {
+      blocking =
+        `${configPath} has no "version" key, which ${tag} refuses, failing every pull request's plan and CI result. ` +
+        `Run ci-kit migrate, merge that change while CI still runs 1.x, then upgrade (docs/MIGRATING-2.0.md)`;
+    }
+  }
+  for (const [path, workflow] of texts) {
+    for (const step of configSourceSteps(workflow)) {
+      if (step.uncertain) {
+        notes.push(
+          `${path}:${step.line}: ci-kit can't read this ${step.name} step's config-source; check it reads base`
+        );
+      } else if (step.given === null) {
+        notes.push(
+          `${path}:${step.line}: this ${step.name} step gives no config-source, which reads the checkout in 1.x and ` +
+            `the pull request's base commit from 2.0.0: a pull request's own config change applies once it's merged`
+        );
+      } else if (step.given === "workspace") {
+        notes.push(
+          `${path}:${step.line}: this ${step.name} step sets config-source: workspace, which 2.0's ci-kit lint reports ` +
+            `(workspace-config): remove it, or keep it with # ci-kit-ignore: workspace-config <reason>`
+        );
+      }
+    }
+  }
+  return { blocking, notes };
+}
 
 /** The commit annotated tag `tag` of `repository` points at: `{ commit }` or `{ status, detail }`. */
 async function tagCommit(get, repository, tag) {
@@ -88,7 +159,7 @@ export async function runUpgrade({
   writeHooks = {},
 } = {}) {
   const { options, error } = parseArgs(argv, {
-    values: ["root", "to", "repository", "branch", "signers"],
+    values: ["root", "to", "repository", "branch", "signers", "config"],
     flags: ["dry-run", "json"],
   });
   const usage = (message) => {
@@ -104,13 +175,22 @@ export async function runUpgrade({
   if (options.branch !== undefined && !/^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}$/.test(options.branch)) {
     return usage("--branch isn't a plain branch name");
   }
+  let configPath;
+  try {
+    configPath = repositoryPath(options.config ?? DEFAULT_CONFIG_PATH);
+  } catch {
+    return usage("--config must be a plain path inside the repository");
+  }
   const tag = options.to;
   const branch = options.branch ?? "main";
   const dryRun = options["dry-run"] === true;
   const root = options.root === undefined ? cwd : resolve(cwd, options.root);
   const document = { version: contractOf("upgrade"), dryRun, tag, repository: null, commit: null };
 
-  const finish = (code, fields, lines = []) => {
+  // What 2.0 changes, from majorUpgradeCheck: its notes come first in every report after the pins.
+  let changes = [];
+  const finish = (code, given, lines = []) => {
+    const fields = { ...given, notes: [...changes, ...(given.notes ?? [])] };
     if (options.json) {
       out(jsonText({ ...document, ok: code === EXIT.ok, ...fields }));
     } else {
@@ -160,6 +240,13 @@ export async function runUpgrade({
       other,
       notes: [`no workflow pins ${repository}: nothing to upgrade`],
     });
+  }
+
+  // What 2.0 changes, offline, before anything is read from GitHub.
+  const major = majorUpgradeCheck({ root, tag, pins: targets, texts, configPath });
+  changes = major.notes;
+  if (major.blocking) {
+    return stop(EXIT.config, major.blocking, { other, notes: ["nothing was written"] });
   }
 
   let signers;

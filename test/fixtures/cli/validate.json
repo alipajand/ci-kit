@@ -10,9 +10,20 @@
   "legacy": {
     "version": "ci-kit.validate/v1",
     "config": ".github/ci-kit.json",
-    "ok": true,
+    "ok": false,
     "declaredVersion": null,
-    "errors": [],
+    "errors": [
+      {
+        "pointer": "",
+        "message": "must have version",
+        "source": "schema"
+      },
+      {
+        "pointer": "",
+        "message": "version is required: ci-kit 2.0 no longer reads a config without it as legacy version 1. Add \"version\": 1 (ci-kit migrate adds it; docs/MIGRATING-2.0.md)",
+        "source": "validator"
+      }
+    ],
     "warnings": []
   },
   "invalid": {
@@ -46,10 +57,14 @@
   "legacy-warning": {
     "version": "ci-kit.validate/v1",
     "config": ".github/ci-kit.json",
-    "ok": true,
+    "ok": false,
     "declaredVersion": null,
-    "errors": [],
-    "warnings": [
+    "errors": [
+      {
+        "pointer": "",
+        "message": "must have version",
+        "source": "schema"
+      },
       {
         "pointer": "/$schema",
         "message": "must be string",
@@ -59,8 +74,14 @@
         "pointer": "/jobs/test/workspaces",
         "message": "must be array",
         "source": "schema"
+      },
+      {
+        "pointer": "",
+        "message": "version is required: ci-kit 2.0 no longer reads a config without it as legacy version 1. Add \"version\": 1 (ci-kit migrate adds it; docs/MIGRATING-2.0.md)",
+        "source": "validator"
       }
-    ]
+    ],
+    "warnings": []
   },
   "versioned-nested": {
     "version": "ci-kit.validate/v1",

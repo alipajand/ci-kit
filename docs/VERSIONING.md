@@ -8,8 +8,8 @@ Each contract has a version of its own, separate from the package version.
 
 | Contract                                          | Version today                                     | Described by                                                                                    |
 | ------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `.github/ci-kit.json`                             | 1 (`"version": 1`, or no `version` key: legacy 1) | [`schema/ci-kit.config.v1.json`](../schema/ci-kit.config.v1.json)                               |
-| The actions' inputs and outputs                   | `ci-kit.actions/v1`                               | [`schema/ci-kit.actions.v1.json`](../schema/ci-kit.actions.v1.json)                             |
+| `.github/ci-kit.json`                             | 1 (`"version": 1`; 1.x also reads no `version` key as legacy 1) | [`schema/ci-kit.config.v1.json`](../schema/ci-kit.config.v1.json)                               |
+| The actions' inputs and outputs                   | `ci-kit.actions/v2` from 2.0.0; `ci-kit.actions/v1` in 1.x | [`schema/ci-kit.actions.v2.json`](../schema/ci-kit.actions.v2.json), [`schema/ci-kit.actions.v1.json`](../schema/ci-kit.actions.v1.json) |
 | The plan's `jobs` output                          | 1                                                 | [`schema/ci-kit.plan-jobs.v1.json`](../schema/ci-kit.plan-jobs.v1.json)                         |
 | `ci-kit discover --json`                          | `ci-kit.discovery/v1`                             | the README's [Repository discovery](CLI.md#repository-discovery)                          |
 | The `--json` documents of the onboarding commands | `ci-kit.<command>/v1`                             | `schema/ci-kit.<command>.v1.json`, listed in [COMPATIBILITY.md](COMPATIBILITY.md#cli-contracts) |
@@ -29,11 +29,11 @@ The tests hold each schema to the code that reads or writes it (`test/schema.tes
 
 The config's `version` key is the switch between config contracts. `$schema` is for editors: ci-kit doesn't read it (a versioned config only has to give a string), so pointing it at another schema changes nothing about how the config is read.
 
-- **No `version`: legacy version 1.** It is read exactly as 1.x always read it, leniently in a few places (the README's [Schemas](../README.md#schemas-and-contracts) lists them), and it stays readable for as long as version 1 is.
-- **`"version": 1`.** The same contract, held to the published schema where the legacy reading is lenient. A ci-kit older than 1.4.0 rejects `version` as an unknown key, and fails closed: add it after upgrading.
+- **No `version`: legacy version 1 in 1.x, an error from 2.0.0.** 1.x reads it exactly as it always did, leniently in a few places (the README's [Schemas](../README.md#schemas-and-contracts) lists them). 2.0.0 refuses it, with a message that points to `ci-kit migrate`, which adds the key ([#44](https://github.com/alipajand/ci-kit/issues/44), [MIGRATING-2.0.md](MIGRATING-2.0.md)).
+- **`"version": 1`.** The same contract, held to the published schema, which lists `version` as required from 2.0.0. A ci-kit older than 1.4.0 rejects `version` as an unknown key, and fails closed: add it after upgrading to 1.4.0, and before upgrading to 2.0.0.
 - **Any other version** is an error in a ci-kit that doesn't read it.
 
-`ci-kit validate` shows the difference before you add `version`: on a legacy config it reports each place the schema rejects as a warning with its JSON pointer, and still exits 0, because the plan accepts it. With `"version": 1` the same places are errors.
+In 1.x, `ci-kit validate` shows the difference before you add `version`: on a legacy config it reports each place the schema rejects as a warning with its JSON pointer, and still exits 0, because the plan accepts it. With `"version": 1` the same places are errors, and from 2.0.0 every config is held to them.
 
 <!-- doctest: config -->
 ```json
@@ -55,11 +55,13 @@ When a config version 2 exists, it comes with:
 3. a migration step in `ci-kit migrate` (`MIGRATIONS` in `src/migrate.mjs`), which rewrites a version 1 config as version 2, shows the diff with `--dry-run`, and writes nothing when the result wouldn't validate;
 4. a CHANGELOG entry that says what changed in meaning, not only in shape.
 
-A version is dropped only in a major release, and only after at least one minor release that read both it and its successor. The legacy reading (no `version` key) is version 1: it goes when version 1 goes, not before.
+A version is dropped only in a major release, and only after at least one minor release that read both it and its successor. The legacy reading (no `version` key) was to go with version 1; [#44](https://github.com/alipajand/ci-kit/issues/44) decided to drop it in 2.0.0 instead, while version 1 itself stays. Every release from 1.4.0 reads both forms, so a repository can add the key on 1.x before it upgrades, and must: with `config-source: base` the default, the pull request that upgrades is planned by the base's config. `ci-kit migrate` adds the key, and `ci-kit upgrade` refuses to move the pins to 2.0 while the config lacks it. As a deprecation (below), 2.0.0 also waits for a 1.x minor release that warns on a config without `version`.
 
 ## Deprecations
 
 A key or input that is going away keeps working and warns first. It warns for at least one minor release before a major release removes it, and the CHANGELOG names the release that deprecated it. When a feature has to stop working sooner, for safety, ci-kit keeps accepting the key so the config still loads, ignores it with a warning, and documents why: `remerge` is accepted and ignored since 1.3.2 ([remerge is disabled](../README.md#remerge-is-disabled)).
+
+A changed default is a breaking change too. 2.0.0 changes `config-source`'s default from `workspace` to `base`, so the actions contract is `ci-kit.actions/v2`, with `ci-kit.actions/v1` still published, and `ci-kit lint` reports the old behaviour where a workflow asks for it (`workspace-config`).
 
 ## The CLI
 

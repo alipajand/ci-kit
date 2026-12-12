@@ -4,9 +4,9 @@
  * prefer a pinned checkout of ci-kit over `uses:`.
  *
  *   ci-kit lint   [--root <dir>] [--config <path>] [--json]
- *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source workspace|base]
+ *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source base|workspace]
  *                                                           (reads the Actions environment)
- *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
+ *   ci-kit result [--root <dir>] [--config <path>] [--config-source base|workspace] [--sha <sha>]
  *                 [--plan-evidence off|verify|recompute] [--plan-authenticity off|api]
  *                 [--bootstrap allow|require-inventory] [--run-evidence off|write] [--run-evidence-path <file>] [--json]
  *                                                           (NEEDS='${{ toJSON(needs) }}')
@@ -67,6 +67,7 @@ import {
   runVerify,
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
+import { DEFAULT_CONFIG_SOURCE } from "../src/config-source.mjs";
 import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDiff } from "../src/diff.mjs";
 import { runDiagnose } from "../src/diagnose.mjs";
@@ -84,7 +85,7 @@ import { runVerifyEvidence } from "../src/verify-evidence.mjs";
 
 const USAGE =
   "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
-  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
+  "[--config-source base|workspace] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
   "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
@@ -202,7 +203,7 @@ async function main(argv) {
   }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
-  const configSource = arg(args, "config-source", "workspace");
+  const configSource = arg(args, "config-source", DEFAULT_CONFIG_SOURCE);
   const token = process.env.GITHUB_TOKEN ?? "";
   switch (command) {
     case "lint":

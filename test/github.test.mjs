@@ -332,7 +332,7 @@ describe("github", () => {
   });
 
   it("ignores replace refs, so nothing written to the clone can swap the config git reads (#15)", async () => {
-    const { root, sha } = repository({ ".github/ci-kit.json": '{"jobs":{"a":{}}}' });
+    const { root, sha } = repository({ ".github/ci-kit.json": '{"version":1,"jobs":{"a":{}}}' });
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
     const real = git("rev-parse", `${sha}:.github/ci-kit.json`);
     const fake = execFileSync("git", ["hash-object", "-w", "--stdin"], {
@@ -343,7 +343,7 @@ describe("github", () => {
     git("replace", real, fake);
     assert.equal(git("cat-file", "blob", `${sha}:.github/ci-kit.json`), "{}");
     assert.deepEqual(await readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), {
-      text: '{"jobs":{"a":{}}}',
+      text: '{"version":1,"jobs":{"a":{}}}',
       via: "git",
       blob: real,
     });
@@ -693,13 +693,13 @@ describe("github", () => {
   });
 
   it("reads a file at a commit from git when the commit is in the clone", async () => {
-    const { root, sha } = repository({ ".github/ci-kit.json": '{"jobs":{}}\n' });
+    const { root, sha } = repository({ ".github/ci-kit.json": '{"version":1,"jobs":{}}\n' });
     writeFileSync(join(root, ".github/ci-kit.json"), "changed in the working tree\n");
     await withFetch(
       () => new Response("{}", { status: 500 }),
       async (requests) => {
         assert.deepEqual(await readFileAtCommit({ root, sha, path: ".github/ci-kit.json" }), {
-          text: '{"jobs":{}}\n',
+          text: '{"version":1,"jobs":{}}\n',
           via: "git",
           blob: execFileSync("git", ["rev-parse", `${sha}:.github/ci-kit.json`], {
             cwd: root,
@@ -714,13 +714,13 @@ describe("github", () => {
 
   it("reads a file at a commit from the contents API when the commit isn't in the clone", async () => {
     const sha = "b".repeat(40);
-    const content = Buffer.from('{"jobs":{}}').toString("base64");
+    const content = Buffer.from('{"version":1,"jobs":{}}').toString("base64");
     const root = mkdtempSync(join(tmpdir(), "ci-kit-no-git-"));
     const args = { root, sha, path: ".github/ci-kit.json", repository: "owner/repo", token: "t" };
     await withFetch(
       () => Response.json({ type: "file", encoding: "base64", content }),
       async (requests) => {
-        assert.deepEqual(await readFileAtCommit(args), { text: '{"jobs":{}}', via: "api", blob: "" });
+        assert.deepEqual(await readFileAtCommit(args), { text: '{"version":1,"jobs":{}}', via: "api", blob: "" });
         assert.equal(
           requests[0].url,
           `https://api.github.com/repos/owner/repo/contents/.github/ci-kit.json?ref=${sha}`

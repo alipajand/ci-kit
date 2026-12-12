@@ -1,14 +1,15 @@
 /**
  * Where the ci-kit configuration comes from, and so who controls it.
  *
- * - `workspace` (the default): the checkout. On a `pull_request` run that is the pull request's
- *   own merge commit, so the pull request can edit the policy that plans and judges it.
- * - `base`: on a `pull_request` run, the pull request's base commit (`pull_request.base.sha` from
+ * - `base` (the default since 2.0.0, #44): on a `pull_request` run, the pull request's base commit (`pull_request.base.sha` from
  *   the event, which GitHub writes). A change to the config then applies only once it's merged.
  *   On a `merge_group` run, the merge group's base commit (`merge_group.base_sha`), when its
  *   config opts in to merge queue planning (`mergeQueue: { "plan": "impact" }`); otherwise, and
  *   whenever that config can't be read, the checkout, exactly as before (`mergeGroupConfig`).
  *   Every other event reads the checkout, which is already on the branch it runs for.
+ * - `workspace`: the checkout. On a `pull_request` run that is the pull request's own merge
+ *   commit, so the pull request can edit the policy that plans and judges it. It is an explicit
+ *   opt-out, which ci-kit lint reports (`workspace-config`); 1.x made it the default.
  *
  * The choice is an action input, set in the workflow, never a config key: a config can't vouch
  * for itself. With `base`, a base commit that has no config is the adoption pull request
@@ -22,6 +23,9 @@ import { digestOf } from "./evidence.mjs";
 import { readFileAtCommit, revParse } from "./github.mjs";
 
 export const CONFIG_SOURCES = ["workspace", "base"];
+
+/** The source a plan or result step reads when it gives no `config-source` (1.x: `workspace`). */
+export const DEFAULT_CONFIG_SOURCE = "base";
 
 const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
 
@@ -43,7 +47,7 @@ const lf = (text) => text.replace(/\r\n/g, "\n");
 export async function resolveConfig({
   root,
   configPath,
-  source = "workspace",
+  source = DEFAULT_CONFIG_SOURCE,
   event,
   payload,
   repository = "",

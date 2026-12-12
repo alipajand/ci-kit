@@ -191,7 +191,7 @@ describe("plan", () => {
     });
 
     it("is off unless configured", () => {
-      const off = normalizeConfig({ jobs: { test: { paths: ["src/**"] } }, noImpact: ["*.md"] });
+      const off = normalizeConfig({ version: 1, jobs: { test: { paths: ["src/**"] } }, noImpact: ["*.md"] });
       assert.equal(isMarkdownOnly(off, ["README.md"]), false);
       assert.equal(selected(["README.md"], {}, off).mode, "impact");
     });
@@ -294,7 +294,7 @@ describe("plan problems", () => {
   });
 
   it("refuses a mode the config turned off", () => {
-    const off = normalizeConfig({ jobs: { test: { paths: ["src/**"] } } });
+    const off = normalizeConfig({ version: 1, jobs: { test: { paths: ["src/**"] } } });
     const out = { mode: "markdown", reason: "x", test: "false" };
     assert.match(planProblems(off, out, READY).join(), /markdownOnly is off/);
   });

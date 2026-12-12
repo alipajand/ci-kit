@@ -8,10 +8,16 @@
     "to": 1,
     "legacy": true,
     "steps": [],
-    "files": [],
+    "files": [
+      {
+        "path": ".github/ci-kit.json",
+        "action": "overwrite",
+        "diff": "--- a/.github/ci-kit.json\n+++ b/.github/ci-kit.json\n@@ -1,4 +1,5 @@\n {\n+  \"version\": 1,\n   \"jobs\": {\n     \"test\": {\n       \"paths\": [\n",
+        "written": true
+      }
+    ],
     "notes": [
-      ".github/ci-kit.json is already version 1: nothing to migrate",
-      ".github/ci-kit.json has no version key (legacy version 1): add \"version\": 1 once ci-kit validate shows no warnings"
+      ".github/ci-kit.json has no version key (legacy version 1, which ci-kit 2.0 refuses): added \"version\": 1. Merge it while CI still runs ci-kit 1.4.0 or later, then upgrade to 2.0 (docs/MIGRATING-2.0.md)"
     ]
   },
   "versioned": {

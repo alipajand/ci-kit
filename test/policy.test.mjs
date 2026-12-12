@@ -865,7 +865,10 @@ describe("policy check: the checks", () => {
       });
     const base = await second("          config-source: base\n");
     assert.equal(statusOf(base.json)["config-source"], "pass", detailOf(base.json, "config-source"));
-    const workspace = await second("");
+    // An omitted input reads the base, the default since 2.0.0 (#44).
+    const omitted = await second("");
+    assert.equal(statusOf(omitted.json)["config-source"], "pass", detailOf(omitted.json, "config-source"));
+    const workspace = await second("          config-source: workspace\n");
     assert.equal(statusOf(workspace.json)["config-source"], "fail");
     assert.match(detailOf(workspace.json, "config-source"), /the result step reads the pull request's own config/);
     const uncertain = await second("          config-source: *anchor\n");

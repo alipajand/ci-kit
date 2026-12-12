@@ -5,6 +5,7 @@ The config's `components` key lets the plan read a repository's component graph 
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "components": ["node", { "adapter": "python", "include": ["tools/*"] }, "go", "rust", "jvm", "dotnet", "ruby", "docker", "terraform"],
   "jobs": {
     "test-api": { "workspaces": ["acme-api"] },
@@ -57,6 +58,7 @@ A spec that a client is generated from, with a workspace that depends on the cli
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workspaces": ["apps/*", "packages/*"],
   "workspaceInputs": { "api": ["api/**"] },
   "workspaceDependencies": { "client": [{ "on": "api", "kind": "generated" }] },
@@ -89,6 +91,7 @@ A declared edge to a name nothing has, here a typo, makes the client uncertain, 
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workspaces": ["apps/*", "packages/*"],
   "workspaceInputs": { "api": ["api/**"] },
   "workspaceDependencies": { "client": ["apl"] },

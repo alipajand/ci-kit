@@ -18,7 +18,7 @@
       "type": "boolean"
     },
     "declaredVersion": {
-      "description": "The config's version key when it loads with one; null for a legacy config without one, or one that doesn't load.",
+      "description": "The config's version key when it loads; null when it doesn't load. Since 2.0.0 a config without a version key doesn't load.",
       "type": ["integer", "null"]
     },
     "errors": {
@@ -29,7 +29,7 @@
       }
     },
     "warnings": {
-      "description": "Schema errors in a legacy config (no version key) that the plan's lenient reading still accepts: it loads, and adding \"version\": 1 would make each one an error. Always empty for a versioned config.",
+      "description": "Always empty since 2.0.0, which refuses a legacy config (no version key). In 1.x: schema errors in a legacy config that the plan's lenient reading still accepted.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/problem"

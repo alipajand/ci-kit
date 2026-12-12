@@ -26,6 +26,7 @@ A workspace is a directory matched by a `workspaces` glob that holds a `package.
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "workspaces": ["apps/*", "packages/*"],

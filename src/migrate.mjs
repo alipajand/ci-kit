@@ -1,10 +1,13 @@
 /**
  * `ci-kit migrate`: rewrites the config from its version to a newer one (#21, docs/VERSIONING.md,
  * "Migrations"). Each step takes a config of version n to version n + 1, and a migration chains
- * them. ci-kit reads only version 1 today, so there is no step yet and every config is already
- * at the latest version: the command reads and checks the config and writes nothing. The
- * framework is here, and tested with a fake step, so version 2 adds a step and a schema, not a
- * command.
+ * them. ci-kit reads only version 1 today, so there is no step yet. The framework is here, and
+ * tested with a fake step, so version 2 adds a step and a schema, not a command.
+ *
+ * A legacy config (no `version` key), which 1.x read as version 1 and 2.0 refuses (#44), is
+ * migrated by adding `"version": 1`: after `$schema` when that comes first, else as the first
+ * key, with the rest of the file as it was. It is checked as `"version": 1` first, so a config
+ * that leaned on the legacy reading's leniency isn't written; `ci-kit validate` shows each place.
  *
  * Fail closed: a config that doesn't load is not migrated (exit 3), a config newer than this
  * ci-kit reads is an error (3), and a migrated config that wouldn't load is not written (3).
@@ -40,6 +43,44 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 
 /** The version a parsed config declares: its `version`, or 1 for a legacy config without one. */
 export const declaredVersion = (raw) => (Object.hasOwn(raw, "version") ? raw.version : 1);
+
+/**
+ * Legacy config `raw` with `"version": 1`: after `$schema` when that is its first key, else first.
+ * Built with `Object.fromEntries`, so a `__proto__` key stays an own key.
+ */
+export function withVersion(raw) {
+  const entries = Object.entries(raw);
+  const at = entries[0]?.[0] === "$schema" ? 1 : 0;
+  return Object.fromEntries([...entries.slice(0, at), ["version", 1], ...entries.slice(at)]);
+}
+
+/**
+ * The text of legacy config `text` (parsed: `raw`) with `"version": 1` added as `withVersion` places
+ * it, changing nothing else: one line, at the indentation of the first key, after the `{` line or
+ * the `$schema` line. When the file isn't laid out so (one line, say), the config as JSON.stringify
+ * writes it. Either way the result parses to `withVersion(raw)`, keys in order.
+ */
+export function versionedText(text, raw) {
+  const expected = JSON.stringify(withVersion(raw));
+  const open = /^(\uFEFF?\s*\{[ \t]*)(\r?\n)([ \t]+)(?=")/.exec(text);
+  if (open) {
+    const [head, , eol, indent] = open;
+    let at = head.length - indent.length;
+    if (expected.startsWith('{"$schema"')) {
+      const line = /^[ \t]+"\$schema"[ \t]*:[ \t]*"(?:[^"\\\r\n]|\\.)*"[ \t]*,[ \t]*\r?\n/.exec(text.slice(at));
+      at = line ? at + line[0].length : -1;
+    }
+    if (at >= 0) {
+      const candidate = `${text.slice(0, at)}${indent}"version": 1,${eol}${text.slice(at)}`;
+      try {
+        if (JSON.stringify(JSON.parse(candidate.replace(/^\uFEFF/, ""))) === expected) return candidate;
+      } catch {
+        // Not laid out as expected: written whole below.
+      }
+    }
+  }
+  return `${JSON.stringify(withVersion(raw), null, 2)}\n`;
+}
 
 /**
  * `raw` (a config of version `from`) migrated to version `to`: `{ config, steps }`, where `steps`
@@ -128,15 +169,23 @@ export function runMigrate({
   }
   if (to < from) return usage(`${path} is version ${from}: migrate doesn't go back to ${to}`);
   const legacy = !Object.hasOwn(raw, "version");
+  // A legacy config is checked as it will be written, with "version": 1 (ci-kit 2.0 reads no other).
+  const declared = legacy ? withVersion(raw) : raw;
   try {
-    check(raw);
+    check(declared);
   } catch (problem) {
-    return stop(EXIT.config, `${path} doesn't load, so it isn't migrated: ${problem.message}`, { from, to });
+    return stop(
+      EXIT.config,
+      legacy
+        ? `${path} has no version key and doesn't load as "version": 1, so it isn't migrated: ${problem.message} (ci-kit validate shows each place)`
+        : `${path} doesn't load, so it isn't migrated: ${problem.message}`,
+      { from, to }
+    );
   }
 
   let migrated;
   try {
-    migrated = migrateConfig(raw, { from, to, migrations });
+    migrated = migrateConfig(declared, { from, to, migrations });
   } catch (problem) {
     return stop(EXIT.environment, problem.message, { from, to });
   }
@@ -150,23 +199,22 @@ export function runMigrate({
   }
 
   let files = [];
-  if (migrated.steps.length > 0) {
+  if (migrated.steps.length > 0 || legacy) {
+    const migratedText =
+      migrated.steps.length > 0 ? `${JSON.stringify(migrated.config, null, 2)}\n` : versionedText(text, raw);
     try {
-      files = applyWrites(
-        root,
-        [planWrite(root, path, `${JSON.stringify(migrated.config, null, 2)}\n`, { replace: true })],
-        {
-          dryRun,
-        }
-      );
+      files = applyWrites(root, [planWrite(root, path, migratedText, { replace: true })], { dryRun });
     } catch (problem) {
       return stop(EXIT.environment, problem.message, { from, to, files: problem.files ?? [] });
     }
   }
   const notes = [
-    ...(migrated.steps.length === 0 ? [`${path} is already version ${to}: nothing to migrate`] : []),
+    ...(migrated.steps.length === 0 && !legacy ? [`${path} is already version ${to}: nothing to migrate`] : []),
     ...(legacy
-      ? [`${path} has no version key (legacy version 1): add "version": 1 once ci-kit validate shows no warnings`]
+      ? [
+          `${path} has no version key (legacy version 1, which ci-kit 2.0 refuses): ${dryRun ? "would add" : "added"} "version": 1. ` +
+            "Merge it while CI still runs ci-kit 1.4.0 or later, then upgrade to 2.0 (docs/MIGRATING-2.0.md)",
+        ]
       : []),
   ];
   const document = { ...base, ok: true, from, to, legacy, steps: migrated.steps, files, notes };

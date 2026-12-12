@@ -1,5 +1,5 @@
 {
-  "contract": "ci-kit.actions/v1",
+  "contract": "ci-kit.actions/v2",
   "action": "merge-conflict",
   "outputs": {
     "push": {

@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
-import { describeSource, resolveConfig } from "./config-source.mjs";
+import { DEFAULT_CONFIG_SOURCE, describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { commandData, jsonText, markdownText, plainText, workflowCommand } from "./encode.mjs";
@@ -264,7 +264,14 @@ export async function computePlan({
   return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
 }
 
-export async function runPlan({ root, configPath, configSource = "workspace", token, payload, env = process.env }) {
+export async function runPlan({
+  root,
+  configPath,
+  configSource = DEFAULT_CONFIG_SOURCE,
+  token,
+  payload,
+  env = process.env,
+}) {
   const context = runContext(env, payload);
   const source = await resolveConfig({
     root,
@@ -537,7 +544,7 @@ export async function runResult({
   diagnose = diagnoseRun,
   root,
   configPath,
-  configSource = "workspace",
+  configSource = DEFAULT_CONFIG_SOURCE,
   token,
   needsJson,
   sha,

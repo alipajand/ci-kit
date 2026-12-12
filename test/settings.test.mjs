@@ -65,7 +65,7 @@ const GOOD = {
   [`${REPO}/collaborators`]: [{ login: "a" }, { login: "b" }],
 };
 
-const JOBS = { jobs: { test: { paths: ["src/**"] } } };
+const JOBS = { version: 1, jobs: { test: { paths: ["src/**"] } } };
 const statusOf = (report, id) => report.findings.find((finding) => finding.id === id).status;
 
 describe("settings", () => {
@@ -229,7 +229,7 @@ describe("settings", () => {
   it("names the result job's check from the workflow, and runs as a command", async () => {
     const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
     mkdirSync(join(root, ".github/workflows"), { recursive: true });
-    writeFileSync(join(root, ".github/ci-kit.json"), '{"jobs":{"test":{"paths":["src/**"]}}}\n');
+    writeFileSync(join(root, ".github/ci-kit.json"), '{"version":1,"jobs":{"test":{"paths":["src/**"]}}}\n');
     writeFileSync(join(root, "AGENTS.md"), "x\n");
     writeFileSync(
       join(root, ".github/workflows/ci.yml"),
@@ -266,7 +266,7 @@ describe("settings", () => {
   it("--json: one document on stdout, golden, with the same exit codes (0, 1, 2)", async () => {
     const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
     mkdirSync(join(root, ".github/workflows"), { recursive: true });
-    const config = '{"jobs":{"test":{"paths":["src/**"]}}}\n';
+    const config = '{"version":1,"jobs":{"test":{"paths":["src/**"]}}}\n';
     const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
     writeFileSync(join(root, ".github/ci-kit.json"), config);
     writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
@@ -365,7 +365,7 @@ describe("settings", () => {
   it("requires every root agent file to have an owner, and the checkout to match the branch", async () => {
     const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
     mkdirSync(join(root, ".github/workflows"), { recursive: true });
-    const config = '{"jobs":{"test":{"paths":["src/**"]}}}\n';
+    const config = '{"version":1,"jobs":{"test":{"paths":["src/**"]}}}\n';
     const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
     writeFileSync(join(root, ".github/ci-kit.json"), config);
     writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
@@ -424,7 +424,7 @@ describe("settings", () => {
   it("requires an owner for an agent file the checkout names in another case", async () => {
     const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
     mkdirSync(join(root, ".github/workflows"), { recursive: true });
-    const config = '{"jobs":{"test":{"paths":["src/**"]}}}\n';
+    const config = '{"version":1,"jobs":{"test":{"paths":["src/**"]}}}\n';
     const workflow = "on: pull_request\njobs:\n  result:\n    name: CI result\n    runs-on: ubuntu-latest\n";
     writeFileSync(join(root, ".github/ci-kit.json"), config);
     writeFileSync(join(root, ".github/workflows/ci.yml"), workflow);
@@ -616,7 +616,7 @@ describe("settings", () => {
   it("asks for --check when the result job's name is an expression", async () => {
     const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
     mkdirSync(join(root, ".github/workflows"), { recursive: true });
-    writeFileSync(join(root, ".github/ci-kit.json"), '{"jobs":{"test":{"paths":["src/**"]}}}\n');
+    writeFileSync(join(root, ".github/ci-kit.json"), '{"version":1,"jobs":{"test":{"paths":["src/**"]}}}\n');
     writeFileSync(
       join(root, ".github/workflows/ci.yml"),
       "on: pull_request\njobs:\n  result:\n    name: ${{ github.workflow }} result\n    runs-on: ubuntu-latest\n"
@@ -633,14 +633,14 @@ describe("settings", () => {
   it("keeps a config error on one line, so it can't add a workflow command", async () => {
     const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
     mkdirSync(join(root, ".github"), { recursive: true });
-    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ "x\n::add-mask::y": 1, jobs: {} }));
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ version: 1, "x\n::add-mask::y": 1, jobs: {} }));
     const output = [];
     assert.equal(await runSettings({ root, repository: "o/r", branch: "main", out: (line) => output.push(line) }), 2);
     assert.equal(output.length, 1);
     assert.doesNotMatch(output[0], /\n/);
     assert.match(output[0], /^::error::.*x%0A::add-mask::y/);
     assert.equal(escapeData("50%\r\n"), "50%25%0D%0A");
-    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ "a\u001b[2Jb": 1, jobs: {} }));
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify({ version: 1, "a\u001b[2Jb": 1, jobs: {} }));
     output.length = 0;
     await runSettings({ root, repository: "o/r", branch: "main", out: (line) => output.push(line) });
     assert.ok(!output[0].includes("\u001b"), "no terminal escape reaches the log");

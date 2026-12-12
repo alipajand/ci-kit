@@ -940,7 +940,8 @@ describe("verifier policy inputs (#26)", () => {
   // Each key, top level and nested, with values that the planner reads differently.
   const VARIANTS = {
     $schema: [omit("$schema")],
-    version: [omit("version")],
+    // Version 1 is the only one, and 2.0 refuses a config without it (#44): one value to try.
+    version: [raw],
     workflow: [raw],
     planJob: [
       { ...raw, planJob: "changes" },

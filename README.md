@@ -37,7 +37,7 @@ The plan job reads the change and the config, and decides which jobs the change 
 
 - **Change-aware planning.** Jobs are selected by the workspaces and components a change affects, followed through their dependents. The ecosystem adapters read Node.js, Python, Go, Rust, JVM (Maven and Gradle), .NET, Ruby, Docker and Terraform/OpenTofu manifests ([docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md)). From 1.6.0 the plan follows one dependency graph across ecosystems, with edges you declare and, opt-in, edges it derives, such as a Docker image that builds a Go module.
 - **A fail-closed judge.** CI result passes a skipped job only when the plan didn't need it, and requires every job when there is no usable plan.
-- **Trusted policy.** With `config-source: base`, a pull request is planned and judged by its base branch's config, and [plan evidence](#plan-evidence) lets the judge check, or recompute, the plan it was given.
+- **Trusted policy.** With `config-source: base`, the default from 2.0.0 (unreleased), a pull request is planned and judged by its base branch's config, and [plan evidence](#plan-evidence) lets the judge check, or recompute, the plan it was given.
 - **Merge queues and draft profiles.** A `merge_group` run can be planned from its own changes ([merge queues](#merge-queues)), and, from 1.6.0, a draft can run a cheap profile of jobs ([draft profiles](#draft-profiles)).
 - **Workflow rules.** `ci-kit lint` checks the workflows against the rules in [RULES.md](RULES.md), and checks the config against the planned workflow.
 - **Governance and diagnostics.** From 1.7.0, `ci-kit policy check` and the `policy` action report whether the branch rules, CODEOWNERS, the workflows and the config hold what CI result relies on, and CI result's summary says why a run is in the state it found and what to do, as `ci-kit diagnose` does locally. Unreleased: the action's `details: verdict` and `policy check --verdict-only` write only the verdict, for a repository the run's audience can't read.
@@ -65,7 +65,7 @@ This is the quick start: six steps from nothing to one required check, and a sev
    - an always-run job skips only on a Markdown-only plan: `needs.changes.result != 'success' || needs.changes.outputs.mode != 'markdown'`;
    - the result job runs `if: always()`, `needs` every other job, and passes `needs: ${{ toJSON(needs) }}` to `ci-kit/result`;
    - nothing but `actions/checkout` runs in the plan job before `ci-kit/plan`, so no pull request code can change what the plan reads;
-   - the plan and result steps both set `config-source: base`, so a pull request is planned and judged by the config on its base branch ([Trusted config](#trusted-config)).
+   - the plan and result steps both set `config-source: base`, so a pull request is planned and judged by the config on its base branch ([Trusted config](#trusted-config)). From 2.0.0 (unreleased) that is the default, and `ci-kit lint` reports a step that sets `workspace`.
 4. Run `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint` (or the `lint` action) until it's clean.
 5. In branch protection or a ruleset, make **CI result** the only required check of each protected branch. Remove the job-level required checks, because a skipped job counts as passing.
 6. Protect the policy files: list `.github/` (the workflows and `ci-kit.json`) and the agent instruction files in CODEOWNERS, and turn on **Require review from Code Owners**. `config-source: base` keeps a pull request from editing its config, but the workflow file itself still comes from the pull request.
@@ -75,6 +75,8 @@ This is the quick start: six steps from nothing to one required check, and a sev
 ### Versions
 
 Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.7.0`, with `<sha>` the commit that the signed `v1.7.0` tag points to. Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable, every release commit and tag is signed, and [CHANGELOG.md](CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades, and `ci-kit release verify-upgrade` checks one before you merge it.
+
+**Upgrading to 2.0** (unreleased, [#44](https://github.com/alipajand/ci-kit/issues/44)): 2.0.0 plans and judges a pull request with its base's config when `config-source` is omitted, and refuses a config without `version`. Add `version` with `ci-kit migrate` and merge it while CI still runs 1.x, then move the pins: `ci-kit upgrade --to v2.0.0` stops while the config has no `version` and notes each plan or result step whose meaning changes. [docs/MIGRATING-2.0.md](docs/MIGRATING-2.0.md) has the details and the order.
 
 [docs/INSTALL.md](docs/INSTALL.md) shows how to resolve a tag to its commit, verify a release (its signature, checksums, SBOM and provenance attestations) and rebuild it byte for byte, and covers each way to get ci-kit: the actions, the CLI from GitHub, the release tarball, and npm, which is prepared but not yet published.
 
@@ -123,7 +125,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `$schema` | none | Accepted and ignored by every release; the schema it points to ships from 1.4.0. For editors: `https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json`, or a path to `schema/ci-kit.config.v1.json` in a pinned checkout of ci-kit. ci-kit doesn't fetch it. |
-| `version` | none (legacy 1) | Available in 1.4.0. The configuration contract, `1`. Without it the config is read as legacy version 1, exactly as before. With it, the config is also held to [the schema](schema/ci-kit.config.v1.json) where the legacy reading is lenient. Any other value fails the plan, so every job runs. |
+| `version` | required from 2.0.0 | Available in 1.4.0. The configuration contract, `1`, held to [the schema](schema/ci-kit.config.v1.json). 1.x reads a config without it as legacy version 1, leniently in a few places; 2.0.0 (unreleased) refuses one, so the plan fails and every job runs, and `ci-kit migrate` adds the key ([docs/MIGRATING-2.0.md](docs/MIGRATING-2.0.md)). Any other value fails the plan, so every job runs. |
 | `workflow` | `.github/workflows/ci.yml` | The planned workflow, checked by `lint`. |
 | `planJob` | `changes` | The job that runs `ci-kit/plan`. |
 | `exactPlan` | `false` | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects. |
@@ -156,19 +158,19 @@ ci-kit publishes machine-readable contracts in [`schema/`](schema/), part of eve
 | File | What it describes |
 | --- | --- |
 | `ci-kit.config.v1.json` | `.github/ci-kit.json`, version 1 (JSON Schema 2020-12). |
-| `ci-kit.actions.v1.json` | Every input and output of the five actions, `verify` included (`ci-kit.actions/v1`): required or not, its default, and a JSON Schema for its string value. |
+| `ci-kit.actions.v2.json` | Every input and output of the actions, `verify` included (`ci-kit.actions/v2`, from 2.0.0): required or not, its default, and a JSON Schema for its string value. `ci-kit.actions.v1.json` (`ci-kit.actions/v1`, 1.x) stays published; version 2 differs only in `config-source`'s default, `base` instead of `workspace`. |
 | `ci-kit.plan-jobs.v1.json` | The plan's `jobs` output, parsed: planned job id → `true` or `false` (JSON Schema 2020-12). |
 | `ci-kit.<command>.v1.json` | The `--json` document of `init`, `generate`, `validate`, `doctor`, `explain`, `diff`, `migrate` and `upgrade` (`ci-kit.<command>/v1`), see [Onboarding commands](docs/CLI.md#onboarding-commands), and of `lint`, `settings`, `release` and `result`, which take `--json` too. |
 | `ci-kit.agent.v1.json`, `ci-kit.agent-check.v1.json`, `ci-kit.authorization.v1.json`, `ci-kit.agent-grants.v1.json`, `ci-kit.agent-taxonomy.v1.json` | Unreleased, R15: the `--json` documents of `ci-kit agent authorize` and `ci-kit agent check`, the decision record inside them, the grants file `.github/ci-kit-agents.json`, and the shared agent taxonomy ([docs/CLI.md](docs/CLI.md#agent-authorization)). |
 | `ci-kit.explain-path.v1.json` | The `--json` document of `ci-kit explain <path>` (`ci-kit.explain-path/v1`, 1.7.0): owners, edges with their provenance, chains and the jobs one path selects. |
 
-The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected by a ci-kit that reads it as `"version": 1`. Without `version`, 1.x stays lenient where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
+The config validator also checks rules the schema doesn't: a job id appears only once across `jobs`, `alwaysRun`, `release.jobs`, `planJob` and `resultJob`; at most one job claims the `"*"` workspace; every `manual.jobs` entry is in `release.jobs`; no adapter is listed twice in `components`; and every `components` `include` pattern is one ci-kit can read. A config the schema rejects is always rejected. 1.x also reads a config without `version`, leniently where it always was: it ignores unknown keys inside `markdownOnly`, `remerge`, `release`, `manual` and `lint`, and reads null as absent in a few places. 2.0.0 (unreleased) has no lenient reading: the schema requires `version`, and so does the validator. The tests (`test/schema.test.mjs`) hold the schemas, the validator, every `action.yml` and the plan's outputs to each other, so drift fails CI.
 
-Compatibility: an additive change (a new optional key, a new input with a default, a new output) stays in version 1. Removing something or changing what it means needs version 2, with its own schema file and a migration. A ci-kit older than 1.4.0 rejects `version` as an unknown key, so its plan fails and every job runs: add `version` after upgrading. [docs/VERSIONING.md](docs/VERSIONING.md) has the full compatibility and migration policy.
+Compatibility: an additive change (a new optional key, a new input with a default, a new output) stays in version 1. Removing something or changing what it means needs version 2, with its own schema file and a migration. A ci-kit older than 1.4.0 rejects `version` as an unknown key, so its plan fails and every job runs: add `version` after upgrading to 1.4.0, and before upgrading to 2.0.0, which requires it. [docs/VERSIONING.md](docs/VERSIONING.md) has the full compatibility and migration policy.
 
 ### Trusted config
 
-On a `pull_request` run, the checkout is the pull request's own merge commit. With the default `config-source: workspace`, the plan and the judge read `.github/ci-kit.json` from it, so a pull request can narrow a job's paths or add its own files to `noImpact`, and CI result then passes without that job. Set `config-source: base` on both `ci-kit/plan` and `ci-kit/result` to read the config from the pull request's base commit (`pull_request.base.sha`) instead:
+On a `pull_request` run, the checkout is the pull request's own merge commit. With `config-source: workspace`, the plan and the judge read `.github/ci-kit.json` from it, so a pull request can narrow a job's paths or add its own files to `noImpact`, and CI result then passes without that job. `config-source: base` on both `ci-kit/plan` and `ci-kit/result` reads the config from the pull request's base commit (`pull_request.base.sha`) instead. In 1.x `workspace` is the default, so set `base`; from 2.0.0 (unreleased) `base` is the default, also for `--config-source` in the CLI, and `workspace` is an explicit opt-out:
 
 - A pull request that changes the config is planned and judged by the base's copy. The plan logs a notice, and the change applies once it's merged.
 - The base commit is read with git when the clone has it, and otherwise through the contents API, which needs `contents: read` (the default `token` input has it).
@@ -177,7 +179,7 @@ On a `pull_request` run, the checkout is the pull request's own merge commit. Wi
 - A `merge_group` run reads the config from the merge group's base commit (`merge_group.base_sha`) when that config sets `mergeQueue: { "plan": "impact" }`. Otherwise, and whenever that config can't be read or parsed, it reads the checkout as before and runs every job ([merge queues](#merge-queues)).
 - Every other event (`push`, `workflow_dispatch`) reads the checkout, which is already the branch it runs for.
 
-`ci-kit lint` fails (`config-source`) when the plan and result steps read from different sources. `workspace` stays the default in 1.x so upgrading changes nothing; the template uses `base`.
+`ci-kit lint` fails (`config-source`) when the plan and result steps read from different sources. `workspace` stays the default in 1.x so upgrading changes nothing; the template uses `base`. From 2.0.0 lint also reports a plan or result step that sets `config-source: workspace` (`workspace-config`), on the input's line: keep a deliberate one with `# ci-kit-ignore: workspace-config <reason>` there ([docs/MIGRATING-2.0.md](docs/MIGRATING-2.0.md#keeping-the-pull-requests-own-config)).
 
 ### Plan evidence
 
@@ -312,6 +314,7 @@ The reviewer installs from GitHub at a pinned commit. npm 12 refuses git depende
 | [docs/ECOSYSTEMS.md](docs/ECOSYSTEMS.md) | The ecosystem adapters, their compatibility matrix, and the graph across ecosystems |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Runtimes, the mode for each event and the action interfaces, generated from the source |
 | [docs/VERSIONING.md](docs/VERSIONING.md) | The compatibility and migration policy |
+| [docs/MIGRATING-2.0.md](docs/MIGRATING-2.0.md) | What 2.0.0 (unreleased) changes for a 1.x repository, and the order to move in |
 | [docs/VERIFIER.md](docs/VERIFIER.md), [docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md) | What the protected verifier checks, and how to set it up |
 | [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md), [docs/ASSURANCE_CASE.md](docs/ASSURANCE_CASE.md) | What ci-kit guarantees, what it relies on, and each known bypass vector |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the code fits together |

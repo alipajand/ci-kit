@@ -13,6 +13,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutReader, MAX_MANIFEST_BYTES } from "./adapters/reader.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
+import { DEFAULT_CONFIG_SOURCE } from "./config-source.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
 import { isCiKit, planJobProblems } from "./plan-job.mjs";
@@ -49,6 +50,8 @@ export const RULES = {
   "result-job": "The result job runs always() and needs every other job of the workflow.",
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
+  "workspace-config":
+    "No plan or result step sets `config-source: workspace`, which plans and judges a pull request with its own config.",
   "plan-isolation":
     "The plan job only checks out and plans: actions/checkout, then the ci-kit plan step, with read-only permissions, no `env:`, container or matrix, on a GitHub-hosted runner.",
   "plan-evidence":
@@ -632,6 +635,22 @@ function lintPlanWiring(file, wf, config) {
       );
     }
   }
+  // `workspace` is an explicit opt-out since 2.0.0 (#44): the pull request's own config plans and
+  // judges it. Reported on the input's own line, so an ignore comment there keeps a deliberate one.
+  for (const [steps, which] of [
+    [configSourcesOf(wf, planJob, "plan"), "plan"],
+    [configSourcesOf(wf, result, "result"), "result"],
+  ]) {
+    for (const step of steps.filter((entry) => !entry.uncertain && entry.source === "workspace")) {
+      add(
+        "workspace-config",
+        step.inputLine,
+        `This ${which} step sets \`config-source: workspace\`, so on a pull request the pull request's own config ` +
+          "plans and judges it, and can narrow its own jobs. Remove the input to read the base's config (the default), " +
+          "or keep it with `# ci-kit-ignore: workspace-config <reason>` on this line."
+      );
+    }
+  }
   if (planned && judged && !planned.uncertain && !judged.uncertain && planned.source !== judged.source) {
     add(
       "config-source",
@@ -670,12 +689,18 @@ function lintPlanWiring(file, wf, config) {
 
 /**
  * The `config-source` of every ci-kit `name` step (`plan`, `result`) in `job`, in order, each
- * with its line: [{ line, source, uncertain }]. An omitted input is the default, `workspace`.
+ * with its line and the input's (`inputLine`, the step's when it omits it):
+ * [{ line, inputLine, source, uncertain }]. An omitted input is the default, `base` since 2.0.0.
  */
 function configSourcesOf(wf, job, name) {
   return ciKitSteps(wf, job, name).map((step) => {
     const found = stepInput(wf, step, "config-source");
-    return { line: found.line, source: found.value ?? "workspace", uncertain: found.uncertain };
+    return {
+      line: found.line,
+      inputLine: found.inputLine,
+      source: found.value ?? DEFAULT_CONFIG_SOURCE,
+      uncertain: found.uncertain,
+    };
   });
 }
 
@@ -705,16 +730,17 @@ function inputOf(wf, job, name, key) {
   return step && stepInput(wf, step, key);
 }
 
-/** inputOf for one ci-kit `step` ({ line, fields }). */
+/** inputOf for one ci-kit `step` ({ line, fields }), with the input's own line (`inputLine`). */
 function stepInput(wf, step, key) {
   const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
   const decoded = entry ? scalarValue(wf.lines, entry) : "";
+  const inputLine = entry ? entry.line : step.line;
   if (decoded === null) {
     // ci-kit can't decode it with certainty: its text as written stands in, never the default
     // (`off`), so a check that depends on it runs, and a rule that compares it says so.
-    return { line: step.line, value: valueOf(entry), uncertain: true };
+    return { line: step.line, inputLine, value: valueOf(entry), uncertain: true };
   }
-  return { line: step.line, value: decoded.trim() || null, uncertain: false };
+  return { line: step.line, inputLine, value: decoded.trim() || null, uncertain: false };
 }
 
 /** Every ci-kit `name` step (`plan`, `result`) in `job`, in order, as [{ line, fields }]. */
@@ -754,8 +780,25 @@ export function stepConfigSource(text, jobId, name) {
 }
 
 /**
- * The `config-source` the ci-kit plan steps in job `planJob` of workflow `text` read (`workspace`
- * when one omits the input; configSourceOf's pick of several), or null when that job has no plan
+ * Every ci-kit plan and result step in workflow `text`, in any job, with the `config-source` it
+ * gives: [{ job, name, line (1-based), given (the value, or null when it omits the input),
+ * uncertain }]. `ci-kit upgrade` reads it to say what 2.0's default changes (#44).
+ */
+export function configSourceSteps(text) {
+  const wf = readWorkflow(text);
+  return wf.jobs.flatMap((job) =>
+    ["plan", "result"].flatMap((name) =>
+      ciKitSteps(wf, job, name).map((step) => {
+        const found = stepInput(wf, step, "config-source");
+        return { job: job.id, name, line: found.inputLine + 1, given: found.value, uncertain: found.uncertain };
+      })
+    )
+  );
+}
+
+/**
+ * The `config-source` the ci-kit plan steps in job `planJob` of workflow `text` read (`base`
+ * when one omits the input, since 2.0.0; configSourceOf's pick of several), or null when that job has no plan
  * step. Read from the step's own `with:`, so the same words in a run block or a comment don't count.
  */
 export function planConfigSource(text, planJob) {
