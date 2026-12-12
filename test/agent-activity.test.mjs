@@ -433,6 +433,25 @@ describe("agent activity: one pull request", () => {
       3
     );
     assert.match(malformed.reason, /malformed/);
+    // A malformed or repeated event leaves the timeline unknown, and the valid events after it
+    // are still validated and kept (#126 review).
+    const approval = {
+      event: "reviewed",
+      id: 8,
+      state: "approved",
+      submitted_at: "2026-12-01T12:00:00Z",
+      user: { id: 9, type: "User" },
+      commit_id: SHA("e"),
+    };
+    const after = await reader({
+      pages: { [path]: { body: [{ event: "closed" }, events[1], events[1], approval], next: null } },
+    }).reader.timeline(REPO, 3);
+    assert.equal(after.status, "unknown");
+    assert.match(after.reason, /malformed/);
+    assert.deepEqual(
+      after.events.map((event) => event.type),
+      ["ready_for_review", "reviewed"]
+    );
   });
 
   it("reads submitted reviews, skipping pending ones", async () => {
