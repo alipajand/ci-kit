@@ -51,7 +51,7 @@
       "items": { "type": "string" }
     },
     "verdict": {
-      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. not-applicable only when every authenticated identity is a person's, every listing was complete, and no attribution names an agent.",
+      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. allow also needs the head branch's activity shown complete (witness W1, which needs assumption A1) and the grants read at the default branch's current tip; otherwise a step 6 or step 7 decision is unknown, and so is every decision that would have allowed from grants a newer tip may have changed. not-applicable only when every authenticated identity is a person's, every listing was complete, the head ref's activity has caught up with the pull request's head, and no attribution names an agent.",
       "enum": ["allow", "deny", "unknown", "not-applicable"]
     },
     "grants": {

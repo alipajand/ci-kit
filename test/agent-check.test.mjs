@@ -291,7 +291,7 @@ describe("ci-kit agent check: the audit", () => {
     assert.deepEqual(document.kind, { status: "complete", kind: "documentation", reason: null });
     // Step 6: the creation (against its rule (a) baseline), the opening, then the push and the
     // update of the pull request open when it landed.
-    const events = byStep(document, 6).map((d) => `${d.event.kind}:${d.action}:${d.decision}`);
+    const events = byStep(document, 6).map((d) => `${d.event?.kind}:${d.action}:${d.decision}`);
     assert.deepEqual(events, [
       "creation:branch.push-draft:allow",
       "opening:pr.open-draft:allow",
@@ -327,7 +327,7 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(exit, 1);
     assert.equal(document.verdict, "unknown");
     assert.deepEqual(document.assumptions, { gapFree: false, ageUniform: false });
-    const creation = byStep(document, 6).find((d) => d.event.kind === "creation");
+    const creation = byStep(document, 6).find((d) => d.event?.kind === "creation");
     assert.equal(creation.decision, "unknown");
     assert.match(creation.reason, /assumption A1/);
     // Without A1 no baseline rule can use the base branch's evidence, so it isn't read.
@@ -336,7 +336,7 @@ describe("ci-kit agent check: the audit", () => {
       false
     );
     // The push's own direct difference doesn't depend on retention.
-    const push = byStep(document, 6).find((d) => d.event.kind === "push" && d.action === "branch.push-draft");
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "allow");
   });
 
@@ -345,7 +345,7 @@ describe("ci-kit agent check: the audit", () => {
     const { exit, document } = await check(c);
     assert.equal(exit, 1);
     assert.equal(document.verdict, "deny");
-    const push = byStep(document, 6).find((d) => d.event.kind === "push" && d.action === "branch.push-draft");
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
     assert.equal(push.authorization.reason, "path-not-granted");
     assert.deepEqual(push.authorization.paths, ["README.md"]);
@@ -365,13 +365,37 @@ describe("ci-kit agent check: the audit", () => {
       second: { "README.md": "# app, edited by an agent\n" },
       advance: { "README.md": "# app, edited by an agent\n" },
     });
-    const second = await check(after);
+    // The grants are read at M1 too: the base step 7 names is the grants' commit (#126 review).
+    const second = await check(after, { grants: { base: after.M1 } });
     assert.equal(second.document.cumulative.base.sha, after.M1);
     assert.equal(second.document.cumulative.basis, "current-base");
     assert.equal(byStep(second.document, 7)[0].decision, "allow");
-    const push = byStep(second.document, 6).find((d) => d.event.kind === "push" && d.action === "branch.push-draft");
+    const push = byStep(second.document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
     assert.equal(second.document.verdict, "deny");
+  });
+
+  // CodeRabbit, #126: the grants and the base step 7 names are one commit, the default branch's tip.
+  it("allows nothing from grants read at a commit that isn't the default branch's tip", async () => {
+    const c = scenario({ advance: { "docs/other.md": "# Other\n" } });
+    // The grants were read at the pull request's base, M0; the default branch is now at M1.
+    const { exit, document } = await check(c);
+    assert.equal(document.cumulative.base.sha, c.M1);
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.ok(
+      byStep(document, 7).some((d) =>
+        /grants were read at [0-9a-f]{40}, not at the default branch's tip/.test(d.reason)
+      )
+    );
+    assert.equal(document.cumulative.decision, undefined);
+    assert.ok(document.decisions.every((d) => d.decision !== "allow" && d.withinCurrentGrant !== true));
+    assert.ok(byStep(document, 6).some((d) => /allowed only by grants that may not be current/.test(d.reason)));
+    // Into another branch, the grants are the default branch's tip's: read again, and compared.
+    const own = pullOf(c);
+    const develop = { ...own, base: { ...own.base, ref: "develop" } };
+    const other = await check(c, { activity: { pull: develop, heads: { [BRANCH]: c.C2, main: c.M1, develop: c.M0 } } });
+    assert.ok(byStep(other.document, 7).some((d) => /not at the default branch's tip/.test(d.reason)));
+    assert.notEqual(other.document.verdict, "allow");
   });
 
   it("judges each push against the pull requests open when it landed, from the timeline (#113 finding 1)", async () => {
@@ -388,7 +412,7 @@ describe("ci-kit agent check: the audit", () => {
       unrecognized: [],
     };
     const { document } = await check(c, { activity: { timeline } });
-    const actions = byStep(document, 6).map((d) => `${d.event.kind}:${d.action}`);
+    const actions = byStep(document, 6).map((d) => `${d.event?.kind}:${d.action}`);
     assert.deepEqual(actions, ["creation:branch.push-draft", "opening:pr.open-draft", "push:branch.push-draft"]);
     assert.equal(document.cumulative.decision, "opening");
     // A transition in the push's own second can't be ordered: unknown, never a smaller set.
@@ -447,7 +471,7 @@ describe("ci-kit agent check: the audit", () => {
       unrecognized: [],
     };
     const { document, reads } = await check(c, { activity: { pull, timeline } });
-    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
     assert.deepEqual([opening.decision, opening.reason], ["deny", "an agent opened the pull request as a non-draft"]);
     assert.equal(document.verdict, "deny");
     // Nothing was compared for it: the one comparison is the creation's, against its baseline.
@@ -458,7 +482,7 @@ describe("ci-kit agent check: the audit", () => {
     const c = scenario();
     const pull = pullOf(c, { draft: false });
     const { document } = await check(c, { activity: { pull } });
-    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
     assert.equal(opening.decision, "deny");
     assert.match(opening.reason, /non-draft/);
   });
@@ -477,7 +501,7 @@ describe("ci-kit agent check: the audit", () => {
       grants: { grants },
       context: { apps: { "docs-app": app } },
     });
-    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
     assert.ok(opening, "the App's opening is an agent event");
     assert.deepEqual([opening.decision, opening.actor.entry], ["deny", "docs-app"]);
     assert.notEqual(document.verdict, "allow");
@@ -489,7 +513,7 @@ describe("ci-kit agent check: the audit", () => {
     const { document } = await check(c, {
       activity: { pull, timeline: { status: "unknown", reason: "a page failed", events: null, unrecognized: [] } },
     });
-    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
     assert.equal(opening.decision, "unknown");
     // replay names the draft history it couldn't establish (#125 review).
     assert.match(opening.reason, /draft history isn't established/);
@@ -513,10 +537,10 @@ describe("ci-kit agent check: the audit", () => {
     const { document } = await check(c, {
       activity: { pull, heads: { [BRANCH]: c.C2, main: c.M0, develop: c.M0 } },
     });
-    const creation = byStep(document, 6).find((d) => d.event.kind === "creation" && d.action === "branch.push-draft");
+    const creation = byStep(document, 6).find((d) => d.event?.kind === "creation" && d.action === "branch.push-draft");
     // develop isn't protected, so its baseline would be unknown; main's establishes the creation.
     assert.equal(creation.decision, "allow", creation.reason);
-    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
     assert.equal(opening.decision, "unknown", "the opening is judged against its own base, develop");
   });
 
@@ -628,7 +652,7 @@ describe("ci-kit agent check: the audit", () => {
     );
     const { document } = await check(c, { grants: { older }, activity: { branchActivity } });
     assert.equal(document.history.versions, 2);
-    const push = byStep(document, 6).find((d) => d.event.kind === "push" && d.action === "branch.push-draft");
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.actor.role, "former-agent");
     assert.equal(push.decision, "deny");
     assert.equal(push.authorization.reason, "no-grant");
@@ -651,7 +675,7 @@ describe("ci-kit agent check: the audit", () => {
     );
     const { document } = await check(c, { activity: { pull, commits, branchActivity } });
     assert.equal(document.classification.classification, "agent");
-    const push = byStep(document, 6).find((d) => d.event.kind === "push" && d.action === "branch.push-draft");
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
     assert.equal(push.authorization.reason, "path-not-granted");
   });
@@ -660,8 +684,47 @@ describe("ci-kit agent check: the audit", () => {
     const c = scenario({ second: { "docs/guide.md": "# Guide\n", "scripts/postinstall.sh": "exit 1\n" } });
     const { document } = await check(c);
     // The script is judged as a path outside the grant; nothing ran it.
-    const push = byStep(document, 6).find((d) => d.event.kind === "push" && d.action === "branch.push-draft");
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
+  });
+});
+
+// CodeRabbit, #126 (architecture A): a per-event allow isn't a conclusive one while the head ref's
+// activity isn't shown complete, which needs assumption A1.
+describe("ci-kit agent check: the activity's coverage", () => {
+  /** A person's branch and pull request, with one agent push before the pull request opened. */
+  function before(c) {
+    return {
+      pull: pullOf(c, { author: PERSON, createdAt: T(8) }),
+      branchActivity: listing(entry(1, 5, "branch_creation", ZERO, c.C1, PERSON), entry(2, 6, "push", c.C1, c.C2)),
+    };
+  }
+
+  it("is unknown, naming assumption A1, where every per-event decision allows", async () => {
+    const c = scenario();
+    const { exit, document } = await check(c, {
+      activity: before(c),
+      assumptions: { gapFree: false, ageUniform: false },
+    });
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    const push = byStep(document, 6).find((d) => d.event?.kind === "push");
+    assert.equal(push.decision, "allow");
+    const coverage = byStep(document, 6).find((d) => /activity isn't shown complete/.test(d.reason));
+    assert.match(coverage.reason, /assumption A1/);
+  });
+
+  it("allows the same pull request when the branch name's history is complete under A1", async () => {
+    const c = scenario();
+    const { exit, document } = await check(c, { activity: before(c) });
+    assert.deepEqual([document.verdict, exit], ["allow", 0], JSON.stringify(document.decisions, null, 2));
+    // A listing whose oldest retained entry isn't the branch's creation doesn't show it complete.
+    const truncated = await check(c, {
+      activity: { ...before(c), branchActivity: listing(entry(2, 6, "push", c.C1, c.C2)) },
+    });
+    assert.ok(
+      byStep(truncated.document, 6).some((d) => /oldest retained entry for the name isn't its creation/.test(d.reason))
+    );
+    assert.notEqual(truncated.document.verdict, "allow");
   });
 });
 
@@ -815,7 +878,7 @@ describe("ci-kit agent check: the reads", () => {
       activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [ready] } },
     });
     assert.ok(byStep(document, 5).some((d) => /detail and the branch's listing disagree/.test(d.reason)));
-    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
     assert.equal(opening.decision, "unknown");
   });
 });
@@ -831,7 +894,7 @@ describe("ci-kit agent check: each pull request's own kind", () => {
   // The pull request a decision judges: its record's target, or for an unknown one its reason.
   const judges = (d, n) => (d.authorization ? d.authorization.target?.number === n : n === 8 && /#8's/.test(d.reason));
   const decision = (document, kind, action, n) =>
-    byStep(document, 6).find((d) => d.event.kind === kind && d.action === action && judges(d, n));
+    byStep(document, 6).find((d) => d.event?.kind === kind && d.action === action && judges(d, n));
 
   it("binds another pull request's update and opening to that pull request's declared kind", async () => {
     const c = scenario();

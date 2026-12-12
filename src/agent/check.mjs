@@ -41,6 +41,7 @@ import {
   draftHistory,
   evaluations,
   headCheck,
+  nameWitness,
   openAt,
   openIntervals,
   pullsAt,
@@ -436,6 +437,16 @@ export async function agentCheck({
 
   // Step 6: the head check (read with the activity, above), then each agent event.
   if (caughtUp !== null) unknownDecision(6, caughtUp);
+  // A listing that ends at the head can still miss an earlier push, behind an interior gap: only
+  // W1, the branch name's whole history, rules that out, and only under assumption A1. Without it
+  // the per-event decisions stand, but the audit can't conclude allow (#126 review).
+  const coverage = nameWitness({ activity, head, pulls, assumptions });
+  if (coverage.status !== "complete") {
+    unknownDecision(
+      6,
+      `the head branch's activity isn't shown complete, so an agent event may be missing: ${coverage.reason}`
+    );
+  }
   const roleOf = (account) => classify({ via: "activity-actor", ...account });
   // The opener: the App a pull request was opened through when that App is an agent's (or can't be
   // read), else its author (#113 review).
@@ -607,6 +618,24 @@ export async function agentCheck({
   // Step 7: the cumulative change, against the current base, which it names.
   const baseTip = baseUnread === null ? await readers.activity.head(repo, pull.base.ref) : { unknown: baseUnread };
   const cumulative = { base: { ref: pull.base.ref, sha: baseTip.sha ?? null }, basis: "current-base" };
+  // The grants every decision used must be the default branch's tip, read here: for a pull request
+  // into the default branch, the base this step names. The loader read them at that pull request's
+  // base commit, which GitHub doesn't move with the branch, and for one into another branch at the
+  // default branch's tip, read again here. A newer tip may have revoked what they grant, so then
+  // nothing is allowed from them (#126 review).
+  const defaultTip =
+    governed?.ref === pull.base.ref
+      ? baseTip
+      : isPlainBranch(governed?.ref ?? "")
+        ? await readers.activity.head(repo, governed.ref)
+        : { unknown: "the default branch isn't known" };
+  const stale =
+    typeof defaultTip.sha !== "string"
+      ? `the default branch's tip wasn't read${defaultTip.unknown ? ` (${defaultTip.unknown})` : ""}, so the grants can't be shown to be its`
+      : defaultTip.sha !== governed?.commit
+        ? `the grants were read at ${governed?.commit}, not at the default branch's tip ${defaultTip.sha}, which may have changed them`
+        : null;
+  if (stale !== null) unknownDecision(7, stale);
   if (events.status === "complete") {
     const updaters = new Map();
     let lastPush = null;
@@ -625,6 +654,8 @@ export async function agentCheck({
       unknownDecision(7, undetermined);
     } else if (updaters.size === 0) {
       cumulative.decision = "opening";
+    } else if (stale !== null && governed?.ref === pull.base.ref) {
+      // Recorded above: the base this step would compare against isn't the grants' commit.
     } else if (typeof baseTip.sha !== "string") {
       unknownDecision(7, `the base branch's tip wasn't read${baseTip.unknown ? ` (${baseTip.unknown})` : ""}`);
     } else {
@@ -677,6 +708,18 @@ export async function agentCheck({
         reason: result.reason,
         withinCurrentGrant: false,
         authorization: null,
+      });
+    }
+  }
+
+  // Nothing is allowed from grants a newer tip may have revoked: each allow is unknown instead.
+  if (stale !== null) {
+    for (const item of decisions) {
+      if (item.decision !== "allow") continue;
+      Object.assign(item, {
+        decision: "unknown",
+        withinCurrentGrant: null,
+        reason: `allowed only by grants that may not be current: ${stale}`,
       });
     }
   }
