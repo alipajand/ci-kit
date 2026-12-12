@@ -65,7 +65,12 @@ export async function judgeEvent(
   for (const evaluation of evaluations(event, context)) {
     const branchPush = pushKind !== null && evaluation.action === "branch.push-draft";
     const shown = {
-      event: { kind: event.kind, ...where },
+      // A per-pull-request outcome names its pull request, whatever stops it (#126 review).
+      event: {
+        kind: event.kind,
+        ...where,
+        ...(where.pull === undefined && Number.isInteger(evaluation.pull) ? { pull: evaluation.pull } : {}),
+      },
       action: evaluation.action ?? null,
       actor: { role: event.role.role, entry: event.role.entry ?? null },
       ...(branchPush ? { kindFrom: pushKind.from } : {}),

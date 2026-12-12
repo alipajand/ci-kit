@@ -119,7 +119,8 @@
       "step": 6,
       "event": {
         "kind": "push",
-        "entry": 2
+        "entry": 2,
+        "pull": 7
       },
       "action": "pr.update-draft",
       "actor": {

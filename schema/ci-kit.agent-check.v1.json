@@ -166,7 +166,10 @@
             "properties": {
               "kind": { "enum": ["push", "creation", "opening", "merge", "deletion", "unrecognized", "cumulative"] },
               "entry": { "description": "The activity entry's id.", "type": "integer" },
-              "pull": { "type": "integer" }
+              "pull": {
+                "description": "The pull request the decision is about: an opening's, a cumulative change's, or the target of a push's pr.update-draft, whatever outcome the decision has.",
+                "type": "integer"
+              }
             }
           },
           "action": { "type": ["string", "null"] },
