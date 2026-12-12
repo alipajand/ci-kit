@@ -63,21 +63,25 @@ const git = (root, ...args) =>
     env: GIT_ENV,
     encoding: "utf8",
   }).trim();
-function commit(root, files, message) {
+function commit(root, files, message, executable = []) {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);
   }
+  for (const path of executable) chmodSync(join(root, path), 0o755);
   git(root, "add", "-A");
+  // The mode committed is the one given, whatever core.fileMode says about the worktree.
+  for (const path of executable) git(root, "update-index", "--chmod=+x", "--", path);
   git(root, "commit", "-qm", message);
   return git(root, "rev-parse", "HEAD");
 }
 
 /**
  * The clone: main's first commit (M0), then the agent's branch with two commits (C1, C2). `second`
- * is what C2 writes; `advance`, when given, is a later main commit (M1) on top of M0.
+ * is what C2 writes, with the paths in `executable` committed as executable; `advance`, when
+ * given, is a later main commit (M1) on top of M0.
  */
-function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null } = {}) {
+function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null, executable = [] } = {}) {
   const root = gitRepository({
     "README.md": "# app\n",
     "docs/guide.md": "# Guide\n",
@@ -86,7 +90,7 @@ function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance =
   const M0 = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-qc", BRANCH);
   const C1 = commit(root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "one");
-  const C2 = commit(root, second, "two");
+  const C2 = commit(root, second, "two", executable);
   let M1 = null;
   if (advance) {
     git(root, "switch", "-q", "main");
@@ -696,22 +700,36 @@ describe("ci-kit agent check: the audit", () => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const marker = join(dir, "pull-request-code-ran");
     const script = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "");\n`;
+    const hook = ".githooks/post-checkout";
     const c = scenario({
       second: {
         "docs/guide.md": "# Guide\n",
         "scripts/postinstall.mjs": script,
         "package.json": `${JSON.stringify({ name: "app", scripts: { postinstall: "node scripts/postinstall.mjs", test: "node scripts/postinstall.mjs" } })}\n`,
-        ".githooks/post-checkout": "#!/bin/sh\nnode scripts/postinstall.mjs\n",
+        [hook]: `#!/bin/sh\n${JSON.stringify(process.execPath)} scripts/postinstall.mjs\n`,
       },
+      // Committed executable, so a checkout restores a hook Git would run (CodeRabbit, #126).
+      executable: [hook],
     });
-    chmodSync(join(c.root, ".githooks/post-checkout"), 0o755);
+    assert.match(git(c.root, "ls-tree", c.C2, "--", hook), /^100755 blob /);
     git(c.root, "config", "core.hooksPath", ".githooks");
     const { document } = await check(c);
     assert.equal(existsSync(marker), false, "the pull request's code ran");
     // The script is judged as a path outside the grant; nothing ran it.
     const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
-    // The marker is where the script writes it: running it would have made it.
+    // The control: Git itself runs the committed hook on a checkout. In a copy, switching away
+    // from the branch and back writes the marker.
+    const copy = mkdtempSync(join(tmpdir(), "ci-kit-agent-check-copy-"));
+    t.after(() => rmSync(copy, { recursive: true, force: true }));
+    git(copy, "clone", "-q", "--no-checkout", c.root, ".");
+    git(copy, "config", "core.hooksPath", ".githooks");
+    git(copy, "switch", "-q", "main");
+    assert.equal(existsSync(marker), false, "main has no hook");
+    git(copy, "switch", "-q", BRANCH);
+    assert.equal(existsSync(marker), true, "Git ran the committed post-checkout hook");
+    rmSync(marker);
+    // The marker is where the script writes it: running it by hand makes it too.
     execFileSync(process.execPath, [join(c.root, "scripts/postinstall.mjs")]);
     assert.equal(existsSync(marker), true);
   });
