@@ -14,6 +14,17 @@ export function input(name, fallback = "") {
   return value === undefined || value.trim() === "" ? fallback : value.trim();
 }
 
+/**
+ * Like `input`, but only an unset input takes `fallback`: one set to an empty or blank value is
+ * "", for the caller to refuse. The runner applies an `action.yml` default only when the input is
+ * omitted, so an empty value is one the workflow supplied (an expression that resolved to ""),
+ * and must not silently select the default.
+ */
+export function presentInput(name, fallback) {
+  const value = process.env[`INPUT_${name.toUpperCase()}`];
+  return value === undefined ? fallback : value.trim();
+}
+
 /** The event payload, or an empty object outside Actions. */
 export function eventPayload() {
   const path = process.env.GITHUB_EVENT_PATH;

@@ -54,7 +54,7 @@ The action paths and their inputs and outputs, as each action.yml declares them.
 | `alipajand/ci-kit/merge-conflict@<sha>` | `fail`, `token` | `conflict` |
 | `alipajand/ci-kit/lint@<sha>` | `config` | none |
 | `alipajand/ci-kit/verify@<sha>` | `config`, `check-name`, `app-id`, `approve-policy`, `head-sha`, `token` | none |
-| `alipajand/ci-kit/policy@<sha>` | `repository`, `branch`, `config`, `check`, `policy`, `policy-repository`, `policy-ref`, `token` | `ok`, `report` |
+| `alipajand/ci-kit/policy@<sha>` | `repository`, `branch`, `config`, `check`, `policy`, `policy-repository`, `policy-ref`, `details`, `token` | `ok`, `report` |
 
 ## Plan evidence across releases
 
