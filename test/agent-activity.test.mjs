@@ -68,7 +68,11 @@ const pull = (
 });
 
 /** A reader over fixed answers: `pages` maps a path to `{ body, next }`; `answers` maps a path to a body. */
-function reader({ pages = {}, answers = {} } = {}) {
+const repository = { id: 4242, fork: false, forks_count: 0, default_branch: "main" };
+
+function reader({ pages = {}, answers: given = {} } = {}) {
+  // The repository's own read answers by default: a listing confirms the name is the id it's bound to.
+  const answers = { "/repos/acme/app": repository, ...given };
   const asked = [];
   const page = async (path) => {
     asked.push(path);
@@ -84,8 +88,6 @@ function reader({ pages = {}, answers = {} } = {}) {
   };
   return { asked, reader: apiActivityReader({ token: "t", get, page }) };
 }
-
-const repository = { id: 4242, fork: false, forks_count: 0, default_branch: "main" };
 
 describe("agent activity: normalizing", () => {
   it("reads timestamps only in GitHub's form, and only real dates", () => {
@@ -203,7 +205,8 @@ describe("agent activity: the activity listing", () => {
       answer.entries.map((entry) => entry.id),
       [3, 2, 1]
     );
-    assert.equal(asked.length, 2);
+    // The repository's own read, then the two pages.
+    assert.deepEqual(asked, ["/repos/acme/app", first, `${first}&after=c1`]);
   });
 
   it("is unknown, never empty, when a page fails, the cap is reached or the link names another repository", async () => {
@@ -450,7 +453,8 @@ describe("agent activity: reviewers, containment and the head", () => {
     assert.deepEqual(await reader({ answers: { "/repos/acme/app": repository } }).reader.head(REPO, "agent/x"), {
       absent: true,
     });
-    assert.ok((await reader().reader.head(REPO, "agent/x")).unknown);
+    // The repository unread: an absent branch can't be told from a renamed repository.
+    assert.ok((await reader({ answers: { "/repos/acme/app": undefined } }).reader.head(REPO, "agent/x")).unknown);
     const tag = await reader({
       answers: { [path]: { ref: "refs/heads/agent/x", object: { type: "tag", sha: SHA("b") } } },
     }).reader.head(REPO, "agent/x");
@@ -470,5 +474,63 @@ describe("agent activity: no other source", () => {
   it("reads only through src/github.mjs", () => {
     const code = readFileSync(join(ROOT, "src/agent/activity.mjs"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     assert.doesNotMatch(code, /process\.env|node:fs|node:http|node:https|node:net|fetch\(|node:child_process/);
+  });
+});
+
+describe("agent activity: the independent review (#124)", () => {
+  it("is unknown when the name now names another repository, for every listing, before listing it", async () => {
+    const moved = { "/repos/acme/app": { ...repository, id: 77 } };
+    const { reader: r, asked } = reader({ answers: moved });
+    for (const answer of [
+      await r.activity(REPO, { ref: "refs/heads/agent/x" }),
+      await r.timeline(REPO, 3),
+      await r.reviews(REPO, 3),
+      await r.pullCommits(REPO, 3),
+    ]) {
+      assert.equal(answer.status, "unknown");
+      assert.match(answer.reason, /isn't the one the evidence is bound to/);
+    }
+    // One repository read for all four, and no listing page.
+    assert.deepEqual(asked, ["/repos/acme/app"]);
+  });
+
+  it("is unknown for a commit listed twice", async () => {
+    const path = "/repos/acme/app/pulls/3/commits?per_page=100";
+    const commit = { sha: SHA("d"), commit: { message: "m" }, author: null, committer: null };
+    const answer = await reader({ pages: { [path]: { body: [commit, commit], next: null } } }).reader.pullCommits(
+      REPO,
+      3
+    );
+    assert.deepEqual([answer.status, answer.reason], ["unknown", "a commit is listed twice"]);
+  });
+
+  it("reads a label list with a nameless label as unknown, never as fewer labels", () => {
+    const raw = (labels) => ({
+      number: 3,
+      state: "open",
+      draft: true,
+      user: { id: 1, type: "User", login: "a" },
+      created_at: "2026-12-01T10:00:00Z",
+      closed_at: null,
+      merged_at: null,
+      head: { ref: "agent/x", sha: SHA("b"), repo: { id: 4242 } },
+      base: { ref: "main", sha: SHA("a"), repo: { id: 4242 } },
+      body: "",
+      labels,
+    });
+    assert.equal(pullOf(raw([{}]), 4242).labels, null);
+    assert.equal(pullOf(raw([{ name: "a" }, { color: "red" }]), 4242).labels, null);
+    assert.deepEqual(pullOf(raw([]), 4242).labels, []);
+    assert.deepEqual(pullOf(raw([{ name: "ci-kit/kind:docs" }]), 4242).labels, ["ci-kit/kind:docs"]);
+  });
+
+  it("gives base write permission precedence over a custom role name", async () => {
+    const path = "/repos/acme/app/collaborators/m/permission";
+    const read = (body) => reader({ answers: { [path]: body } }).reader.writeAccess(REPO, { id: 1, login: "m" });
+    assert.equal(await read({ permission: "write", role_name: "deployer", user: { id: 1 } }), true);
+    assert.equal(await read({ permission: "admin", role_name: "org-admin-custom", user: { id: 1 } }), true);
+    assert.equal(await read({ permission: "read", role_name: "auditor", user: { id: 1 } }), "unknown");
+    assert.equal(await read({ permission: "read", role_name: "triage", user: { id: 1 } }), false);
+    assert.equal(await read({ permission: "write", role_name: "deployer", user: { id: 2 } }), "unknown");
   });
 });
