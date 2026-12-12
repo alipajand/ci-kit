@@ -250,7 +250,9 @@ function activityReader(c, overrides = {}) {
     },
     async pullRequest(repository, number) {
       reads.push(["pullRequest", number]);
-      return answers.pullRequest ?? { status: "complete", pull };
+      // Each pull request's own detail: the audited one's, or another's as the listing has it.
+      const listedOne = number === pull.number ? undefined : answers.pulls?.pulls?.find((p) => p.number === number);
+      return answers.pullRequest ?? { status: "complete", pull: listedOne ?? pull };
     },
     async timeline(repository, number) {
       reads.push(["timeline", number]);
@@ -1148,6 +1150,32 @@ describe("ci-kit agent check: each pull request's own kind", () => {
       pushOf(changed.document).reason,
       "the push's kind isn't established: pull request #8's declarations changed while they were read"
     );
+    // Another pull request's detail, read between the listings, is held to them too: both
+    // listings agree on #8's documentation, but its detail declared code (#126 review).
+    const reader = activityReader(c, shared(c, {}));
+    const pullRequest = reader.pullRequest;
+    reader.pullRequest = async (repository, n) =>
+      n === 8
+        ? {
+            status: "complete",
+            pull: { ...second, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] },
+          }
+        : pullRequest.call(reader, repository, n);
+    const detailed = await agentCheck({
+      repository: REPO,
+      number: 7,
+      root: c.root,
+      readers: { grants: grantsReader({ base: c.M0 }), context: contextReader(), activity: reader },
+      env: {},
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assertContract("agent-check", detailed.document);
+    assert.equal(
+      pushOf(detailed.document).reason,
+      "the push's kind isn't established: pull request #8's declarations changed while they were read"
+    );
+    assert.notEqual(detailed.document.verdict, "allow");
     // Declarations that held across the reads still decide it.
     assert.deepEqual([pushOf((await check(c, { activity: shared(c, {}) })).document).decision], ["allow"]);
   });
