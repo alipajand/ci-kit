@@ -559,8 +559,9 @@ export async function agentCheck({
   };
   // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
   // when it landed, from the open intervals replay uses. Pull requests that disagree, or one whose
-  // declarations weren't read, make it unknown, and a malformed one is a deny. A push that preceded
-  // every pull request falls back to the audited pull request's kind, a conditional judgement its
+  // declarations weren't read, make it unknown, and a malformed one is a deny. A push made while
+  // no pull request was open (before the first, or after one closed and before another opened)
+  // falls back to the audited pull request's kind, a conditional judgement its
   // decisions mark with `kindFrom: "audited-pull-request"`. `{ declared, from, pull }`, where
   // `pull` is the pull request whose declaration decided an unknown or a deny, if one did.
   // Whether a pull request's declarations read the same in every response that carried them: the
