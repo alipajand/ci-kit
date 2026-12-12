@@ -149,6 +149,21 @@ describe("agent activity: normalizing", () => {
       }
     );
     assert.deepEqual(timelineEvent({ event: "labeled" }), { type: "ignored" });
+    // Enabling auto-merge and adding to a merge queue are pr.merge, read with their actors (#126 review).
+    for (const name of ["auto_merge_enabled", "added_to_merge_queue"]) {
+      assert.deepEqual(
+        timelineEvent({ event: name, id: 6, created_at: "2026-12-01T11:00:00Z", actor: { id: 9, type: "User" } }),
+        {
+          type: name,
+          id: 6,
+          time: Date.UTC(2026, 11, 1, 11),
+          actor: { id: 9, type: "User", login: null },
+          commit: null,
+        },
+        name
+      );
+      assert.equal(timelineEvent({ event: name, id: 6, created_at: "2026-12-01T11:00:00Z" }), null, name);
+    }
     // GitHub's retarget of a stacked pull request is a base change the replay sees (#125 review);
     // one with no actor is malformed, so the timeline is unknown.
     assert.deepEqual(

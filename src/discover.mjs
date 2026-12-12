@@ -42,6 +42,9 @@ import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
 import { globToRegExp } from "./glob.mjs";
 import { readWorkflow } from "./workflow.mjs";
 
+/** Stats whose file identity (`dev`, `ino`) is exact: bigints, not numbers. */
+const EXACT = { bigint: true };
+
 export const DISCOVERY_VERSION = "ci-kit.discovery/v1";
 
 /** The default scan bounds. */
@@ -185,6 +188,9 @@ export function createReader(root, files, limits = LIMITS) {
     }
     try {
       const stat = fstatSync(fd);
+      // Identity compared as bigints: a file id past 2^53 (Windows, some file systems) loses
+      // precision as a number, and two files could compare equal (#106, P4).
+      const id = fstatSync(fd, EXACT);
       if (!stat.isFile()) {
         return { skipped: "not a regular file" };
       }
@@ -194,11 +200,11 @@ export function createReader(root, files, limits = LIMITS) {
         if (realpathSync(parent) !== parent) {
           return { skipped: "a parent directory is a symbolic link now" };
         }
-        now = lstatSync(full);
+        now = lstatSync(full, EXACT);
       } catch {
         return { skipped: "replaced while it was opened" };
       }
-      if (now.isSymbolicLink() || now.dev !== stat.dev || now.ino !== stat.ino) {
+      if (now.isSymbolicLink() || now.dev !== id.dev || now.ino !== id.ino) {
         return { skipped: "replaced while it was opened" };
       }
       if (stat.size > limits.maxFileBytes) {
