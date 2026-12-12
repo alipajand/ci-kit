@@ -43,7 +43,7 @@ const NO_KIND = Object.freeze({ status: "complete", kind: null, reason: null });
  *
  * The draft state of an opening is decided first: one that can't be established is `unknown`,
  * and a non-draft opening is a deny whoever's grant it is, before the actor, the kind or the
- * objects are looked at. One event's evaluations name the same objects (a push's
+ * objects are looked at, as is an agent's push to a pull request already marked ready. One event's evaluations name the same objects (a push's
  * `branch.push-draft` and each `pr.update-draft`), so they are resolved once per event, while each
  * evaluation is still its own evaluator call (#126 review).
  */
@@ -97,6 +97,18 @@ export async function judgeEvent(
       push({
         decision: "deny",
         reason: "an agent opened the pull request as a non-draft",
+        withinCurrentGrant: false,
+        authorization: null,
+      });
+      continue;
+    }
+    // Likewise an agent's push to a pull request already marked ready: a deny whatever the grant
+    // or the kind, so a declaration that changed between reads can't hide it. replay gives an
+    // update only with its draft state at the push established (#126 review).
+    if (evaluation.action === "pr.update-draft" && evaluation.target.draft === false) {
+      push({
+        decision: "deny",
+        reason: `an agent pushed to pull request #${evaluation.pull} after it was marked ready`,
         withinCurrentGrant: false,
         authorization: null,
       });
