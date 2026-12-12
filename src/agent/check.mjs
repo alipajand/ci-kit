@@ -766,6 +766,10 @@ export async function agentCheck({
       const draft = draftAt(own.draft, lastPush.time);
       const objects = objectsFor(baseTip.sha, pull.head.sha);
       const ownOpener = openerOf(pull);
+      // Whether the evaluator ran for any updater: the one status both outputs report, set when it
+      // runs, so a later stale-grants pass that clears an allow's record doesn't unset it, and an
+      // updater that stops before it doesn't set it (#126 review).
+      let ran = false;
       for (const event of updaters.values()) {
         const actor = evaluatorActor(event.role, event.entry.actor, current);
         const shown = {
@@ -796,6 +800,7 @@ export async function agentCheck({
           { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) },
           objects
         );
+        ran = true;
         decisions.push({
           ...shown,
           ...decisionOf(record),
@@ -803,7 +808,7 @@ export async function agentCheck({
           authorization: record,
         });
       }
-      cumulative.decision = "evaluated";
+      if (ran) cumulative.decision = "evaluated";
     }
   }
 
