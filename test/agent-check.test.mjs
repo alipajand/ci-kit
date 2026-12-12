@@ -436,6 +436,24 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(person.document.verdict, "allow");
   });
 
+  // CodeRabbit, #126: the non-draft deny needs neither the opening's head nor its base.
+  it("denies an agent's non-draft opening whose base changed, without its head or base", async () => {
+    const c = scenario();
+    const pull = pullOf(c, { draft: false });
+    const timeline = {
+      status: "complete",
+      reason: null,
+      events: [{ type: "base_ref_changed", id: 9, time: T(8), actor: PERSON, commit: null }],
+      unrecognized: [],
+    };
+    const { document, reads } = await check(c, { activity: { pull, timeline } });
+    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    assert.deepEqual([opening.decision, opening.reason], ["deny", "an agent opened the pull request as a non-draft"]);
+    assert.equal(document.verdict, "deny");
+    // Nothing was compared for it: the one comparison is the creation's, against its baseline.
+    assert.equal(reads.filter(([what]) => what === "mergeBase").length, 1);
+  });
+
   it("denies an agent's non-draft opening", async () => {
     const c = scenario();
     const pull = pullOf(c, { draft: false });

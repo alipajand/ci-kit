@@ -556,6 +556,24 @@ export async function agentCheck({
           unknownDecision(6, evaluation.reason, shown);
           continue;
         }
+        // replay establishes the opening's draft state from its draft history and is unknown
+        // otherwise; anything but a boolean here is still unknown, never a deny or an allow. A
+        // non-draft opening is an agent's deny whoever's grant it is, so it is decided before the
+        // actor, the kind or the objects are (#126 review).
+        if (evaluation.action === "pr.open-draft" && typeof evaluation.target.requestedDraft !== "boolean") {
+          unknownDecision(6, "the pull request's draft state at its opening can't be established", shown);
+          continue;
+        }
+        if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
+          decisions.push({
+            ...shown,
+            decision: "deny",
+            reason: "an agent opened the pull request as a non-draft",
+            withinCurrentGrant: false,
+            authorization: null,
+          });
+          continue;
+        }
         if (actor === null) {
           unknownDecision(6, "the agent identity matches no single entry", shown);
           continue;
@@ -574,22 +592,6 @@ export async function agentCheck({
         if (evaluation.action === "pr.update-draft") {
           const item = listed.find((p) => p.number === evaluation.pull);
           target = { ...target, author: authorFact(item, openerOf(item), current) };
-        }
-        // replay establishes the opening's draft state from its draft history and is unknown
-        // otherwise; anything but a boolean here is still unknown, never a deny or an allow.
-        if (evaluation.action === "pr.open-draft" && typeof evaluation.target.requestedDraft !== "boolean") {
-          unknownDecision(6, "the pull request's draft state at its opening can't be established", shown);
-          continue;
-        }
-        if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
-          decisions.push({
-            ...shown,
-            decision: "deny",
-            reason: "an agent opened the pull request as a non-draft",
-            withinCurrentGrant: false,
-            authorization: null,
-          });
-          continue;
         }
         const record = evaluate(evaluation.action, actor, target, objects, declared);
         decisions.push({
