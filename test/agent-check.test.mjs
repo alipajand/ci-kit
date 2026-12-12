@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -237,7 +237,8 @@ function activityReader(c, overrides = {}) {
       const first = reads.filter(([what]) => what === "pulls").length === 1;
       return first || answers.pullsAgain === undefined ? answers.pulls : answers.pullsAgain;
     },
-    async pullRequest() {
+    async pullRequest(repository, number) {
+      reads.push(["pullRequest", number]);
       return answers.pullRequest ?? { status: "complete", pull };
     },
     async timeline(repository, number) {
@@ -681,10 +682,11 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(push.authorization.reason, "path-not-granted");
   });
 
-  it("never reads the pull request's code to run it: only git objects in the clone and the API", async () => {
+  it("never reads the pull request's code to run it: only git objects in the clone and the API", async (t) => {
     // The pull request's scripts would leave a marker in the fixture's directory if anything ran
     // them: npm's install hooks, a git hook, or the script itself (CodeRabbit, #126).
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-agent-check-marker-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     const marker = join(dir, "pull-request-code-ran");
     const script = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "");\n`;
     const c = scenario({
@@ -867,11 +869,13 @@ describe("ci-kit agent check: the reads", () => {
     assert.deepEqual([caughtUp.document.verdict, caughtUp.exit], ["not-applicable", 0]);
   });
 
-  it("lists the pull requests before the timelines, and again after them", async () => {
+  it("reads the detail, then lists the pull requests before the timelines, and again after them", async () => {
     const c = scenario();
     const { reads } = await check(c);
-    const order = reads.filter(([what]) => what === "pulls" || what === "timeline").map(([what]) => what);
-    assert.deepEqual(order, ["pulls", "timeline", "pulls"]);
+    const order = reads
+      .filter(([what, n]) => what === "pulls" || what === "timeline" || (what === "pullRequest" && n === 7))
+      .map(([what]) => what);
+    assert.deepEqual(order, ["pullRequest", "pulls", "timeline", "pulls"]);
   });
 
   it("is unknown for a draft history whose pull request changed its draft state while it was read", async () => {
@@ -1065,8 +1069,9 @@ describe("ci-kit agent check: an error it didn't expect", () => {
    * Runs bin/ci-kit.mjs with `name`, exported by the module at `suffix`, replaced by a function
    * that throws: a loader hook re-exports the real module and overrides that one export.
    */
-  function throwing(suffix, name, args) {
+  function throwing(t, suffix, name, args) {
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-agent-check-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
     const hooks = join(dir, "hooks.mjs");
     writeFileSync(
       hooks,
@@ -1091,8 +1096,8 @@ describe("ci-kit agent check: an error it didn't expect", () => {
     });
   }
 
-  it("prints a ci-kit.agent-check/v1 document, verdict unknown, and exits 4", () => {
-    const result = throwing("/src/agent/check.mjs", "agentCheck", [
+  it("prints a ci-kit.agent-check/v1 document, verdict unknown, and exits 4", (t) => {
+    const result = throwing(t, "/src/agent/check.mjs", "agentCheck", [
       "agent",
       "check",
       "--pull-request",
@@ -1113,8 +1118,8 @@ describe("ci-kit agent check: an error it didn't expect", () => {
     assert.match(result.stderr, /^ci-kit agent: an injected failure/);
   });
 
-  it("keeps the authorize envelope for agent authorize", () => {
-    const result = throwing("/src/agent/grants.mjs", "loadGrants", [
+  it("keeps the authorize envelope for agent authorize", (t) => {
+    const result = throwing(t, "/src/agent/grants.mjs", "loadGrants", [
       "agent",
       "authorize",
       "--action",
