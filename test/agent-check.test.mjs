@@ -15,6 +15,7 @@ import {
   agentCheck,
   decisionOf,
   declaredKind,
+  authorFact,
   evaluatorActor,
   verdictOf,
 } from "../src/agent/check.mjs";
@@ -343,6 +344,22 @@ describe("ci-kit agent check: the audit", () => {
     assert.ok(opening, "the App's opening is an agent event");
     assert.deepEqual([opening.decision, opening.actor.entry], ["deny", "docs-app"]);
     assert.notEqual(document.verdict, "allow");
+  });
+
+  it("keeps a grant-linked App whose mapping isn't confirmed as the opener, never the person (#126 review)", async () => {
+    const c = scenario();
+    const app = { appId: 55, appSlug: "docs-app", botUserId: 5500 };
+    const grants = {
+      ...GRANTS,
+      agents: [...GRANTS.agents, { ...GRANTS.agents[0], id: "docs-app", identity: { type: "app", ...app } }],
+    };
+    const pull = { ...pullOf(c, { author: PERSON, draft: false }), app: { appId: 55 } };
+    // No confirmed mapping (no `apps` in the context reader): the App is agent-unmatched, grant-linked.
+    const { document } = await check(c, { activity: { pull }, grants: { grants } });
+    const opening = byStep(document, 6).find((d) => d.event?.kind === "opening");
+    assert.ok(opening, JSON.stringify(byStep(document, 6)));
+    assert.deepEqual([opening.decision, opening.actor.role], ["deny", "agent-unmatched"]);
+    assert.match(opening.reason, /non-draft/);
   });
 
   it("is unknown, not deny, for an opening whose draft state can't be established (#113 review)", async () => {
@@ -921,6 +938,21 @@ describe("ci-kit agent check: the reads", () => {
     assert.match(byStep(lagging.document, 6)[0].reason, /every identity read is a person's, but the newest activity/);
     const caughtUp = await check(c, { activity: personal(c) });
     assert.deepEqual([caughtUp.document.verdict, caughtUp.exit], ["not-applicable", 0]);
+  });
+
+  it("is unknown, never not-applicable, when the head moved between the detail and a listing (#126 review)", async () => {
+    const c = scenario();
+    const mine = personal(c);
+    const moved = { ...mine.pull, head: { ...mine.pull.head, sha: "e".repeat(40) } };
+    const { exit, document } = await check(c, {
+      activity: { ...mine, pullsAgain: { status: "complete", reason: null, pulls: [moved] } },
+    });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.ok(
+      byStep(document, 5).some((d) => /the pull request's head changed while it was read/.test(d.reason)),
+      JSON.stringify(document.decisions)
+    );
   });
 
   it("reads the detail, then lists the pull requests before the timelines, and again after them", async () => {
@@ -1843,6 +1875,44 @@ describe("ci-kit agent check: hard-denied timeline actions and the branch's othe
     );
   });
 
+  it("an approval by an App's bot a grant names, its mapping unconfirmed, is still an agent's: denied", async () => {
+    const c = scenario();
+    const app = { appId: 55, appSlug: "docs-app", botUserId: 5500 };
+    const grants = {
+      ...GRANTS,
+      agents: [...GRANTS.agents, { ...GRANTS.agents[0], id: "docs-app", identity: { type: "app", ...app } }],
+    };
+    const BOT = { id: 5500, type: "Bot", login: "docs-app[bot]" };
+    const approve = { type: "reviewed", id: 5, time: T(16), actor: BOT, commit: c.C2, state: "approved" };
+    // No confirmed mapping (no `apps` in the context reader): the bot is agent-unmatched, grant-linked.
+    const { exit, document } = await check(c, {
+      grants: { grants },
+      activity: { ...personal(c), timeline: tl([ready(PERSON), approve]) },
+    });
+    assert.equal(document.classification.classification, "agent");
+    assert.equal(exit, 1);
+    assert.deepEqual(step8(document), [["pr.approve", "deny", 7]]);
+  });
+
+  it("judges the actions an incomplete timeline did validate, and stays incomplete", async () => {
+    const c = scenario();
+    const approve = { type: "reviewed", id: 5, time: T(16), actor: AGENT, commit: c.C2, state: "approved" };
+    const partial = {
+      status: "unknown",
+      reason: "a timeline event is malformed",
+      events: [ready(PERSON), approve],
+      unrecognized: [],
+    };
+    const { exit, document } = await check(c, { activity: { ...personal(c), timeline: partial } });
+    assert.equal(exit, 1);
+    assert.equal(document.classification.classification, "agent");
+    assert.equal(document.classification.complete, false);
+    assert.ok(
+      step8(document).some(([a, d]) => a === "pr.approve" && d === "deny"),
+      JSON.stringify(document.decisions)
+    );
+  });
+
   it("a draft transition without an actor is unknown, never not-applicable", async () => {
     const c = scenario();
     const { exit, document } = await check(c, {
@@ -1850,6 +1920,33 @@ describe("ci-kit agent check: hard-denied timeline actions and the branch's othe
     });
     assert.equal(document.classification.classification, "unknown");
     assert.equal(exit, 1);
+  });
+});
+
+describe("ci-kit agent check: the opener and the head step 7 judges (#126 review)", () => {
+  it("authorFact keeps an opener through an App as that App, never its author", () => {
+    const pull = { author: AGENT, app: { appId: 5000 } };
+    const former = { via: "pull-request-app", role: "former-agent", entry: null };
+    assert.deepEqual(authorFact(pull, former, GRANTS), { type: "app", appId: 5000, botUserId: null });
+    assert.equal(authorFact({ author: AGENT, app: null }, former, GRANTS), "unknown");
+    assert.equal(authorFact(pull, former, GRANTS, { unknown: "not read" }), "unknown");
+    // A pull request opened without an App keeps its author.
+    const person = { via: "pull-request-author", role: "person", entry: null };
+    assert.deepEqual(authorFact({ author: PERSON, app: null }, person, GRANTS), { type: "user", id: PERSON.id });
+  });
+
+  it("step 7 is unknown when the pull request's head moved between the detail and a listing", async () => {
+    const c = scenario();
+    const pull = pullOf(c);
+    const moved = { ...pull, head: { ...pull.head, sha: c.C1 } };
+    const { exit, document } = await check(c, {
+      activity: { pull, pullsAgain: { status: "complete", reason: null, pulls: [moved] } },
+    });
+    assert.equal(exit, 1);
+    assert.ok(
+      byStep(document, 7).some((d) => /the pull request's head changed while it was read/.test(d.reason)),
+      JSON.stringify(byStep(document, 7))
+    );
   });
 });
 

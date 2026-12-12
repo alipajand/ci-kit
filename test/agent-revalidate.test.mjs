@@ -462,6 +462,14 @@ describe("agent revalidation: an opener that can't be read", () => {
       { type: "user", id: USER_ID }
     );
   });
+
+  it("keeps an opener through an App as that App, never its author (#126 review)", () => {
+    const former = () => ({ via: "pull-request-app", role: "former-agent", entry: null });
+    const item = { number: 7, author: AGENT, app: { appId: 5000 } };
+    assert.deepEqual(authorOf(item, former, { agents: [] }), { type: "app", appId: 5000, botUserId: null });
+    assert.equal(authorOf({ ...item, app: null }, former, { agents: [] }), "unknown");
+    assert.equal(authorOf(item, former, { agents: [] }, { unknown: "not read" }), "unknown");
+  });
 });
 
 describe("agent revalidation: after a write", () => {
