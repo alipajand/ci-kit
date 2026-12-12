@@ -95,6 +95,11 @@ function parseAgentArgs(argv, env) {
       if (options["pull-request"] !== undefined && options.head === undefined) {
         return { error: "--pull-request needs --head, the head the contract is checked at" };
       }
+      // Evidence is checked against the head it is evidence for: without one, a document for any
+      // commit would read as consistent (#128 review).
+      if (options.evidence !== undefined && options.head === undefined) {
+        return { error: "--evidence needs --head, the commit the evidence must be for" };
+      }
       return { options: { ...options, command, repository, evidence: options.evidence ?? [] } };
     }
     for (const name of ["head", "pull-request", "evidence"]) {

@@ -341,12 +341,10 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
         const item = pulls.pulls.find((p) => p.number === n);
         return item === undefined ? null : opener(item);
       },
-      authorOf: (n) =>
-        authorOf(
-          pulls.pulls.find((p) => p.number === n),
-          opener,
-          current
-        ),
+      authorOf: (n) => {
+        const item = pulls.pulls.find((p) => p.number === n);
+        return item === undefined ? "unknown" : authorOf(item, opener, current, appOf(item));
+      },
     });
     for (const result of judged) {
       if (result.decision.decision === "allow") continue;
@@ -368,10 +366,16 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
  * A pull request's opener as the evaluator's target fact; `opener(item)` is its role. `"unknown"`
  * when the opener couldn't be classified, never its author in its place (#126 review).
  */
-export function authorOf(item, opener, current) {
+export function authorOf(item, opener, current, app = item?.app) {
   if (!item) return "unknown";
   const role = opener(item);
   if (role?.role === "unknown") return "unknown";
+  // An opener through an App is that App, never its author in its place, as agent check's
+  // authorFact has it: a former App stays an App, one that can't be represented is unknown.
+  if (role?.via === "pull-request-app") {
+    const viaApp = evaluatorActor(role, app, current);
+    return viaApp?.type === "app" ? { type: "app", appId: viaApp.appId, botUserId: viaApp.botUserId } : "unknown";
+  }
   const actor = evaluatorActor(role, item.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (item.author?.type === "User" && Number.isSafeInteger(item.author.id)) return { type: "user", id: item.author.id };
@@ -473,7 +477,12 @@ export async function revalidate({
         type: "pull-request",
         number: item.number,
         draft: item.draft,
-        author: authorOf(item, (one) => openerOf(one, { classify: state.classify, appOf: state.appOf }), state.current),
+        author: authorOf(
+          item,
+          (one) => openerOf(one, { classify: state.classify, appOf: state.appOf }),
+          state.current,
+          state.appOf(item)
+        ),
       };
       checks.push({
         pull: item.number,
@@ -550,7 +559,12 @@ export async function confirm({
       type: "pull-request",
       number: item.number,
       draft: true,
-      author: authorOf(item, (one) => openerOf(one, { classify: state.classify, appOf: state.appOf }), state.current),
+      author: authorOf(
+        item,
+        (one) => openerOf(one, { classify: state.classify, appOf: state.appOf }),
+        state.current,
+        state.appOf(item)
+      ),
     };
     checks.push({
       pull: item.number,

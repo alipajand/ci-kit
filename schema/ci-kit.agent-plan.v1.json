@@ -47,6 +47,17 @@
         "floors": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "checked": {
+      "description": "command check: what this report evaluated, so a consumer can bind it (#128 review). A report is point-in-time: it holds only for this base (the default branch's tip it read), this head (--head, null without one, where no change was checked) and this pull request (--pull-request, null without one, where no push was bound). A consumer rejects it for any other head.",
+      "type": "object",
+      "required": ["base", "head", "pullRequest"],
+      "additionalProperties": false,
+      "properties": {
+        "base": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "head": { "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }] },
+        "pullRequest": { "anyOf": [{ "type": "integer" }, { "type": "null" }] }
+      }
+    },
     "pushes": {
       "description": "With --check --pull-request: whether every push to the head branch is the contract's identity's or a person's. `bound`, `deny` (another current entry pushed) or `unknown` (the listing isn't current or complete, which needs assumption A1, or an actor isn't matched).",
       "type": "object",

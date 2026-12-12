@@ -13,7 +13,13 @@ import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
 import { importFindings } from "../src/agent/findings/index.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
-import { checkContribution, planContribution, pushBinding } from "../src/agent/plan-command.mjs";
+import {
+  checkContribution,
+  evidenceExpectation,
+  planContribution,
+  pushBinding,
+  pushContent,
+} from "../src/agent/plan-command.mjs";
 import { verifiedBaseId } from "../src/verify.mjs";
 import {
   AGENT,
@@ -525,6 +531,99 @@ describe("ci-kit agent plan: the command", () => {
 // #113 review, finding A: a push after the pull request opened is bound to the contract. The
 // content check judges what the head holds, never who pushed it, so --check with a pull request
 // binds every push to the head to the contract's identity, and never passes what it can't show.
+// #128 review: the after-change requirement reads the base's and the head's graphs together, as
+// the plan action does, so a component root only the head adds raises its kind's floor.
+describe("ci-kit agent plan --check: the change's own graph", () => {
+  const TF_CONFIG = JSON.stringify({
+    workflow: ".github/workflows/ci.yml",
+    fullBranches: ["release"],
+    components: [{ adapter: "terraform", include: ["infra/*"] }],
+    jobs: { infra: { paths: ["infra/**"] }, test: { paths: ["src/**"] } },
+  });
+  const TF_GRANTS = {
+    ...PLAN_GRANTS,
+    agents: [
+      {
+        ...PLAN_GRANTS.agents[0],
+        kinds: ["code"],
+        remote: { allow: ["infra/**"] },
+        local: { allow: ["infra/**"] },
+      },
+    ],
+  };
+  for (const existing of [false, true]) {
+    it(`a change to ${existing ? "an existing" : "a new"} Terraform root needs full verification`, async () => {
+      const files = {
+        "README.md": "# a\n",
+        "src/app.js": "x\n",
+        ".github/workflows/ci.yml": WORKFLOW,
+        ".github/ci-kit.json": TF_CONFIG,
+        ".github/CODEOWNERS": "* @acme\n",
+        "infra/README": "x\n",
+      };
+      if (existing) files["infra/old/main.tf"] = 'resource "null_resource" "a" {}\n';
+      const root = gitRepository(files);
+      const M0 = git(root, "rev-parse", "HEAD");
+      git(root, "switch", "-qc", BRANCH);
+      const path = existing ? "infra/old/main.tf" : "infra/new/main.tf";
+      const head = commit(root, { [path]: 'resource "null_resource" "b" {}\n' }, "change");
+      const r = { root, M0, inside: head };
+      const task = { issue: 1, kind: "code", scope: [path], branch: BRANCH };
+      const planned = await plan(r, { grants: TF_GRANTS }, task);
+      assert.equal(planned.exit, 0, planned.document.problems.join("; "));
+      const { exit, document } = await checkContribution({
+        repository: REPO,
+        claim: planned.document.contract,
+        root,
+        env: {},
+        readers: readers(r, { grants: TF_GRANTS }),
+        loadGrants,
+        head,
+      });
+      assert.ok(document.after.floors.includes("full"), JSON.stringify(document.after));
+      assert.equal(document.after.mode, "full");
+      if (planned.document.contract.verification.required.basis !== "full") {
+        assert.equal(exit, 1);
+        assert.ok(
+          document.problems.some((p) => /needs full verification/.test(p)),
+          document.problems.join("\n")
+        );
+      }
+    });
+  }
+});
+
+describe("ci-kit agent plan --check: what evidence must say (#128 review)", () => {
+  const claim = {
+    base: { ref: "main", sha: "b".repeat(40) },
+    policies: [{ kind: "config", path: ".github/ci-kit.json", source: "base", digest: `sha256:${"c".repeat(64)}` }],
+  };
+  const head = "d".repeat(40);
+  const bytes = (document) => new TextEncoder().encode(JSON.stringify(document));
+  it("binds a pull_request run to the head through its pull request's head, and to the contract's base", () => {
+    const expected = evidenceExpectation(
+      bytes({ event: "pull_request", commit: "e".repeat(40) }),
+      { repository: REPO },
+      { claim, head }
+    );
+    assert.deepEqual(expected, {
+      repository: REPO,
+      configDigest: `sha256:${"c".repeat(64)}`,
+      sha: "e".repeat(40),
+      headSha: head,
+      base: "b".repeat(40),
+    });
+  });
+  it("holds any other run's commit, or an unreadable document's, to the head itself", () => {
+    for (const document of [bytes({ event: "push", commit: "e".repeat(40) }), new Uint8Array([0xff, 0xfe])]) {
+      const expected = evidenceExpectation(document, { repository: REPO }, { claim, head });
+      assert.equal(expected.sha, head);
+      assert.equal(expected.headSha, undefined);
+      assert.equal(expected.configDigest, `sha256:${"c".repeat(64)}`);
+    }
+  });
+});
+
 describe("ci-kit agent plan --check: pushes after the pull request opened (finding A)", () => {
   const OTHER = { id: 4242, type: "User", login: "other-agent" };
   const TWO = {
@@ -577,6 +676,125 @@ describe("ci-kit agent plan --check: pushes after the pull request opened (findi
     assert.equal(exit, 0, document.problems.join("; "));
   });
 
+  // #128 review: a report on the head must not stand for a push the head no longer shows. The
+  // contract identity's own pushes are each held to the contract over their own difference.
+  it("fails a push outside the scope even when a later push removed it from the head", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    // The branch is M0 -> inside -> outside (src/app.js); a revert puts src/app.js back.
+    const revert = commit(r.root, { "src/app.js": "export {};\n" }, "revert");
+    const pushes = listing(
+      entry(1, 5, "branch_creation", ZERO, r.M0),
+      entry(2, 10, "push", r.M0, r.inside),
+      entry(3, 15, "push", r.inside, r.outside),
+      entry(4, 20, "push", r.outside, revert)
+    );
+    const pull = { ...pullOn(r), head: { ...pullOn(r).head, sha: revert } };
+    const { exit, document } = await check(r, contract, { pull, pushes }, { head: revert });
+    assert.deepEqual(document.pushes, { status: "bound", reasons: [] });
+    assert.equal(document.after.jobs.includes("test"), false, "the head's own change is docs only");
+    assert.equal(exit, 1);
+    // The push that carried src/app.js and the one that took it out both changed a path outside
+    // the scope; the creation and the docs push didn't.
+    for (const id of [3, 4]) {
+      assert.ok(
+        document.problems.includes(
+          `activity ${id}: the contract identity's push changed paths outside task.scope: src/app.js`
+        ),
+        document.problems.join("\n")
+      );
+    }
+    assert.ok(!document.problems.some((p) => /^activity [12]:/.test(p)), document.problems.join("\n"));
+    assert.deepEqual(document.checked, { base: r.M0, head: revert, pullRequest: 9 });
+  });
+
+  it("is unknown for a push whose commits aren't in the clone, a force-push's discarded one included", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const gone = "e".repeat(40);
+    const pushes = listing(
+      entry(1, 5, "branch_creation", ZERO, r.M0),
+      entry(2, 10, "push", r.M0, gone),
+      entry(3, 15, "force_push", gone, r.inside)
+    );
+    const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes });
+    assert.equal(exit, 1);
+    for (const id of [2, 3]) {
+      assert.ok(
+        document.problems.some((p) => p.startsWith(`activity ${id}: the contract identity's push can't be read`)),
+        document.problems.join("\n")
+      );
+    }
+  });
+
+  it("pushContent: skips a deletion, fails a push naming no commit, and reports the evaluator's deny", async () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    const objects = { objects: [{ old: "docs/a.md", new: "docs/a.md" }] };
+    const problems = await pushContent({
+      own: [
+        { id: 1, type: "branch_deletion", before: A, after: null },
+        { id: 2, type: "push", before: A, after: "not-a-commit" },
+        { id: 3, type: "push", before: A, after: B },
+      ],
+      base: A,
+      objectsOf: () => objects,
+      scope: [],
+      judge: async () => ({ decision: "deny", reason: "no-grant", step: 3, detail: "not granted" }),
+    });
+    assert.deepEqual(problems, [
+      "activity 2: the contract identity's push names no commit, so its change can't be read",
+      "activity 3: the contract identity's push changed paths outside task.scope: docs/a.md",
+      "activity 3: the contract identity's push is denied: no-grant (step 3): not granted",
+    ]);
+  });
+
+  it("names the base, head and pull request it evaluated, and null for what it didn't", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const bound = await check(r, contract, { pull: pullOn(r) });
+    assert.equal(bound.exit, 0, bound.document.problems.join("; "));
+    assert.deepEqual(bound.document.checked, { base: r.M0, head: r.inside, pullRequest: 9 });
+    const bare = await check(r, contract, {}, { head: undefined, number: undefined });
+    assert.deepEqual(bare.document.checked, { base: r.M0, head: null, pullRequest: null });
+    assert.equal(bare.document.after, undefined, "no change was checked");
+  });
+
+  it("checks evidence only against --head: none, or another commit, is a problem", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const path = join(mkdtempSync(join(tmpdir(), "ci-kit-evidence-")), "evidence.json");
+    writeFileSync(path, "{}");
+    for (const [head, expected] of [
+      [undefined, { repository: REPO }],
+      [r.inside, { repository: REPO, sha: r.outside }],
+    ]) {
+      const { exit, document } = await check(
+        r,
+        contract,
+        {},
+        { head, number: undefined, evidence: [{ path, expected }] }
+      );
+      assert.equal(exit, 1);
+      assert.ok(
+        document.problems.includes(
+          "an evidence document is checked only against --head, the commit this report evaluates"
+        )
+      );
+      assert.deepEqual(document.evidence, []);
+    }
+    const run = await capture((io) =>
+      runAgent({
+        argv: ["plan", "--repository", REPO, "--check", "x.json", "--evidence", path],
+        env: {},
+        root: r.root,
+        ...io,
+      })
+    );
+    assert.equal(run.code, 2);
+    assert.match(run.err, /--evidence needs --head/);
+  });
+
   it("denies a revoked agent's push: revocation removes authorization, not scrutiny", async () => {
     const r = repository();
     const { contract } = (await plan(r)).document;
@@ -603,6 +821,34 @@ describe("ci-kit agent plan --check: pushes after the pull request opened (findi
       assert.equal(document.pushes.status, "unknown", JSON.stringify(actor));
       assert.equal(exit, 1);
     }
+  });
+
+  it("returns the contract identity's own pushes oldest first", () => {
+    const r = repository();
+    const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside));
+    const current = { agents: PLAN_GRANTS.agents };
+    const identity = { type: "user", id: PLAN_GRANTS.agents[0].identity.userId };
+    const answer = pushBinding({
+      identity,
+      current,
+      history: {
+        status: "complete",
+        identities: [PLAN_GRANTS.agents[0].identity],
+        conflicts: [],
+        conflictAccounts: [],
+      },
+      mappings: new Map(),
+      activity: pushes,
+      branchHead: { sha: r.inside },
+      pulls: { status: "complete", reason: null, pulls: [] },
+      head: r.inside,
+      assumptions: ASSUMED,
+    });
+    assert.equal(answer.status, "bound", JSON.stringify(answer));
+    assert.deepEqual(
+      answer.own.map((push) => push.id),
+      [1, 2]
+    );
   });
 
   it("is unknown when the grants file's history wasn't read completely, even for the identity's own pushes", () => {

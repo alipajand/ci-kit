@@ -82,6 +82,63 @@ export { decisionOf, kindFreeDeny };
 /** The timeline events step 8 judges, whose actors step 1 classifies. */
 const DRAFT_TRANSITIONS = new Set(["ready_for_review", "convert_to_draft"]);
 
+/** The roles a hard-denied timeline action counts for: an agent's, current or former. */
+const AGENT_ACTOR_ROLES = new Set(["current-agent", "former-agent"]);
+/**
+ * Whether a hard-denied timeline action counts as an agent's: a current or former agent, or an
+ * unmatched one a grant names (an App entry's bot whose mapping isn't confirmed, a shared id), but
+ * not a Bot or App no grant names, such as a review bot (#126 review).
+ */
+const countsAsAgent = (role) =>
+  AGENT_ACTOR_ROLES.has(role?.role) || (role?.role === "agent-unmatched" && role.grantLinked === true);
+/** The roles whose ready transition is a deny, as replay's readyTransitions judges them. */
+const READY_AGENT_ROLES = new Set(["current-agent", "former-agent", "agent-unmatched"]);
+
+/**
+ * The hard-denied capability a timeline event exercises, or null: an approving review is
+ * `pr.approve`; a merge, enabling auto-merge and adding to a merge queue are `pr.merge` (#126
+ * review). No grant enables either, so an agent's is a deny whatever its kind.
+ */
+export function hardDeniedAction(event) {
+  if (event?.type === "reviewed") return String(event.state ?? "").toLowerCase() === "approved" ? "pr.approve" : null;
+  if (event?.type === "merged" || event?.type === "auto_merge_enabled" || event?.type === "added_to_merge_queue")
+    return "pr.merge";
+  return null;
+}
+
+/**
+ * The roles one timeline adds to step 1 (#113 review, finding B; #126 review): every draft
+ * transition's actor, whoever it is, and the actor of each hard-denied action when it is an agent's
+ * (current or former) or can't be classified. A review bot no grant names, or a person, reviewing
+ * or merging doesn't classify the pull request: such bots are on many people's pull requests. A
+ * relevant event without an actor, or an event ci-kit doesn't recognize, is an unknown role.
+ */
+function timelineRoles(timeline, classify, label) {
+  const roles = [];
+  // A timeline that wasn't read completely still keeps the events it validated: they classify the
+  // pull request, while its incompleteness leaves the classification incomplete (#126 review).
+  for (const event of Array.isArray(timeline?.events) ? timeline.events : []) {
+    const transition = DRAFT_TRANSITIONS.has(event.type);
+    const denied = hardDeniedAction(event) !== null;
+    if (!transition && !denied) continue;
+    if (event.actor === undefined) {
+      roles.push(classify({ via: "timeline-actor", unknown: `${label}: a ${event.type} event without an actor` }));
+      continue;
+    }
+    const role = classify({ via: "timeline-actor", ...event.actor });
+    if (transition || countsAsAgent(role) || role.role === "unknown") roles.push(role);
+  }
+  for (const name of Array.isArray(timeline?.unrecognized) ? timeline.unrecognized : []) {
+    roles.push(
+      classify({
+        via: "timeline-actor",
+        unknown: `${label}: the actor of an unrecognized timeline event (${name}) isn't read`,
+      })
+    );
+  }
+  return roles;
+}
+
 export const CHECK_CONTRACT = "ci-kit.agent-check/v1";
 
 /** The most pull requests one head branch may have before the audit is `unknown`. */
@@ -190,8 +247,14 @@ export function evaluatorActor(role, subject, current) {
  * The evaluator's form of a pull request's opener, for `pr.update-draft`'s target: `"unknown"`
  * when the opener couldn't be classified, never its author in its place (#126 review).
  */
-function authorFact(pull, role, current) {
+export function authorFact(pull, role, current, app = pull.app) {
   if (role?.role === "unknown") return "unknown";
+  // An opener through an App is that App, never its author in its place: a former App's id stays an
+  // App's, and an App that can't be represented is unknown (#126 review).
+  if (role?.via === "pull-request-app") {
+    const viaApp = evaluatorActor(role, app, current);
+    return viaApp?.type === "app" ? { type: "app", appId: viaApp.appId, botUserId: viaApp.botUserId } : "unknown";
+  }
   const actor = evaluatorActor(role, pull.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
@@ -316,19 +379,13 @@ export async function agentCheck({
   for (const entry of activity.entries ?? []) roles.push(classify({ via: "activity-actor", ...entry.actor }));
   // The actors of the timeline's draft transitions: whoever marked it ready or converted it to a
   // draft. An agent that acts only there is still on the pull request, so step 8 must judge it
-  // (#113 review, finding B). Reviews, closes and reopens aren't transitions step 8 judges, and a
-  // review bot no grant names is on many people's pull requests, so their actors don't classify it.
-  // An event ci-kit doesn't recognize may be an agent's transition, and its actor isn't read, so it
-  // leaves the classification unknown.
-  for (const event of ownTimeline.status === "complete" ? ownTimeline.events : []) {
-    if (!DRAFT_TRANSITIONS.has(event.type) || event.actor === undefined) continue;
-    roles.push(classify({ via: "timeline-actor", ...event.actor }));
-  }
-  for (const name of ownTimeline.status === "complete" ? ownTimeline.unrecognized : []) {
-    roles.push(
-      classify({ via: "timeline-actor", unknown: `the actor of an unrecognized timeline event (${name}) isn't read` })
-    );
-  }
+  // (#113 review, finding B). So is an agent that approves or merges it, or enables auto-merge or
+  // adds it to a merge queue: those are hard-denied (#126 review). A person's or an unnamed review
+  // bot's review, and closes and reopens, don't classify it: such bots are on many people's pull
+  // requests. An event ci-kit doesn't recognize may be an agent's transition, and its actor isn't
+  // read, so it leaves the classification unknown. The other pull requests on the branch add their
+  // timelines' roles once those are read, below.
+  roles.push(...timelineRoles(ownTimeline, classify, "the pull request's timeline"));
   const slugs = history.identities.filter((identity) => identity.type === "app").map((identity) => identity.appSlug);
   const attribution = attributionOf({
     messages: commits.status === "complete" ? commits.commits.map((commit) => commit.message) : null,
@@ -336,7 +393,7 @@ export async function agentCheck({
     body: pull.body,
     slugs,
   });
-  const classification = classifyPullRequest({
+  let classification = classifyPullRequest({
     roles,
     // The branch's pull requests too: one a fork may hold, unlisted, can't leave it not-applicable
     // (#126 review).
@@ -436,6 +493,39 @@ export async function agentCheck({
     }
     again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
   }
+  // The other pull requests on the head branch: an agent that opened one of them, or marks one
+  // ready, or approves or merges it, acts on the same branch, so their openers and timelines classify
+  // this one too, as the audited pull request's own do, and steps 6 and 8 judge them (#126 review).
+  // One whose timeline wasn't read completely leaves the classification incomplete, and an App that
+  // couldn't be read is an unknown role.
+  const otherTimelines = [...timelines].filter(([n]) => n !== number);
+  if (otherTimelines.length > 0) {
+    for (const [n, timeline] of otherTimelines) {
+      const item = listed.find((p) => p.number === n);
+      if (item !== undefined) {
+        roles.push(classify({ via: "pull-request-author", ...item.author }));
+        const app = apps.get(n);
+        if (app !== null && app !== undefined) roles.push(classify({ via: "pull-request-app", ...app }));
+      }
+      roles.push(...timelineRoles(timeline, classify, `pull request #${n}'s timeline`));
+      if (timeline.status !== "complete") notes.push(`pull request #${n}'s timeline: ${timeline.reason}`);
+    }
+    classification = classifyPullRequest({
+      roles,
+      complete:
+        activity.status === "complete" &&
+        pulls.status === "complete" &&
+        commits.status === "complete" &&
+        ownTimeline.status === "complete" &&
+        otherTimelines.every(([, timeline]) => timeline.status === "complete"),
+      history,
+      attribution,
+    });
+    summary.classification = {
+      ...classification,
+      attribution: { claimed: attribution.claimed, claims: attribution.claims },
+    };
+  }
   // Whether the second listing holds the same pull requests as the first: null when it does or
   // wasn't read completely, else what changed.
   const membership = (() => {
@@ -457,6 +547,12 @@ export async function agentCheck({
     if (membership !== null) return membership;
     const moved = listed.find((item) => again.pulls.find((p) => p.number === item.number)?.draft !== item.draft);
     if (moved !== undefined) return `pull request #${moved.number}'s draft state changed while it was read`;
+    // A push while it was read: a person-only snapshot of an older head can't stand for the head
+    // both listings name (#126 review).
+    const rows = [listed, again.pulls].map((reading) => reading.find((p) => p.number === number));
+    if (rows.some((row) => row !== undefined && row.head?.sha !== pull.head.sha)) {
+      return "the pull request's head changed while it was read";
+    }
     // The audited pull request's detail, read before the listings, must agree with them too: one
     // read as a draft and marked ready before both listings agrees with neither (#126 review).
     const mine = listed.find((item) => item.number === number);
@@ -648,8 +744,9 @@ export async function agentCheck({
     );
   }
   const roleOf = (account) => classify({ via: "activity-actor", ...account });
-  // The opener: the App a pull request was opened through when that App is an agent's (or can't be
-  // read), else its author (#113 review).
+  // The opener: the App a pull request was opened through when that App is an agent's, one a grant
+  // links to without a confirmed mapping, or one that can't be read, else its author (#113 review,
+  // #126 review).
   const appOf = (item) => (apps.has(item.number) ? apps.get(item.number) : { unknown: "not read" });
   const openerOf = (item) => openerOfShared(item, { classify, appOf });
   const events = agentEvents({ activity, pulls, roleOf, openerOf });
@@ -702,7 +799,7 @@ export async function agentCheck({
         },
         authorOf: (n) => {
           const item = listed.find((p) => p.number === n);
-          return authorFact(item, openerOf(item), current);
+          return item === undefined ? "unknown" : authorFact(item, openerOf(item), current, appOf(item));
         },
         kindOf: boundKind,
         pushKindOf,
@@ -727,8 +824,12 @@ export async function agentCheck({
     if (rows.includes(undefined)) {
       return "the pull request's base isn't confirmed: a listing of its head branch's pull requests omits it";
     }
-    return rows.some((row) => row.base?.ref !== pull.base.ref)
-      ? "the pull request's base branch changed while it was read"
+    if (rows.some((row) => row.base?.ref !== pull.base.ref)) {
+      return "the pull request's base branch changed while it was read";
+    }
+    // A push while it was read: step 7 would judge the older head the detail named (#126 review).
+    return rows.some((row) => row.head?.sha !== pull.head.sha)
+      ? "the pull request's head changed while it was read"
       : null;
   })();
   const ownKind = steadyKindOf(number);
@@ -820,19 +921,54 @@ export async function agentCheck({
     }
   }
 
-  // Step 8: the ready transitions.
+  // Step 8: the ready transitions, and the hard-denied actions in the timelines (#126 review).
+  const denyAt = (action, reason, event, pullNumber) =>
+    decisions.push({
+      step: 8,
+      action,
+      decision: "deny",
+      reason,
+      withinCurrentGrant: false,
+      authorization: null,
+      event: { kind: "timeline", timelineEvent: event, pull: pullNumber },
+    });
   for (const result of readyTransitions(pull, own.draft, roleOf)) {
     if (result.status === "unknown") {
       unknownDecision(8, result.reason);
     } else if (result.decision === "deny") {
-      decisions.push({
-        step: 8,
-        action: "pr.mark-ready",
-        decision: "deny",
-        reason: result.reason,
-        withinCurrentGrant: false,
-        authorization: null,
-      });
+      denyAt("pr.mark-ready", result.reason, result.event, number);
+    }
+  }
+  // An agent's ready transition is a deny whatever the draft history's alternation: when that
+  // history couldn't be established, the timeline's own events still show it (#126 review).
+  const ownJudged = own.draft.status === "complete";
+  for (const [n, timeline] of timelines) {
+    // An incomplete timeline is unknown, and the events it did validate are still judged (#126 review).
+    if (timeline?.status !== "complete" && n !== number) {
+      unknownDecision(8, `pull request #${n}'s timeline wasn't read completely`);
+    }
+    for (const event of Array.isArray(timeline?.events) ? timeline.events : []) {
+      // The audited pull request's ready transitions were judged above from its draft history,
+      // when that history was established.
+      const ready = event.type === "ready_for_review";
+      const action = ready ? (n !== number || !ownJudged ? "pr.mark-ready" : null) : hardDeniedAction(event);
+      if (action === null) continue;
+      const role = event.actor === undefined ? { role: "unknown" } : roleOf(event.actor);
+      const where = n === number ? "the pull request" : `pull request #${n}`;
+      // A ready transition by any agent identity, as readyTransitions judges it; an approval or a
+      // merge by a current or former agent, so an unnamed review bot's approval isn't one.
+      if (ready ? READY_AGENT_ROLES.has(role.role) : countsAsAgent(role)) {
+        denyAt(
+          action,
+          `an agent identity's ${event.type} on ${where} (${action}, which no grant enables)`,
+          event.id,
+          n
+        );
+      } else if (role.role === "unknown") {
+        unknownDecision(8, `the actor of a ${event.type} on ${where} couldn't be classified`, {
+          event: { kind: "timeline", timelineEvent: event.id, pull: n },
+        });
+      }
     }
   }
 

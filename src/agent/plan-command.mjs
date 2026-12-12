@@ -549,13 +549,22 @@ export async function checkContribution({
             objects.objects.flatMap((object) => [object.old, object.new]).filter((p) => typeof p === "string")
           ),
         ].sort();
+        // The change's plan reads the base's and the head's graphs together, as the plan action
+        // does: a component root or an unreadable manifest only the head adds counts (#128 review).
+        let changed;
+        try {
+          changed = changeGraph(root, context.config, context.commit, head);
+        } catch (error) {
+          changed = { error: error.message };
+          problems.push(`the change's graph can't be read at --head (${error.message})`);
+        }
         const computed = postChange(context.config, {
           required: context.pre,
           kind: task.kind,
           changedFiles,
           baseRef: context.ref,
-          workspaces: context.graph,
-          unknown: context.unknown,
+          workspaces: changed.error ? context.graph : changed.graph,
+          unknown: changed.error ? context.unknown : changed.unknown,
         });
         const selected = (plan) =>
           Object.keys(plan.jobs ?? {})
@@ -577,15 +586,62 @@ export async function checkContribution({
     }
   }
 
+  // Each of the contract identity's own pushes, held to the contract over its own difference (#128
+  // review): the head's content can be in scope after a push that wasn't (a path added outside the
+  // scope and removed again), and a report on the head must not stand for that push. A push whose
+  // objects aren't in the clone, a force-push's discarded commit included, is unknown.
+  if (pushes !== undefined && Array.isArray(pushes.own) && pushes.own.length > 0) {
+    const checked =
+      COMMIT.test(context.commit ?? "") && configPathKnown(context)
+        ? await pushContent({
+            own: pushes.own,
+            base: context.commit,
+            objectsOf: (from, to) =>
+              objectsBetween(root, from, to, {
+                configPath: context.base.configPath,
+                resultJob: resultJobOf(context.base.config),
+              }),
+            scope: parseScope(task.scope).entries,
+            judge: async (objects) =>
+              authorize(
+                context.policy,
+                {
+                  repository: { id: context.governed?.repository?.id },
+                  actor: context.actor ?? undefined,
+                  target: {
+                    type: "branch",
+                    branch: task.branch,
+                    protected: task.branch ? await protectionOf(readers.context, repository, task.branch) : "unknown",
+                  },
+                  configPath: context.base.configPath ?? undefined,
+                },
+                { action: "branch.push-draft", kind: task.kind, objects },
+                { implementation: context.implementation }
+              ),
+          })
+        : ["the contract identity's pushes can't be read: the base's config path isn't known"];
+    problems.push(...checked);
+  }
+
   // Each evidence document's levels, each its own result.
   const levels = [];
   for (const item of evidence) {
+    // Evidence holds only for the head it names: a document checked against no commit, or against
+    // another head than the one this report evaluates, is stale evidence (#128 review).
+    if (head === undefined || item.expected?.sha !== head) {
+      problems.push("an evidence document is checked only against --head, the commit this report evaluates");
+      continue;
+    }
     const read = readBounded(item.path);
     if (read.error) {
       problems.push(read.error);
       continue;
     }
-    levels.push(evidenceLevels(read.bytes, item.expected ?? {}, { execution: "unknown" }));
+    levels.push(
+      evidenceLevels(read.bytes, evidenceExpectation(read.bytes, item.expected, { claim, head }), {
+        execution: "unknown",
+      })
+    );
   }
 
   // The verifier's recomputation on the head: no App is pinned in trusted policy in this version.
@@ -646,7 +702,14 @@ export async function checkContribution({
       recomputation: recomputation.result,
       evidence: levels,
       ...(after ? { after } : {}),
-      ...(pushes ? { pushes } : {}),
+      ...(pushes ? { pushes: { status: pushes.status, reasons: pushes.reasons } } : {}),
+      // What this report evaluated (#128 review): a report is point-in-time, and holds only for this
+      // base, this head and this pull request. A consumer rejects it for any other head.
+      checked: {
+        base: COMMIT.test(context.commit ?? "") ? context.commit : null,
+        head: head ?? null,
+        pullRequest: number ?? null,
+      },
       findings,
       problems: verdict.problems,
       notes,
@@ -686,6 +749,50 @@ async function bindPushes({ claim, loaded, repo, branch, head, readers, assumpti
 }
 
 /**
+ * The contract identity's own pushes held to the contract (#128 review), each over its own
+ * difference: `before` to `after`, a creation from `base`. Every old and new path must be inside the
+ * scope, and the evaluator must allow the push as `branch.push-draft` for the contract's kind. A
+ * deletion, or a push that changes nothing, writes no content. Returns the problems, one per push that fails or can't be read.
+ */
+export async function pushContent({ own, base, objectsOf, scope, judge }) {
+  const problems = [];
+  for (const push of own) {
+    if (push.type === "branch_deletion") continue;
+    const from = push.before === null || push.before === undefined ? base : push.before;
+    if (!COMMIT.test(from ?? "") || !COMMIT.test(push.after ?? "")) {
+      problems.push(`activity ${push.id}: the contract identity's push names no commit, so its change can't be read`);
+      continue;
+    }
+    const objects = objectsOf(from, push.after);
+    if (objects.unknown) {
+      problems.push(`activity ${push.id}: the contract identity's push can't be read: ${objects.unknown}`);
+      continue;
+    }
+    // A push that changes nothing (a branch created at the base, say) writes no content to judge.
+    if (objects.objects.length === 0) continue;
+    const outside = [
+      ...new Set(
+        objects.objects
+          .flatMap((object) => [object.old, object.new])
+          .filter((path) => typeof path === "string" && !allows(scope, path))
+      ),
+    ].sort();
+    if (outside.length > 0) {
+      problems.push(
+        `activity ${push.id}: the contract identity's push changed paths outside task.scope: ${outside.slice(0, 20).join(", ")}`
+      );
+    }
+    const record = await judge(objects.objects);
+    if (record.decision !== "allow") {
+      problems.push(
+        `activity ${push.id}: the contract identity's push is denied: ${record.reason} (step ${record.step}): ${record.detail}`
+      );
+    }
+  }
+  return problems;
+}
+
+/**
  * Whether every agent push to the head branch is the contract's identity's: `{ status, reasons }`,
  * `bound`, `deny` or `unknown`. Pure.
  *
@@ -699,6 +806,9 @@ async function bindPushes({ claim, loaded, repo, branch, head, readers, assumpti
  * - Each entry's actor is classified with the grants history. The contract's entry passes, and so
  *   does a person (R15 audits a person's push). Another current entry, or a revoked one, is a deny.
  *   An unmatched agent, or an actor that can't be classified, is `unknown`.
+ *
+ * Once the listing is shown current and complete, `own` lists the contract identity's own entries
+ * (`{ id, type, before, after }`, oldest first), whose content `pushContent` holds to the contract.
  */
 export function pushBinding({ identity, current, history, mappings, activity, branchHead, pulls, head, assumptions }) {
   const unknown = (reason) => Object.freeze({ status: "unknown", reasons: [reason] });
@@ -718,11 +828,13 @@ export function pushBinding({ identity, current, history, mappings, activity, br
     return unknown(`the branch's push history isn't shown complete: ${witness.reason}`);
   const denies = [];
   const unknowns = [];
+  const own = [];
   for (const entry of [...activity.entries].reverse()) {
     const role = classifyIdentity({ via: "activity-actor", ...entry.actor }, { current, history, mappings });
     if (role.role === "person") continue;
     if (role.role === "current-agent") {
       if (role.entry !== entries[0].id) denies.push(`activity ${entry.id} is entry ${role.entry}'s`);
+      else own.push(Object.freeze({ id: entry.id, type: entry.type, before: entry.before, after: entry.after }));
     } else if (role.role === "former-agent") {
       // Revocation removes authorization, not scrutiny (R15): a revoked identity's push is a deny.
       denies.push(`activity ${entry.id} is a revoked agent identity's`);
@@ -732,9 +844,40 @@ export function pushBinding({ identity, current, history, mappings, activity, br
       unknowns.push(`activity ${entry.id}'s actor couldn't be classified: ${role.reason}`);
     }
   }
-  if (denies.length > 0) return Object.freeze({ status: "deny", reasons: [...denies, ...unknowns] });
-  if (unknowns.length > 0) return Object.freeze({ status: "unknown", reasons: unknowns });
-  return Object.freeze({ status: "bound", reasons: [] });
+  // The contract identity's own pushes, oldest first: `--check` holds each one's own difference to
+  // the contract (#128 review). They are returned beside the binding, never printed.
+  const mine = Object.freeze(own);
+  if (denies.length > 0) return Object.freeze({ status: "deny", reasons: [...denies, ...unknowns], own: mine });
+  if (unknowns.length > 0) return Object.freeze({ status: "unknown", reasons: unknowns, own: mine });
+  return Object.freeze({ status: "bound", reasons: [], own: mine });
+}
+
+/**
+ * What an evidence document must say to be evidence for this contract's change at `head` (#128
+ * review): the repository, the contract's config digest, and the head. A `pull_request` run's
+ * commit is GitHub's merge commit, which ci-kit can't recompute offline, so such a document binds
+ * to the head through its pull request's head, and to the contract's base; any other run's commit
+ * must be the head itself. The checks are consistency only (level 2): nothing here authenticates
+ * who wrote the document.
+ */
+export function evidenceExpectation(bytes, expected = {}, { claim, head }) {
+  let document = null;
+  try {
+    document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    document = null;
+  }
+  const config = (Array.isArray(claim?.policies) ? claim.policies : []).find((p) => p?.kind === "config")?.digest;
+  const common = { ...expected, ...(typeof config === "string" ? { configDigest: config } : {}) };
+  if (document?.event === "pull_request") {
+    return {
+      ...common,
+      sha: typeof document.commit === "string" ? document.commit : "",
+      headSha: head,
+      ...(typeof claim?.base?.sha === "string" ? { base: claim.base.sha } : {}),
+    };
+  }
+  return { ...common, sha: head };
 }
 
 /** Whether the base's config path is known, so the change's objects can be read. */

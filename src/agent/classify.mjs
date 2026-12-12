@@ -36,6 +36,12 @@ export const IDENTITY_SOURCES = Object.freeze([
 ]);
 
 const positiveId = (value) => Number.isSafeInteger(value) && value > 0;
+/**
+ * GitHub's placeholder for a deleted account (`ghost`, a User): every event of an account that no
+ * longer exists is shown as its. Who acted isn't established, and a deleted agent machine user
+ * would otherwise read as a person, so it is `unknown`, never `person`.
+ */
+const DELETED_ACCOUNT_ID = 10137;
 const appKey = (appId) => `app:${appId}`;
 const userKey = (userId) => `user:${userId}`;
 
@@ -50,7 +56,10 @@ const userKey = (userId) => `user:${userId}`;
  */
 export function classifyIdentity(subject, { current, history, mappings = new Map() }) {
   const via = IDENTITY_SOURCES.includes(subject?.via) ? subject.via : "unknown";
-  const answer = (role, reason, entry = null) => Object.freeze({ via, role, entry, reason });
+  // `grantLinked` marks an unmatched agent some grant names (a shared id, an App entry whose mapping
+  // isn't confirmed, a conflicting mapping), apart from a Bot or App no grant names (#126 review).
+  const answer = (role, reason, entry = null, grantLinked = false) =>
+    Object.freeze({ via, role, entry, reason, ...(grantLinked ? { grantLinked: true } : {}) });
   if (via === "unknown") {
     return answer("unknown", "the identity's source isn't one GitHub authenticates");
   }
@@ -61,6 +70,9 @@ export function classifyIdentity(subject, { current, history, mappings = new Map
   const id = isApp ? subject.appId : subject.id;
   if (!positiveId(id)) {
     return answer("unknown", "the identity has no numeric id");
+  }
+  if (!isApp && id === DELETED_ACCOUNT_ID) {
+    return answer("unknown", "GitHub's placeholder for a deleted account, so who acted isn't established");
   }
   const agents = Array.isArray(current?.agents) ? current.agents : null;
   // Current entries this identity shares an id with, and those it matches fully.
@@ -98,7 +110,7 @@ export function classifyIdentity(subject, { current, history, mappings = new Map
     }
   }
   if (touchesConflict) {
-    return answer("agent-unmatched", "the grants file's history maps this identity to more than one entry");
+    return answer("agent-unmatched", "the grants file's history maps this identity to more than one entry", null, true);
   }
   if (matching.length === 1 && sharing.length === 1) {
     return answer("current-agent", "matches one entry of the current grants", matching[0].id);
@@ -111,7 +123,9 @@ export function classifyIdentity(subject, { current, history, mappings = new Map
       "agent-unmatched",
       pending
         ? "shares an id with an App entry whose mapping isn't confirmed through GitHub"
-        : "shares an id with an entry of the current grants without matching it"
+        : "shares an id with an entry of the current grants without matching it",
+      null,
+      true
     );
   }
   if (formerKeys.size > 0) {

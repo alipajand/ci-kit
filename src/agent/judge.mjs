@@ -309,7 +309,9 @@ export function openerOf(item, { classify, appOf }) {
   const app = appOf(item);
   if (app !== null) {
     const viaApp = classify({ via: "pull-request-app", ...(app ?? { unknown: "the App wasn't read" }) });
-    if (["current-agent", "former-agent", "unknown"].includes(viaApp.role)) return viaApp;
+    // An App a grant links to without a confirmed mapping is an agent's opener too (#126 review).
+    const grantLinked = viaApp.role === "agent-unmatched" && viaApp.grantLinked === true;
+    if (["current-agent", "former-agent", "unknown"].includes(viaApp.role) || grantLinked) return viaApp;
   }
   return classify({ via: "pull-request-author", ...item.author });
 }
