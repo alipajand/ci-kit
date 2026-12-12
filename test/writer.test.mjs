@@ -119,6 +119,20 @@ describe("the writer's temporary files (#82)", () => {
     assert.deepEqual(readdirSync(join(root, "b")), ["c.txt"]);
   });
 
+  it("plans no write of more than 1 MiB, which it wouldn't read back (#134 review)", () => {
+    const root = temp();
+    assert.throws(() => planWrite(root, "big.json", " ".repeat(1024 * 1024 + 1)), {
+      code: "EUNSAFE",
+      message: /big\.json would be larger than 1048576 bytes/,
+    });
+    // Counted in UTF-8 bytes, not characters.
+    assert.throws(() => planWrite(root, "wide.json", "é".repeat(512 * 1024 + 1)), { code: "EUNSAFE" });
+    assert.equal(planWrite(root, "edge.json", " ".repeat(1024 * 1024)).action, "create");
+    // A target it keeps (no --force) isn't written, so its size doesn't matter.
+    writeFileSync(join(root, "kept.json"), "{}\n");
+    assert.equal(planWrite(root, "kept.json", " ".repeat(1024 * 1024 + 1)).action, "kept");
+  });
+
   it("re-reads a target with the plan's cap, so a file grown past it isn't read whole (#134 review)", () => {
     const root = temp();
     writeFileSync(join(root, "a.json"), "{}\n");

@@ -310,9 +310,13 @@ export function planWrite(root, path, content, { replace = false, expect } = {})
   const current = readTarget(root, path);
   if (expect !== undefined && current !== expect) throw changedError(path);
   if (current === content) return { path, action: "unchanged", diff: "", content, before: current };
+  const action = current === null ? "create" : replace ? "overwrite" : "kept";
+  // Nothing is written that readTarget, and so the next run, would refuse to read (#134 review).
+  if (action !== "kept" && Buffer.byteLength(content, "utf8") > MAX_MANIFEST_BYTES) {
+    throw unsafe(`${printable(path)} would be larger than ${MAX_MANIFEST_BYTES} bytes, which ci-kit won't read back`);
+  }
   const diff = unifiedDiff(path, current, content);
-  if (current === null) return { path, action: "create", diff, content, before: current };
-  return { path, action: replace ? "overwrite" : "kept", diff, content, before: current };
+  return { path, action, diff, content, before: current };
 }
 
 /** The error for a file that changed after it was read: `code` ECHANGED, `path` the file. */

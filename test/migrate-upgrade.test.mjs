@@ -265,6 +265,17 @@ describe("ci-kit upgrade", () => {
     assert.equal(workflowText(root), WORKFLOW);
   });
 
+  it("refuses a repin that would grow a workflow past 1 MiB, writing nothing (#134 review)", async () => {
+    const head = ["jobs:", "  changes:", "    steps:", `      - uses: o/ci-kit/plan@${OLD}`, "# "].join("\n");
+    const text = head + "x".repeat(1024 * 1024 - head.length - 1) + "\n";
+    assert.equal(Buffer.byteLength(text), 1024 * 1024);
+    const root = upgradeRoot(text);
+    const result = await upgrade(root, ["--to", TAG, "--json"]);
+    assert.equal(result.code, EXIT.environment);
+    assert.match(result.json.error, /would be larger than 1048576 bytes/);
+    assert.equal(workflowText(root), text, "the workflow is unchanged");
+  });
+
   it("does nothing, exit 0, when no workflow pins the repository", async () => {
     const none = await capture(runUpgrade, {
       argv: ["--to", TAG, "--json"],
