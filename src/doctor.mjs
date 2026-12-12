@@ -11,7 +11,7 @@
  *   CODEOWNERS gives the config and the workflows an owner, and a protected verifier is wired.
  */
 
-import { existsSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
@@ -54,8 +54,18 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
     ? pass(`a git repository at ${head.slice(0, 12)}`)
     : fail("not a git repository with a commit: the plan compares commits with git");
 
+  // Present by its own entry, not its target: a dangling link is there, and its read refuses it,
+  // rather than reading as "no file" (#134 review).
+  const present = (path) => {
+    try {
+      lstatSync(join(root, path));
+      return true;
+    } catch (error) {
+      return error.code !== "ENOENT" && error.code !== "ENOTDIR";
+    }
+  };
   let config = null;
-  if (!existsSync(join(root, configPath))) {
+  if (!present(configPath)) {
     results.config = fail(`no ${configPath}: ci-kit init writes one`);
   } else {
     try {
@@ -128,7 +138,7 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
         ? pass("the plan step reads the config from the base")
         : warn("the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)");
 
-  const owners = CODEOWNERS_PATHS.find((path) => existsSync(join(root, path)));
+  const owners = CODEOWNERS_PATHS.find(present);
   if (!owners) {
     results.codeowners = warn(`no CODEOWNERS (${CODEOWNERS_PATHS.join(", ")}) to require review of the config`);
   } else {

@@ -1060,4 +1060,17 @@ describe("the CLI commands' checkout reads (#106, P3)", () => {
     writeFileSync(join(root, ".github/CODEOWNERS"), "* @someone\n");
     assert.equal(codeowners().status, "pass");
   });
+
+  it("doctor refuses a dangling linked config or CODEOWNERS, rather than reading it as absent (#134 review)", () => {
+    const root = gitRepository({ ".github/ci-kit.json": LEGACY, CODEOWNERS: "* @someone\n" });
+    const check = (id) => diagnose({ root }).find((item) => item.id === id);
+    symlinkSync(join(temp(), "gone"), join(root, ".github/CODEOWNERS"));
+    // GitHub reads .github/CODEOWNERS first: the root file mustn't stand in for a broken one.
+    assert.equal(check("codeowners").status, "warn");
+    assert.match(check("codeowners").detail, /^can't read \.github\/CODEOWNERS/);
+    rmSync(join(root, ".github/ci-kit.json"));
+    symlinkSync(join(temp(), "gone.json"), join(root, ".github/ci-kit.json"));
+    assert.equal(check("config").status, "fail");
+    assert.doesNotMatch(check("config").detail, /ci-kit init writes one/);
+  });
 });
