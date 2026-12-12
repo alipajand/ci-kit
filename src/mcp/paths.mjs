@@ -4,8 +4,11 @@
  * it isn't plain (empty, absolute, a drive letter, a backslash, a colon, a control character, an
  * empty, `.` or `..` segment, or longer than 4096 characters), and when any part of it below the
  * root is a symbolic link, a junction or another link Node.js reports, wherever it points. A path
- * that exists must also have exactly the real path the root and its segments make, so a reparse or
- * mount point Node.js doesn't report as a link can't lead outside the root either.
+ * that exists must also have exactly the real path the root and its segments make, so a reparse
+ * point Node.js doesn't report as a link can't lead outside the root either. A mount point is its
+ * own real path, so this check doesn't see one, and a hard link to a file outside the root is a
+ * regular file here: the root must be a trusted checkout. A name in another Unicode normalization
+ * than the one on disk is refused, which fails closed.
  *
  * It checks names, so it binds nothing: the command that then reads the file opens it by path, and
  * a directory replaced between this check and that read isn't caught (docs/CLI.md, "Reader-side
@@ -68,8 +71,9 @@ export function realRoot(root) {
 /**
  * `value` resolved below `root` (a real path, from `realRoot`): `{ path, absolute, exists }`, where
  * `path` is the repository-relative path ("" for the root, with `allowRoot`). `kind: "file"` needs
- * an existing regular file; `kind: "any"` takes a path that isn't there yet (its existing part is
- * still checked). Throws a PathError otherwise.
+ * an existing regular file; `kind: "file-or-absent"` a regular file or nothing there; `kind: "any"`
+ * takes a path that isn't there yet (its existing part is still checked). Throws a PathError
+ * otherwise.
  */
 export function resolveInRoot(root, value, { kind = "file", allowRoot = false, platform = process.platform } = {}) {
   const segments = plainSegments(value, { allowRoot });
@@ -108,6 +112,11 @@ export function resolveInRoot(root, value, { kind = "file", allowRoot = false, p
   if (kind === "file") {
     if (!exists) throw new PathError(`${shown} doesn't exist below the root`, "ENOENT");
     if (!stat?.isFile()) throw new PathError(`${shown} isn't a regular file`, "EISDIR");
+  }
+  // A file a command reads when it's there (a config): a named pipe or a directory is refused, so
+  // nothing waits on a pipe and blocks the server (#136 review).
+  if (kind === "file-or-absent" && exists && !stat?.isFile()) {
+    throw new PathError(`${shown} isn't a regular file`, "EISDIR");
   }
   return { path, absolute, exists };
 }

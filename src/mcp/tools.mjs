@@ -212,7 +212,7 @@ export const TOOLS = Object.freeze([
       for (const label of args.labels ?? []) option(argv, "label", label);
       if (args.noLabels === true) argv.push("--no-labels");
       option(argv, "log", args.log === undefined ? undefined : ctx.path("log"));
-      option(argv, "config", args.config === undefined ? undefined : ctx.path("config", { kind: "any" }));
+      option(argv, "config", args.config === undefined ? undefined : ctx.path("config", { kind: "file-or-absent" }));
       argv.push("--json");
       return captured(runDiagnose, {
         argv,
@@ -332,7 +332,7 @@ export const TOOLS = Object.freeze([
 function explain(argv, args, ctx) {
   option(argv, "branch", args.branch);
   for (const label of args.labels ?? []) option(argv, "label", label);
-  option(argv, "config", args.config === undefined ? undefined : ctx.path("config", { kind: "any" }));
+  option(argv, "config", args.config === undefined ? undefined : ctx.path("config", { kind: "file-or-absent" }));
   argv.push("--json");
   return captured(runExplain, { argv, root: ctx.root });
 }

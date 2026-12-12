@@ -161,7 +161,8 @@ function transcript(root, lines, { args = [], env = {}, raw = null } = {}) {
   const printed = result.stdout.split("\n");
   assert.equal(printed.pop(), "", "stdout ends with a line feed");
   const responses = printed.map((line) => JSON.parse(line));
-  for (const response of responses) assert.equal(response.jsonrpc, "2.0");
+  // A batch's answer (2025-03-26) is an array of responses.
+  for (const response of responses.flat()) assert.equal(response.jsonrpc, "2.0");
   return { status: result.status, responses, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -278,8 +279,8 @@ describe("ci-kit mcp: JSON-RPC errors", () => {
     assert.deepEqual(responses, [
       rpcError(null, ERROR.parse, "the message isn't JSON"),
       rpcError(null, ERROR.parse, "the message isn't UTF-8"),
-      rpcError(null, ERROR.invalidRequest, "batches aren't supported"),
-      rpcError(null, ERROR.invalidRequest, "batches aren't supported"),
+      rpcError(null, ERROR.invalidRequest, "a batch must not be empty"),
+      rpcError(null, ERROR.invalidRequest, "batches aren't supported in this session's protocol version"),
       rpcError(null, ERROR.invalidRequest, "a message must be a JSON object"),
       rpcError(5, ERROR.invalidRequest, 'jsonrpc must be "2.0"'),
       rpcError(6, ERROR.invalidRequest, 'jsonrpc must be "2.0"'),
@@ -1185,3 +1186,81 @@ function agentReaders(r) {
     },
   };
 }
+
+describe("ci-kit mcp: protocol versions and named pipes (#136 review)", () => {
+  const init = (version) => ({ ...INIT, params: { ...INIT.params, protocolVersion: version } });
+
+  it("takes a batch in a 2025-03-26 session, answering its requests in order and not its notifications", () => {
+    const root = temp();
+    const { responses } = transcript(root, [
+      init("2025-03-26"),
+      [
+        { jsonrpc: "2.0", id: 1, method: "ping" },
+        INITIALIZED,
+        { jsonrpc: "2.0", id: 2, method: "ping" },
+        { jsonrpc: "2.0", id: 3, method: "initialize", params: INIT.params },
+      ],
+      [INITIALIZED],
+    ]);
+    assert.deepEqual(responses, [
+      INIT_RESULT("2025-03-26"),
+      [
+        { jsonrpc: "2.0", id: 1, result: {} },
+        { jsonrpc: "2.0", id: 2, result: {} },
+        rpcError(3, ERROR.invalidRequest, "initialize can't be part of a batch"),
+      ],
+    ]);
+    // Before initialize no version is agreed, so no batch is taken.
+    const early = transcript(root, [[{ jsonrpc: "2.0", id: 1, method: "ping" }]]).responses;
+    assert.deepEqual(early, [
+      rpcError(null, ERROR.invalidRequest, "batches aren't supported in this session's protocol version"),
+    ]);
+  });
+
+  it("answers a tool's invalid input with a tool error from 2025-11-25, and with invalid params before", () => {
+    const root = temp();
+    const bad = call(1, "explain_path", { path: "../outside" });
+    const newer = transcript(root, [init("2025-11-25"), bad]).responses[1];
+    assert.equal(newer.id, 1);
+    assert.equal(newer.result.isError, true);
+    assert.equal(newer.result.structuredContent.exitCode, EXIT.usage);
+    assert.match(
+      newer.result.structuredContent.error,
+      /^path: the path must not have an empty, `\.` or `\.\.` segment/
+    );
+    const schema = transcript(root, [init("2025-11-25"), call(2, "explain_path", { bogus: 1 })]).responses[1];
+    assert.equal(schema.result.isError, true);
+    assert.match(schema.result.structuredContent.error, /^the arguments don't match explain_path's input schema: /);
+    // An unknown tool is still a protocol error.
+    assert.equal(
+      transcript(root, [init("2025-11-25"), call(3, "nope", {})]).responses[1].error.code,
+      ERROR.invalidParams
+    );
+    const older = transcript(root, [INIT, bad]).responses[1];
+    assert.equal(older.error.code, ERROR.invalidParams);
+  });
+
+  it("refuses a named pipe as a config, and keeps serving", { skip: process.platform === "win32" }, () => {
+    const root = gitRepository({ "README.md": "x\n" });
+    execFileSync("mkfifo", [join(root, "pipe.json")]);
+    const { responses } = transcript(root, [
+      INIT,
+      call(1, "explain_change", { base: "HEAD", config: "pipe.json" }),
+      { jsonrpc: "2.0", id: 2, method: "ping" },
+    ]);
+    assert.deepEqual(responses.slice(1), [
+      invalidParams(1, "config: pipe.json isn't a regular file", { argument: "config" }),
+      { jsonrpc: "2.0", id: 2, result: {} },
+    ]);
+  });
+
+  it("verify-evidence refuses a named pipe instead of waiting on it", { skip: process.platform === "win32" }, () => {
+    const dir = temp();
+    execFileSync("mkfifo", [join(dir, "evidence.json")]);
+    const result = cli(["verify-evidence", join(dir, "evidence.json"), "--repo", "o/r", "--sha", "a".repeat(40)], {
+      timeout: 20000,
+    });
+    assert.equal(result.status, EXIT.environment, result.stderr);
+    assert.match(result.stdout + result.stderr, /the evidence file can't be read \(EISDIR\)/);
+  });
+});

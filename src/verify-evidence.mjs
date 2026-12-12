@@ -15,10 +15,40 @@
  * an attestation over the file (`gh attestation verify`, docs/TRUST_MODEL.md, "Run evidence").
  */
 
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { verifyRunEvidence } from "./run-evidence.mjs";
+
+/** The most an evidence file may hold: far more than any run's evidence. */
+const MAX_EVIDENCE_FILE = 16 * 1024 * 1024;
+
+/**
+ * The bytes of the evidence file at `path`: opened without blocking, so a named pipe can't hold
+ * the command (or the MCP server that runs it) forever, then read only when it is a regular file,
+ * and at most 16 MiB. Throws an error with a `code` otherwise (#136 review).
+ */
+function readEvidenceFile(path) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw Object.assign(new Error("not a regular file"), { code: "EISDIR" });
+    if (stat.size > MAX_EVIDENCE_FILE) throw Object.assign(new Error("too large"), { code: "EFBIG" });
+    const chunks = [];
+    let total = 0;
+    const chunk = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const read = readSync(fd, chunk, 0, Math.min(chunk.length, MAX_EVIDENCE_FILE + 1 - total), null);
+      if (read === 0) break;
+      chunks.push(Buffer.from(chunk.subarray(0, read)));
+      total += read;
+      if (total > MAX_EVIDENCE_FILE) throw Object.assign(new Error("too large"), { code: "EFBIG" });
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export const VERIFY_EVIDENCE_USAGE = usageText(
   "ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha> [--repo-id <id>] [--base <sha>] " +
@@ -85,7 +115,7 @@ export function runVerifyEvidence({ argv = [], root: cwd = process.cwd(), out = 
 
   let bytes;
   try {
-    bytes = readFileSync(resolve(cwd, file));
+    bytes = readEvidenceFile(resolve(cwd, file));
   } catch (problem) {
     const message = `the evidence file can't be read (${problem.code ?? "error"})`;
     report({ ok: false, problems: [{ check: "read", message }], document: null });

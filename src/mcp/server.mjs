@@ -47,6 +47,8 @@ class RpcError extends Error {
 }
 
 const invalidParams = (message, data) => new RpcError(ERROR.invalidParams, message, data);
+/** Invalid params that are a tool's input: a tool error instead, from protocol version 2025-11-25. */
+const inputError = (message, data) => Object.assign(invalidParams(message, data), { input: true });
 
 /** Schema problems as the client sees them: each pointer and message one plain line, at most 20. */
 const problemsOf = (errors) =>
@@ -103,6 +105,10 @@ export function createServer({
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const listed = () => tools.filter((tool) => tool.effect === "read" || allowMutation === true);
   let phase = "new";
+  // The protocol version initialize agreed on: it decides whether a batch is taken (2025-03-26
+  // only) and how a tool's invalid input is answered (a tool error from 2025-11-25).
+  let negotiated = null;
+  const inputAsToolError = () => negotiated === "2025-11-25";
 
   async function call(params) {
     if (typeof params.name !== "string") throw invalidParams("tools/call needs the tool's name");
@@ -124,9 +130,25 @@ export function createServer({
       const refusal = mutationDisabled(tool.name);
       throw invalidParams(refusal.message, { reason: refusal.reason });
     }
+    try {
+      return await callTool(tool, args);
+    } catch (error) {
+      // From 2025-11-25 a tool's invalid input is a tool error the model can read and correct, not
+      // a protocol error; earlier versions answer it with invalid params (-32602).
+      if (error instanceof RpcError && error.input === true && inputAsToolError()) {
+        const listed = (error.data?.problems ?? []).map((problem) => `${problem.pointer} ${problem.message}`.trim());
+        const text = listed.length === 0 ? error.message : `${error.message}: ${listed.join("; ")}`;
+        return toolResult({ exitCode: EXIT.usage, document: null, error: text });
+      }
+      throw error;
+    }
+  }
+
+  /** Validates and runs `tool`; invalid input throws an RpcError marked `input`. */
+  async function callTool(tool, args) {
     const problems = validate(args, tool.inputSchema);
     if (problems.length > 0) {
-      throw invalidParams(`the arguments don't match ${tool.name}'s input schema`, { problems: problemsOf(problems) });
+      throw inputError(`the arguments don't match ${tool.name}'s input schema`, { problems: problemsOf(problems) });
     }
     let gated = null;
     if (tool.effect !== "read") {
@@ -165,7 +187,7 @@ export function createServer({
       try {
         return resolveInRoot(top, value, options);
       } catch (error) {
-        if (error instanceof PathError) throw invalidParams(`${where}: ${error.message}`, { argument: where });
+        if (error instanceof PathError) throw inputError(`${where}: ${error.message}`, { argument: where });
         throw error;
       }
     };
@@ -179,7 +201,7 @@ export function createServer({
         try {
           return plainSegments(args[name]).join("/");
         } catch (error) {
-          throw invalidParams(`${name}: ${error.message}`, { argument: name });
+          throw inputError(`${name}: ${error.message}`, { argument: name });
         }
       },
     };
@@ -192,8 +214,9 @@ export function createServer({
       const requested = params.protocolVersion;
       if (typeof requested !== "string") throw invalidParams("initialize needs protocolVersion");
       phase = "initialized";
+      negotiated = PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0];
       return {
-        protocolVersion: PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSIONS[0],
+        protocolVersion: negotiated,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "ci-kit", title: "ci-kit", version: CI_KIT_VERSION },
         instructions: INSTRUCTIONS,
@@ -216,6 +239,30 @@ export function createServer({
     root: top,
     /** The response to one message from `readMessage`, or null when none is due. */
     async handle(message) {
+      if (message.kind === "batch") return batch(message.items);
+      return one(message);
+    },
+  };
+
+  /** A batch: answered item by item, in order, only in a 2025-03-26 session (null when nothing is due). */
+  async function batch(items) {
+    if (negotiated !== "2025-03-26") {
+      return errorOf(null, ERROR.invalidRequest, "batches aren't supported in this session's protocol version");
+    }
+    const responses = [];
+    for (const item of items) {
+      const response =
+        item.kind === "request" && item.method === "initialize"
+          ? errorOf(item.id, ERROR.invalidRequest, "initialize can't be part of a batch")
+          : await one(item);
+      if (response !== null) responses.push(response);
+    }
+    return responses.length === 0 ? null : responses;
+  }
+
+  /** The response to one message, or null when none is due. */
+  async function one(message) {
+    {
       if (message.kind === "error") return message.response;
       if (message.kind !== "request") {
         // A notification gets no answer, and neither does a response: the server sends no request.
@@ -230,8 +277,8 @@ export function createServer({
         if (error instanceof RpcError) return errorOf(message.id, error.code, error.message, error.data);
         return errorOf(message.id, ERROR.internal, "the server failed to handle the request");
       }
-    },
-  };
+    }
+  }
 }
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);

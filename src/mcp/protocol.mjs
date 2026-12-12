@@ -45,7 +45,8 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 /**
  * One line, read as a JSON-RPC message: `{ kind: "request", id, method, params }`,
  * `{ kind: "notification", method, params }`, `{ kind: "response" }` (the server sends no request,
- * so one is dropped) or `{ kind: "error", response }`, the error to answer with.
+ * so one is dropped), `{ kind: "batch", items }` (an array, each item read as a message) or
+ * `{ kind: "error", response }`, the error to answer with.
  */
 export function readMessage(bytes) {
   let text;
@@ -61,8 +62,18 @@ export function readMessage(bytes) {
     return { kind: "error", response: errorOf(null, ERROR.parse, "the message isn't JSON") };
   }
   if (Array.isArray(message)) {
-    return { kind: "error", response: errorOf(null, ERROR.invalidRequest, "batches aren't supported") };
+    // Protocol version 2025-03-26 has batches, and later versions removed them: the server decides
+    // whether the session takes one. An empty batch is invalid in JSON-RPC 2.0.
+    if (message.length === 0) {
+      return { kind: "error", response: errorOf(null, ERROR.invalidRequest, "a batch must not be empty") };
+    }
+    return { kind: "batch", items: message.map(readParsed) };
   }
+  return readParsed(message);
+}
+
+/** One parsed JSON value, read as a single JSON-RPC message (see readMessage). */
+function readParsed(message) {
   if (!isObject(message)) {
     return { kind: "error", response: errorOf(null, ERROR.invalidRequest, "a message must be a JSON object") };
   }
