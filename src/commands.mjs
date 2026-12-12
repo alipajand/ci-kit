@@ -923,6 +923,11 @@ export async function runSettings({
  * and the step fails unless every required check was read and passes: a check the token couldn't
  * read is unknown, never pass. It reads through GET requests only and changes no setting. An empty
  * `branch` is the event's repository's default branch, then `main`.
+ *
+ * `details: verdict` (#107) writes only the verdict line, with the counts, to the log and the
+ * summary, sets `ok` and leaves `report` unset, so no workflow path, secret name or CODEOWNERS
+ * path reaches whoever can see the run. A report that couldn't be made says only that. The exit
+ * code is the same as with `full`.
  */
 export async function runPolicyStep({
   token,
@@ -933,11 +938,18 @@ export async function runPolicyStep({
   policyPath = "",
   policyRepository = "",
   policyRef = "",
+  details = "full",
   payload = {},
   env = process.env,
   get,
   out = log,
 }) {
+  // Checked before anything is read or printed, and never echoed.
+  if (details !== "full" && details !== "verdict") {
+    out(workflowCommand("error", "ci-kit policy: details must be full or verdict"));
+    return 2;
+  }
+  const verdict = details === "verdict";
   const defaultBranch = payload?.repository?.default_branch;
   const argv = ["check", "--json"];
   for (const [name, value] of [
@@ -966,6 +978,22 @@ export async function runPolicyStep({
     return code === 0 ? 1 : code;
   }
   const report = JSON.parse(printed.join("\n"));
+  if (verdict) {
+    setOutputs({ ok: String(report.ok === true) });
+    if (report.error !== undefined) {
+      const line = "ci-kit policy: not shown compliant. The check couldn't complete; details: verdict withholds why.";
+      out(workflowCommand("error", line));
+      summary(`### ci-kit policy: not shown compliant\n\n${markdownText(line)}`);
+      return code === 0 ? 1 : code;
+    }
+    const line = policyLines(report).at(-1);
+    out(line);
+    if (!report.ok) out(workflowCommand("error", line));
+    summary(
+      [`### ci-kit policy: ${report.ok ? "compliant" : "not shown compliant"}`, "", ...codeBlock([line])].join("\n")
+    );
+    return code;
+  }
   setOutputs({ ok: String(report.ok === true), report: jsonText(report, 0) });
   if (report.error !== undefined) {
     out(workflowCommand("error", `ci-kit policy: ${report.error}`));
