@@ -424,8 +424,9 @@ export async function runAgent({
           )
         );
       }
-      // Whether step 7 judged the change, apart from the base it read: a base read but not
-      // confirmed, or a change left unknown, wasn't evaluated against it (#126 review).
+      // Whether step 7 judged the change, apart from the base it read: `cumulative.decision` is
+      // "evaluated" only when the evaluator ran for at least one updater, even if a later pass left
+      // its result unknown (#126 review).
       if (document.cumulative?.decision === "evaluated" && document.cumulative.base?.sha)
         out(printable(`  step 7 evaluated against the current base ${document.cumulative.base.sha}`));
       else if (document.cumulative?.decision === "opening")
