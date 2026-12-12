@@ -359,6 +359,19 @@ describe("agent grants history: the independent review (#122)", () => {
     assert.match(history.reason, /isn't the blob its tree names/);
   });
 
+  it("checks a SHA-256 repository's blob ids with SHA-256", async () => {
+    const r = reader({
+      "acme/app": { id: BASE.id, history: { [SHA("1")]: [SHA("1")] }, files: { [SHA("1")]: withAgents(DOCS_BOT) } },
+    });
+    const file = r.file;
+    r.file = async (...args) => {
+      const answer = await file(...args);
+      return { ...answer, blob: gitBlobId(answer.bytes, 64) };
+    };
+    const history = await loadGrantsHistory({ load: load(), reader: r });
+    assert.equal(history.status, "complete", history.reason);
+  });
+
   it("limits distinct identities, so versions that keep naming the same ones stay readable", async () => {
     const many = Array.from({ length: 60 }, (_, n) => ({
       ...TRIAGE,
