@@ -743,6 +743,11 @@ export async function agentCheck({
     }
     if (undetermined !== null) {
       unknownDecision(7, undetermined);
+    } else if (caughtUp !== null) {
+      // The updaters and the draft state come from the branch's activity, the tree from the
+      // pull request's head: judged together only when the activity ends at that head. Step 6's
+      // decisions about each push stand (#126 review).
+      unknownDecision(7, `the cumulative change isn't judged: ${caughtUp}`);
     } else if (updaters.size === 0) {
       cumulative.decision = "opening";
     } else if (stale !== null && governed?.ref === pull.base.ref) {
