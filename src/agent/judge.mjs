@@ -227,7 +227,8 @@ export function creationBaselineOf({ pulls, intervalsOf, defaultRef, baselineFor
  * pull requests that disagree, or one whose declarations weren't read or can't be placed, make it
  * `unknown`, and a malformed one is a `deny`, `pull` naming the pull request whose declaration
  * decided it. `kindOf(n)` gives each pull request's declarations (`declaredKind`'s form). A push
- * that preceded every pull request takes `fallback` (`{ from, pull, declared }`): the audited pull
+ * made while no pull request was open (before the first, or after one closed and before another
+ * opened) takes `fallback` (`{ from, pull, declared }`): the audited pull
  * request's kind in the audit (`from: "audited-pull-request"`), the write's own in revalidation
  * (`from: "write"`), a conditional judgement its `from` names. `unsteadyOf(n)`, when given, says why
  * a pull request's declarations didn't hold across the reads that carried them, or null; any such

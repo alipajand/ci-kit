@@ -171,7 +171,7 @@
           },
           "action": { "type": ["string", "null"] },
           "kindFrom": {
-            "description": "On a branch.push-draft decision for a push or a creation: where its kind came from. open-pull-requests: the agreed declared kind of the pull requests open on the head when it landed (pull requests that disagree, or one whose declaration wasn't read, make the decision unknown; a malformed one denies). audited-pull-request: no pull request was open then, so the audited pull request's kind stands in, and the decision is conditional on it.",
+            "description": "On a branch.push-draft decision for a push or a creation: where its kind came from. open-pull-requests: the agreed declared kind of the pull requests open on the head when it landed (pull requests that disagree, or one whose declaration wasn't read, make the decision unknown; a malformed one denies). audited-pull-request: no pull request was open then (before the first, or after one closed and before another opened), so the audited pull request's kind stands in, and the decision is conditional on it.",
             "enum": ["open-pull-requests", "audited-pull-request"]
           },
           "actor": {
