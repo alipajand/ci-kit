@@ -49,23 +49,35 @@ import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import { attributionOf, classifyIdentity, classifyPullRequest } from "./classify.mjs";
 import { isPlainBranch } from "../github.mjs";
-import { appMappingOf, baseOf, commitOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
+import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import {
   UNESTABLISHED,
   agentEvents,
-  creationBaseline,
   draftAt,
   draftHistory,
-  evaluations,
   headCheck,
   nameWitness,
   openAt,
   openIntervals,
-  pullsAt,
   readyTransitions,
 } from "./replay.mjs";
+import {
+  creationBaselineOf,
+  decisionOf,
+  judgeEvent,
+  kindFreeDeny,
+  objectReader,
+  openedAsDraftOf,
+  openerOf as openerOfShared,
+  pushKind,
+  readBaselines,
+  resolver,
+  subjectOf,
+} from "./judge.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
+
+export { decisionOf, kindFreeDeny };
 
 /** The timeline events step 8 judges, whose actors step 1 classifies. */
 const DRAFT_TRANSITIONS = new Set(["ready_for_review", "convert_to_draft"]);
@@ -247,26 +259,6 @@ export function authorFact(pull, role, current, app = pull.app) {
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
   return "unknown";
-}
-
-/**
- * The audit's form of an evaluator record. A deny for a fact that couldn't be read
- * (`context-unknown`, after the hard denials) is `unknown`: the audit can't say the change was
- * outside the grant, only that it couldn't establish it. Both exit 1.
- */
-/**
- * A deny the evaluator reached before its kind step (no grant, a capability not granted, a
- * never-grantable action), which no kind could change. Asked with no kind when the declarations
- * aren't established, it stands; anything else from that call doesn't (#126 review).
- */
-export function kindFreeDeny(record) {
-  return record.decision !== "allow" && record.reason !== "context-unknown" && record.step < 7;
-}
-
-export function decisionOf(record) {
-  if (record.decision === "allow") return { decision: "allow", withinCurrentGrant: true };
-  if (record.reason === "context-unknown") return { decision: "unknown", withinCurrentGrant: null };
-  return { decision: "deny", withinCurrentGrant: false };
 }
 
 /** The verdict over every decision: any deny is a deny, else any unknown is unknown, else allow. */
@@ -625,14 +617,7 @@ export async function agentCheck({
   const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
   const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
   const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
-  const objectsFor = (from, to) => {
-    const a = commitOf(root, from);
-    const b = commitOf(root, to);
-    if (!a || !b) return "unknown";
-    if (configPath === undefined) return "unknown";
-    const diff = objectsBetween(root, a, b, { configPath, resultJob });
-    return diff.unknown ? "unknown" : diff.objects;
-  };
+  const objectsFor = objectReader(root, { configPath, resultJob });
 
   // Step 4: the declared kind.
   const kind = declaredKind(pull);
@@ -702,17 +687,22 @@ export async function agentCheck({
       ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
       : declaredKind(item);
   };
+  // The kind judgeEvent binds a decision to: null for the audited pull request's own kind when it
+  // is complete or malformed (the evaluator's default, which denies a malformed one, as step 4
+  // does), the audited declaration itself when it wasn't read (unknown, never the evaluator's
+  // unknown-kind deny), else the other pull request's declarations (#126 review).
+  const ownBound = (declared) => (declared === kind && kind.status !== "unknown" ? null : declared);
+  const boundKind = (n) => ownBound(steadyKindOf(n));
   // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
-  // when it landed, from the open intervals replay uses. Pull requests that disagree, or one whose
-  // declarations weren't read, make it unknown, and a malformed one is a deny. A push made while
-  // no pull request was open (before the first, or after one closed and before another opened)
-  // falls back to the audited pull request's kind, a conditional judgement its
-  // decisions mark with `kindFrom: "audited-pull-request"`. `{ declared, from, pull }`, where
-  // `pull` is the pull request whose declaration decided an unknown or a deny, if one did.
+  // when it landed (src/agent/judge.mjs, `pushKind`). A push made while no pull request was open
+  // (before the first, or after one closed and before another opened) falls back to the audited
+  // pull request's kind, a conditional judgement its decisions mark with
+  // `kindFrom: "audited-pull-request"`. Its open pull requests' declarations must have held across
+  // the reads (`unsteadyKind`).
   // Whether a pull request's declarations read the same in every response that carried them: its
-  // detail and both listings, for the audited pull request and every other alike. A push's agreed kind comes
-  // from declarations that held across the reads, never an older response's mixed with a newer
-  // one's (#126 review). null when they did, else why not.
+  // detail, when read, and both listings, for the audited pull request and every other alike. A
+  // push's agreed kind comes from declarations that held across the reads, never an older
+  // response's mixed with a newer one's (#126 review). null when they did, else why not.
   const unsteadyKind = (n) => {
     const later = again?.status === "complete" ? again.pulls.find((p) => p.number === n) : undefined;
     // A detail that wasn't read carried no declarations (its opener is unknown on its own).
@@ -741,29 +731,16 @@ export async function agentCheck({
       ? declared
       : { status: "unknown", kind: null, reason: `pull request #${which}'s declarations changed while they were read` };
   };
+  const pushKindFrom = pushKind({
+    pulls,
+    intervalsOf: (n) => histories.get(n)?.intervals ?? null,
+    kindOf,
+    unsteadyOf: unsteadyKind,
+    fallback: { from: "audited-pull-request", pull: number, declared: steadyKindOf(number) },
+  });
   const pushKindOf = (event) => {
-    const from = "open-pull-requests";
-    const open = pullsAt(pulls, (n) => histories.get(n)?.intervals ?? null, event.entry.time);
-    if (open.status !== "complete") {
-      const reason = `the pull requests open on the head when it landed can't be established: ${open.reason}`;
-      return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
-    }
-    if (open.numbers.length === 0)
-      return { from: "audited-pull-request", pull: number, declared: steadyKindOf(number) };
-    const unsteady = open.numbers.map(unsteadyKind).find((reason) => reason !== null);
-    if (unsteady !== undefined)
-      return { from, pull: null, declared: { status: "unknown", kind: null, reason: unsteady } };
-    const each = open.numbers.map((n) => ({ n, declared: kindOf(n) }));
-    const decided =
-      each.find((one) => one.declared.status === "deny") ?? each.find((one) => one.declared.status !== "complete");
-    if (decided !== undefined) return { from, pull: decided.n, declared: decided.declared };
-    const kinds = new Set(each.map((one) => one.declared.kind));
-    if (kinds.size > 1) {
-      const which = each.map((one) => `#${one.n}`).join(", ");
-      const reason = `the pull requests open on the head when it landed (${which}) declare different kinds`;
-      return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
-    }
-    return { from, pull: null, declared: each[0].declared };
+    const found = pushKindFrom(event);
+    return { ...found, declared: ownBound(found.declared) };
   };
 
   // Step 6: the head check (read with the activity, above), then each agent event.
@@ -782,63 +759,21 @@ export async function agentCheck({
   // links to without a confirmed mapping, or one that can't be read, else its author (#113 review,
   // #126 review).
   const appOf = (item) => (apps.has(item.number) ? apps.get(item.number) : { unknown: "not read" });
-  const openerOf = (item) => {
-    const app = appOf(item);
-    if (app !== null) {
-      const viaApp = classify({ via: "pull-request-app", ...app });
-      if (viaApp.role === "unknown" || countsAsAgent(viaApp)) return viaApp;
-    }
-    return classify({ via: "pull-request-author", ...item.author });
-  };
+  const openerOf = (item) => openerOfShared(item, { classify, appOf });
   const events = agentEvents({ activity, pulls, roleOf, openerOf });
   const protectedBranch = headUnread === null ? await protectionOf(readers.context, repository, branch) : "unknown";
   if (events.status !== "complete") {
     unknownDecision(6, events.reason);
   } else {
-    // The baseline evidence for creations and openings, one per base branch: an opening's own base,
-    // and for a creation the base of the pull requests open when it landed, else the default
-    // branch (#113 review). Each is its protection, every activity on it, its tip and the
-    // repository's activity. Read only when assumption A1 holds, since without it no rule can use
-    // them.
-    const notRead = {
-      status: "unknown",
-      reason: "creation and opening baselines need assumption A1, which isn't established",
-    };
-    const baselines = new Map();
-    if (assumptions.gapFree === true) {
-      const repositoryActivity = await readers.activity.activity(repo);
-      // A base whose name isn't plain isn't read by name: its baseline stays unread, so unknown.
-      const refs = [...new Set([governed?.ref, pull.base.ref, ...listed.map((item) => item.base?.ref)])].filter(
-        (ref) => typeof ref === "string" && isPlainBranch(ref)
-      );
-      for (const ref of refs.sort()) {
-        const [baseProtected, baseActivity, tip] = await Promise.all([
-          protectionOf(readers.context, repository, ref),
-          readers.activity.activity(repo, { ref: `refs/heads/${ref}` }),
-          readers.activity.head(repo, ref),
-        ]);
-        baselines.set(ref, {
-          status: "complete",
-          evidence: {
-            baseline: { protected: baseProtected, activity: baseActivity, tip: tip.sha },
-            repositoryActivity,
-          },
-        });
-      }
-    }
-    const baselineFor = (ref) =>
-      assumptions.gapFree !== true
-        ? notRead
-        : (baselines.get(ref) ?? { status: "unknown", reason: `no baseline was read for ${ref}` });
-    // A creation's base: that of the pull requests open when it landed, which must agree.
-    const creationRef = (event) => {
-      const open = pullsAt(pulls, (n) => histories.get(n)?.intervals ?? null, event.entry.time);
-      if (open.status !== "complete") return { unknown: open.reason };
-      const refs = new Set(open.numbers.map((n) => listed.find((item) => item.number === n)?.base?.ref));
-      if (refs.size > 1) return { unknown: "pull requests open at the creation have different bases" };
-      const [ref] = refs.size === 1 ? [...refs] : [governed?.ref];
-      return typeof ref === "string" && ref !== "" ? { ref } : { unknown: "the creation's base branch isn't known" };
-    };
+    // One baseline per base branch: an opening's own base, and for a creation the base of the pull
+    // requests open when it landed, else the default branch (#113 review).
+    const baselineFor = await readBaselines({
+      readers,
+      repo,
+      repository,
+      refs: [governed?.ref, pull.base.ref, ...listed.map((item) => item.base?.ref)],
+      assumptions,
+    });
     const context = {
       branch,
       protected: protectedBranch,
@@ -847,183 +782,40 @@ export async function agentCheck({
       assumptions,
       intervalsOf: (n) => histories.get(n)?.intervals ?? null,
       draftOf: (n) => histories.get(n)?.draft ?? null,
-      baselineOf: (event) => {
-        const where = creationRef(event);
-        return where.unknown ? { status: "unknown", reason: where.unknown } : baselineFor(where.ref);
-      },
-      openedAsDraft: (item) => {
-        const draft = histories.get(item.number)?.draft;
-        return draft?.status === "complete" ? draft.opening === "draft" : "unknown";
-      },
+      baselineOf: creationBaselineOf({
+        pulls,
+        intervalsOf: (n) => histories.get(n)?.intervals ?? null,
+        defaultRef: governed?.ref,
+        baselineFor,
+      }),
+      openedAsDraft: openedAsDraftOf(histories),
     };
-    // Where an evaluation's objects come from, read: a push's own difference, or the difference
-    // from a merge base with a trusted baseline tip, read through GitHub's compare.
-    const resolve = async (objects) => {
-      if (objects.kind === "direct") return objectsFor(objects.before, objects.after);
-      if (objects.kind === "none") return [];
-      let tip = objects.tip;
-      if (tip === undefined) {
-        // An opening: the baseline of its own base branch.
-        const baseline = baselineFor(objects.baseRef);
-        const at =
-          baseline.status === "complete"
-            ? creationBaseline({ creation: { time: objects.at }, ...baseline.evidence, assumptions })
-            : baseline;
-        if (at.status !== "complete") return "unknown";
-        tip = at.tip;
-      }
-      const merged = await readers.activity.mergeBase(repo, objects.head, tip);
-      if (typeof merged?.sha !== "string") return "unknown";
-      const found = objectsFor(merged.sha, objects.head);
-      // An empty comparison is never authorization.
-      return Array.isArray(found) && found.length === 0 ? "unknown" : found;
-    };
+    const resolve = resolver({
+      objectsFor,
+      baselineFor,
+      assumptions,
+      mergeBase: (a, b) => readers.activity.mergeBase(repo, a, b),
+    });
     for (const event of events.events) {
-      const subject =
-        event.kind !== "opening"
-          ? event.entry.actor
-          : event.role.via === "pull-request-app"
-            ? appOf(event.pull)
-            : event.pull.author;
-      const actor = evaluatorActor(event.role, subject, current);
-      const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
-      // One event's evaluations name the same objects (a push's branch.push-draft and each
-      // pr.update-draft): they are resolved once per event, by a stable key of the descriptor,
-      // while each evaluation is still its own evaluator call (#126 review).
-      const resolved = new Map();
-      const objectsOf = (descriptor) => {
-        const key = JSON.stringify(descriptor);
-        if (!resolved.has(key)) resolved.set(key, resolve(descriptor));
-        return resolved.get(key);
-      };
-      const pushKind = event.kind === "push" || event.kind === "creation" ? pushKindOf(event) : null;
-      for (const evaluation of evaluations(event, context)) {
-        const branchPush = pushKind !== null && evaluation.action === "branch.push-draft";
-        const shown = {
-          step: 6,
-          // A per-pull-request outcome names its pull request, whatever stops it (#126 review).
-          event: {
-            kind: event.kind,
-            ...where,
-            ...(where.pull === undefined && Number.isInteger(evaluation.pull) ? { pull: evaluation.pull } : {}),
-          },
-          action: evaluation.action ?? null,
-          actor: { role: event.role.role, entry: event.role.entry ?? null },
-          ...(branchPush ? { kindFrom: pushKind.from } : {}),
-        };
-        if (evaluation.status === "unknown") {
-          unknownDecision(6, evaluation.reason, shown);
-          continue;
-        }
-        // replay establishes the opening's draft state from its draft history and is unknown
-        // otherwise; anything but a boolean here is still unknown, never a deny or an allow. A
-        // non-draft opening is an agent's deny whoever's grant it is, so it is decided before the
-        // actor, the kind or the objects are (#126 review).
-        if (evaluation.action === "pr.open-draft" && typeof evaluation.target.requestedDraft !== "boolean") {
-          unknownDecision(6, "the pull request's draft state at its opening can't be established", shown);
-          continue;
-        }
-        if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft !== true) {
-          decisions.push({
-            ...shown,
-            decision: "deny",
-            reason: "an agent opened the pull request as a non-draft",
-            withinCurrentGrant: false,
-            authorization: null,
-          });
-          continue;
-        }
-        // Likewise an agent's push to a pull request already marked ready: a deny whatever the
-        // grant or the kind, so a declaration that changed between reads can't hide it. replay
-        // gives an update only with its draft state at the push established (#126 review).
-        if (evaluation.action === "pr.update-draft" && evaluation.target.draft === false) {
-          decisions.push({
-            ...shown,
-            decision: "deny",
-            reason: `an agent pushed to pull request #${evaluation.pull} after it was marked ready`,
-            withinCurrentGrant: false,
-            authorization: null,
-          });
-          continue;
-        }
-        if (actor === null) {
-          unknownDecision(6, "the agent identity matches no single entry", shown);
-          continue;
-        }
-        // pr.merge is a hard deny no kind changes, so no declaration is read for it. A push to the
-        // branch takes the kind of the pull requests open on the head when it landed.
-        const declared =
-          evaluation.action === "pr.merge" ? null : branchPush ? pushKind.declared : steadyKindOf(evaluation.pull);
-        const whose = branchPush ? pushKind.pull : (evaluation.pull ?? number);
-        // Another pull request's malformed declaration is a deny, as the audited one's is in step
-        // 4 (the audited one's reaches the evaluator, which denies it); one whose declarations
-        // weren't read is unknown, the audited one's included, never a deny (#126 review).
-        if (declared !== null && declared !== kind && declared.status === "deny") {
-          decisions.push({
-            ...shown,
-            decision: "deny",
-            reason: `pull request #${whose}'s declared kind is denied: ${declared.reason}`,
-            withinCurrentGrant: null,
-            authorization: null,
-          });
-          continue;
-        }
-        if (declared !== null && declared.status !== "complete" && declared.status !== "deny") {
-          // A deny the evaluator reaches before any kind (a former agent's no-grant) stands; the
-          // kind-bound judgement is unknown, and no declaration is chosen (#126 review).
-          const item =
-            evaluation.action === "pr.update-draft" ? listed.find((p) => p.number === evaluation.pull) : null;
-          const opener = item === null || item === undefined ? null : openerOf(item);
-          const probe =
-            evaluation.action !== "pr.update-draft" || (opener !== null && opener.role !== "unknown")
-              ? evaluate(
-                  evaluation.action,
-                  actor,
-                  evaluation.action === "pr.update-draft"
-                    ? { ...evaluation.target, author: authorFact(item, opener, current, appOf(item)) }
-                    : evaluation.target,
-                  await objectsOf(evaluation.objects),
-                  { kind: null }
-                )
-              : null;
-          if (probe !== null && kindFreeDeny(probe)) {
-            decisions.push({ ...shown, ...decisionOf(probe), reason: probe.reason, authorization: probe });
-            continue;
-          }
-          unknownDecision(
-            6,
-            whose === null
-              ? `the push's kind isn't established: ${declared.reason}`
-              : `pull request #${whose}'s declared kind isn't established: ${declared.reason}`,
-            shown
-          );
-          continue;
-        }
-        const objects = await objectsOf(evaluation.objects);
-        let target = evaluation.target;
-        if (evaluation.action === "pr.update-draft") {
-          // Whether this agent opened the pull request: unknown for that pull request alone when
-          // its opener couldn't be classified (#126 review).
-          const item = listed.find((p) => p.number === evaluation.pull);
-          const opener = item === undefined ? null : openerOf(item);
-          if (opener === null || opener.role === "unknown") {
-            unknownDecision(
-              6,
-              `pull request #${evaluation.pull}'s opener couldn't be classified, so whether this agent opened it isn't established`,
-              shown
-            );
-            continue;
-          }
-          target = { ...target, author: authorFact(item, opener, current, appOf(item)) };
-        }
-        const record = evaluate(evaluation.action, actor, target, objects, declared ?? { kind: null });
-        decisions.push({
-          ...shown,
-          ...decisionOf(record),
-          reason: record.reason ?? "allowed",
-          authorization: record,
-        });
-      }
+      const judged = await judgeEvent(event, {
+        context,
+        resolve,
+        evaluate,
+        actorOf: (e) => evaluatorActor(e.role, subjectOf(e, appOf), current),
+        // Whether this agent opened a pull request: unknown for that pull request alone when its
+        // opener couldn't be classified (#126 review).
+        openerRoleOf: (n) => {
+          const item = listed.find((p) => p.number === n);
+          return item === undefined ? null : openerOf(item);
+        },
+        authorOf: (n) => {
+          const item = listed.find((p) => p.number === n);
+          return item === undefined ? "unknown" : authorFact(item, openerOf(item), current, appOf(item));
+        },
+        kindOf: boundKind,
+        pushKindOf,
+      });
+      for (const { decision } of judged) decisions.push({ step: 6, ...decision });
     }
   }
 
