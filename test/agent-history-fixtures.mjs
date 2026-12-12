@@ -235,7 +235,9 @@ export function activityReader(c, overrides = {}) {
     },
     async pullRequest(repository, number) {
       reads.push(["pullRequest", number]);
-      return answers.pullRequest ?? { status: "complete", pull };
+      // Each pull request's own detail: the audited one's, or another's as the listing has it.
+      const listedOne = number === pull.number ? undefined : answers.pulls?.pulls?.find((p) => p.number === number);
+      return answers.pullRequest ?? { status: "complete", pull: listedOne ?? pull };
     },
     async timeline(repository, number) {
       reads.push(["timeline", number]);
