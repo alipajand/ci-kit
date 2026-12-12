@@ -145,7 +145,7 @@ export function openAt(intervals, t) {
 }
 
 /**
- * A pull request's draft history: `{ opening, periods: [{ from, draft, actor }] }`, from its
+ * A pull request's draft history: `{ opening, periods: [{ from, draft, actor }], baseChanged }`, from its
  * current draft state and its `ready_for_review` and `convert_to_draft` events, undone from the
  * current state to find the opening state and replayed forward. Unknown when the timeline isn't
  * complete, the transitions don't alternate, or one comes before the opening.
@@ -181,6 +181,9 @@ export function draftHistory(pull, timeline) {
     opening: draft ? "draft" : "ready",
     periods: Object.freeze(periods.map(Object.freeze)),
     transitions: Object.freeze(transitions.map((event) => Object.freeze({ ...event }))),
+    // Whether the base branch changed after the opening: the REST timeline doesn't say from what,
+    // so the opening's base is then not established (#125 review).
+    baseChanged: read.events.some((event) => event.type === "base_ref_changed"),
   });
 }
 
@@ -204,7 +207,7 @@ export function draftAt(history, t) {
  *
  * `{ status: "complete", head, empty }` when it has; otherwise `unknown`: a listing that isn't
  * complete, an activity type ci-kit doesn't recognize anywhere in it, an existing branch with no
- * retained activity, two newest entries in one second that end differently, or a newest entry
+ * retained activity, entries in the newest second that end differently, or a newest entry
  * that doesn't end at the head (the listing lags, or something moved that it doesn't show).
  */
 export function headCheck(activity, head) {
@@ -217,19 +220,19 @@ export function headCheck(activity, head) {
   if (activity.entries.some((entry) => entry.type === "unrecognized")) {
     return unknown("the head ref's activity holds a type ci-kit doesn't recognize");
   }
-  const [newest, next] = activity.entries;
+  const [newest] = activity.entries;
   if (newest === undefined) {
     return head.absent === true
       ? Object.freeze({ status: "complete", head: null, empty: true })
       : unknown("the branch exists and has no retained activity");
   }
   const ends = (entry) => (entry.type === "branch_deletion" ? null : entry.after);
-  if (
-    next !== undefined &&
-    Math.floor(next.time / 1000) === Math.floor(newest.time / 1000) &&
-    ends(next) !== ends(newest)
-  ) {
-    return unknown("the two newest entries fall in one second and end at different commits");
+  // Every entry in the newest second, not only the next one: GitHub's order within a second isn't
+  // documented, so [A, A, B] and [A, B, A] must be judged alike (#125 review).
+  const second = Math.floor(newest.time / 1000);
+  const sameSecond = activity.entries.filter((entry) => Math.floor(entry.time / 1000) === second);
+  if (sameSecond.some((entry) => ends(entry) !== ends(newest))) {
+    return unknown("entries in one second, the newest, end at different commits");
   }
   const expected = ends(newest);
   const actual = head.absent === true ? null : head.sha;
@@ -463,21 +466,31 @@ export function evaluations(event, context) {
     return [unknown("the taxonomy models no branch deletion or unrecognized activity", { action: null, actor })];
   }
   if (event.kind === "opening") {
+    const which = { action: "pr.open-draft", actor, pull: event.pull.number };
     const head = openingHead(event.pull, context.activity);
-    if (head.status !== "complete")
-      return [unknown(head.reason, { action: "pr.open-draft", actor, pull: event.pull.number })];
+    if (head.status !== "complete") return [unknown(head.reason, which)];
+    // The comparison at the opening needs the base it opened against: today's base is that one
+    // only when the timeline, read completely, shows no base change since (#125 review).
+    const history = context.draftOf?.(event.pull.number);
+    if (history?.status !== "complete") {
+      return [unknown("the pull request's timeline wasn't read, so its opening base isn't established", which)];
+    }
+    if (history.baseChanged === true) {
+      return [
+        unknown("the pull request's base branch changed after it opened, so its opening base isn't established", which),
+      ];
+    }
+    // The target is the opening as it happened: a non-draft opening stays false, and a state that
+    // wasn't established is unknown, never assumed a draft (#125 review).
+    const draft = context.openedAsDraft?.(event.pull);
+    if (typeof draft !== "boolean") {
+      return [unknown("whether the pull request opened as a draft wasn't established", which)];
+    }
     return [
       {
-        action: "pr.open-draft",
-        actor,
-        pull: event.pull.number,
+        ...which,
         objects: { kind: "merge-base", head: head.head, baseRef: event.pull.base.ref, at: event.pull.createdAt },
-        target: {
-          type: "pull-request",
-          number: event.pull.number,
-          draft: true,
-          requestedDraft: context.openedAsDraft?.(event.pull),
-        },
+        target: { type: "pull-request", number: event.pull.number, draft, requestedDraft: draft },
       },
     ];
   }
