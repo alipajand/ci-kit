@@ -459,6 +459,29 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(partial.document.cumulative.decision, undefined);
   });
 
+  // #126 review: step 7 judges the head's tree with the activity's updaters only when the
+  // activity ends at that head.
+  it("leaves the cumulative change unknown when the pull request's head isn't where its branch's activity ends", async () => {
+    const c = scenario();
+    // The detail names C1, read before the agent's push to C2 that the activity and the head show.
+    const { document } = await check(c, {
+      activity: {
+        pull: pullOf(c, { head: c.C1 }),
+        branchActivity: listing(entry(1, 5, "branch_creation", ZERO, c.C1), entry(2, 10, "push", c.C1, c.C2)),
+        heads: { [BRANCH]: c.C2, main: c.M0 },
+      },
+    });
+    assertContract("agent-check", document);
+    assert.deepEqual(
+      byStep(document, 7).map((d) => [d.decision, d.reason]),
+      [["unknown", "the cumulative change isn't judged: the branch's head isn't the pull request's head"]]
+    );
+    assert.equal(document.cumulative.decision, undefined);
+    // Step 6 still judges each push on its own.
+    assert.ok(byStep(document, 6).some((d) => d.event?.kind === "push" && d.decision === "allow"));
+    assert.notEqual(document.verdict, "allow");
+  });
+
   it("is unknown when the pull request itself can't be read", async () => {
     const c = scenario();
     const { exit, document } = await check(c, {
