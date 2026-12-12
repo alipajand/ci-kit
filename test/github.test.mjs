@@ -301,6 +301,30 @@ describe("github", () => {
     assert.throws(() => readBlobAtCommit(root, sha, ":l/package.json"), /is a symbolic link/);
   });
 
+  // CodeRabbit on #133: a gitlink whose commit isn't in the clone is a submodule, not a missing file.
+  it("refuses a submodule at the path whether or not its commit is in the clone", () => {
+    const { root } = repository({ "package.json": "{}" });
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    git("update-index", "--add", "--cacheinfo", `160000,${"e".repeat(40)},app/package.json`);
+    git("update-index", "--add", "--cacheinfo", `160000,${git("rev-parse", "HEAD")},web/package.json`);
+    git(
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "gitlinks"
+    );
+    const sha = git("rev-parse", "HEAD");
+    assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), /isn't a file/);
+    assert.throws(() => readBlobAtCommit(root, sha, "web/package.json"), /isn't a file/);
+    assert.equal(readBlobAtCommit(root, sha, "app/other.json"), null);
+    assert.equal(readBlobAtCommit(root, sha, "package.json/x"), null);
+  });
+
   it("ignores replace refs, so nothing written to the clone can swap the config git reads (#15)", async () => {
     const { root, sha } = repository({ ".github/ci-kit.json": '{"jobs":{"a":{}}}' });
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();

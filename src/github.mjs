@@ -616,20 +616,24 @@ export function pathAtCommit(root, sha, path) {
  */
 export function readBlobAtCommit(root, sha, path) {
   requireCommit(root, sha);
-  const object = `${sha}:${path}`;
-  if (gitRead(root, ["cat-file", "-e", object]).status !== 0) {
+  // The tree entry decides first, whether or not its object is in the clone: absent only when the
+  // lookup succeeds and lists nothing, so a submodule whose commit isn't fetched is refused, not
+  // read as no file (#133 review). Literal: a leading ":" or a "*" isn't pathspec magic.
+  const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path]);
+  if (entry.status !== 0) {
+    throw new Error(`git couldn't read the tree of ${sha.slice(0, 9)}`);
+  }
+  if (entry.stdout === "") {
     return null;
   }
-  // Literal, as cat-file reads it: a leading ":" or a "*" in a workspace path isn't pathspec magic.
-  const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path]);
-  const [mode, type] = entry.status === 0 ? entry.stdout.split("\t")[0].split(" ") : [];
+  const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
   if (mode === "120000") {
     throw new Error(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
   }
-  if (type !== "blob") {
+  if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
     throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file`);
   }
-  const blob = gitRead(root, ["cat-file", "blob", object]);
+  const blob = gitRead(root, ["cat-file", "blob", oid]);
   if (blob.status !== 0) {
     throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
   }
