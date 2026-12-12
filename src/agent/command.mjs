@@ -424,8 +424,14 @@ export async function runAgent({
           )
         );
       }
-      if (document.cumulative?.base?.sha)
+      // Whether step 7 judged the change, apart from the base it read: a base read but not
+      // confirmed, or a change left unknown, wasn't evaluated against it (#126 review).
+      if (document.cumulative?.decision === "evaluated" && document.cumulative.base?.sha)
         out(printable(`  step 7 evaluated against the current base ${document.cumulative.base.sha}`));
+      else if (document.cumulative?.decision === "opening")
+        out("  step 7: no agent push landed while the pull request was open; the opening's decision stands");
+      else if (document.cumulative?.base?.sha)
+        out(printable(`  step 7 not evaluated (the current base read was ${document.cumulative.base.sha})`));
       for (const text of document.notes) out(`  note: ${printable(text)}`);
     }
     return exit;
