@@ -229,9 +229,11 @@ export function pullOf(raw, repositoryId) {
     head: { ref: raw.head.ref, sha: raw.head.sha, repositoryId: raw.head.repo?.id ?? null },
     base: { ref: raw.base.ref, sha: raw.base.sha, repositoryId: raw.base.repo?.id ?? null },
     body: typeof raw.body === "string" ? raw.body : raw.body === null ? "" : null,
-    labels: Array.isArray(raw.labels)
-      ? raw.labels.map((label) => label?.name).filter((n) => typeof n === "string")
-      : null,
+    // A label without a name is a label that wasn't read: the list is unknown (null), never shorter.
+    labels:
+      Array.isArray(raw.labels) && raw.labels.every((label) => typeof label?.name === "string")
+        ? raw.labels.map((label) => label.name)
+        : null,
     sameRepository: raw.head.repo?.id === repositoryId && raw.base.repo?.id === repositoryId,
   };
 }
@@ -243,6 +245,23 @@ export function pullOf(raw, repositoryId) {
 export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
   const list = (path, repository, options = {}) =>
     listAll(path, { token, get: page, repositoryId: repository.id, ...options });
+  // A listing by name is bound to the numeric id only once the name is read to be that id: a
+  // renamed or replaced repository would otherwise answer for it. One read per repository and
+  // reader; null when it is, else the reason (#124 review).
+  const confirmations = new Map();
+  const confirm = (repo) => {
+    const key = `${repo.id}:${repo.name.toLowerCase()}`;
+    if (!confirmations.has(key)) {
+      confirmations.set(
+        key,
+        get(`/repos/${segments(repo.name)}`, token).then(
+          (body) => (body?.id === repo.id ? null : "the repository's id isn't the one the evidence is bound to"),
+          (error) => `the repository wasn't read (${failure(error)})`
+        )
+      );
+    }
+    return confirmations.get(key);
+  };
 
   return {
     /**
@@ -281,8 +300,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
         throw new Error("refusing a ref that isn't a plain branch ref");
       }
       const query = ref === null ? "" : `?ref=${encodeQueryValue(ref)}`;
-      const listing = await list(`/repos/${segments(repo.name)}/activity${query}`, repo);
       const answer = { repository: repo, ref, entries: [], unrecognized: 0, ties: 0 };
+      const mismatch = await confirm(repo);
+      if (mismatch) return { ...answer, status: "unknown", reason: mismatch };
+      const listing = await list(`/repos/${segments(repo.name)}/activity${query}`, repo);
       if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
       const seen = new Set();
       let previous = null;
@@ -388,8 +409,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
     async timeline(repository, number) {
       const repo = binding(repository);
       if (!positiveId(number)) throw new Error("refusing a pull request number that isn't positive");
-      const listing = await list(`/repos/${segments(repo.name)}/issues/${number}/timeline`, repo);
       const answer = { repository: repo, number, events: [], unrecognized: [] };
+      const mismatch = await confirm(repo);
+      if (mismatch) return { ...answer, status: "unknown", reason: mismatch };
+      const listing = await list(`/repos/${segments(repo.name)}/issues/${number}/timeline`, repo);
       if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
       const ids = new Set();
       for (const raw of listing.items) {
@@ -415,8 +438,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
     async reviews(repository, number) {
       const repo = binding(repository);
       if (!positiveId(number)) throw new Error("refusing a pull request number that isn't positive");
-      const listing = await list(`/repos/${segments(repo.name)}/pulls/${number}/reviews`, repo);
       const answer = { repository: repo, number, reviews: [] };
+      const mismatch = await confirm(repo);
+      if (mismatch) return { ...answer, status: "unknown", reason: mismatch };
+      const listing = await list(`/repos/${segments(repo.name)}/pulls/${number}/reviews`, repo);
       if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
       const ids = new Set();
       for (const raw of listing.items) {
@@ -440,8 +465,10 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
     async pullCommits(repository, number) {
       const repo = binding(repository);
       if (!positiveId(number)) throw new Error("refusing a pull request number that isn't positive");
-      const listing = await list(`/repos/${segments(repo.name)}/pulls/${number}/commits`, repo);
       const answer = { repository: repo, number, commits: [] };
+      const mismatch = await confirm(repo);
+      if (mismatch) return { ...answer, status: "unknown", reason: mismatch };
+      const listing = await list(`/repos/${segments(repo.name)}/pulls/${number}/commits`, repo);
       if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
       if (listing.items.length >= PULL_COMMITS_CAP) {
         return {
@@ -450,10 +477,13 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
           reason: `GitHub lists at most ${PULL_COMMITS_CAP} commits of a pull request`,
         };
       }
+      const shas = new Set();
       for (const raw of listing.items) {
         if (!COMMIT.test(raw?.sha ?? "") || typeof raw?.commit?.message !== "string") {
           return { ...answer, status: "unknown", reason: "a commit is malformed" };
         }
+        if (shas.has(raw.sha)) return { ...answer, status: "unknown", reason: "a commit is listed twice" };
+        shas.add(raw.sha);
         answer.commits.push({
           sha: raw.sha,
           message: raw.commit.message,
@@ -478,8 +508,14 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
           token
         );
         if (body?.user?.id !== reviewer.id) return "unknown";
-        if (["admin", "maintain", "write"].includes(body?.role_name ?? body?.permission)) return true;
-        return ["read", "triage", "none"].includes(body?.role_name ?? body?.permission) ? false : "unknown";
+        // The base permission decides write access first: a custom role keeps its base level
+        // (#124 review). A custom role on a read base stays unknown.
+        const base = body?.permission;
+        const role = body?.role_name ?? null;
+        if (["admin", "write"].includes(base) || ["admin", "maintain", "write"].includes(role)) return true;
+        if (["read", "none"].includes(base) && (role === null || ["read", "triage", "none"].includes(role)))
+          return false;
+        return "unknown";
       } catch (error) {
         return error?.status === 404 ? false : "unknown";
       }
