@@ -83,7 +83,8 @@ export function classifyIdentity(subject, { current, history, mappings = new Map
   }
   const formerKeys = new Set();
   const conflicted = new Set(history?.conflicts ?? []);
-  let touchesConflict = false;
+  // An account id a conflicting App or user entry named in any version (#122 review).
+  let touchesConflict = !isApp && (history?.conflictAccounts ?? []).includes(id);
   for (const identity of history?.identities ?? []) {
     const key = identity.type === "app" ? appKey(identity.appId) : userKey(identity.userId);
     const names = isApp
@@ -196,21 +197,25 @@ const AGENT_ROLES = new Set(["current-agent", "former-agent", "agent-unmatched"]
 
 /**
  * The pull request's classification from its identities' roles (`classifyIdentity`), whether
- * every listing they came from was complete, and its attribution (`attributionOf`):
+ * every listing they came from was complete, the grants file's history the roles were classified
+ * with (`loadGrantsHistory`), and its attribution (`attributionOf`):
  *
  * - `agent`: some identity is a current or former agent, or agent-linked. `complete` is false
- *   when another identity or a listing couldn't be read, so later steps report `unknown`.
+ *   when another identity, a listing or the history couldn't be read, so later steps report
+ *   `unknown`: a caller must read `complete` as well as the classification.
  * - `unknown`: no identity is an agent, and one couldn't be classified, a listing (the pushes,
  *   the commits) wasn't complete, or attribution couldn't be read. Never `not-applicable`.
  * - `agent-claimed`: every identity is a person's, and attribution names an agent.
  * - `not-applicable`: every identity is a person's, every listing was complete, and attribution
  *   names none.
  */
-export function classifyPullRequest({ roles, complete, attribution }) {
+export function classifyPullRequest({ roles, complete, attribution, history }) {
   const list = Array.isArray(roles) ? roles : [];
   const agents = list.filter((role) => AGENT_ROLES.has(role?.role));
   const unread = list.filter((role) => role?.role === "unknown" || role?.role === "agent-unmatched");
-  const listed = complete === true && Array.isArray(roles);
+  // A history that wasn't read completely leaves an agent found in it an agent, and the result
+  // incomplete (#122 review). No authenticated identity at all is never complete.
+  const listed = complete === true && Array.isArray(roles) && list.length > 0 && history?.status === "complete";
   const summary = (classification, reason) =>
     Object.freeze({
       classification,
@@ -221,6 +226,12 @@ export function classifyPullRequest({ roles, complete, attribution }) {
     });
   if (agents.length > 0) {
     return summary("agent", "an authenticated identity is a current, former or unmatched agent");
+  }
+  if (list.length === 0) {
+    return summary("unknown", "no authenticated identity was read");
+  }
+  if (history?.status !== "complete") {
+    return summary("unknown", "the grants file's history wasn't read completely");
   }
   if (!listed) {
     return summary("unknown", "an identity listing wasn't read completely");
@@ -233,9 +244,6 @@ export function classifyPullRequest({ roles, complete, attribution }) {
   }
   if (attribution?.claimed !== false) {
     return summary("unknown", "attribution couldn't be read completely");
-  }
-  if (list.length === 0) {
-    return summary("unknown", "no authenticated identity was read");
   }
   return summary("not-applicable", "every authenticated identity is a person's, and nothing claims an agent");
 }

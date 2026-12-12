@@ -1086,18 +1086,21 @@ export function followPath(path, next, { repositoryId = null, perPage = PAGE_LIM
   if (!sameRepository) {
     return null;
   }
+  // The decoded key and value pairs, sorted, compared as pairs: joining them as text would let
+  // `ref=main&actor=1` equal one filter whose value is `1&ref=main` (#122 review).
   const filters = (params) =>
-    [...params]
-      .filter(([key]) => key !== "per_page" && !POSITION_KEYS.includes(key))
-      .map(([key, value]) => `${key}=${value}`)
-      .sort();
+    JSON.stringify(
+      [...params]
+        .filter(([key]) => key !== "per_page" && !POSITION_KEYS.includes(key))
+        .sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0))
+    );
   const params = url.searchParams;
   const positions = POSITION_KEYS.filter((key) => params.has(key));
   if (
     positions.length !== 1 ||
     params.getAll(positions[0]).length !== 1 ||
     params.getAll("per_page").join() !== String(perPage) ||
-    filters(params).join("&") !== filters(new URLSearchParams(query)).join("&")
+    filters(params) !== filters(new URLSearchParams(query))
   ) {
     return null;
   }
@@ -1140,10 +1143,16 @@ export async function listAll(
       };
     }
     const list = key ? page?.body?.[key] : page?.body;
-    if (!Array.isArray(list) || (page.next !== null && typeof page.next !== "string")) {
+    // A page longer than the size asked for isn't the listing's: spreading a very long one would
+    // also throw outside this function's answers (#122 review).
+    if (
+      !Array.isArray(list) ||
+      list.length > PAGE_LIMITS.perPage ||
+      (page.next !== null && typeof page.next !== "string")
+    ) {
       return { items, complete: false, pages, reason: "malformed-page" };
     }
-    items.push(...list);
+    for (const item of list) items.push(item);
     if (page.next === null) {
       return { items, complete: true, pages };
     }
