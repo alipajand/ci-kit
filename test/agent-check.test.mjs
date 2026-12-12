@@ -1107,6 +1107,47 @@ describe("ci-kit agent check: each pull request's own kind", () => {
     assert.match(unknown.reason, /^pull request #8's declared kind isn't established/);
   });
 
+  it("is unknown for a push whose open pull requests' declarations changed while they were read", async () => {
+    const c = scenario();
+    // The audited #7's detail declares documentation, but both listings, read later, show it
+    // declaring code, beside #8's documentation: the two never agreed at one moment.
+    const own = pullOf(c);
+    const code = { ...own, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] };
+    const second = pullOf(c, { number: 8, createdAt: T(8) });
+    const { document, exit } = await check(c, {
+      activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [code, second] } },
+    });
+    const push = pushOf(document);
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization, push.reason],
+      [
+        "unknown",
+        "open-pull-requests",
+        null,
+        "the push's kind isn't established: pull request #7's declarations changed while they were read",
+      ]
+    );
+    assert.notEqual(document.verdict, "allow");
+    assert.equal(exit, 1);
+    // Another pull request's declaration that changed between the two listings does the same.
+    const changed = await check(c, {
+      activity: {
+        ...shared(c, {}),
+        pullsAgain: {
+          status: "complete",
+          reason: null,
+          pulls: [own, { ...second, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] }],
+        },
+      },
+    });
+    assert.equal(
+      pushOf(changed.document).reason,
+      "the push's kind isn't established: pull request #8's declarations changed while they were read"
+    );
+    // Declarations that held across the reads still decide it.
+    assert.deepEqual([pushOf((await check(c, { activity: shared(c, {}) })).document).decision], ["allow"]);
+  });
+
   // #126 review: an opener that can't be read hides only its own pull request's decisions.
   it("keeps judging the branch when another pull request's opener can't be read", async () => {
     const c = scenario();
@@ -1609,6 +1650,28 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
         JSON.stringify(changed.document.decisions)
       );
     }
+  });
+
+  // #126 review: and on the audited pull request's detail agreeing with both listings.
+  it("is unknown, never not-applicable, when the detail disagrees with both listings on the draft state", async () => {
+    const c = scenario();
+    const own = personal(c).pull;
+    // Read as a draft, then marked ready by a person before either listing.
+    const ready = { status: "complete", reason: null, pulls: [{ ...own, draft: false }] };
+    const { exit, document } = await check(c, {
+      activity: { ...personal(c), pull: { ...own, draft: true }, pulls: ready },
+    });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.deepEqual(
+      byStep(document, 5).map((d) => d.reason),
+      [
+        "every identity read is a person's, but the pull request's detail and the branch's listing disagree on its draft state",
+      ]
+    );
+    // Reads that agree stay eligible.
+    const agreed = await check(c, { activity: { ...personal(c), pull: { ...own, draft: false }, pulls: ready } });
+    assert.deepEqual([agreed.document.verdict, agreed.exit], ["not-applicable", 0]);
   });
 
   // N3: a listing without the audited pull request doesn't describe it.
