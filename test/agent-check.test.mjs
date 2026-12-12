@@ -656,6 +656,34 @@ describe("ci-kit agent check: step 4, the declared kind", () => {
       assert.match(kind.reason, reason);
     }
     assert.equal(declaredKind({ body: null, labels: [] }).status, "unknown");
+  });
+
+  // CodeRabbit, #126: every declaration line counts, a malformed one included, before the one value
+  // is validated.
+  it("counts every ci-kit-kind: line, an empty or multi-word one included", () => {
+    const label = ["ci-kit/kind:documentation"];
+    for (const body of [
+      "ci-kit-kind: documentation\nci-kit-kind:\n",
+      "ci-kit-kind: documentation\nci-kit-kind: \t\n",
+      "ci-kit-kind: documentation\nci-kit-kind: code review\n",
+      "ci-kit-kind: two words\nci-kit-kind: documentation\n",
+    ]) {
+      const kind = declaredKind(pull(body, label));
+      assert.equal(kind.status, "deny", JSON.stringify(body));
+      assert.match(kind.reason, /more than one ci-kit-kind: line/);
+    }
+    for (const body of ["ci-kit-kind:\n", "ci-kit-kind: documentation code\n"]) {
+      const kind = declaredKind(pull(body, label));
+      assert.equal(kind.status, "deny", JSON.stringify(body));
+      assert.match(kind.reason, /doesn't name a single kind/);
+    }
+    for (const body of [
+      "ci-kit-kind: documentation\n",
+      "ci-kit-kind:documentation",
+      "ci-kit-kind: documentation \r\n",
+    ]) {
+      assert.deepEqual(declaredKind(pull(body, label)), { status: "complete", kind: "documentation", reason: null });
+    }
     assert.equal(declaredKind({ body: "", labels: null }).status, "unknown");
   });
 
@@ -664,6 +692,54 @@ describe("ci-kit agent check: step 4, the declared kind", () => {
     const { exit, document } = await check(c, { activity: { pull: pullOf(c, { body: "No kind.\n" }) } });
     assert.equal(exit, 1);
     assert.equal(byStep(document, 4)[0].decision, "deny");
+  });
+});
+
+// CodeRabbit, #126 (architecture B): a push to a shared head is judged against every pull request
+// open when it landed, each with its own declared kind, never the audited one's.
+describe("ci-kit agent check: each pull request's own kind", () => {
+  function shared(c, other) {
+    const own = pullOf(c);
+    const second = pullOf(c, { number: 8, createdAt: T(8), ...other });
+    return { pull: own, pulls: { status: "complete", reason: null, pulls: [own, second] } };
+  }
+  // The pull request a decision judges: its record's target, or for an unknown one its reason.
+  const judges = (d, n) => (d.authorization ? d.authorization.target?.number === n : n === 8 && /#8's/.test(d.reason));
+  const decision = (document, kind, action, n) =>
+    byStep(document, 6).find((d) => d.event.kind === kind && d.action === action && judges(d, n));
+
+  it("binds another pull request's update and opening to that pull request's declared kind", async () => {
+    const c = scenario();
+    const { document } = await check(c, {
+      activity: shared(c, { body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] }),
+    });
+    for (const [kind, action] of [
+      ["opening", "pr.open-draft"],
+      ["push", "pr.update-draft"],
+    ]) {
+      const theirs = decision(document, kind, action, 8);
+      assert.deepEqual(
+        [theirs.decision, theirs.authorization.reason, theirs.authorization.kind],
+        ["deny", "kind-not-granted", "code"],
+        kind
+      );
+      // The audited pull request's own decisions keep its kind.
+      assert.equal(decision(document, kind, action, 7).decision, "allow", kind);
+    }
+  });
+
+  it("is unknown for another pull request whose kind can't be established", async () => {
+    const c = scenario();
+    const { document } = await check(c, { activity: shared(c, { body: "No kind.\n", labels: [] }) });
+    for (const [kind, action] of [
+      ["opening", "pr.open-draft"],
+      ["push", "pr.update-draft"],
+    ]) {
+      const theirs = decision(document, kind, action, 8);
+      assert.equal(theirs.decision, "unknown", kind);
+      assert.match(theirs.reason, /#8's declared kind isn't established: no ci-kit-kind: line/);
+    }
+    assert.notEqual(document.verdict, "allow");
   });
 });
 

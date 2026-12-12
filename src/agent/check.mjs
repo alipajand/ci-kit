@@ -55,7 +55,10 @@ export const CHECK_CONTRACT = "ci-kit.agent-check/v1";
 /** The most pull requests one head branch may have before the audit is `unknown`. */
 export const CHECK_LIMITS = Object.freeze({ pulls: 50 });
 
-const KIND_LINE = /^ci-kit-kind:[ \t]*([^\s]+)[ \t]*$/gm;
+/** Every `ci-kit-kind:` declaration line, whatever follows it: each one counts (#126 review). */
+const KIND_LINE = /^ci-kit-kind:(.*)$/gm;
+/** One declaration's value: a single word, with spaces, tabs and a CRLF's carriage return around it. */
+const KIND_VALUE = /^[ \t]*([^\s]+)[ \t\r]*$/;
 const KIND_LABEL = "ci-kit/kind:";
 
 /**
@@ -68,17 +71,24 @@ export function declaredKind(pull) {
   if (typeof pull?.body !== "string" || !Array.isArray(pull?.labels)) {
     return { status: "unknown", kind: null, reason: "the pull request's body or labels weren't read" };
   }
-  const lines = [...pull.body.matchAll(KIND_LINE)].map((match) => match[1]);
+  // Count every declaration line first, an empty or multi-word one included, so a malformed
+  // second declaration can't leave the other standing alone.
+  const declared = [...pull.body.matchAll(KIND_LINE)].map((match) => match[1]);
   const labels = pull.labels
     .filter((label) => label.startsWith(KIND_LABEL))
     .map((label) => label.slice(KIND_LABEL.length));
-  if (lines.length !== 1) {
+  if (declared.length !== 1) {
     return {
       status: "deny",
       kind: null,
-      reason: lines.length === 0 ? "no ci-kit-kind: line in the body" : "more than one ci-kit-kind: line",
+      reason: declared.length === 0 ? "no ci-kit-kind: line in the body" : "more than one ci-kit-kind: line",
     };
   }
+  const value = KIND_VALUE.exec(declared[0]);
+  if (value === null) {
+    return { status: "deny", kind: null, reason: "the ci-kit-kind: line doesn't name a single kind" };
+  }
+  const lines = [value[1]];
   if (labels.length !== 1) {
     return {
       status: "deny",
@@ -353,13 +363,23 @@ export async function agentCheck({
   if (own.draft.status !== "complete") unknownDecision(5, own.draft.reason);
 
   const implementation = verifierImplementation(env);
-  const evaluate = (action, actor, target, objects) =>
+  const evaluate = (action, actor, target, objects, declared = kind) =>
     authorize(
       policy,
       { repository: { id: repo.id }, actor: actor ?? undefined, target, configPath },
-      { action, kind: kind.kind ?? undefined, objects },
+      { action, kind: declared.kind ?? undefined, objects },
       { implementation }
     );
+  // The kind a pull request's authorization is bound to: the declarations of the pull request it
+  // judges, read from the listing as the audited one's are from its detail, never the audited
+  // pull request's for another one (#126 review).
+  const kindOf = (n) => {
+    if (n === undefined || n === number) return kind;
+    const item = listed.find((p) => p.number === n);
+    return item === undefined
+      ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
+      : declaredKind(item);
+  };
 
   // Step 6: the head check, then each agent event.
   const head = sameRepository
@@ -494,6 +514,15 @@ export async function agentCheck({
           unknownDecision(6, "the agent identity matches no single entry", shown);
           continue;
         }
+        const declared = kindOf(evaluation.pull);
+        if (declared !== kind && declared.status !== "complete") {
+          unknownDecision(
+            6,
+            `pull request #${evaluation.pull}'s declared kind isn't established: ${declared.reason}`,
+            shown
+          );
+          continue;
+        }
         const objects = await resolve(evaluation.objects);
         let target = evaluation.target;
         if (evaluation.action === "pr.update-draft") {
@@ -516,7 +545,7 @@ export async function agentCheck({
           });
           continue;
         }
-        const record = evaluate(evaluation.action, actor, target, objects);
+        const record = evaluate(evaluation.action, actor, target, objects, declared);
         decisions.push({
           ...shown,
           ...decisionOf(record),
