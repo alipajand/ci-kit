@@ -595,6 +595,44 @@ describe("agent revalidation: after a write", () => {
     assert.equal(cleared.decision, "allow", JSON.stringify(cleared.reasons));
   });
 
+  it("keeps the replay's permanent block beside an unattributed landing (#127 review)", async () => {
+    // The agent deleted its branch (an event with no commit: a permanent block), and a person
+    // created the name again at the expected head: the landing isn't the agent's.
+    const c = ready();
+    const branchActivity = listing(
+      entry(1, 5, "branch_creation", ZERO, c.C1),
+      entry(2, 10, "push", c.C1, c.C2),
+      entry(3, 11, "branch_deletion", c.C2, ZERO),
+      entry(4, 12, "branch_creation", ZERO, c.C2, PERSON)
+    );
+    const result = await confirmed(c, { activity: { branchActivity } });
+    assert.deepEqual([result.decision, result.retry, result.permanent], ["deny", false, true]);
+    assert.ok(result.blocks.some((block) => block.clearance.permanent === true));
+    assert.ok(result.checks.some((check) => check.check === "landing" && check.decision === "unknown"));
+  });
+
+  it("is unknown, to retry, never a block, when the base at a landing can't be read (#127 review)", async () => {
+    // main's entry before the agent's push names a commit the clone doesn't have.
+    const c = ready();
+    const missing = "f".repeat(40);
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, missing, PERSON, "refs/heads/main")
+    );
+    for (const result of [
+      await run(c, { activity: { mainActivity, heads: { [BRANCH]: c.C2, main: missing } } }),
+      await confirmed(c, { activity: { mainActivity, heads: { [BRANCH]: c.C2, main: missing } } }),
+    ]) {
+      assert.deepEqual(
+        [result.decision, result.retry, result.permanent],
+        ["unknown", true, false],
+        JSON.stringify(result.reasons)
+      );
+      assert.ok(result.blocks.every((block) => block.event?.kind !== "landing"));
+      assert.match(result.reasons.join("\n"), /couldn't be read/);
+    }
+  });
+
   it("confirms only a head this agent's own push left (#127 review)", async () => {
     const c = ready();
     // A person's creation and a person's push to the expected head, no pull request.

@@ -509,6 +509,7 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
     });
     return found.status === "complete" && typeof found.tip === "string" ? found.tip : null;
   };
+  const unreadLandings = [];
   for (const event of events.events) {
     if (event.kind !== "push" || typeof event.entry?.after !== "string") continue;
     const open = pullsAt(pulls, intervalsOf, event.entry.time);
@@ -521,6 +522,23 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
       if (item === undefined || declared.status !== "complete") continue;
       const tip = landingBase(item.base?.ref, event.entry.time);
       const objects = tip === null ? "unknown" : objectsFor(tip, event.entry.after);
+      // A comparison that couldn't be read is a check to retry, never a block: only a deny from a
+      // base that was read stops the branch until it is acknowledged (#127 review).
+      if (objects === "unknown") {
+        unreadLandings.push({
+          check: "landing",
+          pull: number,
+          action: "pr.update-draft",
+          decision: "unknown",
+          withinCurrentGrant: null,
+          reason:
+            tip === null
+              ? `pull request #${number}'s base when activity ${event.entry.id} landed can't be established`
+              : `the change from pull request #${number}'s base at the landing, ${tip}, to ${event.entry.after} couldn't be read`,
+          authorization: null,
+        });
+        continue;
+      }
       const target = {
         type: "pull-request",
         number,
@@ -553,7 +571,7 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
       blocks.push(block);
     }
   }
-  return { status: "complete", blocks };
+  return { status: "complete", blocks, unread: unreadLandings };
 }
 
 /**
@@ -635,7 +653,7 @@ export async function revalidate({
   }
   const { repo, pulls, evaluate } = state;
   const objectsFor = state.objectReaderOf(root);
-  const checks = [];
+  const checks = [...replay.unread];
   const baseRef = write.type === "open" ? write.base : state.defaultBranch;
   const tip = await headOf(readers, repo, baseRef);
   const fromBase = async (head) => {
@@ -781,7 +799,7 @@ export async function confirm({
   // The branch state confirms the write only through the entry for this agent's push (#127 review).
   const landing = landingOf(state, actor);
   const objectsFor = state.objectReaderOf(root);
-  const checks = [];
+  const checks = [...replay.unread];
   // An unattributed landing is an unknown check beside the replay's blocks, which keep their own
   // recovery (a permanent block stays permanent), never an answer that drops them (#127 review).
   if (landing.status !== "complete") {
