@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { execNpm } from "../src/pack.mjs";
@@ -33,15 +34,51 @@ function expectedFiles() {
 
 describe("the repository's ignore rules", () => {
   // A worktree that links node_modules to another checkout's has a symbolic link there, not a
-  // directory. "node_modules/" matches only a directory, so such a link was once committed.
-  it("ignore node_modules as a directory and as a symbolic link, at the root and below", () => {
-    for (const path of ["node_modules", "node_modules/", "test/fixtures/x/node_modules"]) {
-      const out = execFileSync("git", ["check-ignore", "--no-index", "--verbose", "--", path], {
-        cwd: ROOT,
-        encoding: "utf8",
-      });
-      assert.match(out, /^\.gitignore:\d+:node_modules\t/, path);
+  // directory. "node_modules/" matches only a directory, so such a link was once committed. Each
+  // case is its own temporary repository with this .gitignore, so the checkout's own node_modules
+  // (a directory or a link) never changes what git is asked.
+  // Git runs without the caller's GIT_* variables, which could point it at another repository.
+  const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const ignoredBy = (kind) => {
+    const root = mkdtempSync(join(tmpdir(), `ci-kit-ignore-${kind}-`));
+    const target = mkdtempSync(join(tmpdir(), "ci-kit-ignore-target-"));
+    try {
+      execFileSync("git", ["init", "-q", root], { env: GIT_ENV });
+      copyFileSync(join(ROOT, ".gitignore"), join(root, ".gitignore"));
+      const nested = join(root, "test", "fixtures", "x");
+      mkdirSync(nested, { recursive: true });
+      if (kind === "directory") {
+        mkdirSync(join(root, "node_modules"));
+        mkdirSync(join(nested, "node_modules"));
+      } else {
+        symlinkSync(target, join(root, "node_modules"));
+        symlinkSync(target, join(nested, "node_modules"));
+      }
+      const paths = [
+        "node_modules",
+        "test/fixtures/x/node_modules",
+        ...(kind === "directory" ? ["node_modules/"] : []),
+      ];
+      return paths.map((path) => [
+        path,
+        execFileSync("git", ["-c", "core.excludesFile=", "check-ignore", "--verbose", "--", path], {
+          cwd: root,
+          env: GIT_ENV,
+          encoding: "utf8",
+        }),
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(target, { recursive: true, force: true });
     }
+  };
+
+  it("ignore node_modules as a directory, at the root and below", () => {
+    for (const [path, out] of ignoredBy("directory")) assert.match(out, /^\.gitignore:\d+:node_modules\t/, path);
+  });
+
+  it("ignore node_modules as a symbolic link, at the root and below", () => {
+    for (const [path, out] of ignoredBy("link")) assert.match(out, /^\.gitignore:\d+:node_modules\t/, path);
   });
 });
 
