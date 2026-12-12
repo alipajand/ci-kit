@@ -34,8 +34,9 @@ import { readToml } from "../src/discover.mjs";
 import { planJobs, selectJobs } from "../src/plan.mjs";
 import { ownersOf } from "../src/workspaces.mjs";
 import { pullRequestCheckout } from "./cli.mjs";
+import { migratedFixture } from "./helpers.mjs";
 
-const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
+const ECOSYSTEMS = migratedFixture("ecosystems");
 const golden = (id) => JSON.parse(readFileSync(join(ECOSYSTEMS, `${id}.expected.json`), "utf8"));
 const includeOf = (id) => loadConfig(join(ECOSYSTEMS, id)).components.find((item) => item.adapter === id).include;
 const scanOf = (id, reader) => ({
@@ -3059,6 +3060,7 @@ describe("docker adapter review fixes", () => {
       [".dockerignore", "Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "package.json", "tsconfig.json"]
     );
     const config = normalizeConfig({
+      version: 1,
       components: ["docker"],
       jobs: { image: { workspaces: ["api"] }, node: { paths: ["package.json"] } },
     });
@@ -3463,6 +3465,7 @@ describe("terraform adapter review fixes", () => {
     assert.deepEqual(got.inputs, [{ dir: "app", path: "settings.json" }]);
     assert.deepEqual(got.unknown, []);
     const config = normalizeConfig({
+      version: 1,
       components: [{ adapter: "terraform", include: ["app"] }],
       jobs: { app: { workspaces: ["app"] }, settings: { paths: ["settings.json"] } },
     });
@@ -3519,6 +3522,7 @@ describe("terraform adapter review fixes", () => {
       { dir: "", path: "versions.tf" },
     ]);
     const config = normalizeConfig({
+      version: 1,
       components: ["terraform"],
       jobs: { root: { workspaces: ["."] }, lint: { paths: ["*.tf"] } },
     });
@@ -3526,7 +3530,7 @@ describe("terraform adapter review fixes", () => {
     const plan = planJobs(config, { event: "pull_request", changedFiles: ["main.tf"], workspaces: graph.components });
     assert.equal(plan.mode, "impact");
     assert.deepEqual(plan.jobs, { root: true, lint: true });
-    const unmapped = normalizeConfig({ components: ["terraform"], jobs: { root: { workspaces: ["."] } } });
+    const unmapped = normalizeConfig({ version: 1, components: ["terraform"], jobs: { root: { workspaces: ["."] } } });
     assert.equal(
       planJobs(unmapped, { event: "pull_request", changedFiles: ["main.tf"], workspaces: graph.components }).mode,
       "full",
@@ -3537,6 +3541,7 @@ describe("terraform adapter review fixes", () => {
 
 describe("component graphs in the plan", () => {
   const config = normalizeConfig({
+    version: 1,
     components: ["python"],
     jobs: { api: { workspaces: ["api"] }, lib: { workspaces: ["lib"] }, rest: { workspaces: ["*"] } },
   });
@@ -3617,7 +3622,7 @@ describe("component graphs in the plan", () => {
 });
 
 describe("the components config key", () => {
-  const base = { jobs: { a: { paths: ["a/**"] } } };
+  const base = { version: 1, jobs: { a: { paths: ["a/**"] } } };
   const components = (value) => normalizeConfig({ ...base, components: value }).components;
 
   it("defaults to none, so a config without it reads as before", () => {

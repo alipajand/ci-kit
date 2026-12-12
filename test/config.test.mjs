@@ -3,10 +3,17 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { knownJobs, loadConfig, normalizeConfig, parseConfig, repositoryPath } from "../src/config.mjs";
+import {
+  MISSING_VERSION,
+  knownJobs,
+  loadConfig,
+  normalizeConfig,
+  parseConfig,
+  repositoryPath,
+} from "../src/config.mjs";
 import { CONFIG } from "./helpers.mjs";
 
-const base = { jobs: { test: { paths: ["src/**"] } } };
+const base = { version: 1, jobs: { test: { paths: ["src/**"] } } };
 
 describe("config", () => {
   it("fills in the defaults", () => {
@@ -35,16 +42,38 @@ describe("config", () => {
     assert.equal(CONFIG.manual.pinnedSha, true);
   });
 
-  it("reads a config without a version as version 1, and one with version 1 the same way", () => {
+  it("refuses a config without a version, pointing to the migration (2.0, #44)", () => {
     assert.equal(normalizeConfig(base).version, 1);
-    assert.deepEqual(normalizeConfig({ ...base, version: 1 }), normalizeConfig(base));
+    const { version, ...legacy } = base;
+    assert.equal(version, 1);
+    for (const run of [() => normalizeConfig(legacy), () => parseConfig(JSON.stringify(legacy))]) {
+      assert.throws(run, { message: `ci-kit config: ${MISSING_VERSION}` });
+    }
+    assert.match(MISSING_VERSION, /ci-kit migrate/);
+    assert.match(MISSING_VERSION, /docs\/MIGRATING-2\.0\.md/);
     assert.throws(() => normalizeConfig({ ...base, version: 2 }), /version 2 isn't supported/);
+  });
+
+  it("holds every config to the schema, with no lenient legacy reading (2.0)", () => {
+    for (const [raw, message] of [
+      [{ ...base, markdownOnly: { exclude: [], typo: 1 } }, /markdownOnly has unknown key "typo"/],
+      [{ ...base, release: { jobs: [], typo: 1 } }, /release has unknown key "typo"/],
+      [{ ...base, release: [] }, /release must be/],
+      [{ ...base, manual: { pinnedSha: "yes" } }, /manual.pinnedSha must be a boolean/],
+      [{ ...base, manual: { event: "" } }, /manual.event must be an event name/],
+      [{ ...base, lint: null }, /lint must be/],
+      [{ ...base, lint: { ignore: {}, typo: 1 } }, /lint has unknown key "typo"/],
+      [{ ...base, jobs: { test: { paths: null, workspaces: ["a"] } } }, /jobs.test.paths must be a list/],
+      [{ ...base, remerge: { workflow: "ci.yml", typo: 1 } }, /remerge has unknown key "typo"/],
+    ]) {
+      assert.throws(() => normalizeConfig(raw), message, JSON.stringify(raw));
+    }
   });
 
   it("refuses a __proto__ job instead of dropping it", () => {
     for (const text of [
-      '{"jobs":{"__proto__":{"paths":["src/**"]}}}',
-      '{"jobs":{"test":{"paths":["src/**"]},"__proto__":{"paths":["x/**"]}}}',
+      '{"version":1,"jobs":{"__proto__":{"paths":["src/**"]}}}',
+      '{"version":1,"jobs":{"test":{"paths":["src/**"]},"__proto__":{"paths":["x/**"]}}}',
     ]) {
       assert.throws(() => parseConfig(text), /job id "__proto__" must be a workflow job id/);
     }
@@ -53,15 +82,8 @@ describe("config", () => {
   it("reads a draft profile, and defaults to none", () => {
     assert.equal(normalizeConfig(base).draft, false);
     assert.equal(normalizeConfig({ ...base, draft: false }).draft, false);
-    const two = { jobs: { a: { paths: ["a/**"] }, b: { paths: ["b/**"] } } };
+    const two = { version: 1, jobs: { a: { paths: ["a/**"] }, b: { paths: ["b/**"] } } };
     assert.deepEqual(normalizeConfig({ ...two, draft: { jobs: ["b"] } }).draft, { jobs: ["b"] });
-    // Held to the schema with or without a version: new in 1.6.0.
-    for (const raw of [
-      { ...two, draft: { jobs: ["b"] } },
-      { ...two, version: 1, draft: { jobs: ["b"] } },
-    ]) {
-      assert.deepEqual(normalizeConfig(raw).draft, { jobs: ["b"] });
-    }
   });
 
   it("turns markdownOnly: true into no exclusions", () => {
@@ -69,13 +91,13 @@ describe("config", () => {
   });
 
   const invalid = [
-    [{}, /jobs must be an object/],
-    [{ jobs: {} }, /at least one planned job/],
-    [{ jobs: { test: {} } }, /selects nothing/],
-    [{ jobs: { test: { paths: ["x"], other: 1 } } }, /unknown key "other"/],
+    [{ version: 1 }, /jobs must be an object/],
+    [{ version: 1, jobs: {} }, /at least one planned job/],
+    [{ version: 1, jobs: { test: {} } }, /selects nothing/],
+    [{ version: 1, jobs: { test: { paths: ["x"], other: 1 } } }, /unknown key "other"/],
     [{ ...base, typo: 1 }, /unknown key "typo"/],
-    [{ jobs: { "bad id": { paths: ["x"] } } }, /must be a workflow job id/],
-    [{ jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] } } }, /only one job/],
+    [{ version: 1, jobs: { "bad id": { paths: ["x"] } } }, /must be a workflow job id/],
+    [{ version: 1, jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] } } }, /only one job/],
     [{ ...base, alwaysRun: ["test"] }, /both jobs and alwaysRun/],
     [{ ...base, remerge: { workflow: "../x" } }, /remerge must be/],
     [{ ...base, manual: { jobs: ["e2e"] } }, /isn't in release.jobs/],

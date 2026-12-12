@@ -52,6 +52,7 @@ export function workflowFacts(text) {
 
 // The planner's answers, worked out here from planJobs: one row per situation it distinguishes.
 const SAMPLE = normalizeConfig({
+  version: 1,
   workflow: ".github/workflows/ci.yml",
   fullBranches: ["main"],
   fullLabels: ["ci:full"],

@@ -26,8 +26,10 @@ import {
 } from "../src/verify-graph.mjs";
 import { filesOf, gitStore, link, submodule } from "./git-api.mjs";
 import { BASE, HEAD, PULL, R, RUN, changed, file, httpError, job, verify } from "./verifier-fake.mjs";
+import { migratedFixture } from "./helpers.mjs";
+import { withVersion } from "../src/migrate.mjs";
 
-const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
+const ECOSYSTEMS = migratedFixture("ecosystems");
 const MIXED = join(ECOSYSTEMS, "mixed");
 const MIXED_CONFIG = loadConfig(MIXED);
 const MIXED_RAW = readFileSync(join(MIXED, ".github/ci-kit.json"), "utf8");
@@ -400,6 +402,7 @@ describe("component graph reconstruction: manifests it can't read", () => {
       assert.deepEqual(graph, planner);
       const config = parseConfig(
         JSON.stringify({
+          version: 1,
           components: ["go"],
           jobs: { "test-a": { workspaces: ["a"] }, "test-b": { workspaces: ["b"] } },
         })
@@ -1417,7 +1420,7 @@ describe("component graph reconstruction keeps the policy inputs' contract", () 
   it("has no production activation: the verify action, the CLI and the published contracts can't turn it on", () => {
     // Turning it on is a later decision (#26). Until then only a test passes `componentGraph`.
     const root = join(import.meta.dirname, "..");
-    const actions = JSON.parse(readFileSync(join(root, "schema/ci-kit.actions.v1.json"), "utf8"));
+    const actions = JSON.parse(readFileSync(join(root, "schema/ci-kit.actions.v2.json"), "utf8"));
     for (const path of ["verify/action.yml", "verify/index.mjs", "src/action.mjs", "bin/ci-kit.mjs"]) {
       assert.doesNotMatch(
         readFileSync(join(root, path), "utf8"),
@@ -1449,7 +1452,7 @@ describe("component graph reconstruction keeps the policy inputs' contract", () 
     );
   });
 
-  it("plans every published 1.x config the same with the reconstruction on", () => {
+  it("plans every published 1.x config the same with the reconstruction on, once migrated (#44)", () => {
     const compat = join(import.meta.dirname, "fixtures/compat");
     for (const name of [
       "v1.0.0-full",
@@ -1459,7 +1462,7 @@ describe("component graph reconstruction keeps the policy inputs' contract", () 
       "v1.3.2-full-labels",
     ]) {
       const fixture = JSON.parse(readFileSync(join(compat, `${name}.json`), "utf8"));
-      const config = parseConfig(JSON.stringify(fixture.config ?? fixture));
+      const config = parseConfig(JSON.stringify(withVersion(fixture.config ?? fixture)));
       assert.equal(
         unreconstructedInput(config, POLICY_INPUTS, { reconstructs: ["component-graph"] }),
         unreconstructedInput(config),

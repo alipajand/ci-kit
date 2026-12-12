@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { CONFIG_SOURCES, describeSource, resolveConfig } from "../src/config-source.mjs";
+import { CONFIG_SOURCES, DEFAULT_CONFIG_SOURCE, describeSource, resolveConfig } from "../src/config-source.mjs";
+import { MISSING_VERSION } from "../src/config.mjs";
 import { FIXTURE } from "./helpers.mjs";
 
 const SHA = "a".repeat(40);
@@ -28,7 +29,7 @@ const NARROWED = (() => {
 })();
 
 describe("config source", () => {
-  it("reads the checkout by default, and for any event other than a pull request", async () => {
+  it("reads the base by default, so a pull request that edits the config is planned by the base's (#44)", async () => {
     const root = checkout(NARROWED);
     const reads = [];
     const readAt = async (args) => (reads.push(args), { text: FIXTURE_TEXT, via: "git" });
@@ -39,8 +40,31 @@ describe("config source", () => {
       payload: pr(),
       readAt,
     });
-    assert.equal(byDefault.origin, "workspace");
-    assert.deepEqual(byDefault.config.jobs["test-api"].paths, ["never/**"]);
+    assert.equal(DEFAULT_CONFIG_SOURCE, "base");
+    assert.equal(byDefault.origin, "base");
+    assert.equal(byDefault.changed, true);
+    assert.deepEqual(byDefault.config.jobs["test-api"].workspaces, ["api"]);
+    assert.equal(reads.length, 1);
+  });
+
+  it("reads the checkout with the workspace opt-out, and for any event other than a pull request", async () => {
+    const root = checkout(NARROWED);
+    const reads = [];
+    const readAt = async (args) => (reads.push(args), { text: FIXTURE_TEXT, via: "git" });
+    const optedOut = await resolveConfig({
+      root,
+      configPath: ".github/ci-kit.json",
+      source: "workspace",
+      event: "pull_request",
+      payload: pr(),
+      readAt,
+    });
+    assert.equal(optedOut.origin, "workspace");
+    assert.deepEqual(optedOut.config.jobs["test-api"].paths, ["never/**"]);
+    for (const event of ["push", "workflow_dispatch"]) {
+      const byDefault = await resolveConfig({ root, configPath: ".github/ci-kit.json", event, payload: {}, readAt });
+      assert.equal(byDefault.origin, "workspace", event);
+    }
     const push = await resolveConfig({
       root,
       configPath: ".github/ci-kit.json",
@@ -180,9 +204,19 @@ describe("config source", () => {
       /\.github\/ci-kit\.json at the base commit a{9} is not valid JSON/
     );
     await assert.rejects(
-      resolveConfig({ ...args, readAt: async () => ({ text: "{}", via: "git" }) }),
+      resolveConfig({ ...args, readAt: async () => ({ text: '{"version":1}', via: "git" }) }),
       /jobs must be an object/
     );
+    // A base config without a version, as 1.x wrote it: refused, pointing to the migration, also
+    // when the pull request adds the key itself, and also with the default source (#44).
+    const { version, ...legacy } = JSON.parse(FIXTURE_TEXT);
+    assert.equal(version, 1);
+    for (const given of [args, { ...args, source: undefined }]) {
+      await assert.rejects(
+        resolveConfig({ ...given, readAt: async () => ({ text: JSON.stringify(legacy), via: "git" }) }),
+        { message: `ci-kit config: ${MISSING_VERSION}` }
+      );
+    }
   });
 
   it("lists the sources it accepts", () => {

@@ -23,9 +23,9 @@ inputs:
     required: false
     default: .github/ci-kit.json
   config-source:
-    description: (plan, result) workspace or base. Give plan and result the same value.
+    description: (plan, result) base (the default) or workspace. Give plan and result the same value.
     required: false
-    default: workspace
+    default: base
   token:
     description: (plan, result, merge-conflict) Token for the GitHub API lookups. See each command's permissions in the ci-kit README.
     required: false

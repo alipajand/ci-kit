@@ -6,10 +6,10 @@
  *
  * Two checks run on the parsed config. The validator (`normalizeConfig`) gives the verdict: it is
  * what the plan runs, including the rules across fields no schema can express. The published
- * schema (schema/ci-kit.config.v1.json) gives exact pointers. A config with a `version` key is
- * held to both, so a schema error is an error. A legacy config (no `version`) is read leniently
- * by the plan, so there a schema error that the validator accepts is a warning: it still loads,
- * and adding `version` would make it fail.
+ * schema (schema/ci-kit.config.v1.json) gives exact pointers. A config is held to both, so a
+ * schema error is an error. Since 2.0.0 a config without `version` is an error too (#44): 1.x read
+ * it leniently as legacy version 1 and reported the schema's problems as warnings; `ci-kit migrate`
+ * adds the key. `warnings` stays in the document, always empty.
  */
 
 import { readFileSync } from "node:fs";
@@ -147,7 +147,6 @@ export function validateConfigText(text, { schema = loadSchema(CONFIG_SCHEMA) } 
     const message = error.message.replace(/^ci-kit config: /, "");
     validatorProblem = { pointer: validatorPointer(message, raw), message, source: "validator" };
   }
-  const versioned = isObject(raw) && Object.hasOwn(raw, "version");
   // The validator's message, unless the schema already says the same thing at the same place.
   const fromValidator =
     validatorProblem &&
@@ -156,16 +155,13 @@ export function validateConfigText(text, { schema = loadSchema(CONFIG_SCHEMA) } 
     )
       ? [validatorProblem]
       : [];
-  if (validatorProblem || versioned) {
-    const errors = [...schemaProblems, ...fromValidator];
-    return {
-      ok: errors.length === 0,
-      declaredVersion: errors.length === 0 ? config.version : null,
-      errors,
-      warnings: [],
-    };
-  }
-  return { ok: true, declaredVersion: null, errors: [], warnings: schemaProblems };
+  const errors = [...schemaProblems, ...fromValidator];
+  return {
+    ok: errors.length === 0,
+    declaredVersion: errors.length === 0 ? config.version : null,
+    errors,
+    warnings: [],
+  };
 }
 
 export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.out, err = STDIO.err } = {}) {
@@ -213,13 +209,7 @@ export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.
     for (const problem of verdict.errors) line("error", problem);
     for (const problem of verdict.warnings) line("warning", problem);
     if (verdict.ok) {
-      const which =
-        verdict.declaredVersion === null ? "legacy version 1, no version key" : `version ${verdict.declaredVersion}`;
-      const warned =
-        verdict.warnings.length === 0
-          ? ""
-          : `; ${verdict.warnings.length} schema warning(s), which "version": 1 would make errors`;
-      out(printable(`validate: ${path} is valid (${which}${warned}).`));
+      out(printable(`validate: ${path} is valid (version ${verdict.declaredVersion}).`));
     }
   }
 }

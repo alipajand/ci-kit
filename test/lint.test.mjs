@@ -824,10 +824,8 @@ describe("plan wiring", () => {
   });
 
   it("requires the plan and result steps to read the config from the same source", () => {
-    assert.match(
-      broken("          config-source: base\n          needs:", "          needs:").join(),
-      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
-    );
+    // An omitted input reads the base, the default since 2.0.0 (#44): the same source as `base`.
+    assert.deepEqual(broken("          config-source: base\n          needs:", "          needs:"), []);
     assert.match(
       broken(
         "          config-source: base\n          needs:",
@@ -835,10 +833,17 @@ describe("plan wiring", () => {
       ).join(),
       /config-source: .*from `base` and the result step from `workspace`/
     );
-    assert.match(
+    assert.deepEqual(
       broken(
         "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
         ""
+      ),
+      []
+    );
+    assert.match(
+      broken(
+        "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+        "          config-source: workspace\n"
       ).join(),
       /config-source: The plan step reads the config from `workspace` and the result step from `base`/
     );
@@ -850,12 +855,9 @@ describe("plan wiring", () => {
     // A `config-source:` line inside another input's value isn't the input.
     const hidden = broken(
       "          config-source: base\n          needs:",
-      "          note: |\n            config-source: base\n          needs:"
+      "          note: |\n            config-source: workspace\n          needs:"
     );
-    assert.match(
-      hidden.join(),
-      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
-    );
+    assert.deepEqual(hidden, []);
     // The runner trims an input, so a padded value reads as the same source.
     const padded = broken(
       "          config-source: base\n          needs:",
@@ -873,7 +875,8 @@ describe("plan wiring", () => {
           `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`
       ).filter((f) => f.startsWith("config-source:"));
     assert.deepEqual(second("          config-source: base\n"), []);
-    const workspace = second("");
+    assert.deepEqual(second(""), [], "an omitted input reads the base, the default");
+    const workspace = second("          config-source: workspace\n");
     assert.equal(workspace.length, 2, workspace.join("\n"));
     assert.match(workspace.join(), /The plan step reads the config from `base` and the result step from `workspace`/);
     assert.match(
@@ -881,6 +884,50 @@ describe("plan wiring", () => {
       /This result step reads the config from `workspace`, and the job's first result step/
     );
     assert.match(second("          config-source: *anchor\n").join(), /can't read the result step's `config-source`/);
+  });
+
+  it("reports config-source: workspace on a plan or result step, on the input's line (workspace-config, #44)", () => {
+    const opted = (text) => lintWorkflow("t.yml", text, TEMPLATE_CONFIG).filter((f) => f.rule === "workspace-config");
+    assert.deepEqual(opted(TEMPLATE), []);
+    const both = TEMPLATE.replaceAll("          config-source: base\n", "          config-source: workspace\n");
+    const found = opted(both);
+    assert.equal(found.length, 2, JSON.stringify(found));
+    const lines = both.split("\n");
+    for (const f of found) {
+      assert.match(lines[f.line - 1], /^\s+config-source: workspace$/);
+      assert.match(f.message, /This (plan|result) step sets `config-source: workspace`/);
+      assert.match(f.message, /# ci-kit-ignore: workspace-config <reason>/);
+    }
+    assert.deepEqual(
+      found.map((f) => f.message.split(" ")[1]),
+      ["plan", "result"]
+    );
+    // Both read the same source, so the comparison has nothing to say.
+    assert.deepEqual(
+      lintWorkflow("t.yml", both, TEMPLATE_CONFIG).filter((f) => f.rule === "config-source"),
+      []
+    );
+    // An ignore comment on the input's line keeps a deliberate opt-out, and only that rule.
+    const kept = both.replaceAll(
+      "          config-source: workspace\n",
+      "          config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow\n"
+    );
+    assert.deepEqual(lintWorkflow("t.yml", kept, TEMPLATE_CONFIG), []);
+    const mixed = TEMPLATE.replace(
+      "          config-source: base\n          needs:",
+      "          config-source: workspace # ci-kit-ignore: workspace-config reviewed\n          needs:"
+    );
+    assert.deepEqual(
+      lintWorkflow("t.yml", mixed, TEMPLATE_CONFIG).map((f) => f.rule),
+      ["config-source"],
+      "the ignore keeps the opt-out, not the mismatch"
+    );
+    // A quoted or block-scalar workspace is the same input; one ci-kit can't read isn't reported here.
+    assert.equal(opted(TEMPLATE.replace("config-source: base", 'config-source: "workspace"')).length, 1);
+    assert.equal(opted(TEMPLATE.replace("config-source: base", "config-source: >-\n            workspace")).length, 1);
+    assert.deepEqual(opted(TEMPLATE.replace("config-source: base", "config-source: *source")), []);
+    // A step outside the plan and result jobs isn't the planned workflow's: not reported.
+    assert.ok(RULES["workspace-config"].includes("config-source: workspace"));
   });
 
   it("reads config-source from ci-kit's plan step, not a local action whose path ends in plan", () => {
@@ -1314,6 +1361,18 @@ describe("repositories", () => {
       join(dir, ".github/ci-kit.json"),
       JSON.stringify({ jobs: { t: { paths: ["x"] } }, lint: { ignore: { timeout: [".github/workflows/a.yml"] } } })
     );
+    // 2.0 refuses a config without a version (#44): lint reports it as a config that doesn't load.
+    const legacy = lintRepository(dir);
+    assert.deepEqual(legacy.map((f) => f.rule).sort(), ["config", "timeout"]);
+    assert.match(legacy.find((f) => f.rule === "config").message, /version is required: .*ci-kit migrate/);
+    writeFileSync(
+      join(dir, ".github/ci-kit.json"),
+      JSON.stringify({
+        version: 1,
+        jobs: { t: { paths: ["x"] } },
+        lint: { ignore: { timeout: [".github/workflows/a.yml"] } },
+      })
+    );
     const found = lintRepository(dir);
     assert.deepEqual(
       found.map((f) => f.rule),
@@ -1387,9 +1446,15 @@ describe("merge-queue rule", () => {
       /doesn't trigger on `merge_group`/
     );
     assert.deepEqual(findings(untriggered, TEMPLATE_CONFIG), [], "without the key, no trigger is needed");
-    const fromCheckout = TEMPLATE.replace(
+    // An omitted input reads the base, the default since 2.0.0: nothing to report.
+    const omitted = TEMPLATE.replace(
       "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
       ""
+    );
+    assert.deepEqual(findings(omitted, queue), []);
+    const fromCheckout = TEMPLATE.replace(
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+      "          config-source: workspace\n"
     );
     const found = findings(fromCheckout, queue);
     assert.equal(found.length, 1);

@@ -154,10 +154,10 @@ describe("fresh verification of the merge candidate", () => {
     });
 
     it("validates fullLabels before anything prints one", () => {
-      assert.deepEqual(normalizeConfig({ jobs: { t: { paths: ["src/**"] } } }).fullLabels, []);
+      assert.deepEqual(normalizeConfig({ version: 1, jobs: { t: { paths: ["src/**"] } } }).fullLabels, []);
       for (const bad of ["ci:full", [""], [7], ["x".repeat(51)], ["a\nb"]]) {
         assert.throws(
-          () => normalizeConfig({ jobs: { t: { paths: ["src/**"] } }, fullLabels: bad }),
+          () => normalizeConfig({ version: 1, jobs: { t: { paths: ["src/**"] } }, fullLabels: bad }),
           /fullLabels must be/,
           JSON.stringify(bad)
         );

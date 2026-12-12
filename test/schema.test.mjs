@@ -8,11 +8,18 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import fc from "fast-check";
 import { ADAPTER_IDS } from "../src/adapters/patterns.mjs";
-import { CONFIG_KEYS, CONFIG_VERSIONS, normalizeConfig, normalizeConfigShape } from "../src/config.mjs";
-import { CONFIG_SOURCES } from "../src/config-source.mjs";
+import {
+  CONFIG_KEYS,
+  CONFIG_VERSIONS,
+  MISSING_VERSION,
+  normalizeConfig,
+  normalizeConfigShape,
+} from "../src/config.mjs";
+import { CONFIG_SOURCES, DEFAULT_CONFIG_SOURCE } from "../src/config-source.mjs";
 import { BOOTSTRAP, CHECK_NAME, ID } from "../src/commands.mjs";
 import { CONFIG_CHANGES, JOB_CHANGES } from "../src/diff.mjs";
 import { PLAN_EVIDENCE } from "../src/evidence.mjs";
+import { withVersion } from "../src/migrate.mjs";
 import { MODES } from "../src/plan.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
 import { FIXTURE } from "./helpers.mjs";
@@ -20,7 +27,8 @@ import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const CONFIG_SCHEMA = loadSchema("ci-kit.config.v1.json");
-const ACTIONS = loadSchema("ci-kit.actions.v1.json");
+const ACTIONS = loadSchema("ci-kit.actions.v2.json");
+const ACTIONS_V1 = loadSchema("ci-kit.actions.v1.json");
 const RUNS = { numRuns: 300, ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}) };
 
 const readJson = (path) => JSON.parse(readFileSync(join(ROOT, path), "utf8"));
@@ -34,11 +42,16 @@ const validatorError = (config) => {
   }
 };
 const versioned = (config) => ({ ...config, version: 1 });
+/** `config` without its `version` key: a 1.x legacy config, which 2.0 refuses (#44). */
+const unversioned = (config) => {
+  const { version, ...rest } = config;
+  return rest;
+};
 
-const base = { jobs: { test: { paths: ["src/**"] } } };
+const base = { version: 1, jobs: { test: { paths: ["src/**"] } } };
 
 // Rules a JSON Schema can't express. The validator alone enforces them, so the schema accepts
-// these and the validator rejects them, with or without a version.
+// these and the validator rejects them.
 const VALIDATOR_ONLY =
   /is in both|only one job may claim|isn't in release\.jobs|isn't a planned job|is listed twice|a pattern ci-kit can't read/;
 
@@ -89,7 +102,9 @@ describe("schemas", () => {
 });
 
 // Every config under test/fixtures: a repository's .github/ci-kit.json, or a compat fixture's
-// `config`. Each one the validator accepts must validate against the schema.
+// `config`. Each one the validator accepts must validate against the schema. The fixtures were
+// written for 1.x, mostly without `version`: 2.0 refuses those as written (#44), and each must
+// validate once `ci-kit migrate` adds the key.
 const FIXTURE_CONFIGS = readdirSync(join(ROOT, "test/fixtures"), { recursive: true })
   .map((path) => path.split("\\").join("/"))
   .filter((path) => path.endsWith(".github/ci-kit.json") || /^compat\/[^/]+\.json$/.test(path))
@@ -116,9 +131,14 @@ describe("test fixtures", () => {
         assert.notEqual(validatorError(config), null);
       });
     } else {
-      it(`${path} validates against the schema`, () => {
-        assert.deepEqual(schemaErrors(config), []);
-        assert.equal(validatorError(config), null);
+      it(`${path} validates against the schema${Object.hasOwn(config, "version") ? "" : ", once migrated"}`, () => {
+        const migrated = Object.hasOwn(config, "version") ? config : withVersion(config);
+        assert.deepEqual(schemaErrors(migrated), []);
+        assert.equal(validatorError(migrated), null);
+        if (migrated !== config) {
+          assert.notDeepEqual(schemaErrors(config), []);
+          assert.equal(validatorError(config), `ci-kit config: ${MISSING_VERSION}`);
+        }
       });
     }
   }
@@ -175,13 +195,23 @@ describe("config schema", () => {
     "a draft profile": { ...base, draft: { jobs: ["test"] } },
   };
   for (const [name, config] of Object.entries(valid)) {
-    it(`accepts ${name}, with and without a version`, () => {
+    it(`accepts ${name}, and refuses it without a version`, () => {
       assert.deepEqual(schemaErrors(config), []);
       assert.equal(validatorError(config), null);
-      assert.deepEqual(schemaErrors(versioned(config)), []);
-      assert.equal(validatorError(versioned(config)), null);
+      assert.notDeepEqual(schemaErrors(unversioned(config)), []);
+      assert.equal(validatorError(unversioned(config)), `ci-kit config: ${MISSING_VERSION}`);
     });
   }
+
+  it("requires version in the schema and the validator alike (2.0, #44)", () => {
+    assert.deepEqual(CONFIG_SCHEMA.required, ["version", "jobs"]);
+    const errors = schemaErrors(unversioned(base));
+    assert.ok(
+      errors.some(({ pointer, message }) => pointer === "" && /version/.test(message)),
+      JSON.stringify(errors)
+    );
+    assert.equal(agrees(unversioned(base)), true);
+  });
 
   // Invalid in the schema and in the validator, with or without a version.
   const invalid = [
@@ -287,8 +317,8 @@ describe("config schema", () => {
     });
   }
 
-  // Legacy 1.x leniency: a config without a version is read as before, so these still pass the
-  // validator. The schema rejects them, and so does the validator once the config has a version.
+  // What 1.x's lenient legacy reading accepted without a version. 2.0 has no lenient reading: the
+  // schema and the validator reject each, with or without a version.
   const legacy = [
     { ...base, markdownOnly: { exclude: [], typo: 1 } },
     { ...base, markdownOnly: { exclude: null } },
@@ -311,11 +341,11 @@ describe("config schema", () => {
     { ...base, components: [{ adapter: "go", include: null }] },
   ];
   for (const config of legacy) {
-    it(`rejects ${JSON.stringify(config)} once it has a version`, () => {
-      assert.notDeepEqual(schemaErrors(config), []);
-      assert.equal(validatorError(config), null);
+    it(`rejects ${JSON.stringify(config)}, which 1.x read leniently without a version`, () => {
       assert.notDeepEqual(schemaErrors(versioned(config)), []);
       assert.notEqual(validatorError(versioned(config)), null);
+      assert.notEqual(validatorError(versioned(config)), `ci-kit config: ${MISSING_VERSION}`);
+      assert.equal(validatorError(unversioned(config)), `ci-kit config: ${MISSING_VERSION}`);
     });
   }
 
@@ -333,7 +363,6 @@ describe("config schema", () => {
   for (const config of validatorOnly) {
     it(`leaves ${JSON.stringify(config)} to the validator`, () => {
       assert.deepEqual(schemaErrors(versioned(config)), []);
-      assert.match(validatorError(config), VALIDATOR_ONLY);
       assert.match(validatorError(versioned(config)), VALIDATOR_ONLY);
       assert.equal(shapeError(versioned(config)), null);
     });
@@ -514,7 +543,7 @@ describe("actions contract", () => {
   });
 
   it("matches every action.yml: inputs, defaults, required, outputs", () => {
-    assert.equal(ACTIONS.contract, "ci-kit.actions/v1");
+    assert.equal(ACTIONS.contract, "ci-kit.actions/v2");
     for (const [action, contract] of Object.entries(ACTIONS.actions)) {
       const text = readFileSync(join(ROOT, action, "action.yml"), "utf8");
       const inputs = actionSection(text, "inputs");
@@ -531,10 +560,28 @@ describe("actions contract", () => {
     }
   });
 
+  it("keeps version 1 published, differing from version 2 only in config-source's default (#44)", () => {
+    assert.equal(ACTIONS_V1.contract, "ci-kit.actions/v1");
+    assert.equal(DEFAULT_CONFIG_SOURCE, "base");
+    const strip = (schema) => {
+      const copy = structuredClone(schema);
+      for (const key of ["$id", "contract", "title", "description"]) delete copy[key];
+      for (const action of ["plan", "result"]) delete copy.actions[action].inputs["config-source"].default;
+      return copy;
+    };
+    assert.deepEqual(strip(ACTIONS), strip(ACTIONS_V1));
+    for (const action of ["plan", "result"]) {
+      assert.equal(ACTIONS_V1.actions[action].inputs["config-source"].default, "workspace", action);
+      assert.equal(ACTIONS.actions[action].inputs["config-source"].default, "base", action);
+    }
+  });
+
   it("lists the values the code accepts", () => {
     const { plan, result } = ACTIONS.actions;
     assert.deepEqual(plan.inputs["config-source"].schema.enum, CONFIG_SOURCES);
     assert.deepEqual(result.inputs["config-source"].schema.enum, CONFIG_SOURCES);
+    assert.equal(plan.inputs["config-source"].default, DEFAULT_CONFIG_SOURCE);
+    assert.equal(result.inputs["config-source"].default, DEFAULT_CONFIG_SOURCE);
     assert.deepEqual(result.inputs["plan-evidence"].schema.enum, PLAN_EVIDENCE);
     assert.deepEqual(result.inputs.bootstrap.schema.enum, BOOTSTRAP);
     const { verify } = ACTIONS.actions;
@@ -590,13 +637,22 @@ describe("actions contract", () => {
       root,
       base: baseSha,
       head,
-    } = pullRequestCheckout({
-      ".github/ci-kit.json": JSON.stringify({ ...config, version: 2 }),
-    });
-    const planned = run("plan", root, { payload: pr(baseSha, head), env: { GITHUB_EVENT_NAME: "pull_request" } });
-    assert.equal(planned.status, 1);
-    assert.match(planned.stdout, /::error::ci-kit config: version 2 isn't supported/);
-    assert.equal(planned.outputs.jobs, undefined);
+    } = pullRequestCheckout(
+      { "docs/notes.txt": "a change\n" },
+      { onBase: { ".github/ci-kit.json": JSON.stringify({ ...config, version: 2 }) } }
+    );
+    // The base's config plans the pull request (the default), and so does the checkout's with the
+    // workspace opt-out: either way a version this ci-kit doesn't read fails the plan.
+    for (const args of [[], ["--config-source", "workspace"]]) {
+      const planned = run("plan", root, {
+        payload: pr(baseSha, head),
+        env: { GITHUB_EVENT_NAME: "pull_request" },
+        args,
+      });
+      assert.equal(planned.status, 1, args.join(" "));
+      assert.match(planned.stdout, /::error::ci-kit config: version 2 isn't supported/);
+      assert.equal(planned.outputs.jobs, undefined);
+    }
   });
 });
 

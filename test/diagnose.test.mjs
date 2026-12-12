@@ -286,6 +286,7 @@ describe("diagnose: the judge stays the judge", () => {
           ...(diagnose ? { diagnose } : {}),
           root: FIXTURE,
           configPath: ".github/ci-kit.json",
+          configSource: "workspace",
           token: "",
           needsJson: JSON.stringify(value),
           sha: "",
@@ -957,7 +958,10 @@ describe("diagnose: review comments on #86", () => {
 
 describe("diagnose: follow-up review comments on #86", () => {
   it("never calls an unfinished job one that ran, and lets an ended leg decide over a queued one", () => {
-    const manualConfig = normalizeConfig({ ...RAW_FIXTURE, manual: { event: "workflow_dispatch", jobs: [] } });
+    const manualConfig = normalizeConfig({
+      ...RAW_FIXTURE,
+      manual: { event: "workflow_dispatch", jobs: [] },
+    });
     const value = { changes: success, build: success, e2e: { result: "queued" }, "release-gate": skipped };
     const api = diagnoseRun(manualConfig, value, { ...READY, event: "workflow_dispatch" }, { outputsKnown: false });
     assert.ok(!api.diagnoses.some((item) => item.cause === "ran-deselected"));
@@ -1144,6 +1148,7 @@ describe("diagnose: third round of review comments on #86", () => {
         await runResult({
           root: FIXTURE,
           configPath: ".github/ci-kit.json",
+          configSource: "workspace",
           token: "",
           needsJson: JSON.stringify(value),
           sha: "",

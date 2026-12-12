@@ -1,7 +1,7 @@
 // Every ci-kit command has a JSON golden test and an exit-code test (#21). The convention
 // commands' goldens live in their own test files; this file holds the inventory that names each
 // command's golden, and the goldens of the commands that came before the conventions: `lint` and
-// `result` (`--json`), `plan` and `merge-conflict` (their action outputs, ci-kit.actions/v1, as
+// `result` (`--json`), `plan` and `merge-conflict` (their action outputs, ci-kit.actions/v2, as
 // the runner reads them from $GITHUB_OUTPUT) and `verify` (the check run it posts).
 // `UPDATE_GOLDEN=1 node --test test/cli-contracts.test.mjs` rewrites the golden files.
 
@@ -16,7 +16,7 @@ import { FIXTURE } from "./helpers.mjs";
 import { loadSchema, validate } from "./json-schema.mjs";
 import { HEAD, IMPACT_JOBS, verify } from "./verifier-fake.mjs";
 
-const ACTIONS = loadSchema("ci-kit.actions.v1.json");
+const ACTIONS = loadSchema("ci-kit.actions.v2.json");
 
 /**
  * Each command, its JSON golden, and the test file that holds its golden and its exit codes. A
@@ -160,8 +160,17 @@ describe("ci-kit plan and result", () => {
         "evidence-digest": stable(planned.outputs["evidence-digest"]),
       },
     });
+    // A pull request that breaks the config is planned by the base's (the default since 2.0.0),
+    // and fails the plan with the workspace opt-out, which reads its own.
     const broken = pullRequestCheckout({ ".github/ci-kit.json": "{" });
-    const failed = run("plan", broken.root, { payload: pr(broken.base, broken.head), env });
+    const byBase = run("plan", broken.root, { payload: pr(broken.base, broken.head), env });
+    assert.equal(byBase.status, 0, byBase.stdout);
+    assert.ok(byBase.outputs.jobs);
+    const failed = run("plan", broken.root, {
+      payload: pr(broken.base, broken.head),
+      env,
+      args: ["--config-source", "workspace"],
+    });
     assert.equal(failed.status, 1);
     assert.equal(failed.outputs.jobs, undefined, "no plan: every job runs");
   });
@@ -179,7 +188,11 @@ describe("ci-kit plan and result", () => {
     const document = JSON.parse(passed.stdout);
     assertContract("result", document);
     assert.equal(document.ok, true);
-    assertGolden("result", document);
+    // The base commit differs per checkout: named, not compared.
+    assertGolden("result", {
+      ...document,
+      lines: document.lines.map((line) => line.replaceAll(base.slice(0, 9), "<base>")),
+    });
     // The text form prints the same lines and exits the same.
     const text = judge(needs, []);
     assert.equal(text.status, 0);
