@@ -22,6 +22,7 @@ import {
 import { runAgent } from "../src/agent/command.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
 import { EXIT } from "../src/cli.mjs";
+import { isPlainBranch } from "../src/github.mjs";
 import { loadSchema, validate } from "../src/json-schema.mjs";
 import { CLI, ROOT, assertContract, assertGolden, capture, gitRepository } from "./cli-helpers.mjs";
 
@@ -222,12 +223,18 @@ function activityReader(c, overrides = {}) {
       return answers.repository;
     },
     async activity(repository, { ref = null } = {}) {
+      if (overrides.strictBranches === true && ref !== null && !isPlainBranch(ref.slice(11))) {
+        throw new Error("refusing a ref that isn't a plain branch ref");
+      }
       reads.push(["activity", ref]);
       if (ref === null) return answers.repositoryActivity;
       return ref === "refs/heads/main" ? answers.mainActivity : answers.branchActivity;
     },
-    async pullsForHead() {
-      return answers.pulls;
+    // `pullsAgain`, when given, answers every listing after the first.
+    async pullsForHead(repository, branch) {
+      reads.push(["pulls", branch]);
+      const first = reads.filter(([what]) => what === "pulls").length === 1;
+      return first || answers.pullsAgain === undefined ? answers.pulls : answers.pullsAgain;
     },
     async pullRequest() {
       return answers.pullRequest ?? { status: "complete", pull };
@@ -244,6 +251,8 @@ function activityReader(c, overrides = {}) {
       return { sha: execFileSync("git", ["merge-base", a, b], { cwd: c.root, env: GIT_ENV, encoding: "utf8" }).trim() };
     },
     async head(repository, branch) {
+      if (overrides.strictBranches === true && !isPlainBranch(branch))
+        throw new Error("refusing a branch name that isn't plain");
       reads.push(["head", branch]);
       const sha = answers.heads[branch];
       return typeof sha === "string" ? { sha } : (sha ?? { absent: true });
@@ -692,6 +701,104 @@ describe("ci-kit agent check: step 4, the declared kind", () => {
     const { exit, document } = await check(c, { activity: { pull: pullOf(c, { body: "No kind.\n" }) } });
     assert.equal(exit, 1);
     assert.equal(byStep(document, 4)[0].decision, "deny");
+  });
+});
+
+// CodeRabbit, #126: the reads the classification and the replay rest on.
+describe("ci-kit agent check: the reads", () => {
+  /** A person's pull request with complete listings: not-applicable when its listing has caught up. */
+  function personal(c) {
+    return {
+      pull: pullOf(c, { author: PERSON, body: "A person's change.\n", labels: [] }),
+      commits: {
+        status: "complete",
+        reason: null,
+        commits: [{ sha: c.C2, message: "two", author: PERSON, committer: PERSON }],
+      },
+      branchActivity: listing(
+        entry(1, 5, "branch_creation", ZERO, c.C1, PERSON),
+        entry(2, 10, "push", c.C1, c.C2, PERSON)
+      ),
+    };
+  }
+
+  it("records a head or base branch whose name isn't plain as unknown, and never reads it by name", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    for (const [pull, unread] of [
+      [{ ...own, head: { ...own.head, ref: "topic/a+b" } }, /the head branch's name isn't a plain branch name/],
+      [{ ...own, base: { ...own.base, ref: "topic/a+b" } }, /the base branch's name isn't a plain branch name/],
+    ]) {
+      const { exit, document, reads } = await check(c, { activity: { pull, strictBranches: true } });
+      assert.equal(exit, 1);
+      assert.equal(document.verdict, "unknown");
+      assert.ok(
+        document.decisions.some((d) => unread.test(d.reason)) || unread.test(document.notes.join("\n")),
+        JSON.stringify(document, null, 2)
+      );
+      assert.equal(
+        reads.some(([, name]) => typeof name === "string" && name.includes("topic/a+b")),
+        false
+      );
+    }
+  });
+
+  it("is unknown, never not-applicable, when the branch's pull requests weren't listed completely", async () => {
+    const c = scenario();
+    const pulls = {
+      status: "unknown",
+      reason: "the repository has forks, whose pull requests aren't all listed",
+      pulls: [],
+    };
+    const { exit, document } = await check(c, { activity: { ...personal(c), pulls } });
+    assert.equal(document.classification.complete, false);
+    assert.equal(document.verdict, "unknown");
+    assert.equal(exit, 1);
+  });
+
+  it("is not-applicable only from an activity listing that has caught up with the pull request's head", async () => {
+    const c = scenario();
+    const lagging = await check(c, { activity: { ...personal(c), heads: { [BRANCH]: c.C1, main: c.M0 } } });
+    assert.equal(lagging.document.classification.classification, "not-applicable");
+    assert.equal(lagging.document.verdict, "unknown");
+    assert.equal(lagging.exit, 1);
+    assert.match(byStep(lagging.document, 6)[0].reason, /every identity read is a person's, but the newest activity/);
+    const caughtUp = await check(c, { activity: personal(c) });
+    assert.deepEqual([caughtUp.document.verdict, caughtUp.exit], ["not-applicable", 0]);
+  });
+
+  it("lists the pull requests before the timelines, and again after them", async () => {
+    const c = scenario();
+    const { reads } = await check(c);
+    const order = reads.filter(([what]) => what === "pulls" || what === "timeline").map(([what]) => what);
+    assert.deepEqual(order, ["pulls", "timeline", "pulls"]);
+  });
+
+  it("is unknown for a draft history whose pull request changed its draft state while it was read", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    // Marked ready after its timeline was read: the second listing shows it.
+    const pullsAgain = { status: "complete", reason: null, pulls: [{ ...own, draft: false }] };
+    const moved = await check(c, { activity: { pullsAgain } });
+    assert.ok(byStep(moved.document, 5).some((d) => /#7's draft state changed while it was read/.test(d.reason)));
+    assert.notEqual(moved.document.verdict, "allow");
+    const unlisted = await check(c, { activity: { pullsAgain: { status: "unknown", reason: "HTTP 502", pulls: [] } } });
+    assert.ok(byStep(unlisted.document, 5).some((d) => /weren't listed again completely/.test(d.reason)));
+    assert.notEqual(unlisted.document.verdict, "allow");
+  });
+
+  it("is unknown when the pull request's detail and the listing disagree on its draft state", async () => {
+    const c = scenario();
+    // The detail says draft; the listing, read after it, says ready and the timeline shows no
+    // ready_for_review yet: read alone, the listing would make a non-draft opening.
+    const own = pullOf(c);
+    const ready = { ...own, draft: false };
+    const { document } = await check(c, {
+      activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [ready] } },
+    });
+    assert.ok(byStep(document, 5).some((d) => /detail and the branch's listing disagree/.test(d.reason)));
+    const opening = byStep(document, 6).find((d) => d.event.kind === "opening");
+    assert.equal(opening.decision, "unknown");
   });
 });
 

@@ -30,6 +30,7 @@
 import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import { attributionOf, classifyIdentity, classifyPullRequest } from "./classify.mjs";
+import { isPlainBranch } from "../github.mjs";
 import { appMappingOf, baseOf, commitOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import {
@@ -237,16 +238,35 @@ export async function agentCheck({
   const pull = read.pull;
   const branch = pull.head.ref;
   const sameRepository = pull.sameRepository === true;
-  const [activity, pulls, commits, ownTimeline] = await Promise.all([
-    sameRepository
+  // A head or base branch whose name isn't plain is never read by name: the readers refuse one, so
+  // every read that needs it is unknown, with the reason (#126 review).
+  const notPlain = (which) => `the ${which} branch's name isn't a plain branch name, so it isn't read`;
+  const headUnread = !sameRepository
+    ? "the head branch is in another repository"
+    : !isPlainBranch(branch)
+      ? notPlain("head")
+      : null;
+  const baseUnread = isPlainBranch(pull.base.ref) ? null : notPlain("base");
+  // The branch's pull requests are listed before any timeline is read, and again after every one
+  // (step 5), so a draft transition between the reads can't go unseen (#126 review).
+  const [activity, pulls, commits] = await Promise.all([
+    headUnread === null
       ? readers.activity.activity(repo, { ref: `refs/heads/${branch}` })
-      : { status: "unknown", reason: "the head branch is in another repository" },
-    sameRepository
-      ? readers.activity.pullsForHead(repo, branch)
-      : { status: "unknown", reason: "the head branch is in another repository" },
+      : { status: "unknown", reason: headUnread },
+    headUnread === null ? readers.activity.pullsForHead(repo, branch) : { status: "unknown", reason: headUnread },
     readers.activity.pullCommits(repo, number),
-    readers.activity.timeline(repo, number),
   ]);
+  const ownTimeline = await readers.activity.timeline(repo, number);
+  // The branch's head, after its activity: whether the listing has caught up with it decides
+  // not-applicable (#126 review) as it decides step 6.
+  const head = headUnread === null ? await readers.activity.head(repo, branch) : { unknown: headUnread };
+  const consistent = headCheck(activity, head);
+  const caughtUp =
+    consistent.status !== "complete"
+      ? consistent.reason
+      : consistent.head !== pull.head.sha
+        ? "the branch's head isn't the pull request's head"
+        : null;
   const roles = [classify({ via: "pull-request-author", ...pull.author })];
   if (pull.app !== null) roles.push(classify({ via: "pull-request-app", ...pull.app }));
   for (const commit of commits.commits ?? []) {
@@ -280,7 +300,13 @@ export async function agentCheck({
   });
   const classification = classifyPullRequest({
     roles,
-    complete: activity.status === "complete" && commits.status === "complete" && ownTimeline.status === "complete",
+    // The branch's pull requests too: one a fork may hold, unlisted, can't leave it not-applicable
+    // (#126 review).
+    complete:
+      activity.status === "complete" &&
+      pulls.status === "complete" &&
+      commits.status === "complete" &&
+      ownTimeline.status === "complete",
     history,
     attribution,
   });
@@ -299,7 +325,13 @@ export async function agentCheck({
     classification: { ...classification, attribution: { claimed: attribution.claimed, claims: attribution.claims } },
   };
   if (classification.classification === "not-applicable") {
-    return { exit: 0, document: document({ ok: true, verdict: "not-applicable", ...summary, decisions: [] }) };
+    // Only from a listing that has caught up with the pull request's head: one that lags may not
+    // yet show an agent's push (#126 review).
+    if (caughtUp === null) {
+      return { exit: 0, document: document({ ok: true, verdict: "not-applicable", ...summary, decisions: [] }) };
+    }
+    unknownDecision(6, `every identity read is a person's, but ${caughtUp}`);
+    return { exit: 1, document: document({ ok: false, verdict: "unknown", ...summary, decisions }) };
   }
   if (classification.classification === "unknown") {
     return { exit: 1, document: document({ ok: false, verdict: "unknown", ...summary, decisions: [] }) };
@@ -344,15 +376,36 @@ export async function agentCheck({
   if (listed.length > CHECK_LIMITS.pulls) {
     unknownDecision(5, `the branch has more than ${CHECK_LIMITS.pulls} pull requests`);
   } else {
+    const timelines = new Map([[number, ownTimeline]]);
     for (const item of listed) {
-      const timeline = item.number === number ? ownTimeline : await readers.activity.timeline(repo, item.number);
-      histories.set(item.number, { intervals: openIntervals(item, timeline), draft: draftHistory(item, timeline) });
+      if (item.number === number) continue;
+      timelines.set(item.number, await readers.activity.timeline(repo, item.number));
       // The App each was opened through: an authenticated opener (#113 review). The pulls listing
       // doesn't carry it.
-      if (item.number !== number) {
-        const one = await readers.activity.pullRequest(repo, item.number);
-        apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
-      }
+      const one = await readers.activity.pullRequest(repo, item.number);
+      apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
+    }
+    // The draft history replays the timeline from the listing's draft state, so the two must be
+    // one snapshot (#126 review). The listing was read before the timelines: a transition before
+    // it is in both, and one between it and a timeline breaks the alternation draftHistory checks.
+    // One after a timeline is caught here, by listing the pull requests again; and the audited
+    // pull request's detail, read before the listing, must agree with it.
+    const again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
+    for (const item of listed) {
+      const timeline = timelines.get(item.number);
+      const later = again?.status === "complete" ? again.pulls.find((p) => p.number === item.number) : undefined;
+      const changed =
+        again?.status !== "complete"
+          ? "the branch's pull requests weren't listed again completely, so a draft transition while they were read can't be ruled out"
+          : later?.draft !== item.draft
+            ? `pull request #${item.number}'s draft state changed while it was read`
+            : item.number === number && pull.draft !== item.draft
+              ? "the pull request's detail and the branch's listing disagree on its draft state"
+              : null;
+      histories.set(item.number, {
+        intervals: openIntervals(item, timeline),
+        draft: changed === null ? draftHistory(item, timeline) : Object.freeze({ status: "unknown", reason: changed }),
+      });
     }
   }
   if (!histories.has(number)) {
@@ -381,16 +434,8 @@ export async function agentCheck({
       : declaredKind(item);
   };
 
-  // Step 6: the head check, then each agent event.
-  const head = sameRepository
-    ? await readers.activity.head(repo, branch)
-    : { unknown: "the head branch is in another repository" };
-  const consistent = headCheck(activity, head);
-  if (consistent.status !== "complete") {
-    unknownDecision(6, consistent.reason);
-  } else if (consistent.head !== pull.head.sha) {
-    unknownDecision(6, "the branch's head isn't the pull request's head");
-  }
+  // Step 6: the head check (read with the activity, above), then each agent event.
+  if (caughtUp !== null) unknownDecision(6, caughtUp);
   const roleOf = (account) => classify({ via: "activity-actor", ...account });
   // The opener: the App a pull request was opened through when that App is an agent's (or can't be
   // read), else its author (#113 review).
@@ -404,7 +449,7 @@ export async function agentCheck({
     return classify({ via: "pull-request-author", ...item.author });
   };
   const events = agentEvents({ activity, pulls, roleOf, openerOf });
-  const protectedBranch = sameRepository ? await protectionOf(readers.context, repository, branch) : "unknown";
+  const protectedBranch = headUnread === null ? await protectionOf(readers.context, repository, branch) : "unknown";
   if (events.status !== "complete") {
     unknownDecision(6, events.reason);
   } else {
@@ -420,8 +465,9 @@ export async function agentCheck({
     const baselines = new Map();
     if (assumptions.gapFree === true) {
       const repositoryActivity = await readers.activity.activity(repo);
+      // A base whose name isn't plain isn't read by name: its baseline stays unread, so unknown.
       const refs = [...new Set([governed?.ref, pull.base.ref, ...listed.map((item) => item.base?.ref)])].filter(
-        (ref) => typeof ref === "string" && ref !== ""
+        (ref) => typeof ref === "string" && isPlainBranch(ref)
       );
       for (const ref of refs.sort()) {
         const [baseProtected, baseActivity, tip] = await Promise.all([
@@ -557,7 +603,7 @@ export async function agentCheck({
   }
 
   // Step 7: the cumulative change, against the current base, which it names.
-  const baseTip = await readers.activity.head(repo, pull.base.ref);
+  const baseTip = baseUnread === null ? await readers.activity.head(repo, pull.base.ref) : { unknown: baseUnread };
   const cumulative = { base: { ref: pull.base.ref, sha: baseTip.sha ?? null }, basis: "current-base" };
   if (events.status === "complete") {
     const updaters = new Map();
