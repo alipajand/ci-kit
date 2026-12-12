@@ -4,7 +4,7 @@ How to pin a ci-kit release, check that it is the release the maintainers signed
 
 ## Versions
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.7.0`, with `<sha>` the commit that the signed `v1.7.0` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](../CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v1.8.0`, with `<sha>` the commit that the signed `v1.8.0` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](../CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
 
 From 1.2.1, the [release workflow](../.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 

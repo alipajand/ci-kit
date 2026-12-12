@@ -4,6 +4,38 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+## 1.8.0 (unreleased: dated on the owner's acceptance)
+
+A feature release: R15's agent capability engine and R14's contribution planning, as optional CLI commands that no action imports ([#27](https://github.com/alipajand/ci-kit/issues/27), [#28](https://github.com/alipajand/ci-kit/issues/28), [#113](https://github.com/alipajand/ci-kit/issues/113)); release tags bound to `main`'s first-parent history ([#110](https://github.com/alipajand/ci-kit/issues/110)); and the protected verifier's recorded base ([#112](https://github.com/alipajand/ci-kit/issues/112)). It activates nothing: no ci-kit command writes for an agent, no new check is required, and the protected verifier stays off.
+
+### Upgrading from 1.7.0
+
+1. Pin every `alipajand/ci-kit/*` action to the 1.8.0 release commit SHA, keeping `# v1.8.0` as the comment, and upgrade them together. `ci-kit upgrade --to v1.8.0` does it for the workflows in `.github/workflows` after verifying the release.
+2. Nothing in the config, the templates or the actions' inputs and outputs changes. The agent commands are CLI only, and no workflow needs them.
+3. If you validate `ci-kit policy check --json` against its schema, the four `agent-*` check ids are new, additive values. They are `recommended`, so `ok` and the exit code don't change. The `policy` action's report is unchanged.
+4. Optional: add an agent grants file (`.github/ci-kit-agents.json`, [`schema/ci-kit.agent-grants.v1.json`](schema/ci-kit.agent-grants.v1.json)) and try `ci-kit agent authorize`, `ci-kit agent check`, `ci-kit agent plan` and `ci-kit agent findings import` ([docs/CLI.md](docs/CLI.md#agent-authorization)). Each is read-only.
+
+### Breaking-change assessment
+
+No action path, input, output, configuration key or command is removed or renamed. The new commands, contracts and check ids are additions, so 1.8.0 is a minor release. These changes can still change an outcome, and each one fails more or reports more, never less:
+
+- `release check`'s `branch` check, and the release workflow's check of a pushed tag, require HEAD on `main`'s first-parent history. `release verify`'s `tag-commit` check, and `verify-upgrade` and `upgrade` with it, follow first parents too (#110). A tag on a pull request's head now fails.
+- The protected verifier's completed check run gains an `external_id` recording the base it judged (#112). This is additive: the conclusion, title, summary and text are unchanged.
+- `ci-kit policy check` (the CLI, not the action) appends four `recommended` checks.
+
+### Known limitations
+
+- **No remote agent writes.** Pre-write revalidation decides whether a write may happen and performs none, and no ci-kit command performs one. R15's history rules need assumptions A1 (no interior gap in a ref's retained activity) and A2 (activity ages out only by age, uniformly). GitHub documents neither, and the real-API trial establishes neither ([docs/evidence/activity-trial/](docs/evidence/activity-trial/README.md)).
+  - In production both are unestablished, so W1, W2 and both creation-baseline rules are `unknown`. `branch.push-draft`, `pr.open-draft` and `pr.update-draft` can't be revalidated, and `agent check` is `unknown` for everything that depends on history.
+  - Accepting A1 alone, or both, is the owner's decision. That evidence's README sets out the choices.
+- **An App installation token's identity isn't established** ([docs/evidence/agent-reads/](docs/evidence/agent-reads/README.md)). `agent authorize` fails closed on one, and the evaluator never receives an App actor from the token in use. ci-kit provisions no App.
+- **`agent check` is optional.** It is read-only and never runs pull-request code. It isn't required and isn't connected to the protected verifier. An actor that appears only in a pull request's timeline isn't classified at step 1.
+- **R14's recomputation is never `pass`.** No verifier App is pinned in trusted policy, so `agent plan --check` reports level 5 as `not-active` or `unknown`. Level 3 (observing a run) is `unknown`, and level 4 (provenance) is always `unknown`. An agent's pushes after it opens the pull request aren't bound to the contract; `agent check` audits them.
+- **The agent governance checks are recommended and CLI only.** For an App identity, `agent-role` and `agent-no-self-review` are `unknown`, since a user's token can't read an installation's permissions. Making them `required`, or running them in the `policy` action, is the owner's decision.
+- 1.7.0's limitations stand unchanged: the protected verifier and its reconstruction are off ([#99](https://github.com/alipajand/ci-kit/issues/99)); run evidence is consistency, not authentication; and neither the readers nor the CLI writer has unconditional containment. The npm package and the Marketplace listing are prepared, not published ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+
+### Changes
+
 - **The `policy` action's `details: verdict`, and `ci-kit policy check --verdict-only`** ([#107](https://github.com/alipajand/ci-kit/issues/107)), for checking a repository the run's audience can't read. Verdict mode writes only the verdict line and the counts of failed and unread checks to the log and the summary, sets `ok`, and leaves `report` unset: no workflow path, secret name or CODEOWNERS path. A report that couldn't be made says only that. The step passes or fails exactly as with `details: full`, the default, whose log, summary and outputs don't change. Only an omitted input means `full`: any other value, an empty or blank one included (an expression that resolved to nothing), is a usage error that writes nothing, so it can't fall back to the full report. `--verdict-only` doesn't go with `--json`. The new input is additive, so `ci-kit.actions/v1` stays at version 1.
 - **Release tags must target the accepted commit on `main`'s first-parent history** ([#110](https://github.com/alipajand/ci-kit/issues/110)). v1.7.0 was tagged on the head of its release pull request (`48957f2`) instead of the merge commit the owner accepted (`09bf481`), with the same tree; nothing caught it, because every check accepted a commit merely contained in `main`.
   - `release check`'s `branch` check, and so the release workflow's check of the pushed tag, now requires HEAD to be on the branch's first-parent history.

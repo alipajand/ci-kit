@@ -179,7 +179,7 @@ GITHUB_TOKEN=<token> npx --yes --allow-git=all github:alipajand/ci-kit#<sha> pol
 | `pinned-actions` | Every action in every workflow is pinned to a full commit SHA (an image to a digest), as lint's `pinned-uses` checks, and no ci-kit action is on the all-zero placeholder. An inline `# ci-kit-ignore: pinned-uses <reason>` counts; the config's `lint.ignore` doesn't |
 | `fork-secrets` | No workflow a fork's pull request can start with the base's secrets (`pull_request_target`, `workflow_run`, `issue_comment`) reads a secret, other than one the policy allows it by name. `secrets: inherit` (quoted or not) and the whole `secrets` context are never allowed; `secrets.GITHUB_TOKEN` is the run's own token and isn't counted. An expression is read across the lines it spans, a double-quoted string as YAML decodes its escapes (`\x73ecrets` is `secrets`), and a `#` line inside a `run: \|` script counts, since GitHub substitutes it too. A job's `secrets:` mapping is read name by name against the allowances; a `secrets:` value or a double-quoted string ci-kit can't decode (an alias, a tag, an escape YAML doesn't define) is unknown |
 
-The CLI also reports R15's agent governance checks (unreleased, [R15](design/R15-agent-capability-engine.md#governance-checks)), after the checks above. They are always `recommended`, so they never change `ok` or the exit code. The `policy` action doesn't run them: no action reaches the agent engine. A repository without a grants file, or with one that grants no agent, gets `pass` with "no agent grants". Otherwise a check that can't read what it needs is `unknown`, and an invalid grants file fails each. The grants are the default branch's, so with `--branch` naming another branch every check but `agent-role` is `unknown`.
+The CLI also reports R15's agent governance checks (1.8.0, [R15](design/R15-agent-capability-engine.md#governance-checks)), after the checks above. They are always `recommended`, so they never change `ok` or the exit code. The `policy` action doesn't run them: no action reaches the agent engine. A repository without a grants file, or with one that grants no agent, gets `pass` with "no agent grants". Otherwise a check that can't read what it needs is `unknown`, and an invalid grants file fails each. The grants are the default branch's, so with `--branch` naming another branch every check but `agent-role` is `unknown`.
 
 | Check | Requires |
 | --- | --- |
@@ -209,14 +209,14 @@ The `policy` action (1.7.0) runs the same check in a workflow, with the run's ow
 permissions:
   contents: read
 steps:
-  - uses: alipajand/ci-kit/policy@0000000000000000000000000000000000000000 # v1.7.0 or later: replace with the release commit SHA
+  - uses: alipajand/ci-kit/policy@0000000000000000000000000000000000000000 # v1.8.0 or later: replace with the release commit SHA
     with:
       branch: main
 ```
 
 ## Agent authorization
 
-`ci-kit agent authorize` (unreleased, [R15](design/R15-agent-capability-engine.md), [#28](https://github.com/alipajand/ci-kit/issues/28)) decides whether an AI agent may take one action, and prints the decision as a `ci-kit.authorization/v1` record ([`schema/ci-kit.authorization.v1.json`](../schema/ci-kit.authorization.v1.json)) inside a `ci-kit.agent/v1` document ([`schema/ci-kit.agent.v1.json`](../schema/ci-kit.agent.v1.json)). It decides and reports; it never writes, pushes, opens or comments, locally or on GitHub.
+`ci-kit agent authorize` (1.8.0, [R15](design/R15-agent-capability-engine.md), [#28](https://github.com/alipajand/ci-kit/issues/28)) decides whether an AI agent may take one action, and prints the decision as a `ci-kit.authorization/v1` record ([`schema/ci-kit.authorization.v1.json`](../schema/ci-kit.authorization.v1.json)) inside a `ci-kit.agent/v1` document ([`schema/ci-kit.agent.v1.json`](../schema/ci-kit.agent.v1.json)). It decides and reports; it never writes, pushes, opens or comments, locally or on GitHub.
 
 <!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
 ```bash
@@ -237,7 +237,7 @@ The decision runs the evaluator's twelve checks ([the design](design/R15-agent-c
 
 ### Agent check
 
-`ci-kit agent check` (unreleased, [R15](design/R15-agent-capability-engine.md#ci-kit-agent-check-an-optional-ci-integration), [#113](https://github.com/alipajand/ci-kit/issues/113)) audits whether an agent-authored pull request stayed inside its grant, and prints a `ci-kit.agent-check/v1` document ([`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json)). It is optional and read-only: it reads GitHub's API and the git objects of a local clone, runs no code from the pull request, writes nothing, isn't a required check, and isn't connected to the protected verifier. Run it from a trusted checkout, never on `pull_request_target`.
+`ci-kit agent check` (1.8.0, [R15](design/R15-agent-capability-engine.md#ci-kit-agent-check-an-optional-ci-integration), [#113](https://github.com/alipajand/ci-kit/issues/113)) audits whether an agent-authored pull request stayed inside its grant, and prints a `ci-kit.agent-check/v1` document ([`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json)). It is optional and read-only: it reads GitHub's API and the git objects of a local clone, runs no code from the pull request, writes nothing, isn't a required check, and isn't connected to the protected verifier. Run it from a trusted checkout, never on `pull_request_target`.
 
 <!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
 ```bash
@@ -252,7 +252,7 @@ Exit codes: `0` allow, or not-applicable (every authenticated identity is a pers
 
 ### Agent plan
 
-`ci-kit agent plan` (unreleased, [R14](design/R14-ai-contribution-planning.md), [#27](https://github.com/alipajand/ci-kit/issues/27)) prints the contribution contract for a task: what it may touch and what must be proven before review, as a `ci-kit.contribution/v1` contract ([`schema/ci-kit.contribution.v1.json`](../schema/ci-kit.contribution.v1.json)) inside a `ci-kit.agent-plan/v1` document ([`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json)). `--check` recomputes a contract someone hands you. Both are read-only and write nothing; a contract is a local artifact or a pull request attachment, never committed.
+`ci-kit agent plan` (1.8.0, [R14](design/R14-ai-contribution-planning.md), [#27](https://github.com/alipajand/ci-kit/issues/27)) prints the contribution contract for a task: what it may touch and what must be proven before review, as a `ci-kit.contribution/v1` contract ([`schema/ci-kit.contribution.v1.json`](../schema/ci-kit.contribution.v1.json)) inside a `ci-kit.agent-plan/v1` document ([`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json)). `--check` recomputes a contract someone hands you. Both are read-only and write nothing; a contract is a local artifact or a pull request attachment, never committed.
 
 <!-- doctest: skip synopsis: <token> and the bracketed options are placeholders -->
 ```bash
@@ -282,7 +282,7 @@ Exit codes: `0` an accepted contract, or a check that passed; `1` a rejected con
 
 ### Agent findings
 
-`ci-kit agent findings import` (unreleased, [R14](design/R14-ai-contribution-planning.md#integrations)) reads one tool's JSON output and prints it as asserted findings, in a `ci-kit.agent-findings/v1` document ([`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json)). With `--contract`, it also prints the contract with the findings appended. Findings sit outside the contract's digest, so the digest doesn't change. It reads the two files and nothing else: no network, no environment, no repository.
+`ci-kit agent findings import` (1.8.0, [R14](design/R14-ai-contribution-planning.md#integrations)) reads one tool's JSON output and prints it as asserted findings, in a `ci-kit.agent-findings/v1` document ([`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json)). With `--contract`, it also prints the contract with the findings appended. Findings sit outside the contract's digest, so the digest doesn't change. It reads the two files and nothing else: no network, no environment, no repository.
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash
