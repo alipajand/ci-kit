@@ -390,6 +390,40 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(unreadable.document.repository.id, null);
   });
 
+  // #126 review: the base step 7 judges against is the one every read names.
+  it("leaves the cumulative change unknown when the pull request was retargeted while it was read", async () => {
+    const c = scenario();
+    const own = pullOf(c);
+    const retargeted = { ...own, base: { ...own.base, ref: "develop" } };
+    for (const [name, activity] of [
+      ["first listing", { pull: own, pulls: { status: "complete", reason: null, pulls: [retargeted] } }],
+      [
+        "second listing",
+        {
+          pull: own,
+          pulls: { status: "complete", reason: null, pulls: [own] },
+          pullsAgain: { status: "complete", reason: null, pulls: [retargeted] },
+        },
+      ],
+    ]) {
+      const { document } = await check(c, { activity });
+      assertContract("agent-check", document);
+      const step7 = byStep(document, 7);
+      assert.deepEqual(
+        step7.map((d) => [d.decision, d.reason]),
+        [["unknown", "the pull request's base branch changed while it was read"]],
+        name
+      );
+      assert.equal(document.cumulative.decision, undefined, name);
+      assert.notEqual(document.verdict, "allow", name);
+    }
+    // Reads that agree on the base judge it.
+    const agreed = await check(c, {
+      activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [own] } },
+    });
+    assert.equal(agreed.document.cumulative.decision, "evaluated");
+  });
+
   it("is unknown when the pull request itself can't be read", async () => {
     const c = scenario();
     const { exit, document } = await check(c, {
@@ -924,6 +958,32 @@ describe("ci-kit agent check: each pull request's own kind", () => {
     assert.equal(
       pushOf(changed.document).reason,
       "the push's kind isn't established: pull request #8's declarations changed while they were read"
+    );
+    // Every decision bound to a pull request's kind is unknown when its declarations changed, not
+    // only the push's: its opening and update in step 6 and the cumulative change in step 7, and
+    // each names its pull request (#126 review).
+    const reasonsOf = (doc, n) =>
+      doc.decisions
+        .filter((d) => d.step >= 6 && d.event?.pull === n && d.action !== "branch.push-draft")
+        .map((d) => [d.step, d.event.kind, d.action, d.decision]);
+    assert.deepEqual(reasonsOf(changed.document, 8), [
+      [6, "opening", "pr.open-draft", "unknown"],
+      [6, "push", "pr.update-draft", "unknown"],
+    ]);
+    assert.ok(
+      changed.document.decisions
+        .filter((d) => d.event?.pull === 8 && d.decision === "unknown")
+        .every((d) => d.reason.endsWith("pull request #8's declarations changed while they were read"))
+    );
+    assert.deepEqual(reasonsOf(document, 7), [
+      [6, "opening", "pr.open-draft", "unknown"],
+      [6, "push", "pr.update-draft", "unknown"],
+      [7, "cumulative", "pr.update-draft", "unknown"],
+    ]);
+    // The push made before any pull request was open falls back to #7's kind, unknown with it.
+    assert.deepEqual(
+      [pushOf(document, "creation").decision, pushOf(document, "creation").kindFrom],
+      ["unknown", "audited-pull-request"]
     );
     // Another pull request's detail, read between the listings, is held to them too: both
     // listings agree on #8's documentation, but its detail declared code (#126 review).

@@ -570,7 +570,7 @@ export async function agentCheck({
   // does), the audited declaration itself when it wasn't read (unknown, never the evaluator's
   // unknown-kind deny), else the other pull request's declarations (#126 review).
   const ownBound = (declared) => (declared === kind && kind.status !== "unknown" ? null : declared);
-  const boundKind = (n) => ownBound(kindOf(n));
+  const boundKind = (n) => ownBound(steadyKindOf(n));
   // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
   // when it landed (src/agent/judge.mjs, `pushKind`). A push made while no pull request was open
   // (before the first, or after one closed and before another opened) falls back to the audited
@@ -593,12 +593,28 @@ export async function agentCheck({
     const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
     return seen.size === 1 ? null : `pull request #${n}'s declarations changed while they were read`;
   };
+  // A pull request's kind for a decision bound to it (steps 6 and 7): unknown when its declarations
+  // read differently in the responses that carried them, so no kind-based allow or deny rests on
+  // one response among disagreeing ones (#126 review). Declarations read in fewer responses are
+  // left to kindOf, which already reports one that wasn't read.
+  const steadyKindOf = (n) => {
+    const which = n ?? number;
+    const declared = kindOf(n);
+    const later = again?.status === "complete" ? again.pulls.find((p) => p.number === which) : undefined;
+    const detail = which === number ? pull : details.get(which);
+    const reads = [listed.find((p) => p.number === which), later, detail].filter((read) => read !== undefined);
+    if (reads.length < 2) return declared;
+    const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
+    return seen.size === 1
+      ? declared
+      : { status: "unknown", kind: null, reason: `pull request #${which}'s declarations changed while they were read` };
+  };
   const pushKindFrom = pushKind({
     pulls,
     intervalsOf: (n) => histories.get(n)?.intervals ?? null,
     kindOf,
     unsteadyOf: unsteadyKind,
-    fallback: { from: "audited-pull-request", pull: number, declared: kind },
+    fallback: { from: "audited-pull-request", pull: number, declared: steadyKindOf(number) },
   });
   const pushKindOf = (event) => {
     const found = pushKindFrom(event);
@@ -684,6 +700,15 @@ export async function agentCheck({
   // branch's), which it names. Grants not read at the default branch's tip allow nothing.
   const cumulative = { base: { ref: pull.base.ref, sha: baseTip.sha ?? null }, basis: "current-base" };
   if (stale !== null) unknownDecision(7, stale);
+  // The base the detail names must be the one both listings name: a pull request retargeted while
+  // it was read would be judged against a branch it no longer targets (#126 review).
+  const laterOwn = again?.status === "complete" ? again.pulls.find((p) => p.number === number) : undefined;
+  const retargeted = [listed.find((p) => p.number === number), laterOwn].some(
+    (read) => read !== undefined && read.base?.ref !== pull.base.ref
+  )
+    ? "the pull request's base branch changed while it was read"
+    : null;
+  const ownKind = steadyKindOf(number);
   if (events.status === "complete") {
     const updaters = new Map();
     let lastPush = null;
@@ -704,6 +729,8 @@ export async function agentCheck({
       cumulative.decision = "opening";
     } else if (stale !== null && governed?.ref === pull.base.ref) {
       // Recorded above: the base this step would compare against isn't the grants' commit.
+    } else if (retargeted !== null) {
+      unknownDecision(7, retargeted);
     } else if (typeof baseTip.sha !== "string") {
       unknownDecision(7, `the base branch's tip wasn't read${baseTip.unknown ? ` (${baseTip.unknown})` : ""}`);
     } else {
@@ -727,8 +754,8 @@ export async function agentCheck({
               ? "the draft state at the last agent push can't be established"
               : ownOpener.role === "unknown"
                 ? "the pull request's opener couldn't be classified, so whether this agent opened it isn't established"
-                : kind.status !== "complete" && kind.status !== "deny"
-                  ? `the pull request's declared kind isn't established: ${kind.reason}`
+                : ownKind.status !== "complete" && ownKind.status !== "deny"
+                  ? `the pull request's declared kind isn't established: ${ownKind.reason}`
                   : null;
         if (unestablished !== null) {
           unknownDecision(7, unestablished, shown);
