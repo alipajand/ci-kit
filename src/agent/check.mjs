@@ -665,6 +665,18 @@ export async function agentCheck({
           continue;
         }
         const declared = kindOf(evaluation.pull);
+        // Another pull request's malformed declaration is a deny, as the audited one's is in step
+        // 4; one whose declarations weren't read is unknown (#126 review).
+        if (declared !== kind && declared.status === "deny") {
+          decisions.push({
+            ...shown,
+            decision: "deny",
+            reason: `pull request #${evaluation.pull}'s declared kind is denied: ${declared.reason}`,
+            withinCurrentGrant: null,
+            authorization: null,
+          });
+          continue;
+        }
         if (declared !== kind && declared.status !== "complete") {
           unknownDecision(
             6,

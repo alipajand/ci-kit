@@ -935,17 +935,30 @@ describe("ci-kit agent check: each pull request's own kind", () => {
     }
   });
 
-  it("is unknown for another pull request whose kind can't be established", async () => {
+  // Independent review of #126: a malformed declaration is a deny on any pull request, as it is on
+  // the audited one in step 4.
+  it("denies another pull request's malformed kind declaration, as the audited one's", async () => {
     const c = scenario();
-    const { document } = await check(c, { activity: shared(c, { body: "No kind.\n", labels: [] }) });
+    const { document, exit } = await check(c, { activity: shared(c, { body: "No kind.\n", labels: [] }) });
     for (const [kind, action] of [
       ["opening", "pr.open-draft"],
       ["push", "pr.update-draft"],
     ]) {
       const theirs = decision(document, kind, action, 8);
-      assert.equal(theirs.decision, "unknown", kind);
-      assert.match(theirs.reason, /#8's declared kind isn't established: no ci-kit-kind: line/);
+      assert.deepEqual([theirs.decision, theirs.withinCurrentGrant, theirs.authorization], ["deny", null, null], kind);
+      assert.match(theirs.reason, /#8's declared kind is denied: no ci-kit-kind: line/);
     }
+    assert.deepEqual([document.verdict, exit], ["deny", 1]);
+  });
+
+  it("is unknown for another pull request whose declarations weren't read", async () => {
+    const c = scenario();
+    const activity = shared(c, {});
+    activity.pulls.pulls[1] = { ...activity.pulls.pulls[1], body: null };
+    const { document } = await check(c, { activity });
+    const theirs = decision(document, "push", "pr.update-draft", 8);
+    assert.equal(theirs.decision, "unknown");
+    assert.match(theirs.reason, /#8's declared kind isn't established: the pull request's body or labels weren't read/);
     assert.notEqual(document.verdict, "allow");
   });
 });
