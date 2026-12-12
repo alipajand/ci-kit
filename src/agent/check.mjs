@@ -723,7 +723,11 @@ export async function agentCheck({
     ? "the pull request's base branch changed while it was read"
     : null;
   const ownKind = steadyKindOf(number);
-  if (events.status === "complete") {
+  // Recorded whatever the activity listing's state, and before the opening's own result: which
+  // base the pull request targets isn't known (#126 review).
+  if (retargeted !== null) {
+    unknownDecision(7, retargeted);
+  } else if (events.status === "complete") {
     const updaters = new Map();
     let lastPush = null;
     let undetermined = null;
@@ -739,9 +743,6 @@ export async function agentCheck({
     }
     if (undetermined !== null) {
       unknownDecision(7, undetermined);
-    } else if (retargeted !== null) {
-      // Before the opening's own result too: which base the pull request targets isn't known.
-      unknownDecision(7, retargeted);
     } else if (updaters.size === 0) {
       cumulative.decision = "opening";
     } else if (stale !== null && governed?.ref === pull.base.ref) {
