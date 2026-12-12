@@ -223,12 +223,10 @@ export async function runAgent({
           )
         );
       }
-      // Whether step 7 judged the change, apart from the base it read: a base read but not
-      // confirmed, or a change left unknown, wasn't evaluated against it. Evaluated means the
-      // evaluator ran for at least one updater, whose decision carries its record; the cumulative
-      // marker alone is set even when every updater stopped before it (#126 review).
-      const evaluated = document.decisions.some((item) => item.step === 7 && item.authorization != null);
-      if (document.cumulative?.decision === "evaluated" && evaluated && document.cumulative.base?.sha)
+      // Whether step 7 judged the change, apart from the base it read: `cumulative.decision` is
+      // "evaluated" only when the evaluator ran for at least one updater, even if a later pass left
+      // its result unknown (#126 review).
+      if (document.cumulative?.decision === "evaluated" && document.cumulative.base?.sha)
         out(printable(`  step 7 evaluated against the current base ${document.cumulative.base.sha}`));
       else if (document.cumulative?.decision === "opening")
         out("  step 7: no agent push landed while the pull request was open; the opening's decision stands");
