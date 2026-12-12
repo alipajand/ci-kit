@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { loadGrants } from "../src/agent/grants.mjs";
-import { acknowledgement, blockOf, confirm, revalidate } from "../src/agent/revalidate.mjs";
+import { acknowledgement, authorOf, blockOf, confirm, revalidate } from "../src/agent/revalidate.mjs";
 import {
   AGENT,
   ASSUMED,
@@ -355,6 +355,112 @@ describe("agent revalidation: blocking events and their acknowledgements", () =>
       [8, "blocking"],
     ]);
     assert.equal(result.decision, "deny");
+  });
+});
+
+// #126 review: a replayed push takes the kind of the pull requests open on the head when it
+// landed, as `agent check` step 6 does, never the write's; a push before every pull request takes
+// the write's.
+describe("agent revalidation: a replayed push's kind", () => {
+  const withPulls = (...pulls) => ({ pulls: { status: "complete", reason: null, pulls } });
+  const pushDraft = (result, kind) =>
+    result.blocks.find((block) => block.action === "branch.push-draft" && block.event.kind === kind);
+
+  it("judges a push by the declared kind of the pull requests open when it landed", async () => {
+    const c = ready();
+    const code = pullOf(c, { body: "Fixes the guide.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] });
+    const result = await run(c, { activity: withPulls(code) });
+    assert.equal(result.decision, "deny");
+    // The push at minute 10 landed while #7, declaring code, was open: denied on that kind, though
+    // the write's own kind, documentation, would allow it.
+    const push = pushDraft(result, "push");
+    assert.ok(push, JSON.stringify(result.blocks, null, 2));
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization?.reason],
+      ["deny", "open-pull-requests", "kind-not-granted"]
+    );
+    // The creation at minute 5 preceded every pull request: the write's kind, which allows it.
+    assert.equal(pushDraft(result, "creation"), undefined);
+  });
+
+  it("is unknown when the open pull requests' kinds disagree or one wasn't read", async () => {
+    const c = ready();
+    const code = pullOf(c, {
+      number: 8,
+      author: PERSON,
+      createdAt: T(8),
+      body: "ci-kit-kind: code\n",
+      labels: ["ci-kit/kind:code"],
+    });
+    const disagree = await run(c, { activity: withPulls(pullOf(c), code) });
+    const push = pushDraft(disagree, "push");
+    assert.ok(push, JSON.stringify(disagree.blocks, null, 2));
+    assert.deepEqual([push.decision, push.kindFrom], ["unknown", "open-pull-requests"]);
+    assert.match(push.reason, /^the push's kind isn't established: .*\(#7, #8\) declare different kinds$/);
+    const unread = await run(c, { activity: withPulls({ ...pullOf(c), body: null }) });
+    const blank = pushDraft(unread, "push");
+    assert.ok(blank, JSON.stringify(unread.blocks, null, 2));
+    assert.equal(blank.decision, "unknown");
+    assert.match(blank.reason, /^pull request #7's declared kind isn't established/);
+  });
+
+  it("denies a push while a pull request with a malformed declaration was open", async () => {
+    const c = ready();
+    const two = pullOf(c, {
+      body: "ci-kit-kind: documentation\nci-kit-kind: code\n",
+      labels: ["ci-kit/kind:documentation"],
+    });
+    const result = await run(c, { activity: withPulls(two) });
+    const push = pushDraft(result, "push");
+    assert.ok(push, JSON.stringify(result.blocks, null, 2));
+    assert.equal(push.decision, "deny");
+    assert.match(push.reason, /^pull request #7's declared kind is denied/);
+  });
+});
+
+// #126 review: replay now gives an opener that can't be classified its own unknown opening,
+// instead of making the whole branch unknown. Revalidation keeps the earlier answer: unknown, to
+// retry. As a block that opening has no established commit, so it would stop the name for good,
+// for what may be a read that fails only now (owner decision).
+describe("agent revalidation: an opener that can't be read", () => {
+  it("is unknown, to retry, never a permanent stop", async () => {
+    const c = ready();
+    const activity = { pullRequest: { status: "unknown", reason: "HTTP 502" } };
+    const result = await run(c, { activity });
+    assert.deepEqual(
+      [result.decision, result.retry, result.permanent, result.blocks],
+      ["unknown", true, false, []],
+      JSON.stringify(result, null, 2)
+    );
+    assert.match(result.reasons.join("\n"), /pull request #7's opener couldn't be classified/);
+    const after = await confirm({
+      repository: REPO,
+      actor: ACTOR,
+      branch: BRANCH,
+      head: c.C2,
+      kind: "documentation",
+      root: c.root,
+      readers: {
+        grants: grantsReader({ base: c.M0 }),
+        context: contextReader(),
+        activity: activityReader(c, activity),
+      },
+      assumptions: ASSUMED,
+      loadGrants,
+    });
+    assert.deepEqual([after.decision, after.retry, after.permanent], ["unknown", true, false]);
+  });
+
+  it("never stands the author in for an opener that couldn't be classified", () => {
+    const item = { number: 7, author: AGENT };
+    assert.equal(
+      authorOf(item, () => ({ role: "unknown", reason: "the App wasn't read" }), { agents: [] }),
+      "unknown"
+    );
+    assert.deepEqual(
+      authorOf(item, () => ({ role: "person" }), { agents: [] }),
+      { type: "user", id: USER_ID }
+    );
   });
 });
 
