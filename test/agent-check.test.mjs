@@ -96,11 +96,18 @@ function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance =
 }
 
 /** The grants reads: the repository, the pull request's base, the file, and its history. */
-function grantsReader({ base, grants = GRANTS, fileError = null, older = {}, listing = null }) {
+function grantsReader({
+  base,
+  grants = GRANTS,
+  fileError = null,
+  older = {},
+  listing = null,
+  defaultBranch = () => "main",
+}) {
   const data = bytes(JSON.stringify(grants));
   return {
     async repository(name) {
-      return { id: REPO_ID, fullName: name, defaultBranch: "main" };
+      return { id: REPO_ID, fullName: name, defaultBranch: defaultBranch() };
     },
     async branchTip() {
       return base;
@@ -1350,6 +1357,59 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
     );
     assert.ok(document.decisions.every((d) => d.withinCurrentGrant === null));
     assert.equal(document.verdict, "deny");
+  });
+
+  // #126 review: a default branch renamed after the grants were loaded keeps its commit, so an
+  // unchanged tip alone doesn't show the grants are the current default branch's.
+  it("is unknown when the default branch was renamed after the grants were loaded, though its tip is unchanged", async () => {
+    const c = scenario();
+    let renamed = false;
+    const load = async (args) => {
+      const loaded = await loadGrants(args);
+      renamed = true;
+      return loaded;
+    };
+    const { exit, document, reads } = await check(c, {
+      load,
+      grants: { defaultBranch: () => (renamed ? "stable" : "main") },
+    });
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.ok(
+      byStep(document, 7).some(
+        (d) =>
+          d.reason === "the grants were read from main, which is no longer the repository's default branch (stable)"
+      ),
+      JSON.stringify(document.decisions, null, 2)
+    );
+    assert.ok(document.decisions.every((d) => d.decision !== "allow" && d.withinCurrentGrant === null));
+    // A person's pull request isn't not-applicable from those grants either.
+    renamed = false;
+    const person = await check(c, {
+      load,
+      grants: { defaultBranch: () => (renamed ? "stable" : "main") },
+      activity: personal(c),
+    });
+    assert.deepEqual([person.document.verdict, person.exit], ["unknown", 1]);
+    assert.ok(byStep(person.document, 7).some((d) => /no longer the repository's default branch/.test(d.reason)));
+    // main's tip is read once, and stable's not at all: the one extra read is the repository's.
+    assert.equal(person.reads.filter(([what, name]) => what === "head" && name === "main").length, 1);
+    assert.equal(
+      person.reads.some(([what, name]) => what === "head" && name === "stable"),
+      false
+    );
+    // A repository read that fails is unknown too, never the loaded branch assumed current.
+    renamed = false;
+    const failed = await check(c, {
+      load,
+      grants: {
+        defaultBranch: () => {
+          if (renamed) throw Object.assign(new Error("HTTP 502"), { status: 502 });
+          return "main";
+        },
+      },
+    });
+    assert.deepEqual([failed.document.verdict, failed.exit], ["unknown", 1]);
+    assert.ok(byStep(failed.document, 7).some((d) => /current default branch wasn't read \(HTTP 502\)/.test(d.reason)));
   });
 
   // N5: the stale reason never prints "undefined".

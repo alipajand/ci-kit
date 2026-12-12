@@ -21,8 +21,9 @@
  *    creations against their trusted baseline, openings from their reconstructed head; an allow
  *    needs the branch name's whole history (W1, under assumption A1);
  * 7. authorize the cumulative change against the **current** base, and name it (`base.sha`); the
- *    grants must have been read at the default branch's tip, read once before any verdict, or
- *    nothing is allowed from them and no deny claims `withinCurrentGrant`;
+ *    grants must have been read at the default branch's tip, read once before any verdict, from a
+ *    branch that is still the repository's default, or nothing is allowed from them and no deny
+ *    claims `withinCurrentGrant`;
  * 8. audit the ready transitions.
  *
  * not-applicable (step 1) needs the same evidence an allow does: complete listings that include
@@ -354,14 +355,22 @@ export async function agentCheck({
       : isPlainBranch(governed?.ref ?? "")
         ? await readers.activity.head(repo, governed.ref)
         : { unknown: "the default branch isn't known" };
+  // The repository's default branch now, read after its tip: a branch the grants were loaded from
+  // that is no longer the default can keep its commit, so an unchanged tip alone doesn't show the
+  // grants are the current default branch's (#126 review). One read; the tip isn't read again.
+  const defaultNow = await currentDefaultBranch(readers.grants, repository);
   const stale =
     typeof defaultTip.sha !== "string"
       ? `the default branch's tip wasn't read${defaultTip.unknown ? ` (${defaultTip.unknown})` : ""}, so the grants can't be shown to be its`
-      : defaultTip.sha === governed?.commit
-        ? null
-        : typeof governed?.commit === "string"
-          ? `the grants were read at ${governed.commit}, not at the default branch's tip ${defaultTip.sha}, which may have changed them`
-          : `the commit the grants were read at isn't known, so they can't be shown to be the default branch's tip ${defaultTip.sha}`;
+      : defaultNow.unknown
+        ? `the repository's current default branch wasn't read (${defaultNow.unknown}), so the grants can't be shown to be its`
+        : defaultNow.name !== governed?.ref
+          ? `the grants were read from ${governed?.ref ?? "a branch not known"}, which is no longer the repository's default branch (${defaultNow.name})`
+          : defaultTip.sha === governed?.commit
+            ? null
+            : typeof governed?.commit === "string"
+              ? `the grants were read at ${governed.commit}, not at the default branch's tip ${defaultTip.sha}, which may have changed them`
+              : `the commit the grants were read at isn't known, so they can't be shown to be the default branch's tip ${defaultTip.sha}`;
   // W1, the branch name's whole history, under assumption A1: a listing that ends at the head can
   // still miss an earlier push behind an interior gap. Both allow and not-applicable need it
   // (#126 review).
@@ -815,6 +824,21 @@ export async function agentCheck({
       decisions,
     }),
   };
+}
+
+/**
+ * The repository's current default branch, through the grants reader's repository read:
+ * `{ name }`, or `{ unknown }` when the read failed or didn't answer with a plain branch name.
+ */
+async function currentDefaultBranch(reader, repository) {
+  try {
+    const repo = await reader.repository(repository);
+    return isPlainBranch(repo?.defaultBranch ?? "")
+      ? { name: repo.defaultBranch }
+      : { unknown: "the answer didn't name a plain branch" };
+  } catch (error) {
+    return { unknown: error?.status ? `HTTP ${error.status}` : "the read failed" };
+  }
 }
 
 /** The history's summary for the document: its status and size, never its identities' ids. */
