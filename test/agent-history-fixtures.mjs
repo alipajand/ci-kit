@@ -3,7 +3,7 @@
 // with the shapes src/agent/grants.mjs, src/agent/context.mjs and src/agent/activity.mjs give.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitBlobId } from "../src/agent/grants.mjs";
 import { isPlainBranch } from "../src/github.mjs";
@@ -45,21 +45,25 @@ export const git = (root, ...args) =>
     env: GIT_ENV,
     encoding: "utf8",
   }).trim();
-export function commit(root, files, message) {
+export function commit(root, files, message, executable = []) {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);
   }
+  for (const path of executable) chmodSync(join(root, path), 0o755);
   git(root, "add", "-A");
+  // The mode committed is the one given, whatever core.fileMode says about the worktree.
+  for (const path of executable) git(root, "update-index", "--chmod=+x", "--", path);
   git(root, "commit", "-qm", message);
   return git(root, "rev-parse", "HEAD");
 }
 
 /**
  * The clone: main's first commit (M0), then the agent's branch with two commits (C1, C2). `second`
- * is what C2 writes; `advance`, when given, is a later main commit (M1) on top of M0.
+ * is what C2 writes, with the paths in `executable` committed as executable; `advance`, when
+ * given, is a later main commit (M1) on top of M0.
  */
-export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null } = {}) {
+export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null, executable = [] } = {}) {
   const root = gitRepository({
     "README.md": "# app\n",
     "docs/guide.md": "# Guide\n",
@@ -68,7 +72,7 @@ export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, ad
   const M0 = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-qc", BRANCH);
   const C1 = commit(root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "one");
-  const C2 = commit(root, second, "two");
+  const C2 = commit(root, second, "two", executable);
   let M1 = null;
   if (advance) {
     git(root, "switch", "-q", "main");
@@ -78,11 +82,18 @@ export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, ad
 }
 
 /** The grants reads: the repository, the pull request's base, the file, and its history. */
-export function grantsReader({ base, grants = GRANTS, fileError = null, older = {}, listing = null }) {
+export function grantsReader({
+  base,
+  grants = GRANTS,
+  fileError = null,
+  older = {},
+  listing = null,
+  defaultBranch = () => "main",
+}) {
   const data = bytes(JSON.stringify(grants));
   return {
     async repository(name) {
-      return { id: REPO_ID, fullName: name, defaultBranch: "main" };
+      return { id: REPO_ID, fullName: name, defaultBranch: defaultBranch() };
     },
     async branchTip() {
       return base;

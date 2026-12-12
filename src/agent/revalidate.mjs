@@ -44,6 +44,7 @@ import {
   objectReader,
   openedAsDraftOf,
   openerOf,
+  pushKind,
   readBaselines,
   resolver,
   subjectOf,
@@ -270,6 +271,14 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
   const opener = (item) => openerOf(item, { classify, appOf });
   const events = agentEvents({ activity, pulls, roleOf, openerOf: opener });
   if (events.status !== "complete") return { status: "unknown", reason: events.reason };
+  // An opener that couldn't be read or classified is that pull request's alone in the audit
+  // (#126 review), but here it leaves the whole replay unknown, retried: an opening whose opener
+  // can't be read has no established commit, so as a block it would stop the branch name for
+  // good, for what may be a read that fails only now.
+  const unread = events.events.find((event) => event.kind === "opening" && event.role?.role === "unknown");
+  if (unread !== undefined) {
+    return { status: "unknown", reason: `pull request #${unread.pull.number}'s opener couldn't be classified` };
+  }
   const protectedBranch = await protectionOf(readers.context, repository, branch);
   const objectsFor = state.objectReaderOf(root);
   // One baseline per base branch: an opening's own base, and for a creation the base of the pull
@@ -299,23 +308,38 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
     assumptions,
     mergeBase: (a, b) => readers.activity.mergeBase(repo, a, b),
   });
+  // A pull request's declarations, read from the listing.
+  const declaredOf = (n) => {
+    const item = pulls.pulls.find((p) => p.number === n);
+    return item === undefined
+      ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
+      : declaredKind(item);
+  };
+  // A replayed push's kind: the agreed declared kind of the pull requests open on the head when it
+  // landed, as in the audit; one that preceded every pull request takes the write's (#126 review).
+  const pushKindOf = pushKind({
+    pulls,
+    intervalsOf,
+    kindOf: declaredOf,
+    fallback: { from: "write", pull: null, declared: null },
+  });
   const blocks = [];
   for (const event of events.events) {
     const judged = await judgeEvent(event, {
       context,
       resolve,
       // A pull request's events are bound to that pull request's declared kind, read from the
-      // listing, never the write's; a push is bound to the write's (#126 review).
+      // listing, never the write's, and a push to those of the pull requests open when it landed
+      // (#126 review).
       evaluate: (action, actor, target, objects, declared) =>
         evaluate(action, actor, target, objects, declared === undefined ? kind : declared.kind),
-      kindOf: (n) => {
-        if (n === undefined) return null;
-        const item = pulls.pulls.find((p) => p.number === n);
-        return item === undefined
-          ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
-          : declaredKind(item);
-      },
+      kindOf: (n) => (n === undefined ? null : declaredOf(n)),
+      pushKindOf,
       actorOf: (e) => evaluatorActor(e.role, subjectOf(e, appOf), current),
+      openerRoleOf: (n) => {
+        const item = pulls.pulls.find((p) => p.number === n);
+        return item === undefined ? null : opener(item);
+      },
       authorOf: (n) =>
         authorOf(
           pulls.pulls.find((p) => p.number === n),
@@ -339,10 +363,14 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
   return { status: "complete", blocks };
 }
 
-/** A pull request's opener as the evaluator's target fact; `opener(item)` is its role. */
-function authorOf(item, opener, current) {
+/**
+ * A pull request's opener as the evaluator's target fact; `opener(item)` is its role. `"unknown"`
+ * when the opener couldn't be classified, never its author in its place (#126 review).
+ */
+export function authorOf(item, opener, current) {
   if (!item) return "unknown";
   const role = opener(item);
+  if (role?.role === "unknown") return "unknown";
   const actor = evaluatorActor(role, item.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (item.author?.type === "User" && Number.isSafeInteger(item.author.id)) return { type: "user", id: item.author.id };
