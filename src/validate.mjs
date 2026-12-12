@@ -12,10 +12,10 @@
  * and adding `version` would make it fail.
  */
 
-import { readFileSync } from "node:fs";
+import { readCheckoutFile } from "./adapters/reader.mjs";
 import { resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, normalizeConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, normalizeConfig, repositoryPath } from "./config.mjs";
 import { workflowCommand } from "./encode.mjs";
 import { loadSchema, validate as checkSchema } from "./json-schema.mjs";
 
@@ -186,14 +186,17 @@ export function runValidate({ argv = [], root: cwd = process.cwd(), out = STDIO.
   const root = options.root === undefined ? cwd : resolve(cwd, options.root);
   const document = (verdict) => ({ version: contractOf("validate"), config: path, ...verdict });
 
+  // Read as the plan reads the checkout's config (#106, P3): no symbolic link on the path, a
+  // regular file, at most MAX_CONFIG_BYTES. Absent is null; a missing root throws ENOENT.
   let text;
   try {
-    text = readFileSync(resolve(root, path), "utf8");
+    text = readCheckoutFile(root, path, { maxBytes: MAX_CONFIG_BYTES });
+    if (text === null) throw Object.assign(new Error("absent"), { code: "ENOENT" });
   } catch (problem) {
     const missing = problem.code === "ENOENT";
     const message = missing
       ? "there is no config here: ci-kit init writes one"
-      : `can't be read (${problem.code ?? "error"})`;
+      : `can't be read (${problem.code ?? problem.message ?? "error"})`;
     report({ ok: false, declaredVersion: null, errors: [{ pointer: "", message, source: "file" }], warnings: [] });
     return missing ? EXIT.config : EXIT.environment;
   }

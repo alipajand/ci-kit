@@ -107,7 +107,10 @@ export function runMigrate({
   try {
     text = readTarget(root, path);
   } catch (problem) {
-    return stop(EXIT.environment, `${path} can't be read (${problem.code ?? "error"})`);
+    return stop(
+      EXIT.environment,
+      problem.code === "EUNSAFE" ? problem.message : `${path} can't be read (${problem.code ?? "error"})`
+    );
   }
   if (text === null) return stop(EXIT.config, `there is no ${path}: ci-kit init writes one`);
   let raw;

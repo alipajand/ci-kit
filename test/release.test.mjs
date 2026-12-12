@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -625,6 +625,18 @@ describe("release check with injected git and npm", () => {
       assert.match(none.version.detail, /can't be read/);
       assert.match(none["pack-files"].detail, /can't be read/);
       assert.match(none.changelog.detail, /can't be read/);
+      // A linked package.json or CHANGELOG.md is unreadable, never followed (#134 review).
+      const outside = mkdtempSync(join(tmpdir(), "ci-kit-release-outside-"));
+      writeFileSync(join(outside, "package.json"), JSON.stringify({ version: "1.2.3" }));
+      writeFileSync(join(outside, "CHANGELOG.md"), "# Changelog\n\n## [1.2.3] - 2026-01-01\n");
+      symlinkSync(join(outside, "package.json"), join(empty, "package.json"));
+      symlinkSync(join(outside, "CHANGELOG.md"), join(empty, "CHANGELOG.md"));
+      const linked = byId(releaseCheck({ root: empty, ...deps() }));
+      assert.match(linked.version.detail, /can't be read/);
+      assert.match(linked.changelog.detail, /can't be read/);
+      rmSync(join(empty, "package.json"));
+      rmSync(join(empty, "CHANGELOG.md"));
+      rmSync(outside, { recursive: true, force: true });
       writeFileSync(join(empty, "package.json"), JSON.stringify({ version: "latest" }));
       assert.match(byId(releaseCheck({ root: empty, ...deps() })).version.detail, /no semver version/);
       // An empty prerelease identifier isn't SemVer, so `--only version` can't pass it.

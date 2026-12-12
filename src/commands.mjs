@@ -5,7 +5,7 @@
  * require every job).
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
 import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
@@ -43,6 +43,7 @@ import { checkMergeConflict } from "./merge-conflict.mjs";
 import { isAgentInstruction, mergeQueuePlan, planJobs } from "./plan.mjs";
 import {
   CHECKS,
+  RELEASE_FILE_BYTES,
   RELEASE_USAGE,
   SIGNERS_PATH,
   isReleaseTag,
@@ -73,6 +74,7 @@ import { DEFAULT_CHECK_NAME, printable, verifiedBaseId, verifyRun } from "./veri
 import { verifierImplementation } from "./implementation.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
+import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -778,11 +780,12 @@ const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".g
  * with an expression is only known at run time, so it gives null: the caller must ask for --check.
  */
 export function resultCheckName(root, config) {
-  const path = join(root, config.workflow);
-  if (!existsSync(path)) {
+  // Read as lint reads a workflow (#106, P3): a link or an oversized file throws.
+  const text = readCheckoutFile(root, repositoryPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+  if (text === null) {
     return config.resultJob;
   }
-  const job = readWorkflow(readFileSync(path, "utf8")).jobs.find((entry) => entry.id === config.resultJob);
+  const job = readWorkflow(text).jobs.find((entry) => entry.id === config.resultJob);
   const name = job?.keys.get("name")?.inline?.replace(/^["']|["']$/g, "");
   if (name?.includes("${{")) {
     return null;
@@ -836,7 +839,14 @@ export async function runSettings({
   } catch {
     return stop("ci-kit settings: the config's workflow isn't a plain path inside the repository.");
   }
-  const expected = check || resultCheckName(root, config);
+  // A refused checkout read (a link, an oversized file) is reported like any other refusal, so
+  // --json still prints its document (#134 review).
+  let expected;
+  try {
+    expected = check || resultCheckName(root, config);
+  } catch (error) {
+    return stop(`ci-kit settings: ${error.message}`);
+  }
   if (!expected) {
     return stop("ci-kit settings: the result job's name is an expression; pass --check with its check name.");
   }
@@ -857,8 +867,14 @@ export async function runSettings({
   const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
-  const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
-  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  // Read as lint reads them (#106, P3): absent is null; a link or an oversized file throws.
+  const local = (path) => readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
+  let files;
+  try {
+    files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  } catch (error) {
+    return stop(`ci-kit settings: ${error.message}`);
+  }
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   if (json) {
@@ -1056,7 +1072,10 @@ export async function runRelease({
   } else {
     let pkg;
     try {
-      pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+      // Through the bounded checkout reader (#106, P3): no link, nothing but a regular file, and the
+      // same 16 MiB `release check` reads it with, so a manifest that passed readiness names the
+      // repository here too (#134 review).
+      pkg = JSON.parse(readCheckoutFile(root, "package.json", { maxBytes: RELEASE_FILE_BYTES }) ?? "");
     } catch {
       pkg = undefined;
     }

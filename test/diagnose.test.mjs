@@ -1242,3 +1242,41 @@ describe("diagnose: third round of review comments on #86", () => {
     assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: false, error: "x" });
   });
 });
+
+// #134 review: a config whose workflow path starts with ./ still has its workflow read, so the
+// run's jobs are matched by name, not by id only.
+describe("diagnose: the workflow read (#106, P3)", () => {
+  it("reads a ./ workflow path through the checkout reader", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const root = join(dir, "repo");
+    cpSync(FIXTURE, root, { recursive: true });
+    const configFile = join(root, ".github/ci-kit.json");
+    const config = JSON.parse(readFileSync(configFile, "utf8"));
+    const workflow = config.workflow ?? ".github/workflows/ci.yml";
+    mkdirSync(join(root, workflow, ".."), { recursive: true });
+    writeFileSync(join(root, workflow), "on: push\njobs:\n  changes:\n    runs-on: ubuntu-latest\n");
+    writeFileSync(configFile, JSON.stringify({ ...config, workflow: `./${workflow}` }));
+    const get = async (path) =>
+      ({
+        "/repos/o/r/actions/runs/9": {
+          event: "push",
+          status: "completed",
+          head_sha: "b".repeat(40),
+          pull_requests: [],
+        },
+        "/repos/o/r/actions/runs/9/jobs": {
+          total_count: 1,
+          jobs: [{ name: "changes", status: "completed", conclusion: "success" }],
+        },
+      })[path.split("?")[0]];
+    const api = await capture(runDiagnose, {
+      argv: ["--root", root, "--run-id", "9", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    assertContract("diagnose", api.json);
+    assert.ok(!api.json.notes.some((note) => /can't be read/.test(note)), JSON.stringify(api.json.notes));
+  });
+});
