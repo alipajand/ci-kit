@@ -70,8 +70,8 @@ describe("activity trial: a failed read and a linked invocation (#125 review)", 
       listAllUnfiltered: { complete: false, reason: "read-failed" },
       smallPages: { complete: false, reason: "cap" },
       mergedTimelines: [{ timeline: "complete" }, { reason: "read-failed" }],
-      // The head read's own wording, kept by headCheck (#125 review).
-      headCheckMain: { status: "unknown", reason: "a read failed (HTTP 502)" },
+      // The head read's wording as headCheck wraps it (src/agent/replay.mjs) (#125 review).
+      headCheckMain: { status: "unknown", reason: "the branch's head wasn't read (a read failed (HTTP 502))" },
       errors: { reason: "read-failed" },
     };
     assert.deepEqual(failedReads(cases), ["unfiltered", "listAllUnfiltered", "mergedTimelines[1]", "headCheckMain"]);
