@@ -425,7 +425,7 @@ export async function agentCheck({
     return second.size !== first.size ? "the branch's pull requests changed while they were read" : null;
   })();
   // Whether the second listing describes the same pull requests, in the same draft states, as the
-  // first: null when it does, or when there was nothing to list again (the first listing was
+  // first, and the audited pull request's detail agrees with them: null when they do, or when there was nothing to list again (the first listing was
   // incomplete, empty or capped, each already unknown elsewhere). Step 5 reports the same changes
   // per pull request.
   const relisted = (() => {
@@ -435,7 +435,13 @@ export async function agentCheck({
     }
     if (membership !== null) return membership;
     const moved = listed.find((item) => again.pulls.find((p) => p.number === item.number)?.draft !== item.draft);
-    return moved === undefined ? null : `pull request #${moved.number}'s draft state changed while it was read`;
+    if (moved !== undefined) return `pull request #${moved.number}'s draft state changed while it was read`;
+    // The audited pull request's detail, read before the listings, must agree with them too: one
+    // read as a draft and marked ready before both listings agrees with neither (#126 review).
+    const mine = listed.find((item) => item.number === number);
+    return mine !== undefined && mine.draft !== pull.draft
+      ? "the pull request's detail and the branch's listing disagree on its draft state"
+      : null;
   })();
   if (classification.classification === "not-applicable") {
     // Only from a listing that has caught up with the pull request's head (one that lags may not
@@ -553,11 +559,26 @@ export async function agentCheck({
   // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
   // when it landed (src/agent/judge.mjs, `pushKind`). A push that preceded every pull request
   // falls back to the audited pull request's kind, a conditional judgement its decisions mark with
-  // `kindFrom: "audited-pull-request"`.
+  // `kindFrom: "audited-pull-request"`. Its open pull requests' declarations must have held across
+  // the reads (`unsteadyKind`).
+  // Whether a pull request's declarations read the same in every response that carried them: the
+  // audited one's detail and both listings, another's two listings. A push's agreed kind comes
+  // from declarations that held across the reads, never an older response's mixed with a newer
+  // one's (#126 review). null when they did, else why not.
+  const unsteadyKind = (n) => {
+    const later = again?.status === "complete" ? again.pulls.find((p) => p.number === n) : undefined;
+    const reads = [listed.find((p) => p.number === n), later, ...(n === number ? [pull] : [])];
+    if (reads.includes(undefined)) {
+      return `pull request #${n}'s declarations weren't read in both listings, so a change while they were read can't be ruled out`;
+    }
+    const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
+    return seen.size === 1 ? null : `pull request #${n}'s declarations changed while they were read`;
+  };
   const pushKindFrom = pushKind({
     pulls,
     intervalsOf: (n) => histories.get(n)?.intervals ?? null,
     kindOf,
+    unsteadyOf: unsteadyKind,
     fallback: { from: "audited-pull-request", pull: number, declared: kind },
   });
   const pushKindOf = (event) => {

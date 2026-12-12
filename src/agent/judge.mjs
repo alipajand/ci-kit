@@ -229,9 +229,11 @@ export function creationBaselineOf({ pulls, intervalsOf, defaultRef, baselineFor
  * decided it. `kindOf(n)` gives each pull request's declarations (`declaredKind`'s form). A push
  * that preceded every pull request takes `fallback` (`{ from, pull, declared }`): the audited pull
  * request's kind in the audit (`from: "audited-pull-request"`), the write's own in revalidation
- * (`from: "write"`), a conditional judgement its `from` names.
+ * (`from: "write"`), a conditional judgement its `from` names. `unsteadyOf(n)`, when given, says why
+ * a pull request's declarations didn't hold across the reads that carried them, or null; any such
+ * pull request open at the push makes it `unknown`.
  */
-export function pushKind({ pulls, intervalsOf, kindOf, fallback }) {
+export function pushKind({ pulls, intervalsOf, kindOf, fallback, unsteadyOf = () => null }) {
   return (event) => {
     const from = "open-pull-requests";
     const open = pullsAt(pulls, intervalsOf, event.entry.time);
@@ -240,6 +242,11 @@ export function pushKind({ pulls, intervalsOf, kindOf, fallback }) {
       return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
     }
     if (open.numbers.length === 0) return fallback;
+    // Declarations that didn't hold across the reads that carried them can't be combined into an
+    // agreement (#126 review): `unsteadyOf(n)` says why, or null.
+    const unsteady = open.numbers.map(unsteadyOf).find((reason) => reason !== null);
+    if (unsteady !== undefined)
+      return { from, pull: null, declared: { status: "unknown", kind: null, reason: unsteady } };
     const each = open.numbers.map((n) => ({ n, declared: kindOf(n) }));
     const decided =
       each.find((one) => one.declared.status === "deny") ?? each.find((one) => one.declared.status !== "complete");
