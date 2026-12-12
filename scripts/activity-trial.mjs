@@ -5,8 +5,11 @@
 // orders, types, statuses and page shapes; no id, login, commit, branch name other than `main`,
 // or absolute time: times are kept only as differences and ages in whole days.
 //
-//   GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > docs/evidence/activity-trial/results.json
-import { resolve } from "node:path";
+//   GITHUB_TOKEN=$(gh auth token) node scripts/activity-trial.mjs > "$(mktemp docs/evidence/activity-trial/results.XXXXXX)"
+//
+// then replace results.json only after a successful run (docs/evidence/activity-trial/README.md):
+// redirecting straight into the record would empty it before a refused or failed run.
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -44,7 +47,9 @@ export function trialOrigin(env) {
   return TRIAL_ORIGIN;
 }
 
-const invoked = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Node runs the main module from its real path, so compare real paths: a run through a linked
+// directory (macOS's /tmp, say) must still run the trial, never exit 0 having read nothing.
+const invoked = process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 const root = new URL("..", import.meta.url).href.replace(/\/$/, "");
 const { api, apiPage, listAll } = await import(`${root}/src/github.mjs`);
 const { apiActivityReader, ACTIVITY_TYPES } = await import(`${root}/src/agent/activity.mjs`);

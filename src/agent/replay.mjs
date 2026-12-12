@@ -181,9 +181,12 @@ export function draftHistory(pull, timeline) {
     opening: draft ? "draft" : "ready",
     periods: Object.freeze(periods.map(Object.freeze)),
     transitions: Object.freeze(transitions.map((event) => Object.freeze({ ...event }))),
-    // Whether the base branch changed after the opening: the REST timeline doesn't say from what,
-    // so the opening's base is then not established (#125 review).
-    baseChanged: read.events.some((event) => event.type === "base_ref_changed"),
+    // Whether the base branch changed after the opening, by a person or by GitHub's retarget of a
+    // stacked pull request: the REST timeline doesn't say from what, so the opening's base is then
+    // not established (#125 review).
+    baseChanged: read.events.some(
+      (event) => event.type === "base_ref_changed" || event.type === "automatic_base_change_succeeded"
+    ),
   });
 }
 
@@ -225,6 +228,13 @@ export function headCheck(activity, head) {
     return head.absent === true
       ? Object.freeze({ status: "complete", head: null, empty: true })
       : unknown("the branch exists and has no retained activity");
+  }
+  // The reader guarantees finite times, newest first; evidence built another way is checked here,
+  // since a missing time would empty the newest-second group below (#125 review).
+  for (let at = 0; at < activity.entries.length; at++) {
+    const time = activity.entries[at].time;
+    if (!Number.isFinite(time)) return unknown("an activity entry has no time");
+    if (at > 0 && time > activity.entries[at - 1].time) return unknown("the head ref's activity isn't newest first");
   }
   const ends = (entry) => (entry.type === "branch_deletion" ? null : entry.after);
   // Every entry in the newest second, not only the next one: GitHub's order within a second isn't
@@ -451,7 +461,7 @@ export function agentEvents({ activity, pulls, roleOf, openerOf }) {
  * - A creation: as a push, over the difference from its trusted baseline (`creationBaseline`, then
  *   the merge base of `after` with that tip); never against today's base.
  * - An opening: `pr.open-draft` for its opener, over the difference from the merge base of the
- *   reconstructed opening head with the base branch, requested as a draft.
+ *   reconstructed opening head with the base branch, with the draft state its draft history establishes.
  * - A merge by an agent is `pr.merge`, which no grant reaches; a deletion is `unknown`, since the
  *   taxonomy models no branch deletion.
  */
@@ -473,17 +483,25 @@ export function evaluations(event, context) {
     // only when the timeline, read completely, shows no base change since (#125 review).
     const history = context.draftOf?.(event.pull.number);
     if (history?.status !== "complete") {
-      return [unknown("the pull request's timeline wasn't read, so its opening base isn't established", which)];
-    }
-    if (history.baseChanged === true) {
+      const why = history?.reason ? ` (${history.reason})` : "";
       return [
-        unknown("the pull request's base branch changed after it opened, so its opening base isn't established", which),
+        unknown(`the pull request's draft history isn't established${why}, so its opening base isn't either`, which),
       ];
     }
-    // The target is the opening as it happened: a non-draft opening stays false, and a state that
-    // wasn't established is unknown, never assumed a draft (#125 review).
-    const draft = context.openedAsDraft?.(event.pull);
-    if (typeof draft !== "boolean") {
+    // Only an explicit `false` is no base change: a history without the field isn't evidence.
+    if (history.baseChanged !== false) {
+      return [
+        unknown(
+          "the pull request's base branch changed after it opened, or that wasn't read, so its opening base isn't established",
+          which
+        ),
+      ];
+    }
+    // The target is the opening as it happened, from the draft history replay holds: a non-draft
+    // opening stays false. The caller's `openedAsDraft` must agree with it, never override it, and
+    // anything else is unknown, never assumed a draft (#125 review).
+    const draft = history.opening === "draft" ? true : history.opening === "ready" ? false : "unknown";
+    if (draft === "unknown" || context.openedAsDraft?.(event.pull) !== draft) {
       return [unknown("whether the pull request opened as a draft wasn't established", which)];
     }
     return [
