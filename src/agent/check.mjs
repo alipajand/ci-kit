@@ -816,6 +816,19 @@ export async function agentCheck({
           });
           continue;
         }
+        // Likewise an agent's push to a pull request already marked ready: a deny whatever the
+        // grant or the kind, so a declaration that changed between reads can't hide it. replay
+        // gives an update only with its draft state at the push established (#126 review).
+        if (evaluation.action === "pr.update-draft" && evaluation.target.draft === false) {
+          decisions.push({
+            ...shown,
+            decision: "deny",
+            reason: `an agent pushed to pull request #${evaluation.pull} after it was marked ready`,
+            withinCurrentGrant: false,
+            authorization: null,
+          });
+          continue;
+        }
         if (actor === null) {
           unknownDecision(6, "the agent identity matches no single entry", shown);
           continue;

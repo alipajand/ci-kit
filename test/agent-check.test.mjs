@@ -479,6 +479,40 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(person.document.verdict, "allow");
   });
 
+  // #126 review: an agent's push after a person marked the pull request ready is a deny whatever
+  // the kind, so declarations that changed between reads leave only the kind-bound part unknown.
+  it("denies an agent's push to a pull request already marked ready, whatever its declarations", async () => {
+    const c = scenario();
+    const pull = pullOf(c, { draft: false });
+    const timeline = {
+      status: "complete",
+      reason: null,
+      events: [{ type: "ready_for_review", id: 3, time: T(8), actor: PERSON, commit: null }],
+      unrecognized: [],
+    };
+    const changed = { ...pull, body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] };
+    for (const [name, extra] of [
+      ["steady declarations", {}],
+      ["declarations changed between reads", { pullsAgain: { status: "complete", reason: null, pulls: [changed] } }],
+    ]) {
+      const { document } = await check(c, { activity: { pull, timeline, ...extra } });
+      assertContract("agent-check", document);
+      const update = byStep(document, 6).find((d) => d.action === "pr.update-draft");
+      assert.deepEqual(
+        [update.decision, update.reason, update.withinCurrentGrant, update.event.pull],
+        ["deny", "an agent pushed to pull request #7 after it was marked ready", false, 7],
+        name
+      );
+      assert.equal(document.verdict, "deny", name);
+      if (extra.pullsAgain !== undefined) {
+        // Only the kind-bound judgements are unknown: the opening's, here.
+        const opening = byStep(document, 6).find((d) => d.action === "pr.open-draft");
+        assert.equal(opening.decision, "unknown", name);
+        assert.match(opening.reason, /declarations changed while they were read/, name);
+      }
+    }
+  });
+
   // CodeRabbit, #126: the non-draft deny needs neither the opening's head nor its base.
   it("denies an agent's non-draft opening whose base changed, without its head or base", async () => {
     const c = scenario();
@@ -1639,6 +1673,20 @@ describe("ci-kit agent check: the command", () => {
       );
     assert.equal(basis.length, fallback.length);
     assert.ok(result.json.decisions.some((d) => d.kindFrom === "open-pull-requests"));
+    // Step 7's line says whether it judged the change, not only which base it read (#126 review).
+    assert.equal(result.json.cumulative.decision, "evaluated");
+    assert.match(text.out, new RegExp(`^  step 7 evaluated against the current base ${c.M0}$`, "m"));
+    const unconfirmed = await capture(runAgent, {
+      argv: ["check", "--pull-request", "7", "--root", c.root],
+      env: { GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: "t" },
+      grantsReader: grantsReader({ base: c.M0 }),
+      reader: contextReader(),
+      activityReader: activityReader(c, {
+        pulls: { status: "complete", reason: null, pulls: [{ ...pullOf(c), number: 9 }] },
+      }),
+    });
+    assert.doesNotMatch(unconfirmed.out, /step 7 evaluated/);
+    assert.match(unconfirmed.out, new RegExp(`^  step 7 not evaluated \\(the current base read was ${c.M0}\\)$`, "m"));
   });
 });
 
