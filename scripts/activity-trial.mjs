@@ -64,7 +64,7 @@ export function failedReads(cases) {
     for (const [key, item] of Object.entries(value)) {
       if (path === "" && key === "errors") continue;
       const where = path ? `${path}.${key}` : key;
-      if (key === "reason" && typeof item === "string" && /(^|\()read-failed\b|^a read failed\b/.test(item))
+      if (key === "reason" && typeof item === "string" && /(^|\()(read-failed\b|a read failed\b)/.test(item))
         failed.push(path);
       else walk(item, where);
     }

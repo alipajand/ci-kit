@@ -57,17 +57,17 @@ A later trial on a repository older than GitHub's retention window, if one exist
 <!-- doctest: skip network: reads GitHub's API with a token -->
 ```bash
 (
+  set +e +x; staged=
+  trap 'code=$?; [ -z "$staged" ] || rm -f "$staged" || [ "$code" -ne 0 ] || code=1; exit "$code"' EXIT
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   token=$(env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN gh auth token --hostname github.com) || exit
   staged=$(mktemp docs/evidence/activity-trial/results.XXXXXX) || exit
   GITHUB_TOKEN=$token node scripts/activity-trial.mjs > "$staged" &&
     node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$staged" &&
     mv "$staged" docs/evidence/activity-trial/results.json
-  code=$?
-  rm -f "$staged" || [ "$code" -ne 0 ] || code=1
-  exit "$code"
 )
 ```
 
-Each run writes its own staged file, so two runs never share one, and the run replaces the record only when the trial succeeded and its output parses as JSON. A refused, failed or interrupted run leaves the last `results.json` as it was, removes its staged file, and still exits with the failed step's status, saved before the cleanup (in bash and zsh alike). So does a run in which a required read failed: the trial checks its own log of every request (any answer but 200 or 404, outside the deliberate error probes) and every listing it records, prints nothing and exits 1, so a partial record never replaces a complete one. The token is the stored GitHub.com login's, by name (`--hostname github.com`): never the default host's, which could be a GitHub Enterprise Server's, and never an inherited `GH_TOKEN` or `GITHUB_TOKEN`, which `gh` would otherwise prefer and which could hold another host's token, so the acquisition runs with those variables removed. The procedure stops when there is no such login.
+Each run writes its own staged file, so two runs never share one, and the run replaces the record only when the trial succeeded and its output parses as JSON. A refused, failed or interrupted run leaves the last `results.json` as it was, removes its staged file, and still exits with the failed step's status: the cleanup runs on exit, also after an interrupt (the signal becomes an exit), keeps that status, and turns a failed cleanup after a successful run into 1. The subshell turns `errexit` off so a failing step reaches that cleanup in zsh as in bash, and turns tracing off so an inherited `set -x` never writes the token to stderr. So does a run in which a required read failed: the trial checks its own log of every request (any answer but 200 or 404, outside the deliberate error probes) and every listing it records, prints nothing and exits 1, so a partial record never replaces a complete one. The token is the stored GitHub.com login's, by name (`--hostname github.com`): never the default host's, which could be a GitHub Enterprise Server's, and never an inherited `GH_TOKEN` or `GITHUB_TOKEN`, which `gh` would otherwise prefer and which could hold another host's token, so the acquisition runs with those variables removed. The procedure stops when there is no such login.
 
 The trial reads only `https://api.github.com`. It refuses to start when `GITHUB_API_URL` names any other origin, so an inherited setting never receives the token or supplies the record.
