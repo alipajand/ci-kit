@@ -254,7 +254,11 @@ export async function loadGrantsHistory({ load, reader }) {
       }
       // The bytes must be the blob the tree named: a reply with the right id and other content is
       // never parsed as a version (#122 review).
-      if (!(file.bytes instanceof Uint8Array) || gitBlobId(file.bytes) !== file.blob) {
+      if (
+        !(file.bytes instanceof Uint8Array) ||
+        typeof file.blob !== "string" ||
+        gitBlobId(file.bytes, file.blob.length) !== file.blob
+      ) {
         return finish("unknown", `the grants file at ${commit} isn't the blob its tree names`);
       }
       const version = versionOf(file.bytes);
