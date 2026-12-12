@@ -27,8 +27,9 @@
  * 8. audit the ready transitions.
  *
  * not-applicable (step 1) needs the same evidence an allow does: complete listings that include
- * the audited pull request, an activity listing caught up with its head, W1, and grants read at
- * the default branch's tip. With assumptions A1 and A2 unestablished, as in production, W1 is
+ * the audited pull request, a second listing of the branch's pull requests, read after the
+ * timelines and before any verdict, that agrees with the first, an activity listing caught up with
+ * its head, W1, and grants read at the default branch's tip. With assumptions A1 and A2 unestablished, as in production, W1 is
  * never complete, so a production audit ends `unknown` or `deny`, never exit 0.
  *
  * Every decision is `authorize` (src/agent/authorize.mjs) with the current grants: it reports
@@ -381,6 +382,55 @@ export async function agentCheck({
     pulls.status === "complete" && !pulls.pulls.some((item) => item.number === number)
       ? "the pull request isn't in its head branch's listing of pull requests"
       : null;
+  // The other pull requests' timelines and openers, then the branch's pull requests listed again,
+  // all before any verdict: not-applicable rests on the same snapshot step 5 does, and step 5
+  // reuses these reads (#126 review). The draft history replays the timeline from the listing's
+  // draft state, so the two must be one snapshot. The listing was read before the timelines: a
+  // transition before it is in both, and one between it and a timeline breaks the alternation
+  // draftHistory checks. The pull requests are listed again after the timelines as defense in
+  // depth: a transition after a timeline was read is after the snapshot, so its draft state
+  // differs between the two listings and the history is `unknown` (fail-closed), not a race the
+  // audit resolves. The audited pull request's detail, read before the listing, must agree with
+  // it, and a pull request opened on the branch while it was read, which no event replays, leaves
+  // the audit `unknown` too.
+  const listed = pulls.status === "complete" ? pulls.pulls : [];
+  const capped = listed.length > CHECK_LIMITS.pulls;
+  const apps = new Map([[number, pull.app]]);
+  const timelines = new Map([[number, ownTimeline]]);
+  let again = null;
+  if (!capped) {
+    for (const item of listed) {
+      if (item.number === number) continue;
+      timelines.set(item.number, await readers.activity.timeline(repo, item.number));
+      // The App each was opened through: an authenticated opener (#113 review). The pulls listing
+      // doesn't carry it.
+      const one = await readers.activity.pullRequest(repo, item.number);
+      apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
+    }
+    again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
+  }
+  // Whether the second listing holds the same pull requests as the first: null when it does or
+  // wasn't read completely, else what changed.
+  const membership = (() => {
+    if (again?.status !== "complete") return null;
+    const first = new Set(listed.map((p) => p.number));
+    const second = new Set(again.pulls.map((p) => p.number));
+    if ([...second].some((n) => !first.has(n))) return "a pull request was opened on the branch while it was read";
+    return second.size !== first.size ? "the branch's pull requests changed while they were read" : null;
+  })();
+  // Whether the second listing describes the same pull requests, in the same draft states, as the
+  // first: null when it does, or when there was nothing to list again (the first listing was
+  // incomplete, empty or capped, each already unknown elsewhere). Step 5 reports the same changes
+  // per pull request.
+  const relisted = (() => {
+    if (capped || listed.length === 0) return null;
+    if (again?.status !== "complete") {
+      return "the branch's pull requests weren't listed again completely, so a change while they were read can't be ruled out";
+    }
+    if (membership !== null) return membership;
+    const moved = listed.find((item) => again.pulls.find((p) => p.number === item.number)?.draft !== item.draft);
+    return moved === undefined ? null : `pull request #${moved.number}'s draft state changed while it was read`;
+  })();
   if (classification.classification === "not-applicable") {
     // Only from a listing that has caught up with the pull request's head (one that lags may not
     // yet show an agent's push), whose history W1 shows complete (an agent push lost to a gap,
@@ -395,6 +445,8 @@ export async function agentCheck({
           : `the head branch's activity isn't shown complete (witness W1, which needs assumption A1), so an agent push may be missing: ${coverage.reason}`,
       ],
       [5, unlisted],
+      [5, capped ? `the branch has more than ${CHECK_LIMITS.pulls} pull requests` : null],
+      [5, relisted],
       [7, stale],
     ].filter(([, reason]) => reason !== null);
     if (gaps.length === 0) {
@@ -439,41 +491,13 @@ export async function agentCheck({
     });
   }
 
-  // Step 5: the draft and open histories of every pull request on the branch.
+  // Step 5: the draft and open histories of every pull request on the branch, from the timelines
+  // and the two listings read above.
   const histories = new Map();
-  const apps = new Map([[number, pull.app]]);
-  const listed = pulls.status === "complete" ? pulls.pulls : [];
-  if (listed.length > CHECK_LIMITS.pulls) {
+  if (capped) {
     unknownDecision(5, `the branch has more than ${CHECK_LIMITS.pulls} pull requests`);
   } else {
-    const timelines = new Map([[number, ownTimeline]]);
-    for (const item of listed) {
-      if (item.number === number) continue;
-      timelines.set(item.number, await readers.activity.timeline(repo, item.number));
-      // The App each was opened through: an authenticated opener (#113 review). The pulls listing
-      // doesn't carry it.
-      const one = await readers.activity.pullRequest(repo, item.number);
-      apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
-    }
-    // The draft history replays the timeline from the listing's draft state, so the two must be
-    // one snapshot (#126 review). The listing was read before the timelines: a transition before
-    // it is in both, and one between it and a timeline breaks the alternation draftHistory checks.
-    // The pull requests are listed again after the timelines as defense in depth: a transition
-    // after a timeline was read is after the snapshot, so its draft state differs between the two
-    // listings and the history is `unknown` (fail-closed), not a race the audit resolves. The
-    // audited pull request's detail, read before the listing, must agree with it, and a pull
-    // request opened on the branch while it was read, which no event replays, leaves the audit
-    // `unknown` too.
-    const again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
-    if (again?.status === "complete") {
-      const first = new Set(listed.map((p) => p.number));
-      const second = new Set(again.pulls.map((p) => p.number));
-      if ([...second].some((n) => !first.has(n))) {
-        unknownDecision(5, "a pull request was opened on the branch while it was read");
-      } else if (second.size !== first.size) {
-        unknownDecision(5, "the branch's pull requests changed while they were read");
-      }
-    }
+    if (membership !== null) unknownDecision(5, membership);
     for (const item of listed) {
       const timeline = timelines.get(item.number);
       const later = again?.status === "complete" ? again.pulls.find((p) => p.number === item.number) : undefined;

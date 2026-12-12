@@ -1320,6 +1320,39 @@ describe("ci-kit agent check: what an exit 0 rests on", () => {
     assert.notEqual(left.document.verdict, "allow");
   });
 
+  // #126 review: not-applicable rests on the same two listings step 5 does, read before it returns.
+  it("is unknown, never not-applicable, when the person's branch's listing changes between the two reads", async () => {
+    const c = scenario();
+    const own = personal(c).pull;
+    // An agent opens #8 on the person's branch after the first listing.
+    const opened = pullOf(c, { number: 8, createdAt: T(12), draft: false });
+    const { exit, document, reads } = await check(c, {
+      activity: { ...personal(c), pullsAgain: { status: "complete", reason: null, pulls: [own, opened] } },
+    });
+    assert.equal(document.classification.classification, "not-applicable");
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.deepEqual(
+      byStep(document, 5).map((d) => d.reason),
+      ["every identity read is a person's, but a pull request was opened on the branch while it was read"]
+    );
+    // The branch's pull requests are listed twice, and no more.
+    assert.equal(reads.filter(([what]) => what === "pulls").length, 2);
+    // A draft state that changed between the listings, or a second listing that isn't complete,
+    // leaves it unknown too.
+    for (const [pullsAgain, reason] of [
+      [{ status: "complete", reason: null, pulls: [{ ...own, draft: false }] }, /#7's draft state changed/],
+      [{ status: "unknown", reason: "HTTP 502", pulls: [] }, /weren't listed again completely/],
+      [{ status: "complete", reason: null, pulls: [] }, /pull requests changed while they were read/],
+    ]) {
+      const changed = await check(c, { activity: { ...personal(c), pullsAgain } });
+      assert.deepEqual([changed.document.verdict, changed.exit], ["unknown", 1]);
+      assert.ok(
+        byStep(changed.document, 5).some((d) => reason.test(d.reason)),
+        JSON.stringify(changed.document.decisions)
+      );
+    }
+  });
+
   // N3: a listing without the audited pull request doesn't describe it.
   it("is unknown when the audited pull request is missing from its branch's complete listing", async () => {
     const c = scenario();
