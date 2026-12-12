@@ -1096,6 +1096,33 @@ describe("ci-kit agent check: each pull request's own kind", () => {
     assert.ok(cumulative.every((d) => d.decision !== "allow"));
   });
 
+  // #126 review: one event's evaluations name one set of objects, resolved once.
+  it("resolves a push's objects once, however many pull requests were open on the head", async () => {
+    const c = scenario();
+    // Two pull requests open when the agent's creation landed: its branch.push-draft and both
+    // pr.update-draft decisions compare the same merge base, which GitHub is asked for once.
+    const first = pullOf(c, { createdAt: T(3) });
+    const second = pullOf(c, { number: 8, createdAt: T(4) });
+    const { document, reads } = await check(c, {
+      activity: { pull: first, pulls: { status: "complete", reason: null, pulls: [first, second] } },
+    });
+    const creation = byStep(document, 6).filter((d) => d.event?.kind === "creation");
+    assert.deepEqual(
+      creation.map((d) => [d.action, d.authorization?.target?.number ?? null]),
+      [
+        ["branch.push-draft", null],
+        ["pr.update-draft", 7],
+        ["pr.update-draft", 8],
+      ],
+      JSON.stringify(document.decisions, null, 2)
+    );
+    // Each is its own evaluator call, with its own record.
+    assert.ok(creation.every((d) => d.authorization !== null));
+    assert.equal(new Set(creation.map((d) => d.authorization)).size, 3);
+    const comparisons = reads.filter(([what, head]) => what === "mergeBase" && head === c.C1);
+    assert.equal(comparisons.length, 1, JSON.stringify(reads));
+  });
+
   it("is unknown for another pull request whose declarations weren't read", async () => {
     const c = scenario();
     const activity = shared(c, {});

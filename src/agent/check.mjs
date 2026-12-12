@@ -670,6 +670,15 @@ export async function agentCheck({
             : event.pull.author;
       const actor = evaluatorActor(event.role, subject, current);
       const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
+      // One event's evaluations name the same objects (a push's branch.push-draft and each
+      // pr.update-draft): they are resolved once per event, by a stable key of the descriptor,
+      // while each evaluation is still its own evaluator call (#126 review).
+      const resolved = new Map();
+      const objectsOf = (descriptor) => {
+        const key = JSON.stringify(descriptor);
+        if (!resolved.has(key)) resolved.set(key, resolve(descriptor));
+        return resolved.get(key);
+      };
       for (const evaluation of evaluations(event, context)) {
         const shown = {
           step: 6,
@@ -726,7 +735,7 @@ export async function agentCheck({
           );
           continue;
         }
-        const objects = await resolve(evaluation.objects);
+        const objects = await objectsOf(evaluation.objects);
         let target = evaluation.target;
         if (evaluation.action === "pr.update-draft") {
           // Whether this agent opened the pull request: unknown for that pull request alone when
