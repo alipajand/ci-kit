@@ -36,3 +36,18 @@ describe("activity trial: the API origin (#125 review)", () => {
     }
   });
 });
+
+describe("activity trial: importing it (#125 review)", () => {
+  it("reads nothing: the trial runs only when invoked", async () => {
+    const fetch = globalThis.fetch;
+    globalThis.fetch = () => {
+      throw new Error("the import made a request");
+    };
+    try {
+      const trial = await import(`../scripts/activity-trial.mjs?import=${Date.now()}`);
+      assert.equal(typeof trial.trialOrigin, "function");
+    } finally {
+      globalThis.fetch = fetch;
+    }
+  });
+});
