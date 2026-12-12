@@ -412,7 +412,17 @@ export async function runAgent({
         )
       );
       for (const item of document.decisions ?? []) {
-        out(printable(`  step ${item.step}: ${item.decision}${item.action ? ` ${item.action}` : ""}: ${item.reason}`));
+        // A push made while no pull request was open is judged by the audited pull request's kind:
+        // a conditional judgement, said in the text as the JSON says it (#126 review).
+        const basis =
+          item.kindFrom === "audited-pull-request"
+            ? " (judged by this pull request's kind: no pull request was open on the head when it landed)"
+            : "";
+        out(
+          printable(
+            `  step ${item.step}: ${item.decision}${item.action ? ` ${item.action}` : ""}: ${item.reason}${basis}`
+          )
+        );
       }
       if (document.cumulative?.base?.sha)
         out(printable(`  step 7 evaluated against the current base ${document.cumulative.base.sha}`));

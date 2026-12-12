@@ -381,13 +381,24 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
       const repo = binding(repository);
       if (!positiveId(number)) throw new Error("refusing a pull request number that isn't positive");
       try {
-        const [body, issue] = await Promise.all([
+        const [read, issueRead] = await Promise.allSettled([
           get(`/repos/${segments(repo.name)}/pulls/${number}`, token),
           get(`/repos/${segments(repo.name)}/issues/${number}`, token),
         ]);
-        const pull = pullOf(body, repo.id);
-        if (pull === null || pull.number !== number || issue?.number !== number) {
+        if (read.status === "rejected") throw read.reason;
+        const pull = pullOf(read.value, repo.id);
+        if (pull === null || pull.number !== number) {
           return { status: "unknown", reason: "the pull request is malformed" };
+        }
+        // The App comes from the issue: when that read fails, the pull request's validated detail
+        // is still evidence (its declarations and draft state), kept as `detail` beside the unknown
+        // answer so a caller can hold it to the listings (#126 review).
+        if (issueRead.status === "rejected") {
+          return { status: "unknown", reason: failure(issueRead.reason), detail: pull };
+        }
+        const issue = issueRead.value;
+        if (issue?.number !== number) {
+          return { status: "unknown", reason: "the pull request is malformed", detail: pull };
         }
         const app = issue.performed_via_github_app;
         return {
