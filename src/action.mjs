@@ -53,6 +53,7 @@ export function runAction(command) {
           policyPath: input("policy"),
           policyRepository: input("policy-repository"),
           policyRef: input("policy-ref"),
+          details: input("details", "full"),
           payload: eventPayload(),
         });
       default:

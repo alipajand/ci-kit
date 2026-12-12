@@ -4,6 +4,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+- **The `policy` action's `details: verdict`, and `ci-kit policy check --verdict-only`** ([#107](https://github.com/alipajand/ci-kit/issues/107)), for checking a repository the run's audience can't read. Verdict mode writes only the verdict line and the counts of failed and unread checks to the log and the summary, sets `ok`, and leaves `report` unset: no workflow path, secret name or CODEOWNERS path. A report that couldn't be made says only that. The step passes or fails exactly as with `details: full`, the default, whose log, summary and outputs don't change. `--verdict-only` doesn't go with `--json`. The new input is additive, so `ci-kit.actions/v1` stays at version 1.
 - **Release tags must target the accepted commit on `main`'s first-parent history** ([#110](https://github.com/alipajand/ci-kit/issues/110)). v1.7.0 was tagged on the head of its release pull request (`48957f2`) instead of the merge commit the owner accepted (`09bf481`), with the same tree; nothing caught it, because every check accepted a commit merely contained in `main`.
   - `release check`'s `branch` check, and so the release workflow's check of the pushed tag, now requires HEAD to be on the branch's first-parent history.
   - The new `--commit <sha>` makes it require HEAD to be the commit you accepted.

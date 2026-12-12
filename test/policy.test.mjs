@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
+import { workflowCommand } from "../src/encode.mjs";
 import { runPolicyStep } from "../src/commands.mjs";
 import { readPolicyInputs } from "../src/github.mjs";
 import {
@@ -101,6 +102,36 @@ async function check(name, { argv = [], override = {}, env = {}, files } = {}) {
 
 const statusOf = (json) => Object.fromEntries(json.checks.map((entry) => [entry.id, entry.status]));
 const detailOf = (json, id) => json.checks.find((entry) => entry.id === id).detail;
+
+describe("policy check --verdict-only (#107)", () => {
+  it("prints the verdict line only, and exits as the full report does", async () => {
+    const full = await check("noncompliant");
+    const verdict = await check("noncompliant", { argv: ["--verdict-only"] });
+    assert.equal(verdict.code, full.code);
+    assert.equal(verdict.out, full.out.split("\n").at(-1));
+    assert.ok(!verdict.out.includes(".github/"));
+    assert.ok(!verdict.out.includes("NPM_TOKEN"));
+    const ok = await check("compliant", { argv: ["--verdict-only"] });
+    assert.equal(ok.code, EXIT.ok);
+    assert.match(ok.out, /^policy: compliant\. Every required check of example\/compliant@main/);
+  });
+
+  it("says only that the check couldn't complete, never why", async () => {
+    const { code, out, err } = await check("compliant", {
+      argv: ["--verdict-only", "--policy", ".github/missing.json"],
+    });
+    assert.equal(code, EXIT.config);
+    assert.equal(out, "");
+    assert.ok(!err.includes("missing.json"), err);
+    assert.match(err, /--verdict-only withholds why/);
+  });
+
+  it("is a usage error with --json, which prints the whole report", async () => {
+    const { code, err } = await check("compliant", { argv: ["--verdict-only", "--json"] });
+    assert.equal(code, EXIT.usage);
+    assert.match(err, /doesn't go with --verdict-only/);
+  });
+});
 
 describe("policy check: recorded repositories", () => {
   it("golden: a compliant repository passes every check (exit 0)", async () => {
@@ -1164,6 +1195,78 @@ describe("the policy action (policy/action.yml)", () => {
     const [command] = runnerCommands(log);
     assert.equal(command.name, "error");
     assert.match(command.data, /^ci-kit policy: --policy-ref must be a full commit SHA/);
+  });
+
+  // #107: details verdict writes the verdict only, for checking a repository the run's audience
+  // can't read.
+  describe("details: verdict", () => {
+    /** Every string in the full report a verdict mode must not show: paths, names and details. */
+    const secretsOf = (report) => [
+      ".github/",
+      "NPM_TOKEN",
+      "CODEOWNERS",
+      ...report.checks.map((entry) => entry.detail).filter((detail) => detail.length > 0),
+    ];
+
+    it("shows no workflow path, secret name or CODEOWNERS path, and leaves report unset", async (t) => {
+      const full = await step(t, "noncompliant");
+      const verdict = await step(t, "noncompliant", { details: "verdict" });
+      assert.deepEqual(verdict.outputs, { ok: "false" });
+      for (const text of [verdict.log, verdict.summary, JSON.stringify(verdict.outputs)]) {
+        for (const hidden of secretsOf(JSON.parse(full.outputs.report))) {
+          assert.ok(!text.includes(hidden), `${JSON.stringify(hidden)} isn't shown`);
+        }
+      }
+      const line = "policy: not shown compliant. 7 required check(s) failed, 0 couldn't be read.";
+      assert.equal(verdict.log, `${line}\n${workflowCommand("error", line)}`);
+      assert.match(verdict.summary, /^### ci-kit policy: not shown compliant$/m);
+      assert.ok(verdict.summary.includes(line));
+    });
+
+    it("leaves the default byte-identical to details full", async (t) => {
+      for (const name of ["compliant", "noncompliant"]) {
+        const byDefault = await step(t, name);
+        const full = await step(t, name, { details: "full" });
+        assert.deepEqual(
+          [full.code, full.log, full.summary, full.outputs],
+          [byDefault.code, byDefault.log, byDefault.summary, byDefault.outputs]
+        );
+      }
+    });
+
+    it("passes or fails the step as details full does, a missing permission and a failed read included", async (t) => {
+      const cases = [
+        ["compliant", { override: READ_ONLY }],
+        ["noncompliant", {}],
+        ["compliant", { override: { ...READ_ONLY, "rules/branches/main": { status: 403, message: "Forbidden" } } }],
+        ["compliant", { policyPath: ".github/missing.json" }],
+      ];
+      for (const [name, options] of cases) {
+        const full = await step(t, name, options);
+        const verdict = await step(t, name, { ...options, details: "verdict" });
+        assert.deepEqual([verdict.code, verdict.outputs.ok], [full.code, full.outputs.ok], JSON.stringify(options));
+        assert.equal(verdict.outputs.report, undefined);
+      }
+    });
+
+    it("says only that a report couldn't be made, never why", async (t) => {
+      const { code, log, summary } = await step(t, "compliant", {
+        policyPath: ".github/missing.json",
+        details: "verdict",
+      });
+      assert.equal(code, EXIT.config);
+      for (const text of [log, summary]) assert.ok(!text.includes("missing.json"), text);
+      assert.match(log, /details: verdict withholds why/);
+    });
+
+    it("refuses a details value it doesn't know, without echoing it, and writes no output", async (t) => {
+      const { code, log, outputs, asked } = await step(t, "compliant", { details: "verbose-s3cret" });
+      assert.equal(code, EXIT.usage);
+      assert.deepEqual(outputs, {});
+      assert.deepEqual(asked, []);
+      assert.ok(!log.includes("verbose-s3cret"));
+      assert.match(log, /details must be full or verdict/);
+    });
   });
 
   it("runs from policy/index.mjs with the action's inputs", () => {

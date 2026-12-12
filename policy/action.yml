@@ -44,6 +44,14 @@ inputs:
     description: With policy-repository, the full commit SHA to read the policy file at.
     required: false
     default: ""
+  details:
+    description: >-
+      full (the default) writes the whole report to the log, the summary and the report output.
+      verdict writes only the verdict line, with the counts of failed and unread checks, sets ok,
+      and leaves report unset: for checking a repository the run's audience can't read. The step
+      passes or fails the same way in both.
+    required: false
+    default: full
   token:
     description: >-
       Token for the API. The default read-only token (contents read) is enough for rulesets, files
@@ -57,7 +65,7 @@ outputs:
       true when every required check was read and passes, else false. The report's verdict, not
       the step's outcome; unset on a usage error.
   report:
-    description: The ci-kit.policy/v1 report, as JSON text. Unset on a usage error.
+    description: The ci-kit.policy/v1 report, as JSON text. Unset on a usage error, and with details verdict.
 runs:
   using: node24
   main: index.mjs
