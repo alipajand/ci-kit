@@ -59,6 +59,7 @@ import {
   headCheck,
   nameWitness,
   openIntervals,
+  pullsAt,
 } from "./replay.mjs";
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -491,6 +492,67 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
       blocks.push(block);
     }
   }
+
+  // The base race, kept (#127 review): each agent push to a pull request open when it landed is
+  // judged again as the cumulative change from that pull request's base as it was then (creation
+  // rule (a), which needs A1) to the push. A deny there is a block like any other, cleared only by
+  // its own acknowledgement, so a base that moves back to an in-grant tree doesn't reopen writes.
+  // The replay above judges each push by its own objects; `confirm` judged this at the landing.
+  const landingBase = (ref, time) => {
+    const read = baselineFor(ref);
+    if (read.status !== "complete") return null;
+    const found = creationBaseline({
+      creation: { time },
+      baseline: read.evidence.baseline,
+      repositoryActivity: read.evidence.repositoryActivity,
+      assumptions,
+    });
+    return found.status === "complete" && typeof found.tip === "string" ? found.tip : null;
+  };
+  for (const event of events.events) {
+    if (event.kind !== "push" || typeof event.entry?.after !== "string") continue;
+    const open = pullsAt(pulls, intervalsOf, event.entry.time);
+    // Pull requests that can't be placed, or a declaration that isn't established, are blocks
+    // the replay above already holds.
+    if (open.status !== "complete") continue;
+    for (const number of open.numbers) {
+      const item = pulls.pulls.find((p) => p.number === number);
+      const declared = declaredOf(number);
+      if (item === undefined || declared.status !== "complete") continue;
+      const tip = landingBase(item.base?.ref, event.entry.time);
+      const objects = tip === null ? "unknown" : objectsFor(tip, event.entry.after);
+      const target = {
+        type: "pull-request",
+        number,
+        draft: true,
+        author: authorOf(item, opener, current, appOf(item)),
+      };
+      const actor = evaluatorActor(event.role, subjectOf(event, appOf), current);
+      const record = evaluate("pr.update-draft", actor, target, objects, declared.kind);
+      const decision = decisionOf(record);
+      if (decision.decision === "allow") continue;
+      const block = blockOf({
+        decision: {
+          event: { kind: "landing", entry: event.entry.id, pull: number },
+          action: "pr.update-draft",
+          actor: { role: event.role.role, entry: event.role.entry ?? null },
+          ...decision,
+          reason: `the cumulative change at the landing, against ${tip ?? "a base that can't be established"}: ${record.reason ?? "denied"}`,
+          authorization: record,
+        },
+        event,
+        evaluation: { action: "pr.update-draft", pull: number },
+      });
+      block.clearance = await acknowledgement(block, {
+        reviewsOf: (n) => reviews.get(n),
+        branchPulls: pulls.pulls.map((p) => p.number),
+        roleOf: (account) => classify({ via: "review-author", ...account }),
+        writeAccess: (account) => readers.activity.writeAccess(repo, account),
+        contains: (sha, tipSha) => readers.activity.contains(repo, sha, tipSha),
+      });
+      blocks.push(block);
+    }
+  }
   return { status: "complete", blocks };
 }
 
@@ -718,11 +780,20 @@ export async function confirm({
   const { repo, pulls, evaluate } = state;
   // The branch state confirms the write only through the entry for this agent's push (#127 review).
   const landing = landingOf(state, actor);
-  if (landing.status !== "complete") {
-    return { decision: "unknown", retry: true, permanent: false, reasons: [landing.reason], blocks: [], checks: [] };
-  }
   const objectsFor = state.objectReaderOf(root);
   const checks = [];
+  // An unattributed landing is an unknown check beside the replay's blocks, which keep their own
+  // recovery (a permanent block stays permanent), never an answer that drops them (#127 review).
+  if (landing.status !== "complete") {
+    checks.push({
+      check: "landing",
+      action: "branch.push-draft",
+      decision: "unknown",
+      withinCurrentGrant: null,
+      reason: landing.reason,
+      authorization: null,
+    });
+  }
   const open = pulls.pulls.filter((p) => p.state === "open");
   // Each base as it was when the push landed, by the same rule as a creation's baseline (rule (a),
   // which needs A1), never the tip read now: a base that moved and moved back between the landing
@@ -735,6 +806,7 @@ export async function confirm({
     assumptions,
   });
   const landedOn = (ref) => {
+    if (landing.status !== "complete") return null;
     const read = baselineFor(ref);
     if (read.status !== "complete") return null;
     const found = creationBaseline({

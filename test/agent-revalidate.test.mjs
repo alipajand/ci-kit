@@ -569,6 +569,32 @@ describe("agent revalidation: after a write", () => {
     assert.equal(result.decision, "deny");
   });
 
+  it("keeps a base-race deny blocking after the base moves back, until it is acknowledged (#127 review)", async () => {
+    // The agent's push landed at minute 10 while main held M1 (README.md changed): out of grant
+    // at the landing. main went back to M0 at minute 12, so the tip read now is in grant.
+    const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
+    const mainActivity = listing(
+      entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),
+      entry(101, 8, "push", c.M0, c.M1, PERSON, "refs/heads/main"),
+      entry(102, 12, "force_push", c.M1, c.M0, PERSON, "refs/heads/main")
+    );
+    const heads = { [BRANCH]: c.C2, main: c.M0 };
+    const next = await run(c, { activity: { mainActivity, heads } });
+    assert.equal(next.decision, "deny", JSON.stringify(next.reasons));
+    const landing = next.blocks.find((block) => block.event?.kind === "landing");
+    assert.ok(landing, JSON.stringify(next.blocks));
+    assert.deepEqual(
+      [landing.about, landing.commit, landing.clearance.status],
+      [{ type: "pull", number: 7 }, c.C2, "blocking"]
+    );
+    assert.match(landing.reason, new RegExp(c.M1));
+    // A person with write access reviews a head containing the push, after it: cleared.
+    const cleared = await run(c, {
+      activity: { mainActivity, heads, reviews: reviewsOf(review(1, 15, c.C2)), writers: { [PERSON_ID]: true } },
+    });
+    assert.equal(cleared.decision, "allow", JSON.stringify(cleared.reasons));
+  });
+
   it("confirms only a head this agent's own push left (#127 review)", async () => {
     const c = ready();
     // A person's creation and a person's push to the expected head, no pull request.
@@ -583,6 +609,11 @@ describe("agent revalidation: after a write", () => {
     });
     assert.equal(byPerson.decision, "unknown");
     assert.match(byPerson.reasons.join("\n"), /isn't established as this agent's/);
+    // An unknown check beside the replay's blocks, never an answer that drops them.
+    assert.deepEqual(
+      byPerson.checks.map((check) => [check.check, check.decision]),
+      [["landing", "unknown"]]
+    );
   });
 });
 
