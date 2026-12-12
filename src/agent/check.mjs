@@ -415,7 +415,9 @@ export async function agentCheck({
       // doesn't carry it.
       const one = await readers.activity.pullRequest(repo, item.number);
       apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
-      if (one.status === "complete") details.set(item.number, one.pull);
+      // Its detail, even when the App couldn't be read beside it (`detail`).
+      const detail = one.status === "complete" ? one.pull : one.detail;
+      if (detail !== undefined) details.set(item.number, detail);
     }
     again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
   }
@@ -519,7 +521,9 @@ export async function agentCheck({
               ? `pull request #${item.number}'s draft state changed while it was read`
               : item.number === number && pull.draft !== item.draft
                 ? "the pull request's detail and the branch's listing disagree on its draft state"
-                : null;
+                : details.has(item.number) && details.get(item.number).draft !== item.draft
+                  ? `pull request #${item.number}'s detail and the branch's listing disagree on its draft state`
+                  : null;
       histories.set(item.number, {
         intervals: openIntervals(item, timeline),
         draft: changed === null ? draftHistory(item, timeline) : Object.freeze({ status: "unknown", reason: changed }),
