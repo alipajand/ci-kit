@@ -49,6 +49,8 @@
  *                          [--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>]
  *                          [--issue <n>] [--artifact <file>] [--config <path>] [--root <dir>] [--json]
  *                                     (GITHUB_TOKEN; read-only: decides, never writes; R15)
+ *   ci-kit mcp [--root <dir>] [--allow-mutation]
+ *                                     (an MCP server on stdin and stdout: read-only tools, R17)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
@@ -76,6 +78,7 @@ import { runExplain } from "../src/explain.mjs";
 import { runGenerate } from "../src/generate.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 import { runInit } from "../src/init.mjs";
+import { runMcp } from "../src/mcp/server.mjs";
 import { runMigrate } from "../src/migrate.mjs";
 import { runPolicy } from "../src/policy.mjs";
 import { isReleaseTag } from "../src/release.mjs";
@@ -84,7 +87,7 @@ import { runValidate } from "../src/validate.mjs";
 import { runVerifyEvidence } from "../src/verify-evidence.mjs";
 
 const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
   "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
@@ -200,6 +203,11 @@ async function main(argv) {
     // `ci-kit verify <evidence.json> --repo <owner/name> --sha <sha>` (#26): a file argument is
     // saved run evidence. The protected verifier takes options only, so it never sees one.
     return runConvention("verify-evidence", args);
+  }
+  switch (command) {
+    // Before the shared options below: the MCP server parses its own, strictly (src/cli.mjs).
+    case "mcp":
+      return runMcp({ argv: args, root: process.cwd() });
   }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);

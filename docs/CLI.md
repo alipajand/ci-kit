@@ -17,6 +17,7 @@ Every `ci-kit` command, its options and its exit codes. The [README](../README.m
 | `policy check` | 1.7.0 | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
 | `verify-evidence` | 1.7.0 | Check saved run evidence (`ci-kit.evidence/v1`) offline against a repository and commit ([Run evidence](#run-evidence)) |
+| `mcp` | Unreleased | An optional MCP server on stdin and stdout: the read-only commands as tools for any MCP client ([MCP server](#mcp-server)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
@@ -323,6 +324,52 @@ It exits 0 only when every check passes, and 1 with every problem it found other
 - **repository**, **commit**, and each expectation given: `--repo` (without case, as GitHub names are; `--repo-id` survives a rename), `--sha` (the run's `GITHUB_SHA`: on a pull request, GitHub's merge commit; `--head-sha` checks the pull request's head), `--base`, `--event`, `--workflow`, `--workflow-blob` (`git rev-parse <commit>:<path>`), `--config-digest` (`sha256:` and the hex SHA-256 of the config file's bytes), `--run-id` and `--attempt`. Evidence of another run of the same commit passes unless you name the run.
 
 A malformed option, a missing file argument, `--repo` or `--sha` is a usage error (exit 2); a file that can't be read exits 4. A pass means the file is intact and consistent with what you checked it against, not that CI result wrote it: check an attestation over it for that ([trust model](TRUST_MODEL.md#run-evidence)).
+
+## MCP server
+
+`ci-kit mcp` (Unreleased, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) is an optional [Model Context Protocol](https://modelcontextprotocol.io) server, so any MCP client, from any provider, can call ci-kit's read-only commands as tools. It speaks JSON-RPC 2.0 over stdio, one message per line, with Node.js built-ins only. No action imports it, and nothing in CI needs it.
+
+<!-- doctest: skip synopsis: the bracketed options are placeholders -->
+```bash
+ci-kit mcp [--root <dir>] [--allow-mutation]
+```
+
+A client starts it as a subprocess, in the repository it should read. A client configuration that runs it from GitHub at a pinned commit looks like this (the key names are the client's):
+
+<!-- doctest: skip template: <sha> is a placeholder, and the surrounding keys depend on the client -->
+```json
+{
+  "mcpServers": {
+    "ci-kit": {
+      "command": "npx",
+      "args": ["--yes", "--allow-git=all", "github:alipajand/ci-kit#<sha>", "mcp", "--root", "."]
+    }
+  }
+}
+```
+
+Each tool runs one command with `--json` against the root and returns that command's own document and exit code, so a tool answers exactly what the command prints, under the same contract id and [schema](COMPATIBILITY.md#cli-contracts):
+
+| Tool | Runs | Arguments (required in bold) |
+| --- | --- | --- |
+| `discover` | `discover --json` (`ci-kit.discovery/v1`) | none |
+| `explain_change` | `explain --base` (`ci-kit.explain/v1`) | **`base`**, `head`, `branch`, `labels`, `config` |
+| `explain_path` | `explain <path>` (`ci-kit.explain-path/v1`) | **`path`** (`.` for the whole repository), `ref`, `branch`, `labels`, `config` |
+| `policy_check` | `policy check`, with the agent governance checks (`ci-kit.policy/v1`) | `repository`, `branch`, `config`, `check`, `policy`, `policyRepository`, `policyRef` |
+| `diagnose` | `diagnose` (`ci-kit.diagnose/v1`) | `needs`, `runId`, `attempt`, `repository`, `event`, `branch`, `draft`, `labels`, `noLabels`, `log`, `config` |
+| `verify_evidence` | `verify-evidence` (`ci-kit.verify-evidence/v1`) | **`file`**, **`repo`**, **`sha`**, `repoId`, `base`, `event`, `workflow`, `workflowBlob`, `configDigest`, `runId`, `attempt`, `headSha` |
+| `agent_plan` | `agent plan` (`ci-kit.agent-plan/v1`) | **`kind`**, **`scope`**, `issue`, `branch`, `repository` |
+| `agent_plan_check` | `agent plan --check` (`ci-kit.agent-plan/v1`) | **`contract`**, `head`, `pullRequest`, `evidence`, `repository` |
+
+- **Lifecycle.** `initialize` answers with the protocol version (the client's when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`, otherwise the newest), the `tools` capability and `serverInfo`. Then `notifications/initialized`, `tools/list`, `tools/call` and `ping`. A request other than `ping` before `initialize` is refused, and so is a second `initialize`. Resources, prompts, sampling, progress and cancellation aren't offered, and the only transport is stdio.
+- **Input.** Each tool's `inputSchema` is closed: an unknown argument, a value of the wrong type or shape, or one past its bound is a JSON-RPC invalid-params error (`-32602`) with the schema's problems. So are an unknown tool and a path the server refuses. A malformed message gets its JSON-RPC error (`-32700` not JSON or not UTF-8, `-32600` an invalid request, a batch or a line over 1 MiB, `-32601` an unknown method), and the server reads on.
+- **Output.** A result's `structuredContent` is `{ exitCode, document }` (the tools' `outputSchema`), and its text content is the document as JSON. `isError` is true when the command exited 2 or more, or printed no document; exit 1 (findings, a failed check) is a result like any other. Nothing but protocol messages goes to stdout.
+- **Paths.** The root is fixed when the server starts (`--root`, default the working directory) and resolved once. Every path argument is repository-relative below it: an absolute path, a drive letter, a `..`, `.` or empty segment, a backslash, a colon or a control character is refused, and so is a path through any symbolic link or junction, wherever it points, or one whose real path isn't the root's followed by its segments. The check is by name, as the [readers'](#reader-side-risks) are, so the server needs a trusted checkout. Scope entries (`agent_plan`'s `scope`) are R15's restricted language, which R15 checks.
+- **Tokens.** No argument takes a token, a root or an identity. The tools see three variables of the server's environment, `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_API_URL`, and reach the API only through `src/github.mjs`, as the commands do. `policy_check`, `diagnose` with `runId`, `agent_plan` and `agent_plan_check` read GitHub; the others read only the repository. No result prints the token.
+- **Read-only by default.** Every tool reads. There is no shell or command tool and no remote publication. A tool that changes the repository (a mutation tool) is listed and callable only when the server starts with `--allow-mutation`, and then only through a gate that checks, in order: the tool names an R15 capability that changes only the working tree (`draft.local`; a remote mutation, a write outside the tree or a hard-denied capability is never served); every path argument resolves inside the root; `expectedHead` is HEAD's full SHA and the working tree has no changed or untracked file; and `ci-kit agent authorize` allows the capability for those paths, for the repository `GITHUB_REPOSITORY` names. If any check fails, the call is refused. Without the flag, a call to a mutation tool is refused with "mutation is disabled".
+- **No mutation tool in this version.** R16's local drafting isn't part of it, so with or without `--allow-mutation` the server lists the same read-only tools, and a call to `agent_draft`, the name kept for it, is refused: "mutation is disabled" without the flag, "it exposes no mutation tool" with it.
+
+Exit codes: `0` when stdin closes, `2` a usage error, `4` a root that can't be served (missing, or not a directory).
 
 ## Release commands
 

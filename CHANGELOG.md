@@ -4,6 +4,10 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
 
 ## Unreleased
 
+- **An optional MCP server** (R17, [#30](https://github.com/alipajand/ci-kit/issues/30)). `ci-kit mcp [--root <dir>] [--allow-mutation]` speaks the Model Context Protocol over stdio (JSON-RPC 2.0, one message per line, lines up to 1 MiB, Node.js built-ins only), so any MCP client can call ci-kit's read-only commands as tools: `discover`, `explain_change`, `explain_path`, `policy_check` (with the agent governance checks), `diagnose`, `verify_evidence`, `agent_plan` and `agent_plan_check`. Each runs the command with `--json` and returns its own document and exit code. Every input schema is closed. Every path argument must be repository-relative below the root fixed at start, through no symbolic link. Tokens come only from the server's environment. There is no shell tool and no remote publication. No action imports it ([docs/CLI.md](docs/CLI.md#mcp-server)).
+  - Mutation tools are listed and callable only with `--allow-mutation`, through a gate that requires a local R15 capability, in-root paths, an `expectedHead` equal to HEAD with a clean working tree, and an allow from `ci-kit agent authorize`. This version ships no mutation tool (R16's drafting isn't in it), so every such call is refused.
+  - The schema checker (`src/json-schema.mjs`) also knows `maxLength`, `maxItems`, `minimum` and `maximum`, which the tools' input schemas use.
+
 ## 1.8.0 (2026-12-11)
 
 A feature release: R15's agent capability engine and R14's contribution planning, as optional CLI commands that no action imports ([#27](https://github.com/alipajand/ci-kit/issues/27), [#28](https://github.com/alipajand/ci-kit/issues/28), [#113](https://github.com/alipajand/ci-kit/issues/113)); release tags bound to `main`'s first-parent history ([#110](https://github.com/alipajand/ci-kit/issues/110)); and the protected verifier's recorded base ([#112](https://github.com/alipajand/ci-kit/issues/112)). It activates nothing: no ci-kit command writes for an agent, no new check is required, and the protected verifier stays off.
