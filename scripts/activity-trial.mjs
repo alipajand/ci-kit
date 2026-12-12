@@ -5,7 +5,7 @@
 // orders, types, statuses and page shapes; no id, login, commit, branch name other than `main`,
 // or absolute time: times are kept only as differences and ages in whole days.
 //
-//   GITHUB_TOKEN=$(gh auth token --hostname github.com) node scripts/activity-trial.mjs > "$(mktemp docs/evidence/activity-trial/results.XXXXXX)"
+//   GITHUB_TOKEN=$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --hostname github.com) node scripts/activity-trial.mjs > "$(mktemp docs/evidence/activity-trial/results.XXXXXX)"
 //
 // then replace results.json only after a successful run (docs/evidence/activity-trial/README.md):
 // redirecting straight into the record would empty it before a refused or failed run.
