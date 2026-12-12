@@ -324,6 +324,8 @@ It writes `ci-kit.agent-check/v1` (`--json`) and one summary line per decision, 
 
 Whether these checks are `required` or `recommended` when a grants file exists is decided with their implementation (implementation sequence, stage 7).
 
+**As implemented (unreleased):** all four are `recommended`, so they never change `ok` or the exit code. Only the CLI's `policy check` runs them, through an injected function (`src/agent/governance.mjs`). The `policy` action doesn't, because the acceptance requirement that existing actions are independent of agent functionality keeps every action out of `src/agent/`. The action's report is unchanged. Making any of them `required`, or running them in the action, is the owner's decision. `agent-role` and `agent-no-self-review` are `unknown` for an App identity, whose installation permissions a user's token can't read. See [docs/CLI.md](../CLI.md#policy-check).
+
 ## Determinism and fail-closed
 
 - `authorize` is a total function of validated inputs. The command does the reading.
