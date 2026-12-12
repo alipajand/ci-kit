@@ -21,6 +21,7 @@
  */
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+import { release } from "node:os";
 import { join } from "node:path";
 import { listTreeDirs, listTreeFiles, listTreeLinks, readBlobAtCommit } from "../github.mjs";
 
@@ -67,7 +68,24 @@ function walkPath(path, linksIn, dirsIn = null, isDir = false) {
 const EXACT = { bigint: true };
 // Without following a final link (ELOOP where the platform has O_NOFOLLOW) and without waiting on
 // a FIFO or a device swapped in after the check: fstat refuses either before a byte is read.
-const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+//
+// On macOS 11 (Darwin 20) and later, O_NOFOLLOW_ANY instead, which Node.js doesn't name: the open
+// fails (ELOOP) when any part of the path is a symbolic link at the moment it opens, so a
+// directory above the file swapped for a link after the check can't redirect it (#106, P7). The
+// path the reader opens is under the root's real path, so a legitimate one holds no link. Elsewhere
+// the flag is 0 and a swapped directory above the file is still not caught (#82).
+export const O_NOFOLLOW_ANY = 0x20000000;
+
+/** O_NOFOLLOW_ANY for `platform` at kernel `kernelRelease` (macOS 11+), else 0. */
+export function noFollowAnyFlag(platform = process.platform, kernelRelease = release()) {
+  const major = Number(String(kernelRelease).split(".")[0]);
+  return platform === "darwin" && Number.isSafeInteger(major) && major >= 20 ? O_NOFOLLOW_ANY : 0;
+}
+
+// O_NOFOLLOW_ANY replaces O_NOFOLLOW, never joins it: macOS refuses the two together (EINVAL), and
+// it refuses a final link as O_NOFOLLOW does.
+const OPEN_FLAGS =
+  constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (noFollowAnyFlag() || (constants.O_NOFOLLOW ?? 0));
 
 /**
  * The text of the regular file `full`, read through one descriptor: it must be the file `checked`
@@ -79,6 +97,9 @@ function readChecked(full, path, checked, maxBytes) {
   try {
     fd = openSync(full, OPEN_FLAGS);
   } catch (error) {
+    if (error.code === "ELOOP" && OPEN_FLAGS & O_NOFOLLOW_ANY) {
+      throw new Error(`${path} is or passes through a symbolic link`);
+    }
     throw new Error(`can't read ${path} (${error.code ?? "error"})`);
   }
   try {
@@ -151,7 +172,21 @@ export function checkoutReader(root, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
     if (stat === null || !stat.isDirectory()) {
       return [];
     }
-    return readdirSync(dir ? join(top, dir) : top, { withFileTypes: true })
+    const full = dir ? join(top, dir) : top;
+    const entries = readdirSync(full, { withFileTypes: true });
+    // The directory listed must still be the one checked (device and inode), and still not a link:
+    // a directory swapped while it was listed is refused. This narrows the window; a swap and a
+    // swap back between the two reads isn't seen (#106, P6).
+    let after;
+    try {
+      after = lstatSync(full, EXACT);
+    } catch {
+      after = null;
+    }
+    if (after === null || after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino) {
+      throw new Error(`${dir || "the root"} was replaced while ci-kit listed it`);
+    }
+    return entries
       .filter(keep)
       .map((entry) => entry.name)
       .sort(compare);
