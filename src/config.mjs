@@ -103,6 +103,20 @@ const onlyKeys = (object, allowed, where) => {
   }
 };
 
+/**
+ * Marks a normalized config read without a `version` key (legacy version 1). The property isn't
+ * enumerable, so no output, digest or comparison of the config sees it.
+ */
+const LEGACY = Symbol("ci-kit legacy config");
+
+/** Whether `config` (from normalizeConfig) was read without a `version` key. */
+export const isLegacyConfig = (config) => config?.[LEGACY] === true;
+
+/** The 1.x deprecation notice for a config without `version` (#44); 2.0 refuses such a config. */
+export const LEGACY_CONFIG_NOTICE =
+  'This ci-kit config has no "version" key, so it is read as legacy version 1. ci-kit 2.0 is planned to require it (#44): ' +
+  'add "version": 1 once ci-kit validate shows no warnings. Nothing else changes in 1.x.';
+
 /** The config's version: 1 when it has none (legacy), or a thrown error for any unsupported one. */
 function configVersion(raw) {
   if (!Object.hasOwn(raw, "version")) {
@@ -378,6 +392,7 @@ export function normalizeConfigShape(raw) {
     globList(patterns, `lint.ignore.${rule}`);
   }
   config.lint = { ignore };
+  Object.defineProperty(config, LEGACY, { value: !strict });
 
   return config;
 }
