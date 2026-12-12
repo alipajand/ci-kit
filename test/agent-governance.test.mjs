@@ -148,8 +148,62 @@ describe("agent governance checks", () => {
   });
 });
 
+describe("agent governance checks: code owners (#129 review)", () => {
+  it("counts a required code owner review as a required approval", async () => {
+    const rule = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_code_owner_review: true },
+    };
+    const ruled = await run({ loadGrants: loaded([USER]), settings: settings({ rules: [rule] }) });
+    assert.deepEqual(byId(ruled)["agent-no-self-review"], ["fail", "user 501 has write, so its approval counts"]);
+    const classic = {
+      required_pull_request_reviews: { required_approving_review_count: 0, require_code_owner_reviews: true },
+    };
+    const protectedBranch = await run({ loadGrants: loaded([USER]), settings: settings({ classic }) });
+    assert.equal(status(protectedBranch)["agent-no-self-review"], "fail");
+    const off = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_code_owner_review: false },
+    };
+    const none = await run({ loadGrants: loaded([USER]), settings: settings({ rules: [off] }) });
+    assert.equal(status(none)["agent-no-self-review"], "pass");
+  });
+
+  it("fails grants whose only owner is an agent, whatever the case of its login", async () => {
+    const own = (codeowners) => settings({ codeowners });
+    const agentOnly = await run({ loadGrants: loaded([USER]), settings: own("* @Agent-Bot\n") });
+    assert.equal(status(agentOnly)["agent-grants-owned"], "fail");
+    assert.match(byId(agentOnly)["agent-grants-owned"][1], /only an agent as owner/);
+    const app = await run({ loadGrants: loaded([APP]), settings: own("* @helper[bot]\n") });
+    assert.equal(status(app)["agent-grants-owned"], "fail");
+    const shared = await run({ loadGrants: loaded([USER]), settings: own("* @agent-bot @alice\n") });
+    assert.equal(status(shared)["agent-grants-owned"], "pass");
+    const team = await run({ loadGrants: loaded([USER]), settings: own("* @agent-bot @acme/admins\n") });
+    assert.equal(status(team)["agent-grants-owned"], "pass");
+  });
+
+  it("is unknown when no owner is certainly not an agent", async () => {
+    const own = (codeowners) => settings({ codeowners });
+    const email = await run({ loadGrants: loaded([USER]), settings: own("* agent@example.com\n") });
+    assert.equal(status(email)["agent-grants-owned"], "unknown");
+    const unread = await run({
+      loadGrants: loaded([USER]),
+      settings: own("* @alice\n"),
+      get: async () => Promise.reject(Object.assign(new Error("x"), { status: 502 })),
+    });
+    assert.equal(status(unread)["agent-grants-owned"], "unknown");
+    const teamWhileUnread = await run({
+      loadGrants: loaded([USER]),
+      settings: own("* @acme/admins\n"),
+      get: async () => Promise.reject(Object.assign(new Error("x"), { status: 502 })),
+    });
+    assert.equal(status(teamWhileUnread)["agent-grants-owned"], "pass");
+  });
+});
+
 describe("agent governance checks: where they run", () => {
-  it("are injected by the CLI's policy check, and by no action (the import boundary keeps them out)", async () => {
+  // That no action can reach them is test/agent-taxonomy.test.mjs's import-boundary check.
+  it("are injected by the CLI's policy check, and not by the action's command wiring", async () => {
     const { readFileSync } = await import("node:fs");
     const bin = readFileSync(new URL("../bin/ci-kit.mjs", import.meta.url), "utf8");
     assert.match(bin, /policy: \(options\) => runPolicy\(\{ \.\.\.options, governance: governanceChecks \}\)/);
