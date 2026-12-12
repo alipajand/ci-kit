@@ -675,6 +675,20 @@ describe("ci-kit agent check: the audit", () => {
     assert.equal(idle.document.cumulative.decision, undefined);
     const idleAgreed = await check(c, { activity: { timeline } });
     assert.equal(idleAgreed.document.cumulative.decision, "opening");
+    // With the activity listing incomplete, step 7 records the retarget all the same.
+    const partial = await check(c, {
+      activity: {
+        branchActivity: { status: "unknown", reason: "HTTP 502", entries: [], unrecognized: 0, ties: 0 },
+        pull: own,
+        pulls: { status: "complete", reason: null, pulls: [retargeted] },
+      },
+    });
+    assert.deepEqual(
+      byStep(partial.document, 7).map((d) => [d.decision, d.reason]),
+      [["unknown", "the pull request's base branch changed while it was read"]]
+    );
+    assert.ok(byStep(partial.document, 6).some((d) => d.decision === "unknown"));
+    assert.equal(partial.document.cumulative.decision, undefined);
   });
 
   it("is unknown when the pull request itself can't be read", async () => {
