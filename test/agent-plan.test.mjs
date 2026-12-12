@@ -577,7 +577,7 @@ describe("ci-kit agent plan --check: pushes after the pull request opened (findi
     assert.equal(exit, 0, document.problems.join("; "));
   });
 
-  it("is unknown for a former agent's push, an unclassifiable actor, or a Bot no entry names", async () => {
+  it("denies a revoked agent's push: revocation removes authorization, not scrutiny", async () => {
     const r = repository();
     const { contract } = (await plan(r)).document;
     const FORMER = { id: 777, type: "User", login: "renamed" };
@@ -587,16 +587,29 @@ describe("ci-kit agent plan --check: pushes after the pull request opened (findi
         agents: [{ ...PLAN_GRANTS.agents[0], id: "old-agent", identity: { type: "user", userId: 777 } }],
       },
     };
-    for (const [actor, extra] of [
-      [FORMER, { older }],
-      [{ unknown: "the actor wasn't read" }, {}],
-      [{ id: 9900, type: "Bot", login: "stranger[bot]" }, {}],
-    ]) {
+    const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside, FORMER));
+    const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes, older });
+    assert.equal(document.pushes.status, "deny");
+    assert.match(document.pushes.reasons.join("\n"), /revoked agent identity/);
+    assert.equal(exit, 1);
+  });
+
+  it("is unknown for an unclassifiable actor, or a Bot no entry names", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    for (const actor of [{ unknown: "the actor wasn't read" }, { id: 9900, type: "Bot", login: "stranger[bot]" }]) {
       const pushes = listing(entry(1, 5, "branch_creation", ZERO, r.M0), entry(2, 10, "push", r.M0, r.inside, actor));
-      const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes, ...extra });
+      const { exit, document } = await check(r, contract, { pull: pullOn(r), pushes });
       assert.equal(document.pushes.status, "unknown", JSON.stringify(actor));
       assert.equal(exit, 1);
     }
+  });
+
+  it("is unknown when the grants file's history wasn't read completely, even for the identity's own pushes", () => {
+    const current = { agents: PLAN_GRANTS.agents };
+    const identity = { type: "user", id: PLAN_GRANTS.agents[0].identity.userId };
+    const answer = pushBinding({ identity, current, history: { status: "unknown", identities: [], conflicts: [] } });
+    assert.deepEqual(answer, { status: "unknown", reasons: ["the grants file's history wasn't read completely"] });
   });
 
   it("is unknown when the listing doesn't end at --head: a push the listing doesn't show yet", async () => {
