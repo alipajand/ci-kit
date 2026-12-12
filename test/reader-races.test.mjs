@@ -15,7 +15,9 @@ import { O_NOFOLLOW_ANY, checkoutReader, noFollowAnyFlag, readCheckoutFile } fro
 const made = [];
 after(() => made.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 const temp = () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "ci-kit-races-")));
+  // The native real path, as the readers resolve the root (#106 P2): a Windows 8.3 short name in
+  // the temp directory would otherwise differ from the paths the races below compare.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "ci-kit-races-")));
   made.push(dir);
   return dir;
 };
