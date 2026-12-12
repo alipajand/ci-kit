@@ -106,6 +106,29 @@ function parseAgentArgs(argv, env) {
   return { options: { ...options, repository, configPath, paths: options.path ?? [] } };
 }
 
+/**
+ * What `ci-kit agent --json` prints, past `version` and `ok: false`, when it stopped on an error it
+ * didn't expect (exit 4): for `check`, a `ci-kit.agent-check/v1` document whose verdict is
+ * `unknown`, with nothing it didn't establish; for `authorize`, the `ci-kit.agent/v1` envelope.
+ * The repository and number are the parsed arguments', never an unchecked echo.
+ */
+export function agentFailureDocument(argv, message, env = process.env) {
+  if (argv[0] !== "check") return { command: "authorize", authorization: null, notes: [], error: message };
+  const { options } = parseAgentArgs(argv, env);
+  return {
+    version: contractOf("agent-check"),
+    command: "check",
+    repository: { name: options?.repository ?? "", id: null },
+    pullRequest: { number: options?.number ?? 0 },
+    assumptions: { gapFree: false, ageUniform: false },
+    notes: [],
+    verdict: "unknown",
+    grants: null,
+    decisions: [],
+    error: message,
+  };
+}
+
 /** The target facts the action acts on. */
 async function targetOf(action, options, { reader, root, grants }) {
   const number = (value) => (value === undefined ? undefined : Number(value));

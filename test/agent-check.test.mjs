@@ -4,10 +4,12 @@
 // Each block names the #113 finding or design rule it holds.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   CHECK_CONTRACT,
   CHECK_LIMITS,
@@ -20,7 +22,8 @@ import {
 import { runAgent } from "../src/agent/command.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
 import { EXIT } from "../src/cli.mjs";
-import { assertContract, assertGolden, capture, gitRepository } from "./cli-helpers.mjs";
+import { loadSchema, validate } from "../src/json-schema.mjs";
+import { CLI, ROOT, assertContract, assertGolden, capture, gitRepository } from "./cli-helpers.mjs";
 
 const bytes = (text) => new TextEncoder().encode(text);
 const REPO = "acme/app";
@@ -756,6 +759,79 @@ describe("ci-kit agent check: the command", () => {
     });
     assert.equal(text.code, EXIT.findings);
     assert.match(text.out, /^unknown: /m);
+  });
+});
+
+// CodeRabbit, #126: an error the audit didn't expect still prints its own contract at the CLI
+// boundary, never `agent authorize`'s envelope.
+describe("ci-kit agent check: an error it didn't expect", () => {
+  /**
+   * Runs bin/ci-kit.mjs with `name`, exported by the module at `suffix`, replaced by a function
+   * that throws: a loader hook re-exports the real module and overrides that one export.
+   */
+  function throwing(suffix, name, args) {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-agent-check-"));
+    const hooks = join(dir, "hooks.mjs");
+    writeFileSync(
+      hooks,
+      "const source = (url) =>\n" +
+        '  `export * from ${JSON.stringify(url + "?real")};\\n` +\n' +
+        `  "export async function ${name}() { throw new Error('an injected failure'); }\\n";\n` +
+        "export async function load(url, context, next) {\n" +
+        `  if (url.endsWith(${JSON.stringify(suffix)})) return { format: "module", shortCircuit: true, source: source(url) };\n` +
+        "  return next(url, context);\n" +
+        "}\n"
+    );
+    const register = join(dir, "register.mjs");
+    writeFileSync(
+      register,
+      `import { register } from "node:module";\nregister(${JSON.stringify(pathToFileURL(hooks).href)});\n`
+    );
+    return spawnSync(process.execPath, ["--import", pathToFileURL(register).href, CLI, ...args], {
+      cwd: ROOT,
+      encoding: "utf8",
+      // No token and an API nobody serves: nothing reaches the network.
+      env: { PATH: process.env.PATH, GITHUB_API_URL: "http://127.0.0.1:9" },
+    });
+  }
+
+  it("prints a ci-kit.agent-check/v1 document, verdict unknown, and exits 4", () => {
+    const result = throwing("/src/agent/check.mjs", "agentCheck", [
+      "agent",
+      "check",
+      "--pull-request",
+      "7",
+      "--repository",
+      REPO,
+      "--json",
+    ]);
+    assert.equal(result.status, EXIT.environment, result.stderr);
+    const document = JSON.parse(result.stdout);
+    assert.deepEqual(validate(document, loadSchema("ci-kit.agent-check.v1.json")), []);
+    assertContract("agent-check", document);
+    assert.deepEqual(
+      [document.ok, document.verdict, document.command, document.repository, document.pullRequest, document.decisions],
+      [false, "unknown", "check", { name: REPO, id: null }, { number: 7 }, []]
+    );
+    assert.match(document.error, /an injected failure/);
+    assert.match(result.stderr, /^ci-kit agent: an injected failure/);
+  });
+
+  it("keeps the authorize envelope for agent authorize", () => {
+    const result = throwing("/src/agent/grants.mjs", "loadGrants", [
+      "agent",
+      "authorize",
+      "--action",
+      "read",
+      "--repository",
+      REPO,
+      "--json",
+    ]);
+    assert.equal(result.status, EXIT.environment, result.stderr);
+    const document = JSON.parse(result.stdout);
+    assertContract("agent", document);
+    assert.deepEqual([document.ok, document.command, document.authorization], [false, "authorize", null]);
+    assert.match(document.error, /an injected failure/);
   });
 });
 

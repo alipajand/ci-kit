@@ -55,7 +55,7 @@
  */
 
 import { resolve } from "node:path";
-import { runAgent } from "../src/agent/command.mjs";
+import { agentFailureDocument, runAgent } from "../src/agent/command.mjs";
 import {
   runDiscover,
   runLint,
@@ -156,7 +156,8 @@ const FAILURE_DOCUMENT = {
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
   "verify-evidence": (_args, message) => ({ evidence: null, problems: [{ check: "read", message }] }),
-  agent: (_args, message) => ({ command: "authorize", authorization: null, notes: [], error: message }),
+  // `agent check` prints its own contract, ci-kit.agent-check/v1, whose version this replaces.
+  agent: (args, message) => agentFailureDocument(args, message),
   upgrade: (args, message) => ({
     dryRun: args.includes("--dry-run"),
     // upgrade checks --to before anything that can throw; the fallback only keeps the shape.
