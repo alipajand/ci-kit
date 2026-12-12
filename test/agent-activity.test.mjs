@@ -356,6 +356,28 @@ describe("agent activity: one pull request", () => {
     await assert.rejects(reader().reader.pullRequest(REPO, 0), /positive/);
   });
 
+  // #126 review: an issue read that fails doesn't discard the validated pull request detail.
+  it("keeps the pull request's detail beside an unknown answer when only the App's read fails", async () => {
+    const noIssue = await reader({ answers: { "/repos/acme/app/pulls/3": pull(3) } }).reader.pullRequest(REPO, 3);
+    assert.equal(noIssue.status, "unknown");
+    assert.equal(noIssue.pull, undefined);
+    assert.equal(noIssue.detail.number, 3);
+    const otherIssue = await reader({
+      answers: { "/repos/acme/app/pulls/3": pull(3), "/repos/acme/app/issues/3": { number: 4 } },
+    }).reader.pullRequest(REPO, 3);
+    assert.deepEqual(
+      [otherIssue.status, otherIssue.reason, otherIssue.detail.number],
+      ["unknown", "the pull request is malformed", 3]
+    );
+    // A detail that didn't read, or didn't validate, is no evidence: nothing is kept.
+    const noPull = await reader({ answers: { "/repos/acme/app/issues/3": { number: 3 } } }).reader.pullRequest(REPO, 3);
+    assert.deepEqual([noPull.status, noPull.detail], ["unknown", undefined]);
+    const badPull = await reader({
+      answers: { "/repos/acme/app/pulls/3": { number: 3 }, "/repos/acme/app/issues/3": { number: 3 } },
+    }).reader.pullRequest(REPO, 3);
+    assert.deepEqual([badPull.status, badPull.detail], ["unknown", undefined]);
+  });
+
   it("reads the timeline to its end, dropping documented events that change nothing", async () => {
     const path = "/repos/acme/app/issues/3/timeline?per_page=100";
     const events = [
