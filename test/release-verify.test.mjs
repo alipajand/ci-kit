@@ -321,6 +321,21 @@ describe("release verify: remote availability", () => {
         ["fail", "the attached SBOM isn't JSON", "fail", "the attached SBOM isn't JSON"]
       );
     }
+    // Before the tarball's and the tag's gates too: a tarball that got no answer, or a tag that
+    // couldn't be read, leaves the SBOM checks unknown only when the SBOM itself parsed.
+    for (const over of [
+      { "asset:r-1.4.0.tgz": new Error("fetch failed") },
+      { [`/repos/${REPO}/git/ref/tags/${TAG}`]: status(403) },
+    ]) {
+      const broken = await verify({}, { over, assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
+      assert.deepEqual(
+        [broken.results.sbom.status, broken.results.sbom.detail, broken.results["sbom-attestation"].status],
+        ["fail", "the attached SBOM isn't JSON", "fail"],
+        JSON.stringify(Object.keys(over))
+      );
+      const parsed = await verify({}, { over });
+      assert.deepEqual([parsed.results.sbom.status, parsed.results["sbom-attestation"].status], ["unknown", "unknown"]);
+    }
   });
 
   it("leaves a release without an SBOM, as before 1.4.0, not verified rather than passed", async () => {
