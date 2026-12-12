@@ -654,6 +654,27 @@ describe("ci-kit agent check: the audit", () => {
       activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [own] } },
     });
     assert.equal(agreed.document.cumulative.decision, "evaluated");
+    // With no agent push while it was open (closed at minute 8, reopened at 12), the opening's
+    // own result doesn't stand either: which base it targets isn't known.
+    const timeline = {
+      status: "complete",
+      reason: null,
+      events: [
+        { type: "closed", id: 1, time: T(8), actor: PERSON, commit: null },
+        { type: "reopened", id: 2, time: T(12), actor: PERSON, commit: null },
+      ],
+      unrecognized: [],
+    };
+    const idle = await check(c, {
+      activity: { timeline, pull: own, pulls: { status: "complete", reason: null, pulls: [retargeted] } },
+    });
+    assert.deepEqual(
+      byStep(idle.document, 7).map((d) => d.reason),
+      ["the pull request's base branch changed while it was read"]
+    );
+    assert.equal(idle.document.cumulative.decision, undefined);
+    const idleAgreed = await check(c, { activity: { timeline } });
+    assert.equal(idleAgreed.document.cumulative.decision, "opening");
   });
 
   it("is unknown when the pull request itself can't be read", async () => {
@@ -1212,6 +1233,25 @@ describe("ci-kit agent check: each pull request's own kind", () => {
       [6, "push", "pr.update-draft", "unknown"],
       [7, "cumulative", "pr.update-draft", "unknown"],
     ]);
+    // Two malformed declarations that parse alike still differ: a bare line, then one naming two
+    // words, under the same label. #8's kind-bound decisions are unknown, not the parsed deny.
+    const malformed = (body) => ({ ...second, body, labels: ["ci-kit/kind:documentation"] });
+    const alike = await check(c, {
+      activity: {
+        ...shared(c, {}),
+        pulls: { status: "complete", reason: null, pulls: [own, malformed("Docs.\n\nci-kit-kind:\n")] },
+        pullsAgain: { status: "complete", reason: null, pulls: [own, malformed("Docs.\n\nci-kit-kind: a b\n")] },
+      },
+    });
+    const eight = alike.document.decisions.filter((d) => d.event?.pull === 8 && d.action !== "branch.push-draft");
+    assert.ok(eight.length > 0);
+    assert.ok(
+      eight.every(
+        (d) =>
+          d.decision === "unknown" && d.reason.endsWith("pull request #8's declarations changed while they were read")
+      ),
+      JSON.stringify(eight.map((d) => [d.decision, d.reason]))
+    );
     // The push made before any pull request was open falls back to #7's kind, unknown with it.
     assert.deepEqual(
       [pushOf(document, "creation").decision, pushOf(document, "creation").kindFrom],

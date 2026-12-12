@@ -124,6 +124,20 @@ export function declaredKind(pull) {
 }
 
 /**
+ * What one response declares, raw and parsed, as a comparable string: two responses read the same
+ * declarations only when these agree. Parsing alone isn't enough: a bare `ci-kit-kind:` and
+ * `ci-kit-kind: a b` give the same malformed result (#126 review). The kind labels are sorted, as
+ * a label set has no order.
+ */
+export function declarationsOf(pull) {
+  return JSON.stringify({
+    parsed: declaredKind(pull),
+    lines: typeof pull?.body === "string" ? [...pull.body.matchAll(KIND_LINE)].map((match) => match[0]) : null,
+    labels: Array.isArray(pull?.labels) ? pull.labels.filter((label) => label.startsWith(KIND_LABEL)).sort() : null,
+  });
+}
+
+/**
  * The evaluator's actor for a classified identity, or null when none can be given (an unmatched
  * or unknown identity: its decisions are `unknown`). A current agent is its entry's identity; a
  * former agent is its own account, which matches no grant, so it is denied `no-grant`.
@@ -592,7 +606,7 @@ export async function agentCheck({
       return `pull request #${n}'s declarations weren't read in both listings, so a change while they were read can't be ruled out`;
     }
     if (detail !== undefined) reads.push(detail);
-    const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
+    const seen = new Set(reads.map(declarationsOf));
     return seen.size === 1 ? null : `pull request #${n}'s declarations changed while they were read`;
   };
   // A pull request's kind for a decision bound to it (steps 6 and 7): unknown when its declarations
@@ -606,7 +620,7 @@ export async function agentCheck({
     const detail = which === number ? pull : details.get(which);
     const reads = [listed.find((p) => p.number === which), later, detail].filter((read) => read !== undefined);
     if (reads.length < 2) return declared;
-    const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
+    const seen = new Set(reads.map(declarationsOf));
     return seen.size === 1
       ? declared
       : { status: "unknown", kind: null, reason: `pull request #${which}'s declarations changed while they were read` };
@@ -891,12 +905,13 @@ export async function agentCheck({
     }
     if (undetermined !== null) {
       unknownDecision(7, undetermined);
+    } else if (retargeted !== null) {
+      // Before the opening's own result too: which base the pull request targets isn't known.
+      unknownDecision(7, retargeted);
     } else if (updaters.size === 0) {
       cumulative.decision = "opening";
     } else if (stale !== null && governed?.ref === pull.base.ref) {
       // Recorded above: the base this step would compare against isn't the grants' commit.
-    } else if (retargeted !== null) {
-      unknownDecision(7, retargeted);
     } else if (typeof baseTip.sha !== "string") {
       unknownDecision(7, `the base branch's tip wasn't read${baseTip.unknown ? ` (${baseTip.unknown})` : ""}`);
     } else {
