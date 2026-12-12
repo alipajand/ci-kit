@@ -557,8 +557,9 @@ export async function agentCheck({
   const ownBound = (declared) => (declared === kind && kind.status !== "unknown" ? null : declared);
   const boundKind = (n) => ownBound(kindOf(n));
   // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
-  // when it landed (src/agent/judge.mjs, `pushKind`). A push that preceded every pull request
-  // falls back to the audited pull request's kind, a conditional judgement its decisions mark with
+  // when it landed (src/agent/judge.mjs, `pushKind`). A push made while no pull request was open
+  // (before the first, or after one closed and before another opened) falls back to the audited
+  // pull request's kind, a conditional judgement its decisions mark with
   // `kindFrom: "audited-pull-request"`. Its open pull requests' declarations must have held across
   // the reads (`unsteadyKind`).
   // Whether a pull request's declarations read the same in every response that carried them: the

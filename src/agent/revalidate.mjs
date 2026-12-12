@@ -316,7 +316,8 @@ async function replayBlocks(state, { readers, repository, branch, root, kind, as
       : declaredKind(item);
   };
   // A replayed push's kind: the agreed declared kind of the pull requests open on the head when it
-  // landed, as in the audit; one that preceded every pull request takes the write's (#126 review).
+  // landed, as in the audit; one made while no pull request was open (before the
+  // first, or between one closing and another opening) takes the write's (#126 review).
   const pushKindOf = pushKind({
     pulls,
     intervalsOf,

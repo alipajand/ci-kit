@@ -198,6 +198,10 @@ describe("ci-kit agent check: the audit", () => {
     const actions = byStep(document, 6).map((d) => `${d.event?.kind}:${d.action}`);
     assert.deepEqual(actions, ["creation:branch.push-draft", "opening:pr.open-draft", "push:branch.push-draft"]);
     assert.equal(document.cumulative.decision, "opening");
+    // With no pull request open between the close and the reopening, the push falls back to the
+    // audited pull request's kind, and says so (#126 review).
+    const between = byStep(document, 6).find((d) => d.event?.kind === "push");
+    assert.deepEqual([between.decision, between.kindFrom], ["allow", "audited-pull-request"]);
     // A transition in the push's own second can't be ordered: unknown, never a smaller set.
     const tied = {
       ...timeline,
