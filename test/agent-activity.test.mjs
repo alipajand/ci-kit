@@ -427,7 +427,8 @@ describe("agent activity: reviewers, containment and the head", () => {
     assert.equal(await read({ permission: "read", user: { id: 1 } }), false);
     assert.equal(await read({ permission: "write", user: { id: 2 } }), "unknown");
     assert.equal(await read({ permission: "custom-thing", user: { id: 1 } }), "unknown");
-    assert.equal(await reader().reader.writeAccess(REPO, { id: 1, login: "m" }), false);
+    // A 404 can be a repository the token can't see: it establishes nothing (#124 review).
+    assert.equal(await reader().reader.writeAccess(REPO, { id: 1, login: "m" }), "unknown");
     assert.equal(await read(Object.assign(new Error("HTTP 502"), { status: 502 })), "unknown");
     assert.equal(await reader().reader.writeAccess(REPO, { id: 1, login: "../x" }), "unknown");
   });
@@ -442,6 +443,8 @@ describe("agent activity: reviewers, containment and the head", () => {
     assert.equal(await read({ status: "weird" }), "unknown");
     assert.equal(await read(Object.assign(new Error("HTTP 500"), { status: 500 })), "unknown");
     assert.equal(await reader().reader.contains(REPO, "a", SHA("b")), "unknown");
+    // Nor does a 404 here: a commit the repository lacks and an unreadable repository look alike.
+    assert.equal(await read(Object.assign(new Error("HTTP 404"), { status: 404 })), "unknown");
   });
 
   it("reads the head, an absent branch only once the repository is read, and nothing else as a head", async () => {
@@ -522,6 +525,37 @@ describe("agent activity: the independent review (#124)", () => {
     assert.equal(pullOf(raw([{ name: "a" }, { color: "red" }]), 4242).labels, null);
     assert.deepEqual(pullOf(raw([]), 4242).labels, []);
     assert.deepEqual(pullOf(raw([{ name: "ci-kit/kind:docs" }]), 4242).labels, ["ci-kit/kind:docs"]);
+  });
+
+  it("asks for the repository again after a failed read, sharing one read while it's in flight", async () => {
+    const path = "/repos/acme/app/pulls/3/reviews?per_page=100";
+    const asked = [];
+    let calls = 0;
+    const get = async (p) => {
+      asked.push(p);
+      if (p !== "/repos/acme/app") throw Object.assign(new Error("HTTP 404"), { status: 404 });
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error("HTTP 503"), { status: 503 });
+      return repository;
+    };
+    const page = async (p) => (p === path ? { body: [], next: null } : Promise.reject(new Error("unexpected")));
+    const r = apiActivityReader({ token: "t", get, page });
+    const [first, again] = await Promise.all([r.reviews(REPO, 3), r.reviews(REPO, 3)]);
+    assert.deepEqual([first.status, again.status], ["unknown", "unknown"]);
+    assert.match(first.reason, /wasn't read \(a read failed \(HTTP 503\)\)/);
+    const later = await r.reviews(REPO, 3);
+    assert.equal(later.status, "complete", later.reason);
+    assert.equal(asked.filter((p) => p === "/repos/acme/app").length, 2);
+  });
+
+  it("is unknown for a committed timeline event listed twice", async () => {
+    const path = "/repos/acme/app/issues/3/timeline?per_page=100";
+    const committed = { event: "committed", sha: SHA("d") };
+    const answer = await reader({ pages: { [path]: { body: [committed, committed], next: null } } }).reader.timeline(
+      REPO,
+      3
+    );
+    assert.deepEqual([answer.status, answer.reason], ["unknown", "a timeline event is listed twice"]);
   });
 
   it("gives base write permission precedence over a custom role name", async () => {
