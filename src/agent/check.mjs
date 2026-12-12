@@ -12,7 +12,8 @@
  * 3. read every changed object between the current base and the head, in the clone;
  * 4. read the contribution kind from the body's `ci-kit-kind:` line and the `ci-kit/kind:` label,
  *    which must both be present, agree and name a known kind; each pull request's decisions use
- *    its own declarations;
+ *    its own declarations, and a push to the branch the agreed kind of the pull requests open on
+ *    the head when it landed (the audited one's, marked `kindFrom`, when none was);
  * 5. reconstruct the draft history (src/agent/replay.mjs), from a listing read before the
  *    timelines and again after them (defense in depth: a transition, or a pull request opened,
  *    after the first listing is after the snapshot, and leaves the audit `unknown`); the audited
@@ -21,22 +22,27 @@
  *    creations against their trusted baseline, openings from their reconstructed head; an allow
  *    needs the branch name's whole history (W1, under assumption A1);
  * 7. authorize the cumulative change against the **current** base, and name it (`base.sha`); the
- *    grants must have been read at the default branch's tip, read once before any verdict, or
- *    nothing is allowed from them and no deny claims `withinCurrentGrant`;
+ *    grants must have been read at the default branch's tip, read once before any verdict, from a
+ *    branch that is still the repository's default, or nothing is allowed from them and no deny
+ *    claims `withinCurrentGrant`;
  * 8. audit the ready transitions.
  *
  * not-applicable (step 1) needs the same evidence an allow does: complete listings that include
- * the audited pull request, an activity listing caught up with its head, W1, and grants read at
- * the default branch's tip. With assumptions A1 and A2 unestablished, as in production, W1 is
- * never complete, so a production audit ends `unknown` or `deny`, never exit 0.
+ * the audited pull request, a second listing of the branch's pull requests, read after the
+ * timelines and before any verdict, that agrees with the first, an activity listing caught up with
+ * its head, W1, and grants read at the default branch's tip. With assumptions A1 and A2
+ * unestablished, as in production, W1 is never complete, so a production audit ends `unknown` or
+ * `deny`, never exit 0.
  *
  * Every decision is `authorize` (src/agent/authorize.mjs) with the current grants: it reports
  * whether a historical change falls within the current grant (`withinCurrentGrant`), never whether
  * it was authorized when it happened. Anything that can't be read or ordered is `unknown`.
  *
- * Step 7 reports the current-base verdict. The landing-base verdict is enforced on the write path
- * (revalidation's post-push check), not preserved in this audit, so after the base moves the two
- * can differ.
+ * Step 7 reports its own check, against the base branch's tip when the audit runs. The verdict
+ * against the base a push landed on is the write path's (revalidation's post-push confirmation),
+ * which reports it; this audit doesn't preserve it, so after the base moves the two can differ: an
+ * out-of-grant path that later lands on the base can make step 7 allow while step 6 still denies
+ * the push that carried it.
  */
 
 import { verifierImplementation } from "../implementation.mjs";
@@ -63,6 +69,7 @@ import {
   objectReader,
   openedAsDraftOf,
   openerOf as openerOfShared,
+  pushKind,
   readBaselines,
   resolver,
   subjectOf,
@@ -164,8 +171,12 @@ export function evaluatorActor(role, subject, current) {
   return null;
 }
 
-/** The evaluator's form of a pull request's opener, for `pr.update-draft`'s target. */
+/**
+ * The evaluator's form of a pull request's opener, for `pr.update-draft`'s target: `"unknown"`
+ * when the opener couldn't be classified, never its author in its place (#126 review).
+ */
 function authorFact(pull, role, current) {
+  if (role?.role === "unknown") return "unknown";
   const actor = evaluatorActor(role, pull.author, current);
   if (actor?.type === "app") return { type: "app", appId: actor.appId, botUserId: actor.botUserId };
   if (pull.author?.type === "User" && Number.isSafeInteger(pull.author.id)) return { type: "user", id: pull.author.id };
@@ -351,14 +362,22 @@ export async function agentCheck({
       : isPlainBranch(governed?.ref ?? "")
         ? await readers.activity.head(repo, governed.ref)
         : { unknown: "the default branch isn't known" };
+  // The repository's default branch now, read after its tip: a branch the grants were loaded from
+  // that is no longer the default can keep its commit, so an unchanged tip alone doesn't show the
+  // grants are the current default branch's (#126 review). One read; the tip isn't read again.
+  const defaultNow = await currentDefaultBranch(readers.grants, repository);
   const stale =
     typeof defaultTip.sha !== "string"
       ? `the default branch's tip wasn't read${defaultTip.unknown ? ` (${defaultTip.unknown})` : ""}, so the grants can't be shown to be its`
-      : defaultTip.sha === governed?.commit
-        ? null
-        : typeof governed?.commit === "string"
-          ? `the grants were read at ${governed.commit}, not at the default branch's tip ${defaultTip.sha}, which may have changed them`
-          : `the commit the grants were read at isn't known, so they can't be shown to be the default branch's tip ${defaultTip.sha}`;
+      : defaultNow.unknown
+        ? `the repository's current default branch wasn't read (${defaultNow.unknown}), so the grants can't be shown to be its`
+        : defaultNow.name !== governed?.ref
+          ? `the grants were read from ${governed?.ref ?? "a branch not known"}, which is no longer the repository's default branch (${defaultNow.name})`
+          : defaultTip.sha === governed?.commit
+            ? null
+            : typeof governed?.commit === "string"
+              ? `the grants were read at ${governed.commit}, not at the default branch's tip ${defaultTip.sha}, which may have changed them`
+              : `the commit the grants were read at isn't known, so they can't be shown to be the default branch's tip ${defaultTip.sha}`;
   // W1, the branch name's whole history, under assumption A1: a listing that ends at the head can
   // still miss an earlier push behind an interior gap. Both allow and not-applicable need it
   // (#126 review).
@@ -369,6 +388,61 @@ export async function agentCheck({
     pulls.status === "complete" && !pulls.pulls.some((item) => item.number === number)
       ? "the pull request isn't in its head branch's listing of pull requests"
       : null;
+  // The other pull requests' timelines and openers, then the branch's pull requests listed again,
+  // all before any verdict: not-applicable rests on the same snapshot step 5 does, and step 5
+  // reuses these reads (#126 review). The draft history replays the timeline from the listing's
+  // draft state, so the two must be one snapshot. The listing was read before the timelines: a
+  // transition before it is in both, and one between it and a timeline breaks the alternation
+  // draftHistory checks. The pull requests are listed again after the timelines as defense in
+  // depth: a transition after a timeline was read is after the snapshot, so its draft state
+  // differs between the two listings and the history is `unknown` (fail-closed), not a race the
+  // audit resolves. The audited pull request's detail, read before the listing, must agree with
+  // it, and a pull request opened on the branch while it was read, which no event replays, leaves
+  // the audit `unknown` too.
+  const listed = pulls.status === "complete" ? pulls.pulls : [];
+  const capped = listed.length > CHECK_LIMITS.pulls;
+  const apps = new Map([[number, pull.app]]);
+  const timelines = new Map([[number, ownTimeline]]);
+  let again = null;
+  if (!capped) {
+    for (const item of listed) {
+      if (item.number === number) continue;
+      timelines.set(item.number, await readers.activity.timeline(repo, item.number));
+      // The App each was opened through: an authenticated opener (#113 review). The pulls listing
+      // doesn't carry it.
+      const one = await readers.activity.pullRequest(repo, item.number);
+      apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
+    }
+    again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
+  }
+  // Whether the second listing holds the same pull requests as the first: null when it does or
+  // wasn't read completely, else what changed.
+  const membership = (() => {
+    if (again?.status !== "complete") return null;
+    const first = new Set(listed.map((p) => p.number));
+    const second = new Set(again.pulls.map((p) => p.number));
+    if ([...second].some((n) => !first.has(n))) return "a pull request was opened on the branch while it was read";
+    return second.size !== first.size ? "the branch's pull requests changed while they were read" : null;
+  })();
+  // Whether the second listing describes the same pull requests, in the same draft states, as the
+  // first, and the audited pull request's detail agrees with them: null when they do, or when there was nothing to list again (the first listing was
+  // incomplete, empty or capped, each already unknown elsewhere). Step 5 reports the same changes
+  // per pull request.
+  const relisted = (() => {
+    if (capped || listed.length === 0) return null;
+    if (again?.status !== "complete") {
+      return "the branch's pull requests weren't listed again completely, so a change while they were read can't be ruled out";
+    }
+    if (membership !== null) return membership;
+    const moved = listed.find((item) => again.pulls.find((p) => p.number === item.number)?.draft !== item.draft);
+    if (moved !== undefined) return `pull request #${moved.number}'s draft state changed while it was read`;
+    // The audited pull request's detail, read before the listings, must agree with them too: one
+    // read as a draft and marked ready before both listings agrees with neither (#126 review).
+    const mine = listed.find((item) => item.number === number);
+    return mine !== undefined && mine.draft !== pull.draft
+      ? "the pull request's detail and the branch's listing disagree on its draft state"
+      : null;
+  })();
   if (classification.classification === "not-applicable") {
     // Only from a listing that has caught up with the pull request's head (one that lags may not
     // yet show an agent's push), whose history W1 shows complete (an agent push lost to a gap,
@@ -383,6 +457,8 @@ export async function agentCheck({
           : `the head branch's activity isn't shown complete (witness W1, which needs assumption A1), so an agent push may be missing: ${coverage.reason}`,
       ],
       [5, unlisted],
+      [5, capped ? `the branch has more than ${CHECK_LIMITS.pulls} pull requests` : null],
+      [5, relisted],
       [7, stale],
     ].filter(([, reason]) => reason !== null);
     if (gaps.length === 0) {
@@ -420,41 +496,13 @@ export async function agentCheck({
     });
   }
 
-  // Step 5: the draft and open histories of every pull request on the branch.
+  // Step 5: the draft and open histories of every pull request on the branch, from the timelines
+  // and the two listings read above.
   const histories = new Map();
-  const apps = new Map([[number, pull.app]]);
-  const listed = pulls.status === "complete" ? pulls.pulls : [];
-  if (listed.length > CHECK_LIMITS.pulls) {
+  if (capped) {
     unknownDecision(5, `the branch has more than ${CHECK_LIMITS.pulls} pull requests`);
   } else {
-    const timelines = new Map([[number, ownTimeline]]);
-    for (const item of listed) {
-      if (item.number === number) continue;
-      timelines.set(item.number, await readers.activity.timeline(repo, item.number));
-      // The App each was opened through: an authenticated opener (#113 review). The pulls listing
-      // doesn't carry it.
-      const one = await readers.activity.pullRequest(repo, item.number);
-      apps.set(item.number, one.status === "complete" ? one.pull.app : { unknown: one.reason ?? "not read" });
-    }
-    // The draft history replays the timeline from the listing's draft state, so the two must be
-    // one snapshot (#126 review). The listing was read before the timelines: a transition before
-    // it is in both, and one between it and a timeline breaks the alternation draftHistory checks.
-    // The pull requests are listed again after the timelines as defense in depth: a transition
-    // after a timeline was read is after the snapshot, so its draft state differs between the two
-    // listings and the history is `unknown` (fail-closed), not a race the audit resolves. The
-    // audited pull request's detail, read before the listing, must agree with it, and a pull
-    // request opened on the branch while it was read, which no event replays, leaves the audit
-    // `unknown` too.
-    const again = listed.length === 0 ? null : await readers.activity.pullsForHead(repo, branch);
-    if (again?.status === "complete") {
-      const first = new Set(listed.map((p) => p.number));
-      const second = new Set(again.pulls.map((p) => p.number));
-      if ([...second].some((n) => !first.has(n))) {
-        unknownDecision(5, "a pull request was opened on the branch while it was read");
-      } else if (second.size !== first.size) {
-        unknownDecision(5, "the branch's pull requests changed while they were read");
-      }
-    }
+    if (membership !== null) unknownDecision(5, membership);
     for (const item of listed) {
       const timeline = timelines.get(item.number);
       const later = again?.status === "complete" ? again.pulls.find((p) => p.number === item.number) : undefined;
@@ -501,6 +549,41 @@ export async function agentCheck({
     return item === undefined
       ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
       : declaredKind(item);
+  };
+  // The kind judgeEvent binds a decision to: null for the audited pull request's own kind when it
+  // is complete or malformed (the evaluator's default, which denies a malformed one, as step 4
+  // does), the audited declaration itself when it wasn't read (unknown, never the evaluator's
+  // unknown-kind deny), else the other pull request's declarations (#126 review).
+  const ownBound = (declared) => (declared === kind && kind.status !== "unknown" ? null : declared);
+  const boundKind = (n) => ownBound(kindOf(n));
+  // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
+  // when it landed (src/agent/judge.mjs, `pushKind`). A push that preceded every pull request
+  // falls back to the audited pull request's kind, a conditional judgement its decisions mark with
+  // `kindFrom: "audited-pull-request"`. Its open pull requests' declarations must have held across
+  // the reads (`unsteadyKind`).
+  // Whether a pull request's declarations read the same in every response that carried them: the
+  // audited one's detail and both listings, another's two listings. A push's agreed kind comes
+  // from declarations that held across the reads, never an older response's mixed with a newer
+  // one's (#126 review). null when they did, else why not.
+  const unsteadyKind = (n) => {
+    const later = again?.status === "complete" ? again.pulls.find((p) => p.number === n) : undefined;
+    const reads = [listed.find((p) => p.number === n), later, ...(n === number ? [pull] : [])];
+    if (reads.includes(undefined)) {
+      return `pull request #${n}'s declarations weren't read in both listings, so a change while they were read can't be ruled out`;
+    }
+    const seen = new Set(reads.map((read) => JSON.stringify(declaredKind(read))));
+    return seen.size === 1 ? null : `pull request #${n}'s declarations changed while they were read`;
+  };
+  const pushKindFrom = pushKind({
+    pulls,
+    intervalsOf: (n) => histories.get(n)?.intervals ?? null,
+    kindOf,
+    unsteadyOf: unsteadyKind,
+    fallback: { from: "audited-pull-request", pull: number, declared: kind },
+  });
+  const pushKindOf = (event) => {
+    const found = pushKindFrom(event);
+    return { ...found, declared: ownBound(found.declared) };
   };
 
   // Step 6: the head check (read with the activity, above), then each agent event.
@@ -561,11 +644,18 @@ export async function agentCheck({
         resolve,
         evaluate,
         actorOf: (e) => evaluatorActor(e.role, subjectOf(e, appOf), current),
+        // Whether this agent opened a pull request: unknown for that pull request alone when its
+        // opener couldn't be classified (#126 review).
+        openerRoleOf: (n) => {
+          const item = listed.find((p) => p.number === n);
+          return item === undefined ? null : openerOf(item);
+        },
         authorOf: (n) => {
           const item = listed.find((p) => p.number === n);
           return authorFact(item, openerOf(item), current);
         },
-        kindOf: (n) => (n === undefined || n === number ? null : kindOf(n)),
+        kindOf: boundKind,
+        pushKindOf,
       });
       for (const { decision } of judged) decisions.push({ step: 6, ...decision });
     }
@@ -600,6 +690,7 @@ export async function agentCheck({
     } else {
       const draft = draftAt(own.draft, lastPush.time);
       const objects = objectsFor(baseTip.sha, pull.head.sha);
+      const ownOpener = openerOf(pull);
       for (const event of updaters.values()) {
         const actor = evaluatorActor(event.role, event.entry.actor, current);
         const shown = {
@@ -608,20 +699,26 @@ export async function agentCheck({
           action: "pr.update-draft",
           actor: { role: event.role.role, entry: event.role.entry ?? null },
         };
-        if (actor === null || draft === "unknown") {
-          unknownDecision(
-            7,
-            actor === null
-              ? "the agent identity matches no single entry"
-              : "the draft state at the last agent push can't be established",
-            shown
-          );
+        // A declaration that wasn't read is unknown here, as in step 6: never the evaluator's
+        // unknown-kind deny (#126 review).
+        const unestablished =
+          actor === null
+            ? "the agent identity matches no single entry"
+            : draft === "unknown"
+              ? "the draft state at the last agent push can't be established"
+              : ownOpener.role === "unknown"
+                ? "the pull request's opener couldn't be classified, so whether this agent opened it isn't established"
+                : kind.status !== "complete" && kind.status !== "deny"
+                  ? `the pull request's declared kind isn't established: ${kind.reason}`
+                  : null;
+        if (unestablished !== null) {
+          unknownDecision(7, unestablished, shown);
           continue;
         }
         const record = evaluate(
           "pr.update-draft",
           actor,
-          { type: "pull-request", number, draft, author: authorFact(pull, openerOf(pull), current) },
+          { type: "pull-request", number, draft, author: authorFact(pull, ownOpener, current) },
           objects
         );
         decisions.push({
@@ -682,6 +779,21 @@ export async function agentCheck({
       decisions,
     }),
   };
+}
+
+/**
+ * The repository's current default branch, through the grants reader's repository read:
+ * `{ name }`, or `{ unknown }` when the read failed or didn't answer with a plain branch name.
+ */
+async function currentDefaultBranch(reader, repository) {
+  try {
+    const repo = await reader.repository(repository);
+    return isPlainBranch(repo?.defaultBranch ?? "")
+      ? { name: repo.defaultBranch }
+      : { unknown: "the answer didn't name a plain branch" };
+  } catch (error) {
+    return { unknown: error?.status ? `HTTP ${error.status}` : "the read failed" };
+  }
 }
 
 /** The history's summary for the document: its status and size, never its identities' ids. */

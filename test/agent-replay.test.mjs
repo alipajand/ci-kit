@@ -656,6 +656,44 @@ describe("agent replay: events and evaluations", () => {
     );
   });
 
+  // #126 review: an opener that can't be read is its own pull request's unknown, not the branch's.
+  it("makes an unclassified opener unknown for its own pull request alone, and keeps every other event", () => {
+    const listed = activity(
+      entry(1, 1, "branch_creation", SHA("a")),
+      entry(2, 9, "push", SHA("c"), { before: SHA("a") })
+    );
+    const pulls = {
+      status: "complete",
+      pulls: [
+        pull(7, { createdAt: T(5), draft: false }),
+        pull(8, { createdAt: T(6), author: { id: 99, type: "User" } }),
+      ],
+    };
+    const result = agentEvents({ activity: listed, pulls, roleOf, openerOf: (p) => roleOf(p.author) });
+    assert.equal(result.status, "complete");
+    assert.deepEqual(
+      result.events.map((item) => [item.kind, item.pull?.number ?? item.entry.id, item.role.role]),
+      [
+        ["creation", 1, "current-agent"],
+        ["opening", 7, "current-agent"],
+        ["opening", 8, "unknown"],
+        ["push", 2, "current-agent"],
+      ]
+    );
+    // The unclassified opening is unknown, never a non-draft deny or an allow, whatever its history.
+    const opened = draftHistory(pull(8, { createdAt: T(6), draft: false }), timeline());
+    const [unread] = evaluations(result.events[2], {
+      activity: listed,
+      pulls,
+      draftOf: () => opened,
+      openedAsDraft: () => false,
+    });
+    assert.deepEqual(
+      [unread.status, unread.action, unread.pull, unread.reason],
+      ["unknown", "pr.open-draft", 8, "pull request #8's opener couldn't be classified"]
+    );
+  });
+
   it("keeps both incarnations of a recreated branch name as events", () => {
     const listed = activity(
       entry(1, 1, "branch_creation", SHA("a")),
