@@ -13,7 +13,7 @@ import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
 import { workflowCommand } from "../src/encode.mjs";
 import { runPolicyStep } from "../src/commands.mjs";
-import { readPolicyInputs } from "../src/github.mjs";
+import { presentInput, readPolicyInputs } from "../src/github.mjs";
 import {
   EMPTY_POLICY,
   POLICY_CHECKS,
@@ -1221,6 +1221,31 @@ describe("the policy action (policy/action.yml)", () => {
       assert.equal(verdict.log, `${line}\n${workflowCommand("error", line)}`);
       assert.match(verdict.summary, /^### ci-kit policy: not shown compliant$/m);
       assert.ok(verdict.summary.includes(line));
+    });
+
+    // CodeRabbit on #132: an expression that resolves to "" must not select the full report.
+    it("reads an empty or blank details input as the empty value, which the step refuses, and only an unset one as full", async (t) => {
+      const saved = process.env.INPUT_DETAILS;
+      try {
+        delete process.env.INPUT_DETAILS;
+        assert.equal(presentInput("details", "full"), "full");
+        for (const [set, read] of [
+          ["", ""],
+          ["   ", ""],
+          [" verdict ", "verdict"],
+          ["full", "full"],
+        ]) {
+          process.env.INPUT_DETAILS = set;
+          assert.equal(presentInput("details", "full"), read, JSON.stringify(set));
+        }
+      } finally {
+        if (saved === undefined) delete process.env.INPUT_DETAILS;
+        else process.env.INPUT_DETAILS = saved;
+      }
+      const empty = await step(t, "noncompliant", { details: "" });
+      assert.equal(empty.code, 2);
+      assert.deepEqual(empty.outputs, {});
+      assert.equal(empty.log, workflowCommand("error", "ci-kit policy: details must be full or verdict"));
     });
 
     it("leaves the default byte-identical to details full", async (t) => {

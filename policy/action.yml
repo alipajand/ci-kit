@@ -49,7 +49,8 @@ inputs:
       full (the default) writes the whole report to the log, the summary and the report output.
       verdict writes only the verdict line, with the counts of failed and unread checks, sets ok,
       and leaves report unset: for checking a repository the run's audience can't read. The step
-      passes or fails the same way in both.
+      passes or fails the same way in both. Any other value, an empty one included (an expression
+      that resolved to nothing), is a usage error, so it never falls back to full.
     required: false
     default: full
   token:
