@@ -147,7 +147,7 @@ globalThis.fetch = async (input) => {
   return json(200, []);
 };
 `;
-  const rerun = (t, fail) => {
+  const rerun = (t, fail, shell = ["-c"]) => {
     const base = mkdtempSync(join(tmpdir(), "ci-kit-rerun-"));
     t.after(() => rmSync(base, { recursive: true, force: true }));
     const evidence = join(base, "docs/evidence/activity-trial");
@@ -166,7 +166,7 @@ globalThis.fetch = async (input) => {
     };
     delete env.GITHUB_API_URL;
     if (fail) env.TRIAL_STUB_FAIL = fail;
-    const run = spawnSync("bash", ["-c", command], { cwd: base, encoding: "utf8", env });
+    const run = spawnSync("bash", [...shell, command], { cwd: base, encoding: "utf8", env });
     return { run, record: readFileSync(join(evidence, "results.json"), "utf8"), staged: readdirSync(evidence) };
   };
   const skip = process.platform === "win32" ? "the documented command is a POSIX shell's" : false;
@@ -178,6 +178,13 @@ globalThis.fetch = async (input) => {
     assert.match(run.stderr, /the activity trial stopped: .*\/activity \(502\)/);
     assert.equal(record, '{"previous":true}\n');
     assert.deepEqual(staged, ["results.json"]);
+  });
+
+  it("never traces the token, even under an inherited set -x", { skip }, (t) => {
+    const { run } = rerun(t, null, ["-xc"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /set \+e \+x/);
+    assert.doesNotMatch(run.stderr, /stub-token/);
   });
 
   it("replaces the record when every read succeeds", { skip }, (t) => {
