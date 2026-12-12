@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitBlobId } from "../src/agent/grants.mjs";
+import { isPlainBranch } from "../src/github.mjs";
 import { gitRepository } from "./cli-helpers.mjs";
 
 export const bytes = (text) => new TextEncoder().encode(text);
@@ -208,14 +209,21 @@ export function activityReader(c, overrides = {}) {
       return answers.repository;
     },
     async activity(repository, { ref = null } = {}) {
+      if (overrides.strictBranches === true && ref !== null && !isPlainBranch(ref.slice(11))) {
+        throw new Error("refusing a ref that isn't a plain branch ref");
+      }
       reads.push(["activity", ref]);
       if (ref === null) return answers.repositoryActivity;
       return ref === "refs/heads/main" ? answers.mainActivity : answers.branchActivity;
     },
-    async pullsForHead() {
-      return answers.pulls;
+    // `pullsAgain`, when given, answers every listing after the first.
+    async pullsForHead(repository, branch) {
+      reads.push(["pulls", branch]);
+      const first = reads.filter(([what]) => what === "pulls").length === 1;
+      return first || answers.pullsAgain === undefined ? answers.pulls : answers.pullsAgain;
     },
-    async pullRequest() {
+    async pullRequest(repository, number) {
+      reads.push(["pullRequest", number]);
       return answers.pullRequest ?? { status: "complete", pull };
     },
     async timeline(repository, number) {
@@ -248,6 +256,8 @@ export function activityReader(c, overrides = {}) {
       }
     },
     async head(repository, branch) {
+      if (overrides.strictBranches === true && !isPlainBranch(branch))
+        throw new Error("refusing a branch name that isn't plain");
       reads.push(["head", branch]);
       const sha = answers.heads[branch];
       return typeof sha === "string" ? { sha } : (sha ?? { absent: true });

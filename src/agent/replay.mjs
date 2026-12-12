@@ -461,7 +461,9 @@ export function agentEvents({ activity, pulls, roleOf, openerOf }) {
  * - A creation: as a push, over the difference from its trusted baseline (`creationBaseline`, then
  *   the merge base of `after` with that tip); never against today's base.
  * - An opening: `pr.open-draft` for its opener, over the difference from the merge base of the
- *   reconstructed opening head with the base branch, with the draft state its draft history establishes.
+ *   reconstructed opening head with the base branch, with the draft state its draft history
+ *   establishes. A non-draft opening, once established, needs no head or base: its objects are
+ *   `none`, and the caller denies it on its draft state.
  * - A merge by an agent is `pr.merge`, which no grant reaches; a deletion is `unknown`, since the
  *   taxonomy models no branch deletion.
  */
@@ -477,11 +479,27 @@ export function evaluations(event, context) {
   }
   if (event.kind === "opening") {
     const which = { action: "pr.open-draft", actor, pull: event.pull.number };
+    const history = context.draftOf?.(event.pull.number);
+    // A non-draft opening the complete draft history establishes, and the caller agrees with, is
+    // decided by its draft state alone: it needs no opening head, base or baseline, so none of
+    // those being unread can turn the established deny into an unknown (#126 review).
+    if (
+      history?.status === "complete" &&
+      history.opening === "ready" &&
+      context.openedAsDraft?.(event.pull) === false
+    ) {
+      return [
+        {
+          ...which,
+          objects: { kind: "none" },
+          target: { type: "pull-request", number: event.pull.number, draft: false, requestedDraft: false },
+        },
+      ];
+    }
     const head = openingHead(event.pull, context.activity);
     if (head.status !== "complete") return [unknown(head.reason, which)];
     // The comparison at the opening needs the base it opened against: today's base is that one
     // only when the timeline, read completely, shows no base change since (#125 review).
-    const history = context.draftOf?.(event.pull.number);
     if (history?.status !== "complete") {
       const why = history?.reason ? ` (${history.reason})` : "";
       return [
