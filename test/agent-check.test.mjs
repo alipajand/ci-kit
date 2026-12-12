@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -681,11 +681,29 @@ describe("ci-kit agent check: the audit", () => {
   });
 
   it("never reads the pull request's code to run it: only git objects in the clone and the API", async () => {
-    const c = scenario({ second: { "docs/guide.md": "# Guide\n", "scripts/postinstall.sh": "exit 1\n" } });
+    // The pull request's scripts would leave a marker in the fixture's directory if anything ran
+    // them: npm's install hooks, a git hook, or the script itself (CodeRabbit, #126).
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-agent-check-marker-"));
+    const marker = join(dir, "pull-request-code-ran");
+    const script = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "");\n`;
+    const c = scenario({
+      second: {
+        "docs/guide.md": "# Guide\n",
+        "scripts/postinstall.mjs": script,
+        "package.json": `${JSON.stringify({ name: "app", scripts: { postinstall: "node scripts/postinstall.mjs", test: "node scripts/postinstall.mjs" } })}\n`,
+        ".githooks/post-checkout": "#!/bin/sh\nnode scripts/postinstall.mjs\n",
+      },
+    });
+    chmodSync(join(c.root, ".githooks/post-checkout"), 0o755);
+    git(c.root, "config", "core.hooksPath", ".githooks");
     const { document } = await check(c);
+    assert.equal(existsSync(marker), false, "the pull request's code ran");
     // The script is judged as a path outside the grant; nothing ran it.
     const push = byStep(document, 6).find((d) => d.event?.kind === "push" && d.action === "branch.push-draft");
     assert.equal(push.decision, "deny");
+    // The marker is where the script writes it: running it would have made it.
+    execFileSync(process.execPath, [join(c.root, "scripts/postinstall.mjs")]);
+    assert.equal(existsSync(marker), true);
   });
 });
 
