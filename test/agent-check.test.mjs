@@ -2153,6 +2153,27 @@ describe("ci-kit agent check: hard-denied timeline actions and the branch's othe
     );
   });
 
+  it("still judges an agent's approval when only the audited pull request's App wasn't read (#126 review)", async () => {
+    const c = scenario();
+    const approve = { type: "reviewed", id: 5, time: T(16), actor: AGENT, commit: c.C2, state: "approved" };
+    const { exit, document } = await check(c, {
+      activity: {
+        ...personal(c),
+        pullRequest: { status: "unknown", reason: "HTTP 502", detail: pullOf(c) },
+        timeline: tl([approve]),
+      },
+    });
+    assert.equal(exit, 1);
+    assert.notEqual(document.verdict, "allow");
+    assert.notEqual(document.verdict, "not-applicable");
+    assert.equal(document.classification.complete, false);
+    assert.ok(
+      step8(document).some(([action, decision]) => action === "pr.approve" && decision === "deny"),
+      JSON.stringify(document.decisions)
+    );
+    assert.match(document.notes.join("\n"), /the App the pull request was opened through: HTTP 502/);
+  });
+
   it("a draft transition without an actor is unknown, never not-applicable", async () => {
     const c = scenario();
     const { exit, document } = await check(c, {
