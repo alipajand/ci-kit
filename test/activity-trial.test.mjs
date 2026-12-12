@@ -4,10 +4,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   failedReads,
   failedRequests,
@@ -112,5 +122,69 @@ describe("activity trial: a failed read and a linked invocation (#125 review)", 
     // The old guard compared a resolved path with the real one: it exited 0 having run nothing.
     assert.notEqual(run.status, 0);
     assert.match(run.stderr, /the activity trial reads only https:\/\/api\.github\.com/);
+  });
+});
+
+// The documented rerun, offline: the README's own command, a stub `gh`, and `fetch` answered in
+// the trial's process, so a failed read is followed through the trial's summaries to the record
+// (#125 review).
+describe("the documented rerun, offline", () => {
+  const repository = dirname(dirname(realpathSync(fileURLToPath(import.meta.url))));
+  const readme = readFileSync(join(repository, "docs/evidence/activity-trial/README.md"), "utf8");
+  const command = /## Running it again[\s\S]*?```bash\n([\s\S]*?)```/.exec(readme)[1];
+  const STUB = `
+const fail = process.env.TRIAL_STUB_FAIL || null;
+globalThis.fetch = async (input) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const path = decodeURIComponent(url.pathname + url.search);
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  if (url.origin !== "https://api.github.com") return json(599, { message: "unexpected origin" });
+  if (fail && path.includes(fail)) return json(502, { message: "Bad Gateway" });
+  if (path.includes("activity_type=teleport")) return json(422, { message: "Validation Failed" });
+  if (path.includes("-does-not-exist")) return json(404, { message: "Not Found" });
+  if (/^\\/repos\\/[^/]+\\/[^/]+$/.test(url.pathname)) return json(200, { id: 1, created_at: "2020-01-01T00:00:00Z", default_branch: "main" });
+  if (/\\/git\\/ref\\/heads\\//.test(url.pathname)) return json(200, { ref: "refs/heads/main", object: { type: "commit", sha: "${"a".repeat(40)}" } });
+  return json(200, []);
+};
+`;
+  const rerun = (t, fail) => {
+    const base = mkdtempSync(join(tmpdir(), "ci-kit-rerun-"));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const evidence = join(base, "docs/evidence/activity-trial");
+    mkdirSync(evidence, { recursive: true });
+    writeFileSync(join(evidence, "results.json"), '{"previous":true}\n');
+    symlinkSync(join(repository, "scripts"), join(base, "scripts"), "junction");
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\necho stub-token\n");
+    chmodSync(join(bin, "gh"), 0o755);
+    writeFileSync(join(base, "fetch-stub.mjs"), STUB);
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      NODE_OPTIONS: `--import=${pathToFileURL(join(base, "fetch-stub.mjs")).href}`,
+    };
+    delete env.GITHUB_API_URL;
+    if (fail) env.TRIAL_STUB_FAIL = fail;
+    const run = spawnSync("bash", ["-c", command], { cwd: base, encoding: "utf8", env });
+    return { run, record: readFileSync(join(evidence, "results.json"), "utf8"), staged: readdirSync(evidence) };
+  };
+  const skip = process.platform === "win32" ? "the documented command is a POSIX shell's" : false;
+
+  it("keeps the last record when a read whose case keeps no reason fails", { skip }, (t) => {
+    // The never-used ref's case records only a status and a count.
+    const { run, record, staged } = rerun(t, "never-used");
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /the activity trial stopped: .*\/activity \(502\)/);
+    assert.equal(record, '{"previous":true}\n');
+    assert.deepEqual(staged, ["results.json"]);
+  });
+
+  it("replaces the record when every read succeeds", { skip }, (t) => {
+    // The control: the stub answers the whole trial, so the failure above is the 502's.
+    const { run, record, staged } = rerun(t, null);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(record).repository, "alipajand/ci-kit");
+    assert.deepEqual(staged, ["results.json"]);
   });
 });
