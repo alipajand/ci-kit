@@ -656,6 +656,44 @@ describe("agent replay: events and evaluations", () => {
     );
   });
 
+  // #126 review: an opener that can't be read is its own pull request's unknown, not the branch's.
+  it("makes an unclassified opener unknown for its own pull request alone, and keeps every other event", () => {
+    const listed = activity(
+      entry(1, 1, "branch_creation", SHA("a")),
+      entry(2, 9, "push", SHA("c"), { before: SHA("a") })
+    );
+    const pulls = {
+      status: "complete",
+      pulls: [
+        pull(7, { createdAt: T(5), draft: false }),
+        pull(8, { createdAt: T(6), author: { id: 99, type: "User" } }),
+      ],
+    };
+    const result = agentEvents({ activity: listed, pulls, roleOf, openerOf: (p) => roleOf(p.author) });
+    assert.equal(result.status, "complete");
+    assert.deepEqual(
+      result.events.map((item) => [item.kind, item.pull?.number ?? item.entry.id, item.role.role]),
+      [
+        ["creation", 1, "current-agent"],
+        ["opening", 7, "current-agent"],
+        ["opening", 8, "unknown"],
+        ["push", 2, "current-agent"],
+      ]
+    );
+    // The unclassified opening is unknown, never a non-draft deny or an allow, whatever its history.
+    const opened = draftHistory(pull(8, { createdAt: T(6), draft: false }), timeline());
+    const [unread] = evaluations(result.events[2], {
+      activity: listed,
+      pulls,
+      draftOf: () => opened,
+      openedAsDraft: () => false,
+    });
+    assert.deepEqual(
+      [unread.status, unread.action, unread.pull, unread.reason],
+      ["unknown", "pr.open-draft", 8, "pull request #8's opener couldn't be classified"]
+    );
+  });
+
   it("keeps both incarnations of a recreated branch name as events", () => {
     const listed = activity(
       entry(1, 1, "branch_creation", SHA("a")),
@@ -837,5 +875,45 @@ describe("agent replay: the independent review of #125", () => {
       entries: [{ ...entry(2, 9, "push", SHA("a")), time: T(9) + 10 }, entry(1, 9, "branch_deletion", null)],
     };
     assert.match(headCheck(tied, { sha: SHA("a") }).reason, /one second/);
+  });
+});
+
+// CodeRabbit, #126: an established non-draft opening is decided by its draft state alone.
+describe("agent replay: a non-draft opening", () => {
+  const roleOf = (actor) => ({ role: actor.id === AGENT.id ? "current-agent" : "person" });
+  const opening = ({ listed, history, openedAsDraft, draft = false }) => {
+    const pulls = { status: "complete", pulls: [pull(7, { createdAt: T(5), draft })] };
+    const { events } = agentEvents({ activity: listed, pulls, roleOf, openerOf: (p) => roleOf(p.author) });
+    const found = events.find((item) => item.kind === "opening");
+    return evaluations(found, { activity: listed, pulls, draftOf: () => history, openedAsDraft })[0];
+  };
+  // No activity before the opening: its head can't be reconstructed.
+  const unheaded = activity(entry(1, 9, "push", SHA("b"), { before: SHA("a"), actor: PERSON }));
+
+  it("needs no opening head or base once the draft history establishes it", () => {
+    for (const history of [
+      draftHistory(pull(7, { createdAt: T(5), draft: false }), timeline()),
+      draftHistory(pull(7, { createdAt: T(5), draft: false }), timeline(event("base_ref_changed", 6))),
+    ]) {
+      const ready = opening({ listed: unheaded, history, openedAsDraft: () => false });
+      assert.equal(ready.status, undefined, ready.reason);
+      assert.deepEqual(ready.objects, { kind: "none" });
+      assert.deepEqual(ready.target, { type: "pull-request", number: 7, draft: false, requestedDraft: false });
+    }
+  });
+
+  it("stays unknown when the draft state isn't established, and a draft opening still needs its head", () => {
+    const ready = draftHistory(pull(7, { createdAt: T(5), draft: false }), timeline());
+    for (const [history, openedAsDraft] of [
+      [{ status: "unknown", reason: "x" }, () => false],
+      [ready, () => "unknown"],
+      [ready, undefined],
+    ]) {
+      assert.equal(opening({ listed: unheaded, history, openedAsDraft }).status, "unknown");
+    }
+    const draft = draftHistory(pull(7, { createdAt: T(5) }), timeline());
+    const unread = opening({ listed: unheaded, history: draft, openedAsDraft: () => true, draft: true });
+    assert.equal(unread.status, "unknown");
+    assert.match(unread.reason, /no retained activity comes before the opening/);
   });
 });
