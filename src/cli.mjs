@@ -32,14 +32,13 @@ import {
   mkdirSync,
   openSync,
   readSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
+import { MAX_MANIFEST_BYTES, readCheckoutFile, realPath, samePath } from "./adapters/reader.mjs";
 import { jsonText as encodeJson, plainText } from "./encode.mjs";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -397,12 +396,12 @@ export function bindsDirectories() {
 function openTree(root, { bound = true, at = () => {} } = {}) {
   let real;
   try {
-    real = realpathSync.native(root);
+    real = realPath(root);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     // The commands have always created a root that isn't there yet.
     mkdirSync(root, { recursive: true });
-    real = realpathSync.native(root);
+    real = realPath(root);
   }
   const above = [];
   for (let path = real; ; path = dirname(path)) {
@@ -487,7 +486,7 @@ function openTree(root, { bound = true, at = () => {} } = {}) {
     verify();
     let final;
     try {
-      final = realpathSync.native(entry.path);
+      final = realPath(entry.path);
     } catch {
       throw moved(rel);
     }
@@ -503,10 +502,6 @@ function openTree(root, { bound = true, at = () => {} } = {}) {
   };
   return { binds, dir, ref, verify, close };
 }
-
-/** Whether two real paths are the same; Windows and macOS file systems ignore case by default. */
-const samePath = (a, b) =>
-  process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
 
 /** Whether `/proc/self/fd/<fd>` resolves to the directory `fd` holds. */
 function bindsAt(fd) {

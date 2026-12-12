@@ -22,7 +22,7 @@
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { release } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { listTreeDirs, listTreeFiles, listTreeLinks, readBlobAtCommit } from "../github.mjs";
 
 /** The largest manifest a checkout reader reads. */
@@ -58,6 +58,53 @@ function walkPath(path, linksIn, dirsIn = null, isDir = false) {
       throw new Error(`${path} is or passes through a symbolic link`);
     }
     if (dirsIn && (at < segments.length - 1 || isDir) && !dirsIn(parent).includes(segments[at])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The real path of `path` as the operating system resolves it (`realpath(3)`; on Windows, the
+ * final path of an open handle), so a junction, a mount point or another reparse point resolves
+ * as a symbolic link does: one Node.js's `lstat` doesn't report as a link (a junction to a
+ * `\\?\Volume{…}` path, a volume mount point) included. Node.js's own `realpathSync` walks the
+ * path with `lstat` and follows only what that reports. The real path is also canonical: macOS and
+ * Windows give each part's case as stored, and Windows expands an 8.3 short name.
+ */
+export const realPath = (path) => realpathSync.native(path);
+
+/**
+ * Whether two real paths are the same path. Windows and macOS file systems ignore case by
+ * default, and `realPath` gives the case stored on disk, so case is ignored there; elsewhere the
+ * paths must match exactly. The writer (src/cli.mjs) compares with this too.
+ */
+export const samePath = (a, b, platform = process.platform) =>
+  platform === "win32" || platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+/**
+ * Whether `full`, a path below `top` (itself a real path), has no symbolic link, junction or mount
+ * point on it below `top`, given `real`, its `realPath`: they must be the same path (`samePath`).
+ * When they differ only in case, each part below `top` must also not be a link by `lstat`: a
+ * case-insensitive file system answers with the case on disk, but so does a link whose target
+ * differs only in case, which on a case-sensitive volume is another directory. A part that can't
+ * be checked counts as a link.
+ */
+export function resolvesToItself(top, full, real, platform = process.platform) {
+  if (real === full) {
+    return true;
+  }
+  if (!samePath(real, full, platform)) {
+    return false;
+  }
+  let at = top;
+  for (const part of relative(top, full).split(sep)) {
+    at = join(at, part);
+    try {
+      if (lstatSync(at).isSymbolicLink()) {
+        return false;
+      }
+    } catch {
       return false;
     }
   }
@@ -124,19 +171,23 @@ function readChecked(full, path, checked, maxBytes) {
 /**
  * A reader over the checkout at `root`. It refuses any path that is, or passes through, a
  * symbolic link when it checks it, so a link in the checkout can't make it read a manifest from
- * outside (git, reading a commit, never follows one either). A file is then read through one
- * descriptor, opened without following a final link or waiting on a FIFO, which must be the file
- * checked (device and inode) and is read to at most `maxBytes`. A directory above it replaced
- * between the check and the open isn't caught: Node.js has no `openat` (#82).
+ * outside (git, reading a commit, never follows one either). The check compares the path with its
+ * `realPath`, under the root's own `realPath`, so a junction or mount point counts as a link too,
+ * on Windows one `lstat` doesn't report as one included; a path given in another case than the
+ * one stored still reads where the file system ignores case (`resolvesToItself`). A file is then
+ * read through one descriptor, opened without following a final link or waiting on a FIFO, which
+ * must be the file checked (device and inode) and is read to at most `maxBytes`. A directory above
+ * it replaced between the check and the open isn't caught, except on macOS 11 and later
+ * (`O_NOFOLLOW_ANY`): Node.js has no `openat` (#82).
  */
 export function checkoutReader(root, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
-  const top = realpathSync(root);
+  const top = realPath(root);
   const resolve = (path) => {
     requirePlain(path);
     const full = path ? join(top, path) : top;
     let real;
     try {
-      real = realpathSync(full);
+      real = realPath(full);
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") {
         // realpath fails the same way on a link whose target is missing: only a path none of
@@ -162,7 +213,7 @@ export function checkoutReader(root, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
       }
       throw new Error(`can't read ${path || "the root"} (${error.code ?? "error"})`);
     }
-    if (real !== full) {
+    if (!resolvesToItself(top, full, real)) {
       throw new Error(`${path} is or passes through a symbolic link`);
     }
     return lstatSync(real, EXACT);
@@ -221,9 +272,11 @@ export const readCheckoutFile = (root, path, options) => checkoutReader(root, op
 /**
  * A reader over commit `sha`, through git (`--no-replace-objects`, like every git call ci-kit
  * makes). Throws at once when `sha` isn't a full SHA the clone holds, so a missing base commit
- * fails the plan instead of reading as an empty tree.
+ * fails the plan instead of reading as an empty tree. A blob larger than `maxBytes` throws before
+ * it is read: `GIT_READ_BYTES` (src/github.mjs) by default, the base's limit, and
+ * `MAX_MANIFEST_BYTES` for the head the actions read from its commit, the checkout reader's.
  */
-export function commitReader(root, sha) {
+export function commitReader(root, sha, { maxBytes } = {}) {
   listTreeDirs(root, sha, "");
   // A commit doesn't change: each directory's links are listed once, for read and listLinks.
   const linkCache = new Map();
@@ -246,7 +299,7 @@ export function commitReader(root, sha) {
   // regular file is absent, as in the checkout, and git is never asked to list a blob.
   const found = (path, isDir) => walkPath(requirePlain(path), links, dirs, isDir);
   return {
-    read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path) : null),
+    read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path, { maxBytes }) : null),
     listDirs: (dir) => (found(dir, true) ? [...dirs(dir)] : []),
     listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
     listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
@@ -271,9 +324,9 @@ const REGULAR = new Set(["100644", "100755"]);
  * regular file or a missing directory is absent, a submodule is neither a file nor a directory.
  * Reading a path that isn't a regular file (a directory or a submodule) throws, and so does a file
  * larger than `maxBytes`, before its text is asked for. `maxBytes` is the limit of the reader the
- * planner reads that commit with: `MAX_MANIFEST_BYTES` (the default) for the head, which it reads
- * from the checkout, and `GIT_READ_BYTES` (src/github.mjs) for the base, which `commitReader`
- * reads through git.
+ * planner reads that commit with: `MAX_MANIFEST_BYTES` (the default) for the head, which the
+ * actions read from its commit with that limit (the CLI from the checkout), and `GIT_READ_BYTES`
+ * (src/github.mjs) for the base, which `commitReader` reads through git.
  */
 export function treeReader(tree, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
   const names = (dir, keep) =>

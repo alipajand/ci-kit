@@ -630,9 +630,9 @@ const notAFile = (message) => Object.assign(new Error(message), { notAFile: true
 /**
  * The text of `path` at commit `sha`, or null when the commit has no such file. A symbolic link
  * (mode 120000) or a submodule there throws: its blob is a target path, not the file's text (#106,
- * P5).
+ * P5). With `maxBytes` (below `GIT_READ_BYTES`), a blob larger than that throws before it is read.
  */
-export function readBlobAtCommit(root, sha, path) {
+export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } = {}) {
   requireCommit(root, sha);
   // The tree entry decides first, whether or not its object is in the clone: absent only when the
   // lookup succeeds and lists nothing, so a submodule whose commit isn't fetched is refused, not
@@ -654,6 +654,16 @@ export function readBlobAtCommit(root, sha, path) {
   // An entry git lists in a form it never writes is no answer about the file.
   if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
     throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
+  }
+  if (maxBytes < GIT_READ_BYTES) {
+    const size = gitRead(root, ["cat-file", "-s", oid]);
+    const bytes = size.status === 0 && /^\d+\n?$/.test(size.stdout) ? Number(size.stdout) : NaN;
+    if (!Number.isSafeInteger(bytes)) {
+      throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+    }
+    if (bytes > maxBytes) {
+      throw new Error(`${path} is larger than ${maxBytes} bytes`);
+    }
   }
   const blob = gitRead(root, ["cat-file", "blob", oid]);
   if (blob.status !== 0) {
