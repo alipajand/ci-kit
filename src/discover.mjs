@@ -10,7 +10,9 @@
  *   nothing outside the root is ever listed. `createReader` reads only listed files, refuses one
  *   over the size cap and stops at a total byte budget.
  * - Both recheck, just before they touch a directory or file, that no part of its path has become
- *   a symbolic link since the listing (its real path must be the path itself). A file must still
+ *   a symbolic link since the listing: its real path as the operating system resolves it
+ *   (`realPath` in src/adapters/reader.mjs, so a Windows junction or mount point counts as a link)
+ *   must be the path itself, up to case where the file system ignores it. A file must still
  *   be a regular file, not a link, just before it is opened (with `O_NOFOLLOW` where the platform
  *   has it), and the opened file must be that same file (device and inode). Node has no
  *   descriptor-relative directory walk, so a concurrent writer in the tree still has the short
@@ -24,19 +26,10 @@
  * Anything the minimal readers can't be sure of is reported as unknown, never guessed.
  */
 
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  opendirSync,
-  openSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { readSolution } from "./adapters/dotnet.mjs";
+import { realPath, resolvesToItself } from "./adapters/reader.mjs";
 import { readGemspecName } from "./adapters/ruby.mjs";
 import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
 import { globToRegExp } from "./glob.mjs";
@@ -99,7 +92,7 @@ const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
  * entries in) and the scan stops there, truncated. A root that can't be listed is an error.
  */
 export function listRepository(root, limits = LIMITS) {
-  const base = realpathSync(root);
+  const base = realPath(root);
   const files = [];
   const scan = { entries: 0, truncated: false, symlinks: 0, dirsSkipped: 0, dirsTooDeep: 0, dirsUnreadable: 0 };
   const queue = [""];
@@ -111,7 +104,7 @@ export function listRepository(root, limits = LIMITS) {
     const entries = [];
     let handle = null;
     try {
-      if (dir && realpathSync(full) !== full) {
+      if (dir && !resolvesToItself(base, full, realPath(full))) {
         // Listed as a directory, but a part of its path is a link now: don't descend.
         scan.symlinks++;
         continue;
@@ -168,7 +161,7 @@ export function listRepository(root, limits = LIMITS) {
  * (Windows), and a FIFO never blocks the open.
  */
 export function createReader(root, files, limits = LIMITS) {
-  const base = realpathSync(root);
+  const base = realPath(root);
   const listed = new Set(files);
   const state = { bytesRead: 0 };
   const read = (path) => {
@@ -191,7 +184,7 @@ export function createReader(root, files, limits = LIMITS) {
       const parent = dirname(full);
       let now;
       try {
-        if (realpathSync(parent) !== parent) {
+        if (!resolvesToItself(base, parent, realPath(parent))) {
           return { skipped: "a parent directory is a symbolic link now" };
         }
         now = lstatSync(full);
@@ -227,7 +220,7 @@ export function createReader(root, files, limits = LIMITS) {
 
 /** Discovery of the repository at `root`, with the default or the given limits. */
 export function discoverRepository(root, { limits = LIMITS } = {}) {
-  const real = realpathSync(root);
+  const real = realPath(root);
   if (!statSync(real).isDirectory()) {
     throw new Error("ci-kit discover: the root isn't a directory");
   }

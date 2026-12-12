@@ -620,12 +620,25 @@ export function pathAtCommit(root, sha, path) {
   return { kind, files: files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
 }
 
-/** The text of `path` at commit `sha`, or null when the commit has no such file. */
-export function readBlobAtCommit(root, sha, path) {
+/**
+ * The text of `path` at commit `sha`, or null when the commit has no such file. With `maxBytes`
+ * (below `GIT_READ_BYTES`), a blob larger than that throws before it is read.
+ */
+export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } = {}) {
   requireCommit(root, sha);
   const object = `${sha}:${path}`;
   if (gitRead(root, ["cat-file", "-e", object]).status !== 0) {
     return null;
+  }
+  if (maxBytes < GIT_READ_BYTES) {
+    const size = gitRead(root, ["cat-file", "-s", object]);
+    const bytes = size.status === 0 && /^\d+\n?$/.test(size.stdout) ? Number(size.stdout) : NaN;
+    if (!Number.isSafeInteger(bytes)) {
+      throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+    }
+    if (bytes > maxBytes) {
+      throw new Error(`${path} is larger than ${maxBytes} bytes`);
+    }
   }
   const blob = gitRead(root, ["cat-file", "blob", object]);
   if (blob.status !== 0) {

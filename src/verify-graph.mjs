@@ -7,7 +7,8 @@
  * It adds no graph logic of its own. The adapters (`readComponents`, src/adapters/index.mjs) read
  * each commit through `treeReader` (src/adapters/reader.mjs), which answers as the planner's
  * readers do, with the same limit on a file: `commitReader`'s for the base and `checkoutReader`'s
- * for the head; `mergeComponentGraphs` keeps both graphs as the planner does; and `planJobs` derives the edges and follows the closure (src/graph.mjs). Only how the
+ * (1 MiB) for the head, which the plan action reads from its commit with that limit;
+ * `mergeComponentGraphs` keeps both graphs as the planner does; and `planJobs` derives the edges and follows the closure (src/graph.mjs). Only how the
  * bytes arrive differs: git objects addressed by SHA from the commit down, never a path at a
  * branch.
  *
@@ -465,8 +466,8 @@ export async function componentGraphs(
   const session = graphSession({ limits, requests, ...(now ? { now } : {}) });
   const options = { cache, repository, session };
   try {
-    // The planner reads the base with `commitReader` and the head from the checkout, each with
-    // its own limit on a file. The base's graph serves for the same commit as the head only when
+    // The planner reads the base with `commitReader` and the head from its commit (the plan
+    // action) or the checkout (the CLI), each with its own limit on a file. The base's graph serves for the same commit as the head only when
     // it read no file larger than the head's limit.
     const base = await componentsAtCommit(api, baseSha, selection, limits, { ...options, maxBytes: GIT_READ_BYTES });
     const head =
