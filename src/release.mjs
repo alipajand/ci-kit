@@ -491,7 +491,7 @@ function checkTagAbsent(git, tag) {
 
 // A checkout file release check reads: through the bounded reader, so a link, a directory, a FIFO
 // or a file past the cap is unreadable rather than followed (#106, P3).
-const RELEASE_FILE_BYTES = 16 * 1024 * 1024;
+export const RELEASE_FILE_BYTES = 16 * 1024 * 1024;
 
 function readCheckout(root, path) {
   const text = readCheckoutFile(root, path, { maxBytes: RELEASE_FILE_BYTES });

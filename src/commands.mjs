@@ -43,6 +43,7 @@ import { checkMergeConflict } from "./merge-conflict.mjs";
 import { isAgentInstruction, mergeQueuePlan, planJobs } from "./plan.mjs";
 import {
   CHECKS,
+  RELEASE_FILE_BYTES,
   RELEASE_USAGE,
   SIGNERS_PATH,
   isReleaseTag,
@@ -1071,8 +1072,10 @@ export async function runRelease({
   } else {
     let pkg;
     try {
-      // Through the bounded checkout reader (#106, P3): no link, nothing but a regular file, 1 MiB.
-      pkg = JSON.parse(readCheckoutFile(root, "package.json", { maxBytes: MAX_MANIFEST_BYTES }) ?? "");
+      // Through the bounded checkout reader (#106, P3): no link, nothing but a regular file, and the
+      // same 16 MiB `release check` reads it with, so a manifest that passed readiness names the
+      // repository here too (#134 review).
+      pkg = JSON.parse(readCheckoutFile(root, "package.json", { maxBytes: RELEASE_FILE_BYTES }) ?? "");
     } catch {
       pkg = undefined;
     }
