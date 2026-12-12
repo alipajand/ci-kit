@@ -805,6 +805,54 @@ describe("ci-kit agent check: step 4, the declared kind", () => {
     assert.equal(declaredKind({ body: "", labels: null }).status, "unknown");
   });
 
+  // #126 review: an unread declaration isn't a malformed one. It is unknown in steps 6 and 7, for
+  // the audited pull request too, never the evaluator's unknown-kind deny.
+  it("is unknown, never deny, in steps 6 and 7 when the audited pull request's declaration wasn't read", async () => {
+    const c = scenario();
+    const pull = { ...pullOf(c), body: null };
+    const { exit, document } = await check(c, { activity: { pull } });
+    assert.deepEqual([document.verdict, exit], ["unknown", 1]);
+    assert.equal(byStep(document, 4)[0].decision, "unknown");
+    const update = byStep(document, 6).find(
+      (d) => d.action === "pr.update-draft" && d.event?.kind === "push" && /#7's/.test(d.reason)
+    );
+    assert.deepEqual(
+      [update.decision, update.withinCurrentGrant, update.authorization],
+      ["unknown", null, null],
+      JSON.stringify(document.decisions, null, 2)
+    );
+    assert.equal(
+      update.reason,
+      "pull request #7's declared kind isn't established: the pull request's body or labels weren't read"
+    );
+    const cumulative = byStep(document, 7);
+    assert.deepEqual(
+      cumulative.map((d) => [d.decision, d.withinCurrentGrant, d.reason]),
+      [
+        [
+          "unknown",
+          null,
+          "the pull request's declared kind isn't established: the pull request's body or labels weren't read",
+        ],
+      ]
+    );
+    assert.ok(document.decisions.every((d) => d.decision !== "deny" && d.authorization?.reason !== "unknown-kind"));
+  });
+
+  it("still denies an agent's merge into the head when the audited declaration wasn't read", async () => {
+    const c = scenario();
+    const pull = { ...pullOf(c), body: null };
+    const branchActivity = listing(
+      entry(1, 5, "branch_creation", ZERO, c.C1),
+      entry(2, 10, "push", c.C1, c.C2),
+      entry(3, 12, "pr_merge", c.C2, c.C2)
+    );
+    const { document } = await check(c, { activity: { pull, branchActivity } });
+    const merge = byStep(document, 6).find((d) => d.action === "pr.merge");
+    assert.deepEqual([merge.decision, merge.authorization.reason], ["deny", "never-grantable"]);
+    assert.equal(document.verdict, "deny");
+  });
+
   it("denies a missing kind in the audit, exit 1", async () => {
     const c = scenario();
     const { exit, document } = await check(c, { activity: { pull: pullOf(c, { body: "No kind.\n" }) } });

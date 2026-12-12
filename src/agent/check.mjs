@@ -703,10 +703,12 @@ export async function agentCheck({
           unknownDecision(6, "the agent identity matches no single entry", shown);
           continue;
         }
-        const declared = kindOf(evaluation.pull);
+        // pr.merge is a hard deny no kind changes, so no declaration is read for it.
+        const declared = evaluation.action === "pr.merge" ? null : kindOf(evaluation.pull);
         // Another pull request's malformed declaration is a deny, as the audited one's is in step
-        // 4; one whose declarations weren't read is unknown (#126 review).
-        if (declared !== kind && declared.status === "deny") {
+        // 4 (the audited one's reaches the evaluator, which denies it); one whose declarations
+        // weren't read is unknown, the audited one's included, never a deny (#126 review).
+        if (declared !== null && declared !== kind && declared.status === "deny") {
           decisions.push({
             ...shown,
             decision: "deny",
@@ -716,10 +718,10 @@ export async function agentCheck({
           });
           continue;
         }
-        if (declared !== kind && declared.status !== "complete") {
+        if (declared !== null && declared.status !== "complete" && declared.status !== "deny") {
           unknownDecision(
             6,
-            `pull request #${evaluation.pull}'s declared kind isn't established: ${declared.reason}`,
+            `pull request #${evaluation.pull ?? number}'s declared kind isn't established: ${declared.reason}`,
             shown
           );
           continue;
@@ -741,7 +743,7 @@ export async function agentCheck({
           }
           target = { ...target, author: authorFact(item, opener, current) };
         }
-        const record = evaluate(evaluation.action, actor, target, objects, declared);
+        const record = evaluate(evaluation.action, actor, target, objects, declared ?? { kind: null });
         decisions.push({
           ...shown,
           ...decisionOf(record),
@@ -790,16 +792,20 @@ export async function agentCheck({
           action: "pr.update-draft",
           actor: { role: event.role.role, entry: event.role.entry ?? null },
         };
-        if (actor === null || draft === "unknown" || ownOpener.role === "unknown") {
-          unknownDecision(
-            7,
-            actor === null
-              ? "the agent identity matches no single entry"
-              : draft === "unknown"
-                ? "the draft state at the last agent push can't be established"
-                : "the pull request's opener couldn't be classified, so whether this agent opened it isn't established",
-            shown
-          );
+        // A declaration that wasn't read is unknown here, as in step 6: never the evaluator's
+        // unknown-kind deny (#126 review).
+        const unestablished =
+          actor === null
+            ? "the agent identity matches no single entry"
+            : draft === "unknown"
+              ? "the draft state at the last agent push can't be established"
+              : ownOpener.role === "unknown"
+                ? "the pull request's opener couldn't be classified, so whether this agent opened it isn't established"
+                : kind.status !== "complete" && kind.status !== "deny"
+                  ? `the pull request's declared kind isn't established: ${kind.reason}`
+                  : null;
+        if (unestablished !== null) {
+          unknownDecision(7, unestablished, shown);
           continue;
         }
         const record = evaluate(

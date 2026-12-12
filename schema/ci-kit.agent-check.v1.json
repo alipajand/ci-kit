@@ -123,7 +123,7 @@
       }
     },
     "kind": {
-      "description": "Step 4: the contribution kind, from one ci-kit-kind: body line and one ci-kit/kind: label that agree on a kind the taxonomy knows.",
+      "description": "Step 4: the contribution kind, from one ci-kit-kind: body line and one ci-kit/kind: label that agree on a kind the taxonomy knows. deny for a malformed declaration; unknown when the body or labels weren't read, and then every step 6 and step 7 decision that needs the kind is unknown, never a deny.",
       "type": "object",
       "required": ["status", "kind", "reason"],
       "properties": {
