@@ -12,7 +12,8 @@
  * 3. read every changed object between the current base and the head, in the clone;
  * 4. read the contribution kind from the body's `ci-kit-kind:` line and the `ci-kit/kind:` label,
  *    which must both be present, agree and name a known kind; each pull request's decisions use
- *    its own declarations;
+ *    its own declarations, and a push to the branch the agreed kind of the pull requests open on
+ *    the head when it landed (the audited one's, marked `kindFrom`, when none was);
  * 5. reconstruct the draft history (src/agent/replay.mjs), from a listing read before the
  *    timelines and again after them (defense in depth: a transition, or a pull request opened,
  *    after the first listing is after the snapshot, and leaves the audit `unknown`); the audited
@@ -549,6 +550,32 @@ export async function agentCheck({
       ? { status: "unknown", kind: null, reason: "the pull request isn't listed" }
       : declaredKind(item);
   };
+  // A push's kind (#126 review): the agreed declared kind of the pull requests open on the head
+  // when it landed, from the open intervals replay uses. Pull requests that disagree, or one whose
+  // declarations weren't read, make it unknown, and a malformed one is a deny. A push that preceded
+  // every pull request falls back to the audited pull request's kind, a conditional judgement its
+  // decisions mark with `kindFrom: "audited-pull-request"`. `{ declared, from, pull }`, where
+  // `pull` is the pull request whose declaration decided an unknown or a deny, if one did.
+  const pushKindOf = (event) => {
+    const from = "open-pull-requests";
+    const open = pullsAt(pulls, (n) => histories.get(n)?.intervals ?? null, event.entry.time);
+    if (open.status !== "complete") {
+      const reason = `the pull requests open on the head when it landed can't be established: ${open.reason}`;
+      return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
+    }
+    if (open.numbers.length === 0) return { from: "audited-pull-request", pull: number, declared: kind };
+    const each = open.numbers.map((n) => ({ n, declared: kindOf(n) }));
+    const decided =
+      each.find((one) => one.declared.status === "deny") ?? each.find((one) => one.declared.status !== "complete");
+    if (decided !== undefined) return { from, pull: decided.n, declared: decided.declared };
+    const kinds = new Set(each.map((one) => one.declared.kind));
+    if (kinds.size > 1) {
+      const which = each.map((one) => `#${one.n}`).join(", ");
+      const reason = `the pull requests open on the head when it landed (${which}) declare different kinds`;
+      return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
+    }
+    return { from, pull: null, declared: each[0].declared };
+  };
 
   // Step 6: the head check (read with the activity, above), then each agent event.
   if (caughtUp !== null) unknownDecision(6, caughtUp);
@@ -679,12 +706,15 @@ export async function agentCheck({
         if (!resolved.has(key)) resolved.set(key, resolve(descriptor));
         return resolved.get(key);
       };
+      const pushKind = event.kind === "push" || event.kind === "creation" ? pushKindOf(event) : null;
       for (const evaluation of evaluations(event, context)) {
+        const branchPush = pushKind !== null && evaluation.action === "branch.push-draft";
         const shown = {
           step: 6,
           event: { kind: event.kind, ...where },
           action: evaluation.action ?? null,
           actor: { role: event.role.role, entry: event.role.entry ?? null },
+          ...(branchPush ? { kindFrom: pushKind.from } : {}),
         };
         if (evaluation.status === "unknown") {
           unknownDecision(6, evaluation.reason, shown);
@@ -712,8 +742,11 @@ export async function agentCheck({
           unknownDecision(6, "the agent identity matches no single entry", shown);
           continue;
         }
-        // pr.merge is a hard deny no kind changes, so no declaration is read for it.
-        const declared = evaluation.action === "pr.merge" ? null : kindOf(evaluation.pull);
+        // pr.merge is a hard deny no kind changes, so no declaration is read for it. A push to the
+        // branch takes the kind of the pull requests open on the head when it landed.
+        const declared =
+          evaluation.action === "pr.merge" ? null : branchPush ? pushKind.declared : kindOf(evaluation.pull);
+        const whose = branchPush ? pushKind.pull : (evaluation.pull ?? number);
         // Another pull request's malformed declaration is a deny, as the audited one's is in step
         // 4 (the audited one's reaches the evaluator, which denies it); one whose declarations
         // weren't read is unknown, the audited one's included, never a deny (#126 review).
@@ -721,7 +754,7 @@ export async function agentCheck({
           decisions.push({
             ...shown,
             decision: "deny",
-            reason: `pull request #${evaluation.pull}'s declared kind is denied: ${declared.reason}`,
+            reason: `pull request #${whose}'s declared kind is denied: ${declared.reason}`,
             withinCurrentGrant: null,
             authorization: null,
           });
@@ -730,7 +763,9 @@ export async function agentCheck({
         if (declared !== null && declared.status !== "complete" && declared.status !== "deny") {
           unknownDecision(
             6,
-            `pull request #${evaluation.pull ?? number}'s declared kind isn't established: ${declared.reason}`,
+            whose === null
+              ? `the push's kind isn't established: ${declared.reason}`
+              : `pull request #${whose}'s declared kind isn't established: ${declared.reason}`,
             shown
           );
           continue;

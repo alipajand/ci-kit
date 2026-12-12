@@ -1028,6 +1028,85 @@ describe("ci-kit agent check: each pull request's own kind", () => {
     assert.deepEqual([document.verdict, exit], ["deny", 1]);
   });
 
+  // #126 review: a push to the branch takes the kind of the pull requests open on the head when it
+  // landed, never the audited one's by default.
+  const pushOf = (document, kind = "push") =>
+    byStep(document, 6).find((d) => d.event?.kind === kind && d.action === "branch.push-draft");
+
+  it("is unknown for a push while pull requests with different kinds were open on the head", async () => {
+    const c = scenario();
+    const { document, exit } = await check(c, {
+      activity: shared(c, { body: "Code.\n\nci-kit-kind: code\n", labels: ["ci-kit/kind:code"] }),
+    });
+    const push = pushOf(document);
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization, push.reason],
+      [
+        "unknown",
+        "open-pull-requests",
+        null,
+        "the push's kind isn't established: the pull requests open on the head when it landed (#7, #8) declare different kinds",
+      ]
+    );
+    assert.notEqual(document.verdict, "allow");
+    assert.equal(exit, 1);
+  });
+
+  it("marks a push that preceded every pull request as judged by the audited pull request's kind", async () => {
+    const c = scenario();
+    const { document } = await check(c);
+    const creation = pushOf(document, "creation");
+    assert.deepEqual(
+      [creation.decision, creation.kindFrom, creation.authorization.kind],
+      ["allow", "audited-pull-request", "documentation"]
+    );
+    // The push after the opening takes the one open pull request's kind.
+    const push = pushOf(document);
+    assert.deepEqual([push.decision, push.kindFrom], ["allow", "open-pull-requests"]);
+    // Only branch pushes carry it.
+    assert.ok(
+      document.decisions.filter((d) => d.action !== "branch.push-draft").every((d) => d.kindFrom === undefined)
+    );
+  });
+
+  it("judges a push by the one pull request open on the head when it landed, not the audited one", async () => {
+    const c = scenario();
+    // #8, a code pull request, was open when the push landed at minute 10; the audited #7 opened
+    // after it, at minute 12.
+    const own = pullOf(c, { createdAt: T(12) });
+    const second = pullOf(c, {
+      number: 8,
+      createdAt: T(8),
+      body: "Code.\n\nci-kit-kind: code\n",
+      labels: ["ci-kit/kind:code"],
+    });
+    const { document } = await check(c, {
+      activity: { pull: own, pulls: { status: "complete", reason: null, pulls: [own, second] } },
+    });
+    const push = pushOf(document);
+    assert.deepEqual(
+      [push.decision, push.kindFrom, push.authorization.reason, push.authorization.kind],
+      ["deny", "open-pull-requests", "kind-not-granted", "code"]
+    );
+  });
+
+  it("denies a push while an open pull request's declaration is malformed, and is unknown while one wasn't read", async () => {
+    const c = scenario();
+    const malformed = await check(c, { activity: shared(c, { body: "No kind.\n", labels: [] }) });
+    const denied = pushOf(malformed.document);
+    assert.deepEqual(
+      [denied.decision, denied.kindFrom, denied.withinCurrentGrant, denied.authorization],
+      ["deny", "open-pull-requests", null, null]
+    );
+    assert.equal(denied.reason, "pull request #8's declared kind is denied: no ci-kit-kind: line in the body");
+    const unread = shared(c, {});
+    unread.pulls.pulls[1] = { ...unread.pulls.pulls[1], labels: null };
+    const { document } = await check(c, { activity: unread });
+    const unknown = pushOf(document);
+    assert.deepEqual([unknown.decision, unknown.kindFrom], ["unknown", "open-pull-requests"]);
+    assert.match(unknown.reason, /^pull request #8's declared kind isn't established/);
+  });
+
   // #126 review: an opener that can't be read hides only its own pull request's decisions.
   it("keeps judging the branch when another pull request's opener can't be read", async () => {
     const c = scenario();

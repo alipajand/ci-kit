@@ -70,6 +70,7 @@
         "role": "current-agent",
         "entry": "docs-agent"
       },
+      "kindFrom": "audited-pull-request",
       "decision": "allow",
       "withinCurrentGrant": true,
       "reason": "allowed",
@@ -106,6 +107,7 @@
         "role": "current-agent",
         "entry": "docs-agent"
       },
+      "kindFrom": "open-pull-requests",
       "decision": "allow",
       "withinCurrentGrant": true,
       "reason": "allowed",
