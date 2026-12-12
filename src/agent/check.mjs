@@ -57,6 +57,9 @@ import { isKnownKind } from "./taxonomy.mjs";
 
 export { decisionOf };
 
+/** The timeline events step 8 judges, whose actors step 1 classifies. */
+const DRAFT_TRANSITIONS = new Set(["ready_for_review", "convert_to_draft"]);
+
 export const CHECK_CONTRACT = "ci-kit.agent-check/v1";
 
 /** The most pull requests one head branch may have before the audit is `unknown`. */
@@ -242,13 +245,15 @@ export async function agentCheck({
     );
   }
   for (const entry of activity.entries ?? []) roles.push(classify({ via: "activity-actor", ...entry.actor }));
-  // The timeline's actors: whoever marked it ready, converted it to a draft, closed, reopened or
-  // merged it, reviewed it, or moved its head or base. An agent that acts only there is still on
-  // the pull request, so step 8 must run for it (#113 review, finding B). An event ci-kit doesn't
-  // recognize may be an agent's, and its actor isn't read, so it leaves the classification unknown.
+  // The actors of the timeline's draft transitions: whoever marked it ready or converted it to a
+  // draft. An agent that acts only there is still on the pull request, so step 8 must judge it
+  // (#113 review, finding B). Reviews, closes and reopens aren't transitions step 8 judges, and a
+  // review bot no grant names is on many people's pull requests, so their actors don't classify it.
+  // An event ci-kit doesn't recognize may be an agent's transition, and its actor isn't read, so it
+  // leaves the classification unknown.
   for (const event of ownTimeline.status === "complete" ? ownTimeline.events : []) {
-    if (event.actor === undefined) continue;
-    roles.push(classify({ via: event.type === "reviewed" ? "review-author" : "timeline-actor", ...event.actor }));
+    if (!DRAFT_TRANSITIONS.has(event.type) || event.actor === undefined) continue;
+    roles.push(classify({ via: "timeline-actor", ...event.actor }));
   }
   for (const name of ownTimeline.status === "complete" ? ownTimeline.unrecognized : []) {
     roles.push(
