@@ -294,13 +294,33 @@ describe("release verify: remote availability", () => {
     assert.match(wrong.results.sbom.detail, /lists 1 package\(s\) the lockfile has no runtime entry for/);
     const noLock = await verify({}, { lock: null });
     assert.match(noLock.results.sbom.detail, /no package-lock\.json at the tag/);
+    // The attestation checks the parsed attached SBOM, whatever the lockfile check found.
+    assert.equal(noLock.results["sbom-attestation"].status, "pass");
     const bad = await verify({}, { assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
-    assert.match(bad.results.sbom.detail, /can't be read/);
+    assert.deepEqual(
+      [bad.results.sbom.status, bad.results.sbom.detail, bad.results["sbom-attestation"].status],
+      ["fail", "the attached SBOM isn't JSON", "fail"]
+    );
 
     const { deps } = world();
     const unreadable = { ...deps, readAt: async () => Promise.reject(status(502)) };
     const report = byId(await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: unreadable }));
     assert.equal(report.sbom.status, "unknown");
+    // An attached SBOM that isn't JSON is a confirmed failure even when the lockfile gets no
+    // answer, and so is its attestation: neither is left unknown (#133 review).
+    const { deps: brokenDeps } = world({ assets: { "r-1.4.0.cdx.json": Buffer.from("{") } });
+    for (const readAt of [
+      async () => Promise.reject(status(502)),
+      async () => Promise.reject(Object.assign(new Error("x"), { notAFile: true })),
+    ]) {
+      const broken = byId(
+        await releaseVerify({ repository: REPO, tag: TAG, signers: [OWNER], deps: { ...brokenDeps, readAt } })
+      );
+      assert.deepEqual(
+        [broken.sbom.status, broken.sbom.detail, broken["sbom-attestation"].status, broken["sbom-attestation"].detail],
+        ["fail", "the attached SBOM isn't JSON", "fail", "the attached SBOM isn't JSON"]
+      );
+    }
   });
 
   it("leaves a release without an SBOM, as before 1.4.0, not verified rather than passed", async () => {

@@ -281,19 +281,24 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
       sbomDocument = undefined;
     }
     let lockFile;
-    try {
-      lockFile = await readAt({ sha: commit, path: "package-lock.json", repository });
-    } catch (error) {
-      // A link or a submodule at the path is a confirmed failure; a 404 is a missing file;
-      // anything else (no answer, a 5xx) leaves the check unknown.
-      results.sbom = error?.notAFile
-        ? fail("package-lock.json at the tag isn't a regular file")
-        : requestFailed(error, "package-lock.json at the tag");
+    if (sbomDocument === undefined) {
+      // An attached SBOM that downloaded and isn't JSON is a confirmed failure, whatever the
+      // lockfile's read would answer.
+      results.sbom = fail("the attached SBOM isn't JSON");
+    } else {
+      try {
+        lockFile = await readAt({ sha: commit, path: "package-lock.json", repository });
+      } catch (error) {
+        // A link or a submodule at the path is a confirmed failure; a 404 is a missing file;
+        // anything else (no answer, a 5xx) leaves the check unknown.
+        results.sbom = error?.notAFile
+          ? fail("package-lock.json at the tag isn't a regular file")
+          : requestFailed(error, "package-lock.json at the tag");
+      }
     }
     if (!results.sbom) {
       try {
         if (!lockFile) throw Object.assign(new Error("missing"), { missing: true });
-        if (sbomDocument === undefined) throw new Error("the SBOM isn't JSON");
         const tarball = readTarball(tarballBytes);
         const check = checkSbom({
           sbom: sbomDocument,
@@ -334,8 +339,8 @@ export async function releaseVerify({ repository, tag, branch = "main", signers,
       continue;
     }
     if (predicateType === CYCLONEDX && sbomDocument === undefined) {
-      results[id] =
-        results.sbom.status === "unknown" ? unknown("the SBOM wasn't read") : fail("the SBOM can't be read");
+      // Downloaded but not JSON: nothing for the predicate to match (#133 review).
+      results[id] = fail("the attached SBOM isn't JSON");
       continue;
     }
     const bundleName = `${tarballName}${bundleSuffix}`;

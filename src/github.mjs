@@ -648,8 +648,12 @@ export function readBlobAtCommit(root, sha, path) {
   if (mode === "120000") {
     throw notAFile(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
   }
-  if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+  if (type !== "blob") {
     throw notAFile(`${path} at ${sha.slice(0, 9)} isn't a file`);
+  }
+  // An entry git lists in a form it never writes is no answer about the file.
+  if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+    throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
   }
   const blob = gitRead(root, ["cat-file", "blob", oid]);
   if (blob.status !== 0) {
@@ -689,8 +693,11 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
     if (mode === "120000") {
       throw notAFile(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
     }
-    if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+    if (type !== "blob") {
       throw notAFile(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+    }
+    if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+      throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
     }
     const blob = git("cat-file", "blob", oid);
     if (blob.status !== 0) {
