@@ -879,7 +879,7 @@ describe("ci-kit explain", () => {
     mkdirSync(join(root, "dir.json"));
     const unreadable = cli(["explain", "--root", root, "--base", base, "--config", "dir.json", "--json"]);
     assert.equal(unreadable.status, EXIT.environment);
-    assert.match(JSON.parse(unreadable.stdout).error, /^can't read dir\.json \(EISDIR\)$/);
+    assert.match(JSON.parse(unreadable.stdout).error, /^can't read dir\.json \(dir\.json isn't a regular file\)$/);
     writeFileSync(join(root, "bad.json"), "{");
     assert.equal(cli(["explain", "--root", root, "--base", base, "--config", "bad.json"]).status, EXIT.config);
     const unknown = cli(["explain", "--root", root, "--base", "no-such-ref", "--json"]);
@@ -1011,5 +1011,53 @@ describe("ci-kit explain", () => {
     assert.equal(json.mode, plan.mode);
     assert.deepEqual(Object.fromEntries(json.jobs.map((job) => [job.id, job.runs])), plan.jobs);
     rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// #106, P3: the CLI's own reads of the checkout go through the component reader, as the plan's
+// do: a symbolic link on the path, a file that isn't regular or one over the cap isn't read.
+describe("the CLI commands' checkout reads (#106, P3)", () => {
+  const LEGACY = JSON.stringify({ jobs: { test: { paths: ["src/**"] } } });
+
+  it("validate refuses a config that is a symbolic link, or over the cap, as an I/O error, never reading it", () => {
+    const outside = temp();
+    writeFileSync(join(outside, "ci-kit.json"), LEGACY);
+    const root = temp();
+    symlinkSync(join(outside, "ci-kit.json"), join(root, "linked.json"));
+    const linked = cli(["validate", "--root", root, "--config", "linked.json", "--json"]);
+    assert.equal(linked.status, EXIT.environment);
+    assert.match(JSON.parse(linked.stdout).errors[0].message, /symbolic link/);
+    writeFileSync(join(root, "big.json"), `${LEGACY}${" ".repeat(1024 * 1024)}`);
+    assert.equal(cli(["validate", "--root", root, "--config", "big.json"]).status, EXIT.environment);
+    writeFileSync(join(root, "plain.json"), LEGACY);
+    assert.equal(cli(["validate", "--root", root, "--config", "plain.json"]).status, EXIT.ok);
+    assert.equal(cli(["validate", "--root", root, "--config", "none.json"]).status, EXIT.config);
+  });
+
+  it("explain refuses a linked config as an I/O error", () => {
+    const outside = temp();
+    writeFileSync(join(outside, "ci-kit.json"), LEGACY);
+    const root = gitRepository({ "src/a.js": "1\n" });
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    symlinkSync(join(outside, "ci-kit.json"), join(root, "linked.json"));
+    const linked = cli(["explain", "--root", root, "--base", base, "--config", "linked.json", "--json"]);
+    assert.equal(linked.status, EXIT.environment);
+    assert.match(
+      JSON.parse(linked.stdout).error,
+      /^can't read linked\.json \(linked\.json is or passes through a symbolic link\)$/
+    );
+  });
+
+  it("doctor warns for a linked CODEOWNERS instead of matching the link's target", () => {
+    const outside = temp();
+    writeFileSync(join(outside, "CODEOWNERS"), "* @someone\n");
+    const root = gitRepository({ ".github/ci-kit.json": LEGACY });
+    symlinkSync(join(outside, "CODEOWNERS"), join(root, ".github/CODEOWNERS"));
+    const codeowners = () => diagnose({ root }).find((check) => check.id === "codeowners");
+    assert.equal(codeowners().status, "warn");
+    assert.match(codeowners().detail, /^can't read \.github\/CODEOWNERS \(.*symbolic link\)$/);
+    rmSync(join(root, ".github/CODEOWNERS"));
+    writeFileSync(join(root, ".github/CODEOWNERS"), "* @someone\n");
+    assert.equal(codeowners().status, "pass");
   });
 });

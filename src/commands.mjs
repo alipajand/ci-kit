@@ -73,6 +73,7 @@ import { DEFAULT_CHECK_NAME, printable, verifiedBaseId, verifyRun } from "./veri
 import { verifierImplementation } from "./implementation.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
 import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
+import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
@@ -778,11 +779,12 @@ const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".g
  * with an expression is only known at run time, so it gives null: the caller must ask for --check.
  */
 export function resultCheckName(root, config) {
-  const path = join(root, config.workflow);
-  if (!existsSync(path)) {
+  // Read as lint reads a workflow (#106, P3): a link or an oversized file throws.
+  const text = readCheckoutFile(root, repositoryPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+  if (text === null) {
     return config.resultJob;
   }
-  const job = readWorkflow(readFileSync(path, "utf8")).jobs.find((entry) => entry.id === config.resultJob);
+  const job = readWorkflow(text).jobs.find((entry) => entry.id === config.resultJob);
   const name = job?.keys.get("name")?.inline?.replace(/^["']|["']$/g, "");
   if (name?.includes("${{")) {
     return null;
@@ -857,7 +859,8 @@ export async function runSettings({
   const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
-  const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
+  // Read as lint reads them (#106, P3): absent is null; a link or an oversized file throws.
+  const local = (path) => readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
   const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
