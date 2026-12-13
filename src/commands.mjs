@@ -81,9 +81,9 @@ import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifiedBaseId, verifyRun } from "./verify.mjs";
 import { verifierImplementation } from "./implementation.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
-import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
-import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
-import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
+import { mergeComponentGraphs, readComponents, readComponentsAtCommit } from "./adapters/index.mjs";
+import { MAX_MANIFEST_BYTES, checkoutReader, commitReader, readCheckoutFile } from "./adapters/reader.mjs";
+import { mergeWorkspaces, readWorkspacesAtCommit, workspacesOf } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
 
@@ -192,6 +192,15 @@ function pullRequestRange(root, payload) {
  * `checkConflict: false` skips the merge-conflict lookup (the judge fails a conflict anyway).
  * `configOrigin` is where `config` came from (config-source.mjs): a merge group is planned from
  * its changes only with the base commit's config (`mergeQueuePlan`).
+ *
+ * `headSource` is where the head's graph (its workspace and component manifests) is read from.
+ * `"commit"`, what the plan and result actions pass, reads the checkout's HEAD commit through git
+ * (`commitReader`, with the checkout reader's 1 MiB limit on a file), so nothing in the working
+ * tree (a link, a junction, a FIFO, a file changed or added after the checkout, or one changed
+ * while the plan reads) changes what is read (#106, P1). A checkout with no HEAD commit is read
+ * from the working tree, as before; it has no comparison, so no plan narrows by its graph.
+ * `"checkout"`, the default and what `ci-kit plan` and `ci-kit result` pass, reads the working
+ * tree with the checkout reader, local changes included.
  */
 export async function computePlan({
   root,
@@ -203,6 +212,7 @@ export async function computePlan({
   token,
   checkConflict = true,
   say = log,
+  headSource = "checkout",
 }) {
   let conflict = false;
   if (checkConflict && context.event === "pull_request" && !context.draft) {
@@ -218,9 +228,14 @@ export async function computePlan({
   let changedFiles = null;
   let compared = null;
   let queue = mergeQueuePlan(config, { ...context, configOrigin });
-  let workspaces = readWorkspaces(root, config.workspaces);
+  const checkout = revParse(root, "HEAD");
+  const headReader =
+    headSource === "commit" && checkout
+      ? commitReader(root, checkout, { maxBytes: MAX_MANIFEST_BYTES })
+      : checkoutReader(root);
+  let workspaces = workspacesOf(headReader, config.workspaces);
   const adapters = config.components ?? [];
-  let components = adapters.length > 0 ? readComponentsInCheckout(root, adapters) : { components: [], unknown: [] };
+  let components = adapters.length > 0 ? readComponents(headReader, adapters) : { components: [], unknown: [] };
   if (context.event === "pull_request") {
     const range = pullRequestRange(root, payload);
     compared = { base: range.base, head: range.head };
@@ -259,6 +274,18 @@ export async function computePlan({
     }
   }
 
+  // A submodule the head's discovery listings met is a component ci-kit can't read at a commit:
+  // any change may reach what it holds, so it plans every job (#140 review).
+  const submodules = typeof headReader.submodules === "function" ? headReader.submodules() : [];
+  const unknown = [
+    ...components.unknown,
+    ...submodules.map((path) => ({
+      ecosystem: "submodule",
+      dir: "",
+      manifest: path,
+      reason: "a submodule, which ci-kit doesn't read at a commit",
+    })),
+  ];
   const plan = planJobs(config, {
     event: context.event,
     baseRef: context.baseRef,
@@ -266,15 +293,24 @@ export async function computePlan({
     conflict,
     changedFiles,
     workspaces: [...workspaces, ...components.components],
-    unknown: components.unknown,
+    unknown,
     labels: context.labels,
     untrusted,
     queue,
   });
-  return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
+  return { plan, changedFiles, compared, checkout };
 }
 
-export async function runPlan({ root, configPath, configSource = "workspace", token, payload, env = process.env }) {
+/** The plan step. `headSource` is computePlan's: `"commit"` from the action, `"checkout"` from the CLI. */
+export async function runPlan({
+  root,
+  configPath,
+  configSource = "workspace",
+  token,
+  payload,
+  env = process.env,
+  headSource = "checkout",
+}) {
   const context = runContext(env, payload);
   const source = await resolveConfig({
     root,
@@ -332,6 +368,7 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
     context,
     payload,
     token,
+    headSource,
   });
   const evidence = evidenceOutputs(
     buildEvidence({ plan, source, context, payload, env, checkout, compared, changedFiles })
@@ -420,6 +457,7 @@ export async function planEvidenceProblems({
   env,
   readAt = readFileAtCommit,
   readJobs = readRunJobs,
+  headSource = "checkout",
 }) {
   const config = source.config;
   const planJob = needs?.[config.planJob];
@@ -465,6 +503,7 @@ export async function planEvidenceProblems({
       token,
       checkConflict: false,
       say: quiet,
+      headSource,
     });
   } catch (error) {
     return { problems: [`the judge couldn't recompute the plan (${error.message})`], lines };
@@ -570,6 +609,7 @@ export async function runResult({
   env = process.env,
   readAt = readFileAtCommit,
   readJobs = readRunJobs,
+  headSource = "checkout",
 }) {
   if (!RUN_EVIDENCE.includes(runEvidence)) {
     throw new Error(`ci-kit: run-evidence must be ${RUN_EVIDENCE.join(" or ")}`);
@@ -629,6 +669,7 @@ export async function runResult({
       env,
       readAt,
       readJobs,
+      headSource,
     });
   }
   if (source.config && runEvidence === "write" && planEvidence === "off") {
