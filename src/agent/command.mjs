@@ -34,7 +34,7 @@ import { apiActivityReader } from "./activity.mjs";
 import { agentCheck } from "./check.mjs";
 import { apiGrantsReader, loadGrants } from "./grants.mjs";
 import { IMPORTERS, importFindings, raisedBy } from "./findings/index.mjs";
-import { checkContribution, planContribution, readBounded, readClaim } from "./plan-command.mjs";
+import { PLAN_FILE_LIMIT, checkContribution, planContribution, readBounded, readClaim } from "./plan-command.mjs";
 
 export const AGENT_USAGE = usageText(
   "ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] " +
@@ -72,6 +72,11 @@ function parseAgentArgs(argv, env) {
       return { error: `needs --tool, one of ${Object.keys(IMPORTERS).join(", ")}` };
     }
     if (options.file === undefined) return { error: "needs --file <json>, the tool's output" };
+    // The contract with findings appended is JSON: printed only in the --json document, under
+    // `contract`, never as a text summary that would drop it (#128 review).
+    if (options.contract !== undefined && !options.json) {
+      return { error: "--contract needs --json: the updated contract is the document's contract" };
+    }
     return { options: { ...options, command } };
   }
   if (command === "plan") {
@@ -247,8 +252,9 @@ const unreadable = (error) => /can't be read|isn't a regular file|larger than/.t
  * `agent findings import`: a tool's JSON output as findings, and with `--contract` the contract
  * with them appended (findings are asserted and outside the digest, so it doesn't change). Reads
  * the two files and nothing else. Exit 0 once imported (output it can't read is an `unknown`
- * finding, not an error), 2 for a usage error or a contract that isn't strict JSON, 4 for a file
- * that can't be read.
+ * finding, not an error), 2 for a usage error, a contract that isn't strict JSON, whose findings
+ * aren't a list, or that would outgrow PLAN_FILE_LIMIT, 4 for a file that can't be read (one over
+ * the limit included).
  */
 function runFindings(options, { out, err }) {
   const read = readBounded(options.file);
@@ -269,14 +275,23 @@ function runFindings(options, { out, err }) {
     }
     contract = claim.claim;
   }
+  // A contract whose findings aren't a list is refused, not repaired: replacing them would drop
+  // the review the malformed value raises, and a caller can keep only `.contract` (#128 review).
+  if (contract !== undefined && contract.findings !== undefined && !Array.isArray(contract.findings)) {
+    err("ci-kit agent: the contract's findings aren't a list");
+    return EXIT.usage;
+  }
   const imported = importFindings(options.tool, read.bytes);
   const notes = [];
   if (contract !== undefined) {
-    const before = Array.isArray(contract.findings) ? contract.findings : [];
-    if (!Array.isArray(contract.findings) && contract.findings !== undefined) {
-      notes.push("the contract's findings weren't a list; they were replaced");
+    contract = { ...contract, findings: [...(contract.findings ?? []), ...imported.findings] };
+    // The next import, or `agent plan --check`, reads a contract file of at most PLAN_FILE_LIMIT
+    // bytes: one that outgrows it is refused here, with its findings kept, not printed for a later
+    // read to refuse (#128 review). Measured as ci-kit prints it.
+    if (new TextEncoder().encode(jsonText(contract)).length > PLAN_FILE_LIMIT) {
+      err(`ci-kit agent: the contract with these findings would be larger than ${PLAN_FILE_LIMIT} bytes`);
+      return EXIT.usage;
     }
-    contract = { ...contract, findings: [...before, ...imported.findings] };
   }
   const raised = raisedBy(contract === undefined ? imported.findings : contract.findings);
   const document = {

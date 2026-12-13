@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import fc from "fast-check";
+import { normalizeConfig } from "../src/config.mjs";
 import { globToRegExp } from "../src/glob.mjs";
 import { planJobs } from "../src/plan.mjs";
 import {
@@ -272,5 +273,92 @@ describe("agent verification: after the change", () => {
       "impact"
     );
     assert.equal(unionOf(CONFIG, { mode: "impact", jobs: {} }, { mode: "full", jobs: {}, reason: "x" }).mode, "full");
+  });
+});
+
+// CodeRabbit's review of #128.
+describe("agent verification: CodeRabbit's review (#128)", () => {
+  it("never counts a root component as placing a directory entry's files", () => {
+    // A root Go module, noImpact matching only dot files, and no job mapping docs/**: a real
+    // docs/a.txt is placed by nothing (ownersOf gives a root component no file), so the plan is full.
+    const config = normalizeConfig({
+      workflow: ".github/workflows/ci.yml",
+      noImpact: [".*"],
+      jobs: { test: { paths: ["src/**"] } },
+    });
+    const workspaces = [{ name: "example.com/root", dir: "", deps: [], ecosystem: "go" }];
+    const graph = { baseRef: "develop", workspaces, unknown: [] };
+    const actual = planJobs(config, { event: "pull_request", changedFiles: ["docs/a.txt"], ...graph });
+    assert.equal(actual.mode, "full");
+    assert.equal(preChange(config, { scope: ["docs/**"], kind: "code", ...graph }).mode, "full");
+    // A covering glob, or a non-root workspace the entry is inside, still places it.
+    const mapped = normalizeConfig({ ...config, jobs: { ...config.jobs, docs: { paths: ["docs/**"] } } });
+    assert.equal(preChange(mapped, { scope: ["docs/**"], kind: "code", ...graph }).mode, "impact");
+    const nested = [...workspaces, { name: "example.com/docs", dir: "docs", deps: [], ecosystem: "go" }];
+    assert.equal(preChange(config, { scope: ["docs/**"], kind: "code", ...graph, workspaces: nested }).mode, "impact");
+  });
+
+  describe("a chain one seed alone takes past the closure's depth limit", () => {
+    // packages/p0 <- p1 <- ... <- p1001: from p0 alone the last dependent is 1,001 edges away, past
+    // the closure's limit of 1,000; seeded with every package, each is at depth 0.
+    const N = 1002;
+    const workspaces = Array.from({ length: N }, (_, i) => ({
+      name: `p${i}`,
+      dir: `packages/p${i}`,
+      deps: i === 0 ? [] : [`p${i - 1}`],
+    }));
+    const config = normalizeConfig({
+      workflow: ".github/workflows/ci.yml",
+      jobs: { test: { paths: ["packages/**"] } },
+    });
+    const graph = { baseRef: "develop", workspaces, unknown: [] };
+
+    it("plans a directory entry over the chain full, as a change to its first package alone is", () => {
+      const alone = planJobs(config, { event: "pull_request", changedFiles: ["packages/p0/index.js"], ...graph });
+      assert.equal(alone.mode, "full");
+      const result = preChange(config, { scope: ["packages/**"], kind: "code", ...graph });
+      assert.deepEqual([result.mode, result.basis], ["full", "full"]);
+    });
+
+    it("plans exact paths full when one of them alone takes the long chain", () => {
+      const scope = ["packages/p0/index.js", "packages/p500/index.js"];
+      const together = planJobs(config, { event: "pull_request", changedFiles: scope, ...graph });
+      assert.notEqual(together.mode, "full", "seeded together, the chain looks short");
+      assert.equal(preChange(config, { scope, kind: "code", ...graph }).mode, "full");
+    });
+
+    it("keeps a short chain eligible for impact", () => {
+      const short = workspaces.slice(0, 5);
+      const result = preChange(config, { scope: ["packages/**"], kind: "code", ...graph, workspaces: short });
+      assert.deepEqual([result.mode, result.basis], ["impact", "proven"]);
+      const exact = preChange(config, {
+        scope: ["packages/p0/a.js", "packages/p3/a.js"],
+        kind: "code",
+        ...graph,
+        workspaces: short,
+      });
+      assert.equal(exact.mode, "impact");
+    });
+  });
+
+  it("raises a central .NET package manifest to the security-remediation floor, mapped or not", () => {
+    // A job maps the file, so no unplaced-file fallback can make the plan full on its own.
+    const config = normalizeConfig({
+      workflow: ".github/workflows/ci.yml",
+      jobs: { dotnet: { paths: ["Directory.Packages.props", "src/**"] } },
+    });
+    const graph = { baseRef: "develop", workspaces: [], unknown: [] };
+    const actual = planJobs(config, { event: "pull_request", changedFiles: ["Directory.Packages.props"], ...graph });
+    assert.notEqual(actual.mode, "full");
+    assert.deepEqual(touchedFloors(["Directory.Packages.props"]), ["security-remediation"]);
+    const pre = preChange(config, { scope: ["Directory.Packages.props"], kind: "code", ...graph });
+    assert.deepEqual([pre.mode, pre.basis], ["full", "full"]);
+    const post = postChange(config, {
+      required: { mode: "impact", jobs: { dotnet: true } },
+      kind: "code",
+      changedFiles: ["Directory.Packages.props"],
+      ...graph,
+    });
+    assert.equal(post.mode, "full");
   });
 });
