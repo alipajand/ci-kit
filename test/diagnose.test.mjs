@@ -819,6 +819,61 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
   });
 });
 
+describe("diagnose: a failed job the workflow can't place (#134 review)", () => {
+  it("counts the finished jobs left out that didn't pass", () => {
+    const mapped = jobsFromApi(
+      [
+        { name: "changes", status: "completed", conclusion: "success" },
+        { name: "Build and Test", status: "completed", conclusion: "failure" },
+        { name: "Lint (fast)", status: "completed", conclusion: "skipped" },
+        { name: "Docs site", status: "in_progress", conclusion: null },
+      ],
+      null
+    );
+    assert.deepEqual([...mapped.byJob.keys()], ["changes"]);
+    assert.equal(mapped.unplacedFailing, 1);
+  });
+
+  it("is incomplete, never ok, when a job that failed is left out and no verdict was saved", async () => {
+    // The fixture has no workflow file, so the run's jobs are matched by id: "Build and Test" can't be.
+    const runs = {
+      "/repos/o/r/actions/runs/77": {
+        event: "pull_request",
+        head_branch: "feature",
+        head_sha: "a".repeat(40),
+        status: "completed",
+        run_attempt: 1,
+        pull_requests: [],
+      },
+      "/repos/o/r/actions/runs/77/jobs": {
+        total_count: 3,
+        jobs: [
+          { name: "changes", status: "completed", conclusion: "success" },
+          { name: "Build and Test", status: "completed", conclusion: "failure" },
+          { name: "result", status: "completed", conclusion: "success" },
+        ],
+      },
+    };
+    runs["/repos/o/r/actions/runs/77/attempts/1/jobs"] = runs["/repos/o/r/actions/runs/77/jobs"];
+    const get = async (path) => {
+      const answer = runs[path.split("?")[0]];
+      if (!answer) throw Object.assign(new Error(`HTTP 404 for ${path.split("?")[0]}`), { status: 404 });
+      return answer;
+    };
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diagnose-unplaced-"));
+    const result = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--run-id", "77", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    rmSync(dir, { recursive: true, force: true });
+    assert.equal(result.code, EXIT.findings, JSON.stringify(result.json?.notes ?? result.out));
+    assert.equal(result.json.ok, false);
+    assert.ok(result.json.notes.some((note) => /1 job\(s\) that didn't pass couldn't be matched/.test(note)));
+  });
+});
+
 describe("diagnose: review comments on #86", () => {
   it("tells a rejected plan from a plan job that didn't succeed", () => {
     // The plan job succeeded, but its impact plan doesn't fit a release pull request.
