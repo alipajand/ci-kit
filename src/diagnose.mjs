@@ -28,7 +28,14 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { join, resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import {
+  DEFAULT_CONFIG_PATH,
+  MAX_CONFIG_BYTES,
+  knownJobs,
+  loadConfig,
+  repositoryPath,
+  workflowPath,
+} from "./config.mjs";
 import { isPlainBranch, verifierApi } from "./github.mjs";
 import { draftProfile, planProblems } from "./plan.mjs";
 import { PINNED_SHA, verifyResults } from "./result.mjs";
@@ -404,11 +411,14 @@ export function jobsFromApi(runJobs, workflowText) {
   };
   const byJob = new Map();
   let unplaced = 0;
+  let unplacedFailing = 0;
   for (const entry of Array.isArray(runJobs) ? runJobs : []) {
     const name = typeof entry?.name === "string" ? entry.name : "";
     const id = place(name);
     if (id === null) {
       unplaced++;
+      // A finished job left out that didn't pass is evidence the diagnosis lacks.
+      if (entry?.status === "completed" && !PASSING.has(entry?.conclusion)) unplacedFailing++;
       continue;
     }
     const conclusion =
@@ -428,7 +438,7 @@ export function jobsFromApi(runJobs, workflowText) {
     byJob.set(id, seen);
   }
   if (unplaced > 0) notes.push(`${unplaced} job(s) of the run don't match a job of the workflow and were left out`);
-  return { byJob, notes };
+  return { byJob, notes, unplacedFailing };
 }
 
 /** `needs` as the jobs API answers it: one result per job id, as `needs` would report it. */
@@ -763,6 +773,7 @@ export async function runDiagnose({
     labels,
   };
   let api = null;
+  let unplacedFailing = 0;
   let runId = null;
   let headBranch = "";
   let running = false;
@@ -831,7 +842,7 @@ export async function runDiagnose({
       if (jobs !== null) {
         let workflowText = null;
         try {
-          workflowText = readCheckoutFile(root, repositoryPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+          workflowText = readCheckoutFile(root, workflowPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
           if (workflowText === null) throw new Error("absent");
         } catch {
           notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
@@ -839,6 +850,7 @@ export async function runDiagnose({
         const mapped = jobsFromApi(jobs.items, workflowText);
         notes.push(...mapped.notes);
         api = mapped.byJob;
+        unplacedFailing = mapped.unplacedFailing;
       }
     } catch (problem) {
       return failWith(EXIT.environment, `can't read run ${runId} from the API (${problem.message ?? "error"})`);
@@ -889,7 +901,16 @@ export async function runDiagnose({
       `${config.resultJob} ended ${judged} in this attempt, and the jobs API doesn't show why (the plan's outputs or its evidence): pass --needs with the result job's toJSON(needs)`
     );
   }
-  const failing = verdict ? !verdict.ok : running || result.diagnoses.length > 0 || judged !== undefined;
+  // Without a verdict, a job left out that didn't pass makes the diagnosis incomplete: it can't
+  // read as a clean run (#134 review).
+  if (!verdict && unplacedFailing > 0) {
+    allNotes.push(
+      `${unplacedFailing} job(s) that didn't pass couldn't be matched to a job of the workflow, so this diagnosis is incomplete: pass --needs with the result job's toJSON(needs)`
+    );
+  }
+  const failing = verdict
+    ? !verdict.ok
+    : running || result.diagnoses.length > 0 || judged !== undefined || unplacedFailing > 0;
   const document = {
     version: contractOf("diagnose"),
     ok: !failing,
