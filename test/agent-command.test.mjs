@@ -565,8 +565,26 @@ describe("ci-kit agent authorize", () => {
     ]);
     assert.ok(seen.at(-1).includes("check_name=ci-kit%20verify&filter=all"));
     assert.equal(await runs({ total_count: 2, check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    // The page cap alone (#128 review): full pages whose total agrees with what more pages would
+    // hold, so only the incomplete-listing guard answers null, after the 30th page.
+    const pages = [];
+    const capped = apiContextReader({
+      token: "t",
+      get: async (path) => (
+        pages.push(path),
+        { total_count: 3000, check_runs: Array.from({ length: 100 }, () => run) }
+      ),
+    });
+    assert.equal(await capped.checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(pages.length, 30);
+    assert.ok(pages.at(-1).includes("page=30"));
+    // A count that disagrees with a complete listing, apart from the cap.
     const full = { total_count: 0, check_runs: Array.from({ length: 100 }, () => run) };
     assert.equal(await runs(full).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    // No count can't show an empty listing is empty (#128 review); an explicit 0 can.
+    assert.equal(await runs({ check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(await runs({ check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.deepEqual(await runs({ total_count: 0, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), []);
     assert.equal(await runs({ check_runs: [] }).checkRuns(REPO, "main", "ci-kit verify"), null);
     await assert.rejects(broken.checkRuns(REPO, MAIN, "ci-kit verify"));
     // Branch protection: a failed read, or a listing that isn't one, is unknown.

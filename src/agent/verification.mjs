@@ -114,8 +114,10 @@ const full = (config, reason) => ({ mode: "full", basis: "full", reason, jobs: a
  * The plan of one unbounded entry: `{ mode, jobs, reason }`, `full` whenever the rule can't decide.
  */
 function entryPlan(config, shape, { workspaces, unknown }) {
-  const placing = workspaces.filter((ws) => ws.placesFiles !== false);
-  const coveredByWorkspace = placing.some((ws) => ws.dir === "" || shape.prefix.startsWith(`${ws.dir}/`));
+  // A component at the repository root places no file (ownersOf gives it none), so it never
+  // proves the entry's files placed; a non-root workspace the entry is inside does (#128 review).
+  const placing = workspaces.filter((ws) => ws.placesFiles !== false && ws.dir !== "");
+  const coveredByWorkspace = placing.some((ws) => shape.prefix.startsWith(`${ws.dir}/`));
   const globs = [
     ...Object.values(config.jobs).flatMap((selector) => selector.paths),
     ...config.noImpact,
@@ -133,7 +135,12 @@ function entryPlan(config, shape, { workspaces, unknown }) {
   const reached = workspaces.filter((ws) => nests(ws.dir, shape.prefix));
   const synthetic = reached.map((ws) => (ws.dir === "" ? SYNTHETIC : `${ws.dir}/${SYNTHETIC}`));
   const selection = selectJobs(config, synthetic, workspaces, unknown);
-  if (selection.unknown.length > 0 || selection.truncated || selection.uncertain.length > 0) {
+  if (
+    selection.unknown.length > 0 ||
+    selection.truncated ||
+    selection.uncertain.length > 0 ||
+    truncatedAlone(config, synthetic, workspaces, unknown)
+  ) {
     return { mode: "full", reason: "the entry reaches an unreadable component, an uncertain edge or a long chain" };
   }
   if (selection.unplaced.length > 0) {
@@ -144,6 +151,16 @@ function entryPlan(config, shape, { workspaces, unknown }) {
     jobs[job] = selection.jobs[job] === true || selector.paths.some((glob) => couldMatch(glob, shape));
   }
   return { mode: "impact", jobs, reason: selection.reason };
+}
+
+/**
+ * Whether a change to one of `seeds` alone takes a chain the closure truncates. Seeded together,
+ * every seed starts at depth zero, so a chain from one seed can look short when another seed sits
+ * along it; a change can touch only that one (#128 review). A subset truncates only if one of its
+ * seeds does alone (a seed's depth is its distance from the nearest seed), so each seed is enough.
+ */
+function truncatedAlone(config, seeds, workspaces, unknown) {
+  return seeds.length > 1 && seeds.some((seed) => selectJobs(config, [seed], workspaces, unknown).truncated);
 }
 
 /** The union of requirements: each `{ mode, jobs }`. `full` wins; then impact over markdown. */
@@ -173,11 +190,6 @@ const planOf = (config, changedFiles, { baseRef, workspaces, unknown }) =>
 const notMarkdown = (config, changedFiles, graph) => planOf({ ...config, markdownOnly: false }, changedFiles, graph);
 
 /**
- * The pre-change requirement of a scope: `{ mode, basis, reason, jobs, alwaysRun }`, or
- * `{ error }` for a scope with an ambiguous entry or an unknown kind (rejected, never planned).
- * `graph` is `{ baseRef, workspaces, unknown }` at the base.
- */
-/**
  * Why a task's scope and kind can't be planned, or null: an ambiguous entry, an unknown kind, an
  * empty scope for a kind that changes paths, or paths for one (`issue`, `review`) that changes none.
  */
@@ -190,6 +202,11 @@ export function scopeProblem(scope, kind) {
   return parsed.entries.length === 0 ? "an empty scope" : null;
 }
 
+/**
+ * The pre-change requirement of a scope: `{ mode, basis, reason, jobs, alwaysRun }`, or
+ * `{ error }` for a scope with an ambiguous entry or an unknown kind (rejected, never planned).
+ * `graph` is `{ baseRef, workspaces, unknown }` at the base.
+ */
 export function preChange(config, { scope, kind, baseRef = "", workspaces = [], unknown = [] }) {
   const problem = scopeProblem(scope, kind);
   if (problem) return { error: problem };
@@ -213,6 +230,10 @@ export function preChange(config, { scope, kind, baseRef = "", workspaces = [], 
     return done(full(config, `${touchedFloors(exacts, workspaces).join(", ")} in scope requires full verification`));
   }
   const parts = [];
+  // An exact path changed alone can take a chain the paths planned together don't truncate.
+  if (truncatedAlone(config, exacts, workspaces, unknown)) {
+    return done(full(config, "a path in scope, changed alone, reaches a chain the closure truncates"));
+  }
   if (unbounded.length === 0) {
     let plan = planOf(config, exacts, graph);
     if (declared.floor === "plan-not-markdown" && plan.mode === "markdown") plan = notMarkdown(config, exacts, graph);
