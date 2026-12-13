@@ -68,7 +68,15 @@ function expand(pattern, listDirs) {
  * under `<dir>/*` isn't listed, as git lists none.
  */
 export function readWorkspaces(root, patterns) {
-  const reader = checkoutReader(root);
+  return workspacesOf(checkoutReader(root), patterns);
+}
+
+/**
+ * The workspaces `patterns` find through `reader` (src/adapters/reader.mjs), which answers for a
+ * link, a file that isn't regular or one over its limit: `readWorkspaces` with the checkout's
+ * reader, and the actions' head with a `commitReader` of the checkout's HEAD commit.
+ */
+export function workspacesOf(reader, patterns) {
   // `./apps/*` and `.` name the same directories as `apps/*` and the root.
   const plain = (dir) => dir.replace(/^(\.\/)+/, "").replace(/^\.$/, "");
   return scanWorkspaces(patterns, {
