@@ -135,6 +135,34 @@ describe("the actions read the head's graph from its commit (#106, P1)", () => {
     assert.equal((await planOf(apiChange(), "commit")).jobs.worker, false);
   });
 
+  it("a literal workspace that is a submodule plans every job, from the commit (#140 review)", async () => {
+    const { root, base } = apiChange();
+    const git = (...args) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        {
+          cwd: root,
+          encoding: "utf8",
+        }
+      ).trim();
+    // The config names apps/vendored itself, so no listing meets it: only the manifest read does.
+    const configPath = ".github/ci-kit.json";
+    git("checkout", "-q", "feature");
+    const config = JSON.parse(readFileSync(join(root, configPath), "utf8"));
+    config.workspaces = ["apps/api", "apps/web", "apps/worker", "apps/vendored", "packages/*"];
+    writeFileSync(join(root, configPath), `${JSON.stringify(config, null, 2)}\n`);
+    git("add", configPath);
+    git("update-index", "--add", "--cacheinfo", `160000,${base},apps/vendored`);
+    git("commit", "-qm", "a literal submodule workspace");
+    const head = git("rev-parse", "HEAD");
+    git("checkout", "-q", "--detach", base);
+    git("merge", "-q", "--no-ff", "--no-edit", head);
+    const plan = await planOf({ root, base, head }, "commit");
+    assert.equal(plan.mode, "full");
+    assert.match(plan.reason, /apps\/vendored \(a submodule, which ci-kit doesn't read at a commit\)/);
+  });
+
   it("a file the working tree adds, uncommitted, isn't part of the graph", async () => {
     const checkout = apiChange();
     const clean = await planOf(checkout, "commit");

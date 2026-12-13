@@ -336,11 +336,30 @@ export function commitReader(root, sha, { maxBytes } = {}) {
   // (so a path deep below one would read as absent): refuse a link anywhere on the path, as the
   // checkout reader does. The walk lists only directories it has found, so a path through a
   // regular file is absent, as in the checkout, and git is never asked to list a blob.
-  const found = (path, isDir) => walkPath(requirePlain(path), links, dirs, isDir);
-  // A submodule is neither a file nor a directory here, so a listing leaves it out. A checkout may
-  // hold its files, though, so each one a discovery listing meets is recorded: the plan can't
-  // tell what it holds, and plans every job (#140 review).
+  // A submodule is neither a file nor a directory here, so a listing leaves it out and a path
+  // below one reads as absent. A checkout may hold its files, though, so each one a listing meets,
+  // or a path a reader asks for passes through, is recorded: the plan can't tell what it holds,
+  // and plans every job (#140 review).
   const submodules = new Set();
+  const noteSubmodule = (path) => {
+    const segments = path.split("/");
+    for (let at = 0; at < segments.length; at++) {
+      const parent = segments.slice(0, at).join("/");
+      if (!dirs(parent).includes(segments[at])) {
+        if (listTreeSubmodules(root, sha, parent).includes(segments[at])) {
+          submodules.add(segments.slice(0, at + 1).join("/"));
+        }
+        return;
+      }
+    }
+  };
+  const found = (path, isDir) => {
+    if (walkPath(requirePlain(path), links, dirs, isDir)) {
+      return true;
+    }
+    noteSubmodule(path);
+    return false;
+  };
   return {
     read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path, { maxBytes }) : null),
     listDirs: (dir) => {
@@ -352,7 +371,7 @@ export function commitReader(root, sha, { maxBytes } = {}) {
       }
       return [...dirs(dir)];
     },
-    /** The submodules `listDirs` has met so far, sorted. */
+    /** The submodules met so far, by a listing or on a path asked for, sorted. */
     submodules: () => [...submodules].sort(compare),
     listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
     listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
