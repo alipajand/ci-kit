@@ -254,6 +254,11 @@ export function checkoutReader(root, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
   };
   const list = (dir, keep) => {
     const stat = resolve(dir);
+    // A directory that became a link after its real path was checked is refused, not listed as
+    // empty: only a path that isn't there, or isn't a directory, has no entries (#135 review).
+    if (stat?.isSymbolicLink()) {
+      throw new Error(`${dir || "the root"} was replaced while ci-kit listed it`);
+    }
     if (stat === null || !stat.isDirectory()) {
       return [];
     }

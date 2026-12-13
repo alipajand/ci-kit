@@ -119,6 +119,32 @@ describe("the component reader's listings (#106, P6)", () => {
     );
   });
 
+  it("refuses a directory that became a link after its real path was checked (#135 review)", () => {
+    const root = temp();
+    const outside = temp();
+    fs.mkdirSync(join(root, "d"));
+    fs.writeFileSync(join(outside, "x.json"), "{}");
+    const listed = join(root, "d");
+    let swapped = false;
+    const list = () =>
+      withWrapped(
+        "lstatSync",
+        (real) =>
+          (path, ...rest) => {
+            // The reader has checked the real path; swap the directory for a link before its lstat.
+            if (path === listed && !swapped) {
+              swapped = true;
+              fs.rmSync(listed, { recursive: true });
+              fs.symlinkSync(outside, listed);
+            }
+            return real(path, ...rest);
+          },
+        () => checkoutReader(root).listFiles("d")
+      );
+    assert.throws(list, /d was replaced while ci-kit listed it/);
+    assert.ok(swapped, "the race ran");
+  });
+
   it("lists a directory nothing changes, the root included", () => {
     const root = temp();
     fs.mkdirSync(join(root, "d"));

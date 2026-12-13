@@ -1247,19 +1247,25 @@ export async function listAll(
 /**
  * Every item of a list endpoint, 100 per page, for at most `maxPages` pages. `key` names the
  * array in an object answer (`{ total_count, jobs }`). `complete` is false when the last page
- * read was full, so more may exist; `total` is the answer's `total_count`, when it has one.
+ * read was full, so more may exist; `total` is the answer's `total_count`, when every page read
+ * gave the same one, and null otherwise.
  */
 export async function listPages(path, { token, get = api, key = "", maxPages = 30 } = {}) {
   const items = [];
   let total = null;
+  let counted = true;
   for (let page = 1; page <= maxPages; page++) {
     const body = await get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, token);
     const list = key ? body?.[key] : body;
     if (!Array.isArray(list)) {
       throw new Error(`an unexpected answer from ${path.split("?")[0]}`);
     }
-    if (key && Number.isSafeInteger(body.total_count)) {
-      total = body.total_count;
+    // Every page states its own count, and they agree: a page without one, or with another, leaves
+    // the total unknown, never carried forward from an earlier page (#128 review).
+    if (key) {
+      const stated = Number.isSafeInteger(body.total_count) ? body.total_count : null;
+      counted = counted && stated !== null && (page === 1 || stated === total);
+      total = counted ? stated : null;
     }
     items.push(...list);
     if (list.length < 100) {
