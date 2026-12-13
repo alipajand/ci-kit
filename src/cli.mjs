@@ -31,7 +31,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   realpathSync,
   renameSync,
@@ -40,6 +39,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { jsonText as encodeJson, plainText } from "./encode.mjs";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -285,13 +285,21 @@ export function writeTarget(root, path) {
   return join(root, ...segments);
 }
 
-/** The text of `path` under `root`, or null when there is no such file. Other errors throw. */
+/**
+ * The text of `path` under `root`, or null when there is no such file. It reads through the bounded
+ * checkout reader (#106, P3): a symbolic link anywhere on the path, a file that isn't regular (a
+ * FIFO would block the read for good), a file larger than 1 MiB, or one replaced while it is read
+ * throws `EUNSAFE` rather than being read. The writer still re-reads every target through held
+ * directories before it publishes; this bounds what the plan reads.
+ */
 export function readTarget(root, path) {
+  writeTarget(root, path);
   try {
-    return readFileSync(writeTarget(root, path), "utf8");
+    return readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
   } catch (error) {
+    // A root that isn't there yet (the writer creates it) holds no file.
     if (error.code === "ENOENT") return null;
-    throw error;
+    throw Object.assign(new Error(error.message), { code: error.code ?? "EUNSAFE" });
   }
 }
 
@@ -307,9 +315,13 @@ export function planWrite(root, path, content, { replace = false, expect } = {})
   const current = readTarget(root, path);
   if (expect !== undefined && current !== expect) throw changedError(path);
   if (current === content) return { path, action: "unchanged", diff: "", content, before: current };
+  const action = current === null ? "create" : replace ? "overwrite" : "kept";
+  // Nothing is written that readTarget, and so the next run, would refuse to read (#134 review).
+  if (action !== "kept" && Buffer.byteLength(content, "utf8") > MAX_MANIFEST_BYTES) {
+    throw unsafe(`${printable(path)} would be larger than ${MAX_MANIFEST_BYTES} bytes, which ci-kit won't read back`);
+  }
   const diff = unifiedDiff(path, current, content);
-  if (current === null) return { path, action: "create", diff, content, before: current };
-  return { path, action: replace ? "overwrite" : "kept", diff, content, before: current };
+  return { path, action, diff, content, before: current };
 }
 
 /** The error for a file that changed after it was read: `code` ECHANGED, `path` the file. */
@@ -534,7 +546,11 @@ function readIn(tree, path) {
   }
   try {
     if (!sameFile(fstatSync(fd, EXACT), seen)) throw unsafe(`${printable(path)} was replaced while ci-kit read it`);
-    return readFileSync(fd, "utf8");
+    // Bounded as readTarget is, so a file grown since the plan isn't read whole.
+    const bytes = readWhole(fd, MAX_MANIFEST_BYTES + 1);
+    if (bytes.length > MAX_MANIFEST_BYTES)
+      throw unsafe(`${printable(path)} is larger than ${MAX_MANIFEST_BYTES} bytes`);
+    return bytes.toString("utf8");
   } finally {
     closeSync(fd);
   }

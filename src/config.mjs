@@ -492,6 +492,27 @@ export function loadConfig(root, path = DEFAULT_CONFIG_PATH) {
 const PATH_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 
 /**
+ * The config's workflow as a path to read from the checkout, or a thrown error. Unlike
+ * `repositoryPath`, it never reaches git or a URL, so any name GitHub accepts for a workflow file
+ * is kept (a space, say): only a leading `./` is dropped, and an empty, absolute or backslashed
+ * path, a `.` or `..` segment or a control character is refused. The reader checks links and
+ * size (#134 review).
+ */
+export function workflowPath(path) {
+  const clean = String(path ?? "").replace(/^(\.\/)+/, "");
+  const segments = clean.split("/");
+  if (
+    clean === "" ||
+    clean.includes("\\") ||
+    /[\u0000-\u001f\u007f]/.test(clean) ||
+    segments.some((segment) => segment === "" || segment === "." || segment === "..")
+  ) {
+    fail("the config's workflow must be a path inside the repository, such as .github/workflows/ci.yml");
+  }
+  return clean;
+}
+
+/**
  * The config path as a plain repository-relative path (`a/b.json`), or a thrown error. It reaches
  * `git cat-file` and an API URL when the config is read from another commit, so only plain
  * segments are allowed: no absolute path, no `.` or `..`, no `:`, no option-like prefix.

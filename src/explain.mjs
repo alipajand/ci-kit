@@ -20,11 +20,11 @@
  * document is `ci-kit.explain-path/v1`.
  */
 
-import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { commitReader, mergeComponentGraphs, readComponentsAtCommit } from "./adapters/index.mjs";
+import { readCheckoutFile } from "./adapters/reader.mjs";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, loadConfig, repositoryPath } from "./config.mjs";
 import { changedFilesBetween, isPlainBranch, pathAtCommit, revParse } from "./github.mjs";
 import { matchesAny } from "./glob.mjs";
 import { edgeKey, plannedEdges, readGraph } from "./graph.mjs";
@@ -380,11 +380,13 @@ export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.o
 
   // A config that's there but can't be read is an I/O error (4); a missing or invalid one is a
   // configuration error (3), as validate says.
+  // Probed as loadConfig reads it (#106, P3): a link, a file that isn't regular or one over the
+  // cap is an I/O refusal (4), not a missing config.
   try {
-    readFileSync(join(root, configPath));
+    readCheckoutFile(root, configPath, { maxBytes: MAX_CONFIG_BYTES });
   } catch (problem) {
     if (problem.code !== "ENOENT") {
-      return failWith(EXIT.environment, `can't read ${configPath} (${problem.code ?? "error"})`);
+      return failWith(EXIT.environment, `can't read ${configPath} (${problem.code ?? problem.message ?? "error"})`);
     }
   }
   let config;
