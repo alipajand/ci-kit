@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
 import fc from "fast-check";
 import { EXIT } from "../src/cli.mjs";
 import { runResult } from "../src/commands.mjs";
-import { normalizeConfig } from "../src/config.mjs";
+import { normalizeConfig, workflowPath } from "../src/config.mjs";
 import {
   CLASSES,
   TODO,
@@ -24,6 +24,7 @@ import {
   maskedValues,
   needsFromApi,
   redact,
+  redactAligned,
   runDiagnose,
 } from "../src/diagnose.mjs";
 import { markdownText } from "../src/encode.mjs";
@@ -368,6 +369,21 @@ const SECRET_LOG = [
   "2026-11-30T10:00:02.0000000Z ##[error]Process completed with exit code 1.",
   "2026-11-30T10:00:03.0000000Z cleanup after the error",
 ].join("\n");
+
+describe("diagnose: redactAligned hides what either form shows (#128 review)", () => {
+  it("hides a secret either aligned form holds, and refuses texts of different lengths", () => {
+    // Not a credential: a value the keyword rule masks.
+    const value = "not-a-real-value-0123";
+    const original = `token\u200b=${value}`;
+    const shown = original.replace("\u200b", " ");
+    assert.equal(redact(original).includes(value), true, "the original alone shows no assignment");
+    assert.ok(!redactAligned(shown, original).includes(value));
+    const split = `password=no\u200bt-a-real-value-0123`;
+    assert.equal(redactAligned(split.replace("\u200b", " "), split), "password=***");
+    assert.equal(redactAligned("plain", "plain"), "plain");
+    assert.throws(() => redactAligned("ab", "a"), /same length/);
+  });
+});
 
 describe("diagnose: log excerpts are redacted", () => {
   it("masks every synthetic secret, and the log's own ::add-mask:: values", () => {
@@ -819,6 +835,125 @@ describe("diagnose: what the jobs API can't tell, and the review's edge cases", 
   });
 });
 
+describe("diagnose: a failed job the workflow can't place (#134 review)", () => {
+  it("counts the finished jobs left out that didn't pass", () => {
+    const mapped = jobsFromApi(
+      [
+        { name: "changes", status: "completed", conclusion: "success" },
+        { name: "Build and Test", status: "completed", conclusion: "failure" },
+        { name: "Lint (fast)", status: "completed", conclusion: "skipped" },
+        { name: "Docs site", status: "in_progress", conclusion: null },
+      ],
+      null
+    );
+    assert.deepEqual([...mapped.byJob.keys()], ["changes"]);
+    assert.equal(mapped.unplacedFailing, 1);
+  });
+
+  it("is incomplete, never ok, when a job that failed is left out and no verdict was saved", async () => {
+    // The fixture has no workflow file, so the run's jobs are matched by id: "Build and Test" can't be.
+    const runs = {
+      "/repos/o/r/actions/runs/77": {
+        event: "pull_request",
+        head_branch: "feature",
+        head_sha: "a".repeat(40),
+        status: "completed",
+        run_attempt: 1,
+        pull_requests: [],
+      },
+      "/repos/o/r/actions/runs/77/jobs": {
+        total_count: 3,
+        jobs: [
+          { name: "changes", status: "completed", conclusion: "success" },
+          { name: "Build and Test", status: "completed", conclusion: "failure" },
+          { name: "result", status: "completed", conclusion: "success" },
+        ],
+      },
+    };
+    runs["/repos/o/r/actions/runs/77/attempts/1/jobs"] = runs["/repos/o/r/actions/runs/77/jobs"];
+    const get = async (path) => {
+      const answer = runs[path.split("?")[0]];
+      if (!answer) throw Object.assign(new Error(`HTTP 404 for ${path.split("?")[0]}`), { status: 404 });
+      return answer;
+    };
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diagnose-unplaced-"));
+    const result = await capture(runDiagnose, {
+      argv: ["--root", FIXTURE, "--run-id", "77", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    rmSync(dir, { recursive: true, force: true });
+    assert.equal(result.code, EXIT.findings, JSON.stringify(result.json?.notes ?? result.out));
+    assert.equal(result.json.ok, false);
+    assert.ok(result.json.notes.some((note) => /1 job\(s\) that didn't pass couldn't be matched/.test(note)));
+  });
+});
+
+describe("diagnose: a workflow file name GitHub accepts (#134 review)", () => {
+  it("reads a workflow whose file name has a space, placing a job by its display name", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-diagnose-space-"));
+    cpSync(FIXTURE, root, { recursive: true });
+    const config = JSON.parse(readFileSync(join(root, ".github/ci-kit.json"), "utf8"));
+    config.workflow = "./.github/workflows/CI checks.yml";
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify(config));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      join(root, ".github/workflows/CI checks.yml"),
+      [
+        "on: pull_request",
+        "jobs:",
+        "  worker:",
+        "    name: Worker tests",
+        "    runs-on: ubuntu-latest",
+        "    steps: [{ run: 'true' }]",
+        "",
+      ].join("\n")
+    );
+    const runs = {
+      "/repos/o/r/actions/runs/78": {
+        event: "pull_request",
+        head_branch: "feature",
+        head_sha: "a".repeat(40),
+        status: "completed",
+        run_attempt: 1,
+        pull_requests: [],
+      },
+      "/repos/o/r/actions/runs/78/jobs": {
+        total_count: 1,
+        jobs: [{ name: "Worker tests", status: "completed", conclusion: "failure" }],
+      },
+    };
+    runs["/repos/o/r/actions/runs/78/attempts/1/jobs"] = runs["/repos/o/r/actions/runs/78/jobs"];
+    const get = async (path) => {
+      const answer = runs[path.split("?")[0]];
+      if (!answer) throw Object.assign(new Error(`HTTP 404 for ${path.split("?")[0]}`), { status: 404 });
+      return answer;
+    };
+    const result = await capture(runDiagnose, {
+      argv: ["--root", root, "--run-id", "78", "--repository", "o/r", "--json"],
+      root,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    rmSync(root, { recursive: true, force: true });
+    const notes = result.json?.notes ?? [];
+    assert.ok(!notes.some((note) => /can't be read/.test(note)), notes.join("; "));
+    assert.ok(!notes.some((note) => /couldn't be matched|were left out/.test(note)), notes.join("; "));
+    assert.ok(
+      result.json.diagnoses.some((item) => item.job === "worker"),
+      JSON.stringify(result.json.diagnoses)
+    );
+  });
+
+  it("keeps a workflow path to the checkout: no traversal, absolute path or control character", () => {
+    assert.equal(workflowPath("./.github/workflows/CI checks.yml"), ".github/workflows/CI checks.yml");
+    for (const bad of ["", "/etc/passwd", "../x.yml", ".github/../x.yml", "a//b.yml", "a\\b.yml", "a\u0001.yml"]) {
+      assert.throws(() => workflowPath(bad), /must be a path inside the repository/, JSON.stringify(bad));
+    }
+  });
+});
+
 describe("diagnose: review comments on #86", () => {
   it("tells a rejected plan from a plan job that didn't succeed", () => {
     // The plan job succeeded, but its impact plan doesn't fit a release pull request.
@@ -1240,5 +1375,43 @@ describe("diagnose: third round of review comments on #86", () => {
     assert.throws(() => assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: true }));
     assert.throws(() => assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: true, error: "x" }));
     assertContract("diagnose", { version: "ci-kit.diagnose/v1", ok: false, error: "x" });
+  });
+});
+
+// #134 review: a config whose workflow path starts with ./ still has its workflow read, so the
+// run's jobs are matched by name, not by id only.
+describe("diagnose: the workflow read (#106, P3)", () => {
+  it("reads a ./ workflow path through the checkout reader", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-diag-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const root = join(dir, "repo");
+    cpSync(FIXTURE, root, { recursive: true });
+    const configFile = join(root, ".github/ci-kit.json");
+    const config = JSON.parse(readFileSync(configFile, "utf8"));
+    const workflow = config.workflow ?? ".github/workflows/ci.yml";
+    mkdirSync(join(root, workflow, ".."), { recursive: true });
+    writeFileSync(join(root, workflow), "on: push\njobs:\n  changes:\n    runs-on: ubuntu-latest\n");
+    writeFileSync(configFile, JSON.stringify({ ...config, workflow: `./${workflow}` }));
+    const get = async (path) =>
+      ({
+        "/repos/o/r/actions/runs/9": {
+          event: "push",
+          status: "completed",
+          head_sha: "b".repeat(40),
+          pull_requests: [],
+        },
+        "/repos/o/r/actions/runs/9/jobs": {
+          total_count: 1,
+          jobs: [{ name: "changes", status: "completed", conclusion: "success" }],
+        },
+      })[path.split("?")[0]];
+    const api = await capture(runDiagnose, {
+      argv: ["--root", root, "--run-id", "9", "--repository", "o/r", "--json"],
+      root: dir,
+      env: { GITHUB_TOKEN: "t" },
+      get,
+    });
+    assertContract("diagnose", api.json);
+    assert.ok(!api.json.notes.some((note) => /can't be read/.test(note)), JSON.stringify(api.json.notes));
   });
 });
