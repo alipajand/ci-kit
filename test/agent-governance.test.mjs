@@ -431,4 +431,40 @@ describe("agent governance checks: the #129 CodeRabbit review", () => {
     });
     assert.equal(status(counted)["agent-no-self-review"], "fail");
   });
+
+  it("reads only the files it needs to witness an agent's line (#129 review)", async () => {
+    const rule = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_code_owner_review: true },
+    };
+    // A tree listing that counts the files read from it.
+    const counted = (paths) => {
+      const read = new Set();
+      const value = new Proxy(paths, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) read.add(key);
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      return { files: { value }, read };
+    };
+    const paths = ["src/index.mjs", ...Array.from({ length: 5000 }, (_, i) => `docs/page${i}.md`)];
+    const at = async (codeowners, listing) =>
+      status(
+        await run({
+          loadGrants: loaded([USER]),
+          settings: settings({ rules: [rule], codeowners }),
+          files: listing.files,
+        })
+      )["agent-no-self-review"];
+    const witnessed = counted(paths);
+    assert.equal(await at("* @alice\nsrc/ @agent-bot\n", witnessed), "fail");
+    assert.equal(witnessed.read.size, 1, "the first file witnesses the agent's line: the scan stops there");
+    const unneeded = counted(paths);
+    assert.equal(await at("* @alice\n", unneeded), "pass");
+    assert.equal(unneeded.read.size, 0, "no live line names an agent: nothing to witness");
+    const overridden = counted(paths);
+    assert.equal(await at("src/ @agent-bot\n* @alice\n", overridden), "pass");
+    assert.equal(overridden.read.size, 0, "the agent's line is overridden: nothing to witness");
+  });
 });

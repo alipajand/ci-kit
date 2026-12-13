@@ -10,7 +10,7 @@
  * `unknown`, never `pass`. Reads go through the `get` src/github.mjs gives; nothing is written.
  */
 
-import { assignableOwners, ownerLine, ownersFor } from "../settings.mjs";
+import { assignableOwners, codeownersMatcher, ownersFor } from "../settings.mjs";
 import { apiGrantsReader, loadGrants as defaultLoadGrants } from "./grants.mjs";
 import { SECURITY_POLICY_PATHS } from "./taxonomy.mjs";
 
@@ -105,9 +105,11 @@ const CATCH_ALL = new Set(["*", "**", "/**"]);
  * The CODEOWNERS lines that may still own a path under GitHub's last-match rule (#129 review), as
  * `{ owners, certain }`. A line a later line overrides entirely (the same pattern, or a catch-all)
  * owns nothing and is left out. `certain` is set when a file of the commit's tree (`files`) takes
- * its owners from the line (settings.mjs's `ownerLine`): its owners own that file.
+ * its owners from the line: its owners own that file. Only lines `wanted` names are witnessed, and
+ * the file is matched as settings.mjs's `ownerLine` matches it (the last matching line), with each
+ * pattern parsed once and the scan stopped once every wanted line has a witness.
  */
-function liveLines(text, files) {
+function liveLines(text, files, wanted) {
   const lines = [];
   text.split("\n").forEach((raw, index) => {
     const line = raw.replace(/\s+#.*$/, "").trim();
@@ -115,12 +117,23 @@ function liveLines(text, files) {
     const [pattern, ...owners] = line.split(/\s+/);
     lines.push({ number: index + 1, pattern, owners });
   });
-  const witnessed = new Set(files.map((file) => ownerLine(text, file).line));
-  return lines
-    .filter(
-      (entry, i) => !lines.slice(i + 1).some((later) => CATCH_ALL.has(later.pattern) || later.pattern === entry.pattern)
-    )
-    .map((entry) => ({ owners: entry.owners, certain: witnessed.has(entry.number) }));
+  const live = lines.filter(
+    (entry, i) => !lines.slice(i + 1).some((later) => CATCH_ALL.has(later.pattern) || later.pattern === entry.pattern)
+  );
+  const pending = new Set(live.filter(wanted).map((entry) => entry.number));
+  const witnessed = new Set();
+  if (pending.size > 0) {
+    const matchers = lines.map((entry) => codeownersMatcher(entry.pattern));
+    for (const file of files) {
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (!matchers[i](file)) continue;
+        if (pending.delete(lines[i].number)) witnessed.add(lines[i].number);
+        break;
+      }
+      if (pending.size === 0) break;
+    }
+  }
+  return live.map((entry) => ({ owners: entry.owners, certain: witnessed.has(entry.number) }));
 }
 
 /**
@@ -352,7 +365,8 @@ async function checks({
     results.push(check("agent-no-self-review", "pass", "no approval is required, so no agent can satisfy one"));
   } else {
     // Only a code owner's approval is required: an agent's counts only if it is one (#129 review).
-    const codeOwners = required === "code-owner" ? ownership(settings, skewed, files) : null;
+    const logins = new Set(roles.filter((r) => typeof r.login === "string").map((r) => `@${r.login}`.toLowerCase()));
+    const codeOwners = required === "code-owner" ? ownership(settings, skewed, files, logins) : null;
     const reviewResults = roles.map(({ identity, role, permission, login, unknown }) => {
       if (unknown !== undefined) return { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` };
       if (!(role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))) return { status: "pass" };
@@ -399,12 +413,14 @@ async function checks({
  * `unsure` are the teams and emails, on either kind of line, an agent may be behind. No
  * CODEOWNERS file means no code owner, so no approval an agent can give.
  */
-function ownership(settings, skewed, files) {
+function ownership(settings, skewed, files, logins) {
   if (skewed) return { unknown: skewed };
   if (settings.codeowners?.unknown) return { unknown: `couldn't read CODEOWNERS (${settings.codeowners.unknown})` };
   const text = settings.codeowners?.value?.text;
   if (typeof text !== "string") return { owners: [], possible: [], unsure: [] };
-  const lines = liveLines(text, Array.isArray(files?.value) ? files.value : []);
+  const lines = liveLines(text, Array.isArray(files?.value) ? files.value : [], (line) =>
+    line.owners.some((owner) => logins.has(owner.toLowerCase()))
+  );
   const owners = lines.filter((line) => line.certain).flatMap((line) => line.owners);
   const possible = lines.filter((line) => !line.certain).flatMap((line) => line.owners);
   const unsure = [...new Set([...owners, ...possible].filter((owner) => !/^@[^/\s]+$/.test(owner)))];
