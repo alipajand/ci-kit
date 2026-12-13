@@ -9,6 +9,7 @@ Task-focused guides to ci-kit. Each one's samples are executed by ci-kit's own C
 | [Release jobs and manual runs](release-jobs.md) | Jobs required only into `main`, and `workflow_dispatch` with a pinned SHA |
 | [Trusted config](trusted-config.md) | Config validation, `config-source: base` and the adoption pull request |
 | [Merge queues](merge-queues.md) | `merge_group` runs |
+| [AI agents](agents.md) | The agent grants file, `ci-kit agent` and the agent governance checks, and what isn't active yet |
 
 Reference material: the [README](../../README.md) (modes, config keys, what CI result requires), [RULES.md](../../RULES.md) (the workflow rules), [COMPATIBILITY.md](../COMPATIBILITY.md) (runtimes, events and interfaces, generated from the source) and [DISTRIBUTION.md](../DISTRIBUTION.md) (install channels).
 
