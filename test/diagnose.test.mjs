@@ -24,6 +24,7 @@ import {
   maskedValues,
   needsFromApi,
   redact,
+  redactAligned,
   runDiagnose,
 } from "../src/diagnose.mjs";
 import { markdownText } from "../src/encode.mjs";
@@ -368,6 +369,21 @@ const SECRET_LOG = [
   "2026-11-30T10:00:02.0000000Z ##[error]Process completed with exit code 1.",
   "2026-11-30T10:00:03.0000000Z cleanup after the error",
 ].join("\n");
+
+describe("diagnose: redactAligned hides what either form shows (#128 review)", () => {
+  it("hides a secret either aligned form holds, and refuses texts of different lengths", () => {
+    // Not a credential: a value the keyword rule masks.
+    const value = "not-a-real-value-0123";
+    const original = `token\u200b=${value}`;
+    const shown = original.replace("\u200b", " ");
+    assert.equal(redact(original).includes(value), true, "the original alone shows no assignment");
+    assert.ok(!redactAligned(shown, original).includes(value));
+    const split = `password=no\u200bt-a-real-value-0123`;
+    assert.equal(redactAligned(split.replace("\u200b", " "), split), "password=***");
+    assert.equal(redactAligned("plain", "plain"), "plain");
+    assert.throws(() => redactAligned("ab", "a"), /same length/);
+  });
+});
 
 describe("diagnose: log excerpts are redacted", () => {
   it("masks every synthetic secret, and the log's own ::add-mask:: values", () => {

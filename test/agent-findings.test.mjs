@@ -354,6 +354,18 @@ describe("findings: redaction around unsafe characters and the cut (#128 review)
     }
   });
 
+  it("hides a value whose keyword the original's match covers, in both forms at once (#128 review)", () => {
+    // The token pattern hides the key in the original; the assignment shows only once the unsafe
+    // character is replaced. Both are collected before either is hidden.
+    const key = `ghp_${"a".repeat(20)}password`;
+    for (const split of ["\u200b", "\u0000", "\u00ad"]) {
+      const text = boundedText(`${key}${split}=${VALUE}`);
+      assert.ok(!text.includes(VALUE), JSON.stringify(text));
+      assert.ok(!text.includes("ghp_"), JSON.stringify(text));
+      assert.equal(boundedText(text), text, "the bounded text is its own bounded text");
+    }
+  });
+
   it("masks it in both output paths, --json and text", async () => {
     const report = {
       version: "ci-kit.diagnose/v1",
