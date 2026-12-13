@@ -71,24 +71,42 @@ async function roleOf(identity, { repository, token, get }) {
 }
 
 /**
- * Whether a pull request into the branch needs an approval: true, false or `{ unknown }`. A required
- * code owner review is one (#129 review): an agent that is a code owner, or in an owning team,
- * satisfies it with its approval, whatever the approval count.
+ * Which approval a pull request into the branch needs: "any" (an approval from anyone who can
+ * write), "code-owner" (only a code owner's), false, or `{ unknown }`. An approval of the last push
+ * by someone other than its pusher is "any", even with a count of 0 (#129 review). A required code
+ * owner review alone is "code-owner": only an agent that is a code owner, or in an owning team,
+ * satisfies it (#129 review).
  */
 function approvalsRequired(settings) {
   if (settings.rules?.unknown) return { unknown: `couldn't read the branch rules (${settings.rules.unknown})` };
   if (settings.classic?.unknown) return { unknown: `couldn't read branch protection (${settings.classic.unknown})` };
-  const fromRules = (settings.rules?.value ?? []).some(
-    (rule) =>
-      rule.type === "pull_request" &&
-      ((rule.parameters?.required_approving_review_count ?? 0) > 0 ||
-        rule.parameters?.require_code_owner_review === true ||
-        (rule.parameters?.required_reviewers ?? []).some((reviewer) => (reviewer?.minimum_approvals ?? 1) > 0))
-  );
+  const rules = (settings.rules?.value ?? []).filter((rule) => rule.type === "pull_request");
   const reviews = settings.classic?.value?.required_pull_request_reviews;
-  const fromClassic =
-    (reviews?.required_approving_review_count ?? 0) > 0 || reviews?.require_code_owner_reviews === true;
-  return fromRules || fromClassic;
+  const any =
+    rules.some(
+      (rule) =>
+        (rule.parameters?.required_approving_review_count ?? 0) > 0 ||
+        rule.parameters?.require_last_push_approval === true ||
+        (rule.parameters?.required_reviewers ?? []).some((reviewer) => (reviewer?.minimum_approvals ?? 1) > 0)
+    ) ||
+    (reviews?.required_approving_review_count ?? 0) > 0 ||
+    reviews?.require_last_push_approval === true;
+  if (any) return "any";
+  const codeOwner =
+    rules.some((rule) => rule.parameters?.require_code_owner_review === true) ||
+    reviews?.require_code_owner_reviews === true;
+  return codeOwner ? "code-owner" : false;
+}
+
+/** Every owner CODEOWNERS names, on any line. */
+function allOwners(text) {
+  const owners = new Set();
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\s+#.*$/, "").trim();
+    if (!line || line.startsWith("#")) continue;
+    for (const owner of line.split(/\s+/).slice(1)) owners.add(owner);
+  }
+  return [...owners];
 }
 
 /**
@@ -104,7 +122,7 @@ export async function governanceChecks(options) {
   }
 }
 
-async function checks({ repository, branch, settings, token, get, loadGrants = defaultLoadGrants, reader }) {
+async function checks({ repository, branch, commit, settings, token, get, loadGrants = defaultLoadGrants, reader }) {
   let grants;
   try {
     grants = await loadGrants({
@@ -128,6 +146,12 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
   const elsewhere =
     branch !== grants.source?.ref
       ? `the checked branch isn't the default branch the grants are read from (${grants.source?.ref ?? "unknown"})`
+      : null;
+  // CODEOWNERS is the checked commit's: it says who owns the grants only when the grants were read at
+  // that commit, not at a tip the branch reached later (#129 review).
+  const skewed =
+    typeof commit !== "string" || commit !== grants.source?.commit
+      ? `the grants weren't read at the commit CODEOWNERS was read at (${commit ?? "unknown"})`
       : null;
 
   // Each agent's role and login, read now: agent-role and agent-no-self-review judge the role, and
@@ -156,8 +180,8 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
 
   // agent-grants-owned: CODEOWNERS owns where the grants are read from and the security policy.
   const owned = [...new Set([grants.source?.path, ...SECURITY_POLICY_PATHS].filter((p) => typeof p === "string"))];
-  if (elsewhere) {
-    results.push(check("agent-grants-owned", "unknown", elsewhere));
+  if (elsewhere || skewed) {
+    results.push(check("agent-grants-owned", "unknown", elsewhere ?? skewed));
   } else if (settings.codeowners?.unknown) {
     results.push(check("agent-grants-owned", "unknown", `couldn't read CODEOWNERS (${settings.codeowners.unknown})`));
   } else if (!settings.codeowners?.value) {
@@ -237,6 +261,19 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
         (apps.length > 0 && actor?.actor_type !== "Integration" && !NOT_AN_APP.includes(actor?.actor_type))
     );
     const teams = users.length > 0 && Array.isArray(allowances.teams) && allowances.teams.length > 0;
+    // Classic protection binds administrators only when it enforces them: otherwise an admin, or a
+    // custom role that may carry "bypass branch protections", bypasses it unlisted (#129 review).
+    const classic = settings.classic?.value;
+    const adminsExempt = classic !== null && typeof classic === "object" && classic.enforce_admins?.enabled !== true;
+    const userRoles = adminsExempt ? roles.filter((r) => r.identity.type !== "app") : [];
+    for (const r of userRoles) {
+      if (r.unknown === undefined && (r.role === "admin" || (r.role === null && r.permission === "admin"))) {
+        bypassing.push(r.identity);
+      }
+    }
+    const adminUnsure = userRoles.filter(
+      (r) => r.unknown !== undefined || (r.role === null && r.permission !== "admin")
+    );
     if (bypassing.length > 0) {
       results.push(
         check("agent-no-bypass", "fail", `${bypassing.map(nameOf).join(", ")} can bypass the branch's rules`)
@@ -250,6 +287,14 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
           "agent-no-bypass",
           "unknown",
           `the branch lets a ${kinds.join(", ")} bypass it; whether an agent holds it isn't read`
+        )
+      );
+    } else if (adminUnsure.length > 0) {
+      results.push(
+        check(
+          "agent-no-bypass",
+          "unknown",
+          `branch protection doesn't bind administrators, and whether ${adminUnsure.map((r) => nameOf(r.identity)).join(", ")} can bypass it isn't known`
         )
       );
     } else {
@@ -282,16 +327,29 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
   } else if (required === false) {
     results.push(check("agent-no-self-review", "pass", "no approval is required, so no agent can satisfy one"));
   } else {
-    const reviewResults = roles.map(({ identity, role, permission, unknown }) =>
-      unknown !== undefined
-        ? { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` }
-        : (role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))
-          ? {
-              status: "fail",
-              detail: `${nameOf(identity)} has ${role ?? `a custom role based on ${permission}`}, so its approval counts`,
-            }
-          : { status: "pass" }
-    );
+    // Only a code owner's approval is required: an agent's counts only if it is one (#129 review).
+    const codeOwners = required === "code-owner" ? ownership(settings, skewed) : null;
+    const reviewResults = roles.map(({ identity, role, permission, login, unknown }) => {
+      if (unknown !== undefined) return { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` };
+      if (!(role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))) return { status: "pass" };
+      const has = role ?? `a custom role based on ${permission}`;
+      if (codeOwners === null)
+        return { status: "fail", detail: `${nameOf(identity)} has ${has}, so its approval counts` };
+      if (codeOwners.unknown) return { status: "unknown", detail: `${nameOf(identity)}: ${codeOwners.unknown}` };
+      if (codeOwners.owners.some((owner) => owner.toLowerCase() === `@${login}`.toLowerCase())) {
+        return {
+          status: "fail",
+          detail: `${nameOf(identity)} has ${has} and is a code owner, so its approval counts`,
+        };
+      }
+      if (codeOwners.unsure.length > 0) {
+        return {
+          status: "unknown",
+          detail: `${nameOf(identity)}: whether it is one of the code owners ${codeOwners.unsure.join(", ")} isn't read`,
+        };
+      }
+      return { status: "pass" };
+    });
     const reviewVerdict = combine(reviewResults);
     results.push(
       reviewVerdict
@@ -300,4 +358,18 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
     );
   }
   return results;
+}
+
+/**
+ * The code owners of the checked commit, for a required code owner review: `{ owners, unsure }`,
+ * where `unsure` are the teams and emails an agent may be behind, or `{ unknown }`. No CODEOWNERS
+ * file means no code owner, so no approval an agent can give.
+ */
+function ownership(settings, skewed) {
+  if (skewed) return { unknown: skewed };
+  if (settings.codeowners?.unknown) return { unknown: `couldn't read CODEOWNERS (${settings.codeowners.unknown})` };
+  const text = settings.codeowners?.value?.text;
+  if (typeof text !== "string") return { owners: [], unsure: [] };
+  const owners = allOwners(text);
+  return { owners, unsure: owners.filter((owner) => !/^@[^/\s]+$/.test(owner)) };
 }

@@ -482,11 +482,13 @@ describe("policy check: the policy file", () => {
     const governed = await check("compliant", {
       argv: ["--json"],
       governance: async (input) => {
-        seen.push(Object.keys(input).sort());
+        seen.push([Object.keys(input).sort(), input.commit]);
         return added;
       },
     });
-    assert.deepEqual(seen, [["branch", "get", "repository", "settings", "token"]]);
+    // The commit the report read CODEOWNERS at, so the grants can be bound to it (#129 review).
+    assert.match(governed.json.commit, /^[0-9a-f]{40}$/);
+    assert.deepEqual(seen, [[["branch", "commit", "get", "repository", "settings", "token"], governed.json.commit]]);
     assert.equal(governed.code, plain.code);
     assert.deepEqual(
       [governed.json.ok, governed.json.failed, governed.json.unknown],
