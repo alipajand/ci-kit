@@ -121,6 +121,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
   - A property test holds every import to well-formed findings and every list to never lowering what it raises when more findings are added; another holds the importers to no file, environment or network reads of their own.
   - With `--json`, an error ci-kit didn't expect (exit 4) prints a `ci-kit.agent-findings/v1` document with `ok: false`, nothing imported and the `error`, not `agent authorize`'s envelope. The schema's `ok` is a boolean: `true` requires what was imported, `false` requires `error`.
 - The R15 design no longer says the base race merges nothing: ci-kit never marks a pull request ready or merges it, and whether a person merges an out-of-grant change is governed by review, required checks and rulesets; the post-push check and `agent check` report the deny (#113, finding 4).
+- A task guide for the agent commands, [docs/guides/agents.md](docs/guides/agents.md) (R20, [#33](https://github.com/alipajand/ci-kit/issues/33)): the grants file, `agent authorize`, `agent check`, `agent plan` and `--check`, `agent findings import`, and `policy check`'s four `recommended` agent checks, with what is disabled or advisory. Its samples run offline: `ci-kit agent`'s usage, two of `agent plan --check`'s argument checks, and two imports.
 
 ## 1.7.0 (2026-12-05)
 
