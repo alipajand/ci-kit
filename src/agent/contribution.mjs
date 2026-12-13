@@ -84,7 +84,8 @@ export const digestOf = (document) => sha256(new TextEncoder().encode(canonicalJ
  * parsed or read for a decision.
  */
 export function planProblems(plan) {
-  if (plan === undefined) return [];
+  // The schema requires a plan: an omitted one is a problem, as an empty one ({ steps: [] }) isn't.
+  if (plan === undefined) return ["the contract has no plan"];
   if (plan === null || typeof plan !== "object" || !Array.isArray(plan.steps))
     return ["the plan isn't an object with steps"];
   if (!["agent", "model", "person"].includes(plan.provenance))
@@ -93,7 +94,8 @@ export function planProblems(plan) {
   if (plan.steps.length > PLAN_LIMITS.steps) problems.push(`more than ${PLAN_LIMITS.steps} steps`);
   plan.steps.forEach((step, index) => {
     if (typeof step !== "string") problems.push(`step ${index} isn't text`);
-    else if (step.length > PLAN_LIMITS.stepLength)
+    // Characters are code points, as the schema's maxLength counts them.
+    else if ([...step].length > PLAN_LIMITS.stepLength)
       problems.push(`step ${index} is over ${PLAN_LIMITS.stepLength} characters`);
     else if (FORBIDDEN.test(step)) problems.push(`step ${index} holds a control or bidirectional character`);
   });
@@ -191,12 +193,21 @@ export function differences(claim, recomputed) {
  * digests still match (R14, "What `--check` proves"). `tip` is the base branch's tip read through
  * the API (`{ sha }`, or `{ unknown }` for a failed read); a local ref never counts. `policies` are
  * the current digests, or null when they couldn't be read. With a pull request, `pull` is its
- * current base ref and head, read through the API, and `head` the `--head` given.
+ * current base ref and head, read through the API, and `head` the `--head` given. `binding`, when
+ * given, is the default branch the grants were read from now (`ref`, null when it wasn't read) and
+ * the repository's id: a contract for another branch or repository is stale, and one whose binding
+ * wasn't read is unknown.
  * `{ freshness: "fresh" | "stale" | "unknown", reasons }`.
  */
-export function freshnessOf(claim, { tip, policies, pull, head }) {
+export function freshnessOf(claim, { tip, policies, pull, head, binding }) {
   const stale = [];
   const unknown = [];
+  if (binding !== undefined) {
+    if (typeof binding?.ref !== "string") unknown.push("the default branch wasn't read");
+    else if (binding.ref !== claim?.base?.ref) stale.push("the contract's base isn't the default branch now");
+    if (!Number.isSafeInteger(binding?.repositoryId)) unknown.push("the repository's id wasn't read");
+    else if (binding.repositoryId !== claim?.repository?.id) stale.push("the contract is for another repository id");
+  }
   if (typeof tip?.sha !== "string")
     unknown.push(`the base branch's tip wasn't read${tip?.unknown ? ` (${tip.unknown})` : ""}`);
   else if (tip.sha !== claim?.base?.sha) stale.push("the base branch has moved past the contract's base");

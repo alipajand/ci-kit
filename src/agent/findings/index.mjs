@@ -41,17 +41,28 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const UNSAFE =
   /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
 
-/** Untrusted text, redacted, on one line, cut to `max` characters. */
-export function boundedText(value, max = FINDING_LIMITS.text) {
-  const text = redact(String(value ?? "")).replace(UNSAFE, " ");
-  if (text.length <= max) return text;
-  // Cut between code points, never inside a surrogate pair, to at most `max` UTF-16 units.
+/** `text` cut between code points, never inside a surrogate pair, to at most `max` UTF-16 units. */
+function cut(text, max) {
   let kept = "";
   for (const point of text) {
-    if (kept.length + point.length > max - 1) break;
+    if (kept.length + point.length > max) break;
     kept += point;
   }
-  return `${kept}…`;
+  return kept;
+}
+
+/**
+ * Untrusted text, redacted, on one line, cut to `max` characters. The unsafe characters are
+ * replaced before redaction, so one inside a secret's assignment can't keep its pattern from
+ * matching, and the cut text is redacted again, since a cut can end a run where a pattern's
+ * boundary now matches (#128 review). So the result is its own bounded text: an importer's finding
+ * reads back as well formed.
+ */
+export function boundedText(value, max = FINDING_LIMITS.text) {
+  const text = redact(String(value ?? "").replace(UNSAFE, " "));
+  if (text.length <= max) return text;
+  // Redaction can lengthen a short masked value to `***`: cut again, so the result stays bounded.
+  return `${cut(redact(cut(text, max - 1)), max - 1)}…`;
 }
 
 /** One finding, every field bounded. `raises` only ever adds. */
@@ -102,7 +113,9 @@ export function importFindings(tool, bytes) {
   } catch {
     return unknown("the output isn't UTF-8");
   }
-  const problem = strictJsonProblem(text);
+  // Duplicate keys and depth are checked as for a contract; a fraction or an exponent isn't refused,
+  // since a tool's report can carry one in a property no importer reads (#128 review).
+  const problem = strictJsonProblem(text, { integers: false });
   if (problem) return unknown(`the output isn't strict JSON (${problem})`);
   const document = JSON.parse(text);
   let read;
@@ -114,6 +127,9 @@ export function importFindings(tool, bytes) {
   if (!Array.isArray(read)) return unknown(`the output isn't ${importer.format}`);
   const findings = read.slice(0, FINDING_LIMITS.findings);
   if (read.length > FINDING_LIMITS.findings) {
+    // The marker carries what the findings it stands for raise: one past the limit that asks for
+    // full verification still does (#128 review).
+    const dropped = read.slice(FINDING_LIMITS.findings);
     findings.push(
       finding({
         tool,
@@ -121,8 +137,9 @@ export function importFindings(tool, bytes) {
         digest,
         id: "truncated",
         severity: "unknown",
-        text: `${read.length - FINDING_LIMITS.findings} more findings than an import keeps`,
+        text: `${dropped.length} more findings than an import keeps`,
         review: true,
+        full: dropped.some((item) => item?.raises?.verification === "full"),
       })
     );
   }

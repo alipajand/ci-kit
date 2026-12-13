@@ -8,8 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import fc from "fast-check";
+import { jsonText } from "../src/cli.mjs";
 import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
+import { PLAN_FILE_LIMIT, readBounded } from "../src/agent/plan-command.mjs";
 import {
   FINDING_LIMITS,
   IMPORTERS,
@@ -273,7 +275,112 @@ describe("findings importers: output they can't read", () => {
     };
     const { findings } = importFindings("pr-reviewer", bytes(many));
     assert.equal(findings.length, FINDING_LIMITS.findings + 1);
-    assert.deepEqual([findings.at(-1).id, findings.at(-1).raises.review], ["truncated", true]);
+    assert.deepEqual(
+      [findings.at(-1).id, findings.at(-1).raises.review, findings.at(-1).raises.verification],
+      ["truncated", true, "none"]
+    );
+  });
+
+  // #128 review: the marker stands for what it drops, so a finding past the limit that asks for full
+  // verification still raises it.
+  it("carries full verification from a finding past the limit onto the truncation marker", () => {
+    const diagnosis = (cls) => ({ class: cls, cause: cls, job: "test", result: "failure", detail: "d", todo: "t" });
+    const report = {
+      version: "ci-kit.diagnose/v1",
+      ok: false,
+      diagnoses: [
+        ...Array.from({ length: FINDING_LIMITS.findings }, () => diagnosis("failure")),
+        diagnosis("required-skipped"),
+      ],
+    };
+    const { findings } = importFindings("diagnose", bytes(report));
+    assert.equal(findings.length, FINDING_LIMITS.findings + 1);
+    assert.ok(findings.slice(0, -1).every((f) => f.raises.verification === "none"));
+    assert.deepEqual([findings.at(-1).id, findings.at(-1).raises.verification], ["truncated", "full"]);
+    assert.equal(findingProblem(findings.at(-1)), null);
+    assert.equal(raisedBy(findings).verification, "full");
+  });
+
+  // #128 review: a tool report's fractions and exponents are JSON; only duplicate keys and depth are
+  // refused, so a property no importer reads doesn't turn a readable report into an unknown one.
+  it("reads a report with a fractional or exponent number in a property it ignores", () => {
+    const timed = { ...SAMPLES.policy, duration: 1.5, ratio: 2e-3 };
+    const { format, findings } = importFindings("policy", bytes(timed));
+    assert.equal(format, "ci-kit.policy/v1");
+    assert.deepEqual(
+      findings.map((f) => f.id),
+      ["required-check", "codeowners", "fork-secrets"]
+    );
+    assert.match(importFindings("policy", bytes('{"a":1.5,"a":2}')).findings[0].text, /strict JSON/);
+  });
+
+  // #128 review: a policy check that couldn't run is unknown, as diagnose's error is, never clean.
+  it("reads a policy report's error, or a failure no check names, as an unknown finding", () => {
+    const failed = { version: "ci-kit.policy/v1", ok: false, checks: [], failed: 0, unknown: 0, error: "no access" };
+    assert.deepEqual(
+      importFindings("policy", bytes(failed)).findings.map((f) => [f.id, f.severity, f.raises.review]),
+      [["error", "unknown", true]]
+    );
+    const silent = { version: "ci-kit.policy/v1", ok: false, checks: [], failed: 0, unknown: 0 };
+    assert.deepEqual(
+      importFindings("policy", bytes(silent)).findings.map((f) => [f.id, f.raises.review]),
+      [["not-ok", true]]
+    );
+    const clean = { version: "ci-kit.policy/v1", ok: true, checks: [], failed: 0, unknown: 0 };
+    assert.deepEqual(importFindings("policy", bytes(clean)).findings, []);
+  });
+});
+
+describe("findings: redaction around unsafe characters and the cut (#128 review)", () => {
+  // Not a credential: a value the keyword rule masks, which the test can look for in the output.
+  const VALUE = "not-a-real-value-0123";
+
+  it("masks an assignment an unsafe character splits, before it becomes one line", () => {
+    for (const split of ["\u200b", "\u0000", "\u2028", "\n"]) {
+      const text = boundedText(`password${split}=${VALUE}`);
+      assert.ok(!text.includes(VALUE), JSON.stringify(text));
+      assert.equal(boundedText(text), text, "the bounded text is its own bounded text");
+    }
+  });
+
+  it("masks it in both output paths, --json and text", async () => {
+    const report = {
+      version: "ci-kit.diagnose/v1",
+      ok: false,
+      diagnoses: [
+        { class: "wiring", cause: "x", job: "test", result: null, detail: `password\u200b=${VALUE}`, todo: "t" },
+      ],
+    };
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-findings-redact-"));
+    const path = join(dir, "d.json");
+    writeFileSync(path, JSON.stringify(report));
+    for (const json of [[], ["--json"]]) {
+      const result = await capture((io) =>
+        runAgent({ argv: ["findings", "import", "--tool", "diagnose", "--file", path, ...json], env: {}, ...io })
+      );
+      assert.equal(result.code, 0, result.err);
+      assert.ok(!result.out.includes(VALUE), result.out);
+      assert.match(result.out, /password/);
+    }
+  });
+
+  it("masks a run the cut ends where a pattern's boundary now matches, and reads back as well formed", () => {
+    // A wiring diagnosis whose text is cut right after "AKIA" and 16 more capitals: in full the run
+    // goes on, so no key pattern matches it; cut, it ends at a boundary and reads as a key id.
+    const key = `AKIA${"B".repeat(16)}`;
+    const prefix = "x".repeat(FINDING_LIMITS.text - 1 - "test: ".length - 1 - key.length);
+    const detail = `${prefix} ${key}${"B".repeat(30)}`;
+    const report = {
+      version: "ci-kit.diagnose/v1",
+      ok: false,
+      diagnoses: [{ class: "wiring", cause: "not-in-needs", job: "test", result: null, detail, todo: "t" }],
+    };
+    const [item] = importFindings("diagnose", bytes(report)).findings;
+    assert.ok(!item.text.includes(key), item.text.slice(-40));
+    assert.ok(item.text.length <= FINDING_LIMITS.text);
+    assert.ok(item.text.endsWith("…"));
+    assert.equal(findingProblem(item), null);
+    assert.deepEqual(raisedBy([item]), { count: 1, review: true, verification: "full", malformed: 0 });
   });
 });
 
@@ -368,16 +475,77 @@ describe("ci-kit agent findings import", () => {
     const odd = await run(["--tool", "ark", "--file", file("o.json", "{}"), "--json"]);
     assert.equal(odd.code, 0);
     assert.equal(odd.json.format, "unknown");
-    const listless = await run([
+  });
+
+  // #128 review: a contract whose findings aren't a list is refused, not repaired, so the review its
+  // malformed value raises can't be lost by a caller that keeps only `.contract`; explicit null too.
+  it("refuses a contract whose findings aren't a list, rather than replacing them", async () => {
+    for (const findings of [3, {}, null, "x"]) {
+      const listless = await run([
+        "--tool",
+        "pr-reviewer",
+        "--file",
+        file("o2.json", SAMPLES["pr-reviewer"]),
+        "--contract",
+        file("c2.json", { version: "ci-kit.contribution/v1", findings }),
+        "--json",
+      ]);
+      assert.equal(listless.code, 2, JSON.stringify(findings));
+      assert.equal(listless.out, "");
+      assert.match(listless.err, /the contract's findings aren't a list/);
+    }
+  });
+
+  it("refuses --contract without --json: the updated contract is only in the JSON document", async () => {
+    const contract = file("c3.json", { version: "ci-kit.contribution/v1", findings: [] });
+    const text = await run(["--tool", "ark", "--file", file("a3.json", SAMPLES.ark), "--contract", contract]);
+    assert.equal(text.code, 2);
+    assert.equal(text.out, "");
+    assert.match(text.err, /--contract needs --json/);
+  });
+
+  it("refuses an append that would make the contract larger than the next read takes", async () => {
+    // A contract just under the limit, as ci-kit prints it: any finding appended outgrows it.
+    const base = { version: "ci-kit.contribution/v1", findings: [], pad: "" };
+    const room = PLAN_FILE_LIMIT - new TextEncoder().encode(jsonText(base)).length;
+    const big = file("big.json", JSON.stringify({ ...base, pad: "x".repeat(room) }));
+    assert.equal(readBounded(big).error, undefined, "the contract itself is readable");
+    const grown = await run([
       "--tool",
-      "ark",
+      "pr-reviewer",
       "--file",
-      file("o2.json", "{}"),
+      file("r4.json", SAMPLES["pr-reviewer"]),
       "--contract",
-      file("c2.json", { findings: 3 }),
+      big,
       "--json",
     ]);
-    assert.ok(listless.json.notes.some((n) => /weren't a list/.test(n)));
+    assert.equal(grown.code, 2);
+    assert.equal(grown.out, "");
+    assert.match(grown.err, /would be larger than 1048576 bytes/);
+    // With nothing to append, the same contract is printed back.
+    const none = await run([
+      "--tool",
+      "policy",
+      "--file",
+      file("p4.json", { version: "ci-kit.policy/v1", ok: true, checks: [], failed: 0, unknown: 0 }),
+      "--contract",
+      big,
+      "--json",
+    ]);
+    assert.equal(none.code, 0, none.err);
+    assert.equal(none.json.contract.pad.length, room);
+  });
+
+  // #128 review (CLI.md): output over the 1 MiB read limit can't be read, so the command stops with
+  // exit 4 before importing anything, and prints no document, --json or not.
+  it("exits 4 for tool output over 1 MiB, before anything is imported, with or without --json", async () => {
+    const huge = file("huge.json", Buffer.alloc(PLAN_FILE_LIMIT + 1, 0x20));
+    for (const json of [[], ["--json"]]) {
+      const result = await run(["--tool", "ark", "--file", huge, ...json]);
+      assert.equal(result.code, 4);
+      assert.equal(result.out, "");
+      assert.match(result.err, /is larger than 1048576 bytes/);
+    }
   });
 
   it("exits 2 for a usage error or a contract that isn't strict JSON, and 4 for a file it can't read", async () => {
@@ -388,10 +556,16 @@ describe("ci-kit agent findings import", () => {
     assert.equal((await capture((io) => runAgent({ argv: ["findings", "export"], env: {}, ...io }))).code, 2);
     assert.equal((await run(["--tool", "ark", "--file", join(dir, "missing.json")])).code, 4);
     assert.equal(
-      (await run(["--tool", "ark", "--file", output, "--contract", file("dup.json", '{"a":1,"a":2}')])).code,
+      (await run(["--tool", "ark", "--file", output, "--contract", file("dup.json", '{"a":1,"a":2}'), "--json"])).code,
       2
     );
-    assert.equal((await run(["--tool", "ark", "--file", output, "--contract", file("arr.json", "[]")])).code, 2);
-    assert.equal((await run(["--tool", "ark", "--file", output, "--contract", join(dir, "nope.json")])).code, 4);
+    assert.equal(
+      (await run(["--tool", "ark", "--file", output, "--contract", file("arr.json", "[]"), "--json"])).code,
+      2
+    );
+    assert.equal(
+      (await run(["--tool", "ark", "--file", output, "--contract", join(dir, "nope.json"), "--json"])).code,
+      4
+    );
   });
 });

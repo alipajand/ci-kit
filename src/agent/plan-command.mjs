@@ -37,7 +37,7 @@ import { classifyIdentity } from "./classify.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import { UNESTABLISHED, headCheck, nameWitness } from "./replay.mjs";
 import { gitBlobId, sha256, strictJsonProblem, taxonomyBinding } from "./grants.mjs";
-import { parseScope, scopeWithin, allows } from "./scope.mjs";
+import { allows, entriesIntersect, parseScope, scopeWithin } from "./scope.mjs";
 import { encodingOf, ignoreLinesFact } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
 import { kindOf, pathClassifier, pathKey, policyGlobs } from "./taxonomy.mjs";
@@ -49,6 +49,7 @@ const { version: CI_KIT_VERSION } = createRequire(import.meta.url)("../../packag
 export const PLAN_FILE_LIMIT = 1024 * 1024;
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
+const FS = Object.freeze({ openSync, fstatSync, readSync, closeSync });
 const COMMIT = /^[0-9a-f]{40}$/;
 
 /**
@@ -57,26 +58,27 @@ const COMMIT = /^[0-9a-f]{40}$/;
  * named pipe can't hang the read; judged by that descriptor, so a path swapped after the check
  * isn't the one read; and read to at most one byte past the limit, whatever the size said, so a
  * file that grows, or one whose size the system reports as 0 (`/proc`), is refused, not read whole.
+ * `fs` is the file system calls, which tests replace.
  */
-export function readBounded(path) {
+export function readBounded(path, { fs = FS } = {}) {
   const tooLarge = { error: `${path} is larger than ${PLAN_FILE_LIMIT} bytes` };
   try {
-    const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const fd = fs.openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     try {
-      const stat = fstatSync(fd);
+      const stat = fs.fstatSync(fd);
       if (!stat.isFile()) return { error: `${path} isn't a regular file` };
       if (stat.size > PLAN_FILE_LIMIT) return tooLarge;
       const bytes = new Uint8Array(PLAN_FILE_LIMIT + 1);
       let total = 0;
       for (;;) {
-        const read = readSync(fd, bytes, total, bytes.length - total, null);
+        const read = fs.readSync(fd, bytes, total, bytes.length - total, null);
         if (read === 0) break;
         total += read;
         if (total > PLAN_FILE_LIMIT) return tooLarge;
       }
       return { bytes: bytes.slice(0, total) };
     } finally {
-      closeSync(fd);
+      fs.closeSync(fd);
     }
   } catch (error) {
     return { error: `${path} can't be read (${error.code ?? "error"})` };
@@ -93,8 +95,13 @@ export function readClaim(path) {
   } catch {
     return { error: "the contract isn't UTF-8" };
   }
+  // The parser's diagnostic can quote the file (a repeated key, a token JSON.parse shows): only
+  // its offset is reported, so the error is the same whatever the file holds (#128 review).
   const problem = strictJsonProblem(text);
-  if (problem) return { error: `the contract isn't strict JSON: ${problem}` };
+  if (problem) {
+    const offset = /at offset (\d+)/.exec(problem)?.[1];
+    return { error: `the contract isn't strict JSON${offset === undefined ? "" : ` (at offset ${offset})`}` };
+  }
   return { claim: JSON.parse(text) };
 }
 
@@ -103,7 +110,8 @@ function affectedOf(entries, graph, unknown) {
   const reached = new Set();
   for (const entry of entries) {
     if (entry.form === "exact") {
-      for (const name of ownersOf(graph, entry.path)) reached.add(name);
+      // ownersOf gives the workspaces themselves: their names are what withDependents follows.
+      for (const ws of ownersOf(graph, entry.path)) reached.add(ws.name);
       continue;
     }
     const { prefix } = shapeOf(entry);
@@ -206,8 +214,19 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
   const floor = kindOf(task.kind)?.floor ?? "full";
   let pre;
   if (config === null || graphUnknown) {
-    // Nothing can be planned without the base's config and graph: everything runs.
-    pre = { mode: "full", basis: "full", jobs: {}, alwaysRun: [] };
+    // Nothing can be planned without the base's config and graph: everything runs. With the config
+    // known, "everything" is every job it configures; without it, no job can be named, and a
+    // contract that lists none would read as needing nothing (#128 review).
+    pre = config
+      ? {
+          mode: "full",
+          basis: "full",
+          jobs: Object.fromEntries(Object.keys(config.jobs).map((j) => [j, true])),
+          alwaysRun: config.alwaysRun,
+        }
+      : { mode: "full", basis: "full", jobs: {}, alwaysRun: [] };
+    if (config === null)
+      problems.push("the base's config wasn't read, so the jobs full verification runs can't be listed");
     const problem = scopeProblem(task.scope, task.kind);
     if (problem) problems.push(problem);
   } else {
@@ -225,7 +244,7 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
   // The identity: the token's own, or (`--check --pull-request`) the contract's, once it is bound to
   // the pull request read under the trusted repository id.
   const identity = identityOf
-    ? await identityOf({ name: repository, id: governed?.repository?.id })
+    ? await identityOf({ name: repository, id: governed?.repository?.id }, loaded)
     : await actorOf(readers.context);
   if (identity.unknown) notes.push(`the identity is unknown: ${identity.unknown}`);
   const actor = identity.actor ?? null;
@@ -337,21 +356,41 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     exclusions = ["**"];
     notes.push("the base's policy paths are unknown, so every path in scope is excluded");
   } else {
-    const workflowTexts = base.workflows.map((file) => decoder.decode(file.bytes));
+    // A base workflow that isn't UTF-8 can't be classed (the evaluator reads it as unknown too):
+    // its policy paths are unknown, never a thrown error (#128 review).
+    let workflowTexts = null;
+    try {
+      workflowTexts = base.workflows.map((file) => decoder.decode(file.bytes));
+    } catch {
+      workflowTexts = null;
+    }
+    if (workflowTexts === null) {
+      exclusions = ["**"];
+      notes.push("a base workflow isn't UTF-8, so its policy paths are unknown and every path in scope is excluded");
+    }
     const configPath = base.configPath ?? ".github/ci-kit.json";
-    const { known, globs } = policyGlobs({ configPath, workflowTexts });
-    const classOf = pathClassifier({ configPath, workflowTexts });
+    const { known, globs } =
+      workflowTexts === null ? { known: false, globs: [] } : policyGlobs({ configPath, workflowTexts });
     if (!known) exclusions = ["**"];
     else {
       const reached = new Set();
+      // The grants' own always-denied entries too, matched as the evaluator matches them (folded):
+      // the evaluator denies each at every write, so the contract names them (#128 review).
+      const alwaysDenied = loaded.policy?.alwaysDenied ?? [];
       for (const entry of entries.filter((item) => item.form !== "exact")) {
         const { prefix, suffix } = shapeOf(entry);
         const folded = { prefix: pathKey(prefix), suffix: pathKey(suffix) };
         for (const glob of globs) if (couldMatch(glob, folded)) reached.add(glob);
+        for (const denied of alwaysDenied) if (entriesIntersect(entry, denied)) reached.add(pathKey(denied.text));
       }
       exclusions = [...reached].sort();
     }
-    policyChange = entries.some((entry) => entry.form === "exact" && classOf(entry.path).class === "grantable-policy");
+    if (workflowTexts !== null) {
+      const classOf = pathClassifier({ configPath, workflowTexts });
+      policyChange = entries.some(
+        (entry) => entry.form === "exact" && classOf(entry.path).class === "grantable-policy"
+      );
+    }
   }
   const binding = taxonomyBinding();
   const derived = {
@@ -448,7 +487,7 @@ export async function checkContribution({
   const identityOf =
     number === undefined
       ? undefined
-      : async (repo) => {
+      : async (repo, loaded) => {
           const read = Number.isSafeInteger(repo.id)
             ? await readers.activity.pullRequest(repo, number)
             : { status: "unknown", reason: "the repository's id wasn't read" };
@@ -479,18 +518,37 @@ export async function checkContribution({
             problems.push("the contract's identity didn't open the pull request");
             return { actor: null, unknown: "the contract's identity isn't bound to the pull request" };
           }
+          if (identity.type === "user") {
+            return { actor: { type: "user", id: identity.id, authenticatedBy: "pull-request-author" } };
+          }
+          // An App is an actor the evaluator can match only through its grants entry, once that
+          // entry's mapping (its slug and bot account) is confirmed through GitHub now, as R15's
+          // agent check confirms it (#128 review). No single entry, a mismatch or a failed read is
+          // unknown: the capabilities are then decided for no identity.
+          const apps = (loaded?.policy?.agents ?? []).filter(
+            (agent) => agent.identity.type === "app" && agent.identity.appId === identity.id
+          );
+          if (apps.length !== 1) return { actor: null, unknown: "the App isn't exactly one entry of the grants" };
+          const entry = apps[0].identity;
+          const mapping = await appMappingOf(readers.context, entry);
+          if (mapping !== true) {
+            return {
+              actor: null,
+              unknown:
+                mapping === false
+                  ? "the App's mapping in the grants isn't GitHub's"
+                  : "the App's mapping couldn't be confirmed through GitHub",
+            };
+          }
           return {
-            actor:
-              identity.type === "user"
-                ? { type: "user", id: identity.id, authenticatedBy: "pull-request-author" }
-                : {
-                    type: "app",
-                    appId: identity.id,
-                    appSlug: null,
-                    botUserId: null,
-                    mapping: "unverified",
-                    authenticatedBy: "pull-request-app",
-                  },
+            actor: {
+              type: "app",
+              appId: entry.appId,
+              appSlug: entry.appSlug,
+              botUserId: entry.botUserId,
+              mapping: "verified",
+              authenticatedBy: "pull-request-app",
+            },
           };
         };
   const result = await derive({ repository, task, root, env, readers, loadGrants, identityOf });
@@ -543,19 +601,24 @@ export async function checkContribution({
       if (outside.length > 0)
         problems.push(`paths outside task.scope: ${[...new Set(outside)].sort().slice(0, 20).join(", ")}`);
       const actor = context.actor;
+      // A contract that names a branch is checked as the push it plans; one with none planned only
+      // a local draft (draft.local), so its change is judged as that, on a local target (#128 review).
+      const action = task.branch ? "branch.push-draft" : "draft.local";
       const record = authorize(
         context.policy,
         {
           repository: { id: context.governed?.repository?.id },
           actor: actor ?? undefined,
-          target: {
-            type: "branch",
-            branch: task.branch,
-            protected: task.branch ? await protectionOf(readers.context, repository, task.branch) : "unknown",
-          },
+          target: task.branch
+            ? {
+                type: "branch",
+                branch: task.branch,
+                protected: await protectionOf(readers.context, repository, task.branch),
+              }
+            : { type: "local" },
           configPath: context.base.configPath ?? undefined,
         },
-        { action: "branch.push-draft", kind: task.kind, objects: objects.objects },
+        { action, kind: task.kind, objects: objects.objects },
         { implementation: context.implementation }
       );
       if (record.decision !== "allow")
@@ -682,16 +745,23 @@ export async function checkContribution({
   }
 
   const recomputed = buildContribution({ derived: result.derived, task: taskOf(task) });
+  // The tip is the default branch's, the one derive read the grants at, never the branch the
+  // contract names: a contract planned on another branch, or for a default branch since renamed or
+  // switched, is stale whatever that branch's tip is (#128 review).
   let tip;
+  const defaultRef = typeof context.ref === "string" && context.ref !== "" ? context.ref : null;
   try {
-    const sha = await readers.grants.branchTip(repository, claim?.base?.ref);
-    tip = COMMIT.test(sha ?? "") ? { sha } : { unknown: "an unexpected branch tip" };
+    const sha = defaultRef === null ? null : await readers.grants.branchTip(repository, defaultRef);
+    tip = COMMIT.test(sha ?? "")
+      ? { sha }
+      : { unknown: defaultRef === null ? "the default branch wasn't read" : "an unexpected branch tip" };
   } catch (error) {
     tip = { unknown: `${error?.status ?? "error"}` };
   }
   const freshness = freshnessOf(claim, {
     tip,
     policies: recomputed.policies,
+    binding: { ref: defaultRef, repositoryId: context.governed?.repository?.id ?? null },
     ...(number !== undefined ? { pull: pullFacts, head } : {}),
   });
   // Consistency is recomputed at the current tip: a contract for an older base is stale, and its
@@ -707,7 +777,8 @@ export async function checkContribution({
   const consistency = recomputed.base.sha === claim?.base?.sha ? verdict.consistency : "unknown";
   // The asserted findings only add: review, or full verification over the derived requirement.
   // They are reported, never compared, and they can't make a contract pass or fail.
-  const findings = raisedBy(claim?.findings ?? []);
+  // Only an omitted list is empty: an explicit null isn't a list, and raises review (#128 review).
+  const findings = raisedBy(claim?.findings === undefined ? [] : claim.findings);
   if (findings.malformed > 0)
     notes.push(`${findings.malformed} finding(s) aren't as an importer writes them; they raise review`);
   if (findings.verification === "full" && claim?.verification?.required?.basis !== "full") {
