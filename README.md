@@ -123,7 +123,7 @@ Set `"fullLabels": ["ci:full"]` and add `labeled` and `unlabeled` to the workflo
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `$schema` | none | Accepted and ignored by every release; the schema it points to ships from 1.4.0. For editors: `https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json`, or a path to `schema/ci-kit.config.v1.json` in a pinned checkout of ci-kit. ci-kit doesn't fetch it. |
-| `version` | none (legacy 1) | Available in 1.4.0. The configuration contract, `1`. Without it the config is read as legacy version 1, exactly as before. With it, the config is also held to [the schema](schema/ci-kit.config.v1.json) where the legacy reading is lenient. Any other value fails the plan, so every job runs. |
+| `version` | none (legacy 1) | Available in 1.4.0. The configuration contract, `1`. Without it the config is read as legacy version 1, exactly as before, and the plan step logs a notice that 2.0 is planned to require it ([#44](https://github.com/alipajand/ci-kit/issues/44)). With it, the config is also held to [the schema](schema/ci-kit.config.v1.json) where the legacy reading is lenient. Any other value fails the plan, so every job runs. |
 | `workflow` | `.github/workflows/ci.yml` | The planned workflow, checked by `lint`. |
 | `planJob` | `changes` | The job that runs `ci-kit/plan`. |
 | `exactPlan` | `false` | Available in 1.3.0. Require a usable plan and a skipped result for each planned job it deselects. |
