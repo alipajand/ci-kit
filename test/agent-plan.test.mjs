@@ -554,7 +554,18 @@ describe("ci-kit agent plan: the command", () => {
     assert.equal((await run(["plan", "--repository", REPO, "--kind", "code", "--head", "a".repeat(40)])).code, 2);
     assert.equal((await run(["plan", "--repository", REPO, "--check", "x.json", "--pull-request", "3"])).code, 2);
     // A contract file that can't be read is an environment error (4), as findings import has it.
-    assert.equal((await run(["plan", "--repository", REPO, "--check", join(tmpdir(), "ci-kit-no-such.json")])).code, 4);
+    assert.equal(
+      (
+        await run([
+          "plan",
+          "--repository",
+          REPO,
+          "--check",
+          join(mkdtempSync(join(tmpdir(), "ci-kit-plan-")), "no-such.json"),
+        ])
+      ).code,
+      4
+    );
     const dir = mkdtempSync(join(tmpdir(), "ci-kit-plan-"));
     const file = join(dir, "dup.json");
     writeFileSync(file, '{"version":"a","version":"b"}');
