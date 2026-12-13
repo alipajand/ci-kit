@@ -201,7 +201,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.platforms != 'false') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The Windows leg's npm test took 15 to 19 minutes as the suite grew, and a run passed 20:
+    # cancelled, not failed. 30 leaves room without letting a hung run last long.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
