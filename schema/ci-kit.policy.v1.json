@@ -83,7 +83,11 @@
             "codeowners",
             "config-source",
             "pinned-actions",
-            "fork-secrets"
+            "fork-secrets",
+            "agent-grants-owned",
+            "agent-no-bypass",
+            "agent-role",
+            "agent-no-self-review"
           ]
         },
         "level": {
