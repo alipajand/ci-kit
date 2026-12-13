@@ -80,6 +80,15 @@ describe("resolvesToItself", () => {
     assert.equal(resolvesToItself(top, join(top, "linked", "a"), join(top, "LINKED", "a"), "darwin"), false);
     assert.equal(resolvesToItself(top, join(top, "missing"), join(top, "MISSING"), "darwin"), false);
   });
+
+  it("refuses a real path outside the root that differs from it only in case (#140 review)", () => {
+    // The root is canonical, so a real path whose root part differs in case is another directory
+    // on a case-sensitive volume, even where samePath ignores case.
+    const top = checkout();
+    const full = join(top, "apps", "a");
+    assert.equal(resolvesToItself(top, full, full.toUpperCase(), "darwin"), false);
+    assert.equal(resolvesToItself(top, full, full.toUpperCase(), "win32"), false);
+  });
 });
 
 describe("the readers on a file system that ignores case", () => {

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { listTreeDirs, readBlobAtCommit } from "../src/github.mjs";
 import { mergeWorkspaces, ownersOf, readWorkspacesAtCommit, scanWorkspaces } from "../src/workspaces.mjs";
@@ -23,6 +26,16 @@ describe("workspaces", () => {
     assert.match(readBlobAtCommit(root, base, "apps/api/package.json"), /"name": ?"api"/);
     assert.throws(() => listTreeDirs(root, "f".repeat(40), "apps"), /isn't in the clone/);
     assert.throws(() => readBlobAtCommit(root, "HEAD", "x"), /isn't a full SHA/);
+  });
+
+  it("refuses a directory whose tree object the clone lacks, instead of listing it as empty (#140 review)", () => {
+    const { root, base } = pullRequestCheckout({ "docs/note.md": "x\n" });
+    const oid = execFileSync("git", ["rev-parse", `${base}:apps/api`], { cwd: root, encoding: "utf8" }).trim();
+    rmSync(join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    assert.throws(() => listTreeDirs(root, base, "apps/api"), /git couldn't list apps\/api/);
+    // Its parent is still read, and a path that isn't there is still absent.
+    assert.deepEqual(listTreeDirs(root, base, "apps"), ["api", "web", "worker"]);
+    assert.deepEqual(listTreeDirs(root, base, "apps/none"), []);
   });
 
   it("merges graphs: both names of a directory, the union of the dependencies", () => {

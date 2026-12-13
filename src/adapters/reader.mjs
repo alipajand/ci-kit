@@ -20,7 +20,17 @@
  * repository. Only a path with no link on it, whose file or directory isn't there, is absent.
  */
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { release } from "node:os";
 import { join, relative, sep } from "node:path";
 import { listTreeDirs, listTreeFiles, listTreeLinks, readBlobAtCommit } from "../github.mjs";
@@ -85,23 +95,26 @@ export const samePath = (a, b, platform = process.platform) =>
 /**
  * Whether `full`, a path below `top` (itself a real path), has no symbolic link, junction or mount
  * point on it below `top`, given `real`, its `realPath`: they must be the same path (`samePath`).
- * When they differ only in case, each part below `top` must also not be a link by `lstat`: a
+ * When they differ only in case, each part below `top` must also not be a link (`isLink`): a
  * case-insensitive file system answers with the case on disk, but so does a link whose target
- * differs only in case, which on a case-sensitive volume is another directory. A part that can't
- * be checked counts as a link.
+ * differs only in case, which on a case-sensitive volume is another directory. `real` must start
+ * with `top` exactly, since `top` is already canonical. A part is a link when `lstat` says so or
+ * when it isn't the file `stat` follows it to (device and inode): `lstat` doesn't report a
+ * junction to a `\\?\Volume{…}` path as a link (#140 review). A part that can't be checked counts
+ * as a link.
  */
 export function resolvesToItself(top, full, real, platform = process.platform) {
   if (real === full) {
     return true;
   }
-  if (!samePath(real, full, platform)) {
+  if (!samePath(real, full, platform) || !real.startsWith(top.endsWith(sep) ? top : top + sep)) {
     return false;
   }
   let at = top;
   for (const part of relative(top, full).split(sep)) {
     at = join(at, part);
     try {
-      if (lstatSync(at).isSymbolicLink()) {
+      if (isLink(at)) {
         return false;
       }
     } catch {
@@ -109,6 +122,20 @@ export function resolvesToItself(top, full, real, platform = process.platform) {
     }
   }
   return true;
+}
+
+/**
+ * Whether `path` is a link: `lstat` says so, or it isn't the file `stat` follows it to (device and
+ * inode), as for a junction `lstat` doesn't report. Throws when `stat` can't follow it, as for a
+ * dangling link of that kind; the callers count that as a link.
+ */
+function isLink(path) {
+  const own = lstatSync(path, EXACT);
+  if (own.isSymbolicLink()) {
+    return true;
+  }
+  const followed = statSync(path, EXACT);
+  return own.dev !== followed.dev || own.ino !== followed.ino;
 }
 
 // Exact device and inode numbers: a Number can round a large inode on Windows.
@@ -196,16 +223,23 @@ export function checkoutReader(root, { maxBytes = MAX_MANIFEST_BYTES } = {}) {
         let at = top;
         for (const part of path.split("/")) {
           at = join(at, part);
-          let stat;
           try {
-            stat = lstatSync(at);
+            lstatSync(at);
           } catch (walkError) {
             if (walkError.code === "ENOENT" || walkError.code === "ENOTDIR") {
               return null;
             }
             throw new Error(`can't read ${path} (${walkError.code ?? "error"})`);
           }
-          if (stat.isSymbolicLink()) {
+          // A part that is there but that stat can't follow, or follows elsewhere, is a link: a
+          // dangling junction lstat doesn't report is refused too, never absent (#140 review).
+          let linked;
+          try {
+            linked = isLink(at);
+          } catch {
+            linked = true;
+          }
+          if (linked) {
             throw new Error(`${path} is or passes through a symbolic link`);
           }
         }

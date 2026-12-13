@@ -572,8 +572,16 @@ export function listTreeLinks(root, sha, dir) {
 function listTree(root, sha, dir) {
   requireCommit(root, sha);
   const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;
-  if (gitRead(root, ["cat-file", "-e", tree]).status !== 0) {
-    return [];
+  if (dir) {
+    // Absent only when its parent tree, read whole, has no entry for it: a tree object the clone
+    // lacks (a partial clone whose fetch failed) throws instead of listing as empty (#140 review).
+    const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", dir]);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't list ${dir} at ${sha.slice(0, 9)}`);
+    }
+    if (!entry.stdout.split("\0").some((line) => line.endsWith(`\t${dir}`))) {
+      return [];
+    }
   }
   const listed = gitRead(root, ["ls-tree", "-z", tree]);
   if (listed.status !== 0) {

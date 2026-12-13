@@ -10,7 +10,13 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { O_NOFOLLOW_ANY, checkoutReader, noFollowAnyFlag, readCheckoutFile } from "../src/adapters/reader.mjs";
+import {
+  O_NOFOLLOW_ANY,
+  checkoutReader,
+  noFollowAnyFlag,
+  readCheckoutFile,
+  resolvesToItself,
+} from "../src/adapters/reader.mjs";
 
 const made = [];
 after(() => made.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
@@ -122,5 +128,40 @@ describe("the component reader's listings (#106, P6)", () => {
     assert.deepEqual(reader.listFiles("d"), ["x.json"]);
     assert.deepEqual(reader.listFiles(""), ["top.json"]);
     assert.deepEqual(reader.listDirs(""), ["d"]);
+  });
+});
+
+describe("a link lstat doesn't report, as for a junction to a volume GUID path (#140 review)", () => {
+  /** Runs `body` with `lstatSync` reporting the link at `link` as not a link, as Windows does for such a junction. */
+  const hidden = (link, body) =>
+    withWrapped(
+      "lstatSync",
+      (real) =>
+        (path, ...rest) => {
+          const stat = real(path, ...rest);
+          if (path === link) stat.isSymbolicLink = () => false;
+          return stat;
+        },
+      body
+    );
+
+  it("a case-only real path through it isn't the path itself", () => {
+    const root = temp();
+    fs.mkdirSync(join(root, "apps/a"), { recursive: true });
+    fs.symlinkSync(join(root, "apps"), join(root, "linked"));
+    const link = join(root, "linked");
+    const answer = hidden(link, () => resolvesToItself(root, join(link, "a"), join(root, "LINKED", "a"), "darwin"));
+    assert.equal(answer, false);
+  });
+
+  it("a dangling one is refused, not read as absent", () => {
+    const root = temp();
+    fs.mkdirSync(join(root, "apps"));
+    const link = join(root, "apps/gone");
+    fs.symlinkSync(join(root, "nowhere"), link);
+    assert.throws(
+      () => hidden(link, () => checkoutReader(root).read("apps/gone/package.json")),
+      /apps\/gone\/package\.json is or passes through a symbolic link/
+    );
   });
 });
