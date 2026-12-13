@@ -748,6 +748,15 @@ describe("ci-kit release verify and verify-upgrade", () => {
     assert.deepEqual(printed, [], "no document before a summary that failed");
   });
 
+  it("names the repository from a package.json over 1 MiB that release check accepts (#134 review)", async () => {
+    const root = withSigners();
+    const big = { version: "1.4.0", repository: "github:o/r", description: "x".repeat(1024 * 1024 + 10) };
+    writeFileSync(join(root, "package.json"), JSON.stringify(big));
+    const { code, text } = await run(["verify", "--tag", TAG, "--signers", "signers"], { root });
+    assert.equal(code, 0, text);
+    assert.match(text, /^ci-kit release verify v1\.4\.0 of o\/r: /m);
+  });
+
   it("exits 2 without a repository or a release tag", async () => {
     const none = await run(["verify", "--tag", TAG], { env: { GITHUB_REPOSITORY: "not a repo" } });
     assert.equal(none.code, 2);

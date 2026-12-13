@@ -18,12 +18,17 @@ const BLOCK = /^(\s*)(-\s+)?([^\s#'"][^#]*?:\s+|"[^"]*":\s+|'[^']*':\s+)?[|>][1-
 // `<owner>/<name>` or `<owner>/<name>/<path>`, then `@<ref>`.
 const ACTION_REF = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)((?:\/[A-Za-z0-9_.-]+)*)@(.+)$/;
 
-/** The workflow files under `root`, sorted: `.github/workflows/*.yml` and `*.yaml`. */
+/**
+ * The workflow names under `root`, sorted: every `.github/workflows/*.yml` and `*.yaml` entry that
+ * isn't a directory. A link, a FIFO or another entry that isn't a regular file is listed too, so
+ * the reader that reads it next refuses it and names it, instead of the entry being skipped
+ * unseen (#134 review).
+ */
 export function workflowFiles(root) {
   const dir = join(root, ".github/workflows");
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name))
+    .filter((entry) => !entry.isDirectory() && /\.ya?ml$/.test(entry.name))
     .map((entry) => `.github/workflows/${entry.name}`)
     .sort();
 }
