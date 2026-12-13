@@ -36,7 +36,7 @@ import { actorOf, appMappingOf, baseOf, objectsBetween, protectionOf, resultJobO
 import { classifyIdentity } from "./classify.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import { UNESTABLISHED, headCheck, nameWitness } from "./replay.mjs";
-import { gitBlobId, sha256, strictJsonProblem, taxonomyBinding } from "./grants.mjs";
+import { gitBlobId, sha256, strictJsonCheck, taxonomyBinding } from "./grants.mjs";
 import { allows, entriesIntersect, parseScope, scopeWithin } from "./scope.mjs";
 import { encodingOf, ignoreLinesFact } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
@@ -97,10 +97,10 @@ export function readClaim(path) {
   }
   // The parser's diagnostic can quote the file (a repeated key, a token JSON.parse shows): only
   // its offset is reported, so the error is the same whatever the file holds (#128 review).
-  const problem = strictJsonProblem(text);
+  const problem = strictJsonCheck(text);
   if (problem) {
-    const offset = /at offset (\d+)/.exec(problem)?.[1];
-    return { error: `the contract isn't strict JSON${offset === undefined ? "" : ` (at offset ${offset})`}` };
+    const { offset } = problem;
+    return { error: `the contract isn't strict JSON${offset === null ? "" : ` (at offset ${offset})`}` };
   }
   return { claim: JSON.parse(text) };
 }
@@ -757,6 +757,19 @@ export async function checkContribution({
       : { unknown: defaultRef === null ? "the default branch wasn't read" : "an unexpected branch tip" };
   } catch (error) {
     tip = { unknown: `${error?.status ?? "error"}` };
+  }
+  // The default branch can change after derive read it while the old branch keeps its tip: read the
+  // repository again, after the tip, and take the tip only when it still names the branch and the
+  // repository derive read (#128 review).
+  if (tip.sha !== undefined) {
+    try {
+      const again = await readers.grants.repository(repository);
+      if (again?.id !== context.governed?.repository?.id || again?.defaultBranch !== defaultRef) {
+        tip = { unknown: "the repository's default branch changed while it was read" };
+      }
+    } catch (error) {
+      tip = { unknown: `the repository couldn't be read again (${error?.status ?? "error"})` };
+    }
   }
   const freshness = freshnessOf(claim, {
     tip,
