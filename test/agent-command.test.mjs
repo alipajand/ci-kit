@@ -586,6 +586,25 @@ describe("ci-kit agent authorize", () => {
     assert.equal(await runs({ check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
     assert.deepEqual(await runs({ total_count: 0, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), []);
     assert.equal(await runs({ check_runs: [] }).checkRuns(REPO, "main", "ci-kit verify"), null);
+    // A record whose name can't be read makes the listing unreadable, not a run of another name
+    // (#128 review).
+    for (const record of [null, 7, { ...run, name: undefined }, { ...run, name: 5 }]) {
+      assert.equal(await runs({ total_count: 1, check_runs: [record] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    }
+    // Every page states its own count (#128 review): a later page without one, or with another,
+    // isn't completed by the first page's.
+    const paged = (second) =>
+      apiContextReader({
+        token: "t",
+        get: async (path) =>
+          /&page=1$/.test(path) ? { total_count: 100, check_runs: Array.from({ length: 100 }, () => run) } : second,
+      });
+    assert.equal(await paged({ check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(await paged({ total_count: 101, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(
+      (await paged({ total_count: 100, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify")).length,
+      100
+    );
     await assert.rejects(broken.checkRuns(REPO, MAIN, "ci-kit verify"));
     // Branch protection: a failed read, or a listing that isn't one, is unknown.
     assert.equal(await protectionOf(broken, REPO, "main"), "unknown");
