@@ -947,3 +947,273 @@ describe("ci-kit agent plan --check: pushes after the pull request opened (findi
     }
   });
 });
+
+// CodeRabbit's review of #128: each finding's regression, against the same injected readers.
+describe("ci-kit agent plan: CodeRabbit's review (#128)", () => {
+  const check = async (r, claim, options = {}, extra = {}) =>
+    checkContribution({
+      repository: REPO,
+      claim,
+      root: r.root,
+      env: {},
+      readers: readers(r, options),
+      loadGrants,
+      ...extra,
+    });
+  const redigest = (contract, change) => {
+    const copy = JSON.parse(JSON.stringify(contract));
+    change(copy);
+    copy.digest = digestOf(copy);
+    return copy;
+  };
+
+  it("refuses a file whose reported size is 0 once more than the limit has been read", () => {
+    // A stand-in file system: a regular file reported as empty that keeps supplying bytes, as
+    // /proc does. Only the guard after each read stops it.
+    let supplied = 0;
+    const fs = {
+      openSync: () => 3,
+      fstatSync: () => ({ isFile: () => true, size: 0 }),
+      readSync: (fd, buffer, offset, length) => {
+        const n = Math.min(length, 64 * 1024);
+        buffer.fill(0x20, offset, offset + n);
+        supplied += n;
+        return n;
+      },
+      closeSync: () => {},
+    };
+    assert.deepEqual(readBounded("/virtual/zero-size", { fs }), {
+      error: "/virtual/zero-size is larger than 1048576 bytes",
+    });
+    assert.ok(supplied > PLAN_FILE_LIMIT && supplied <= PLAN_FILE_LIMIT + 64 * 1024, String(supplied));
+  });
+
+  it("reports a contract that isn't strict JSON by offset only, never quoting it, in both commands", async () => {
+    const r = repository();
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-plan-"));
+    const file = join(dir, "dup.json");
+    writeFileSync(file, '{"leaked-key-name":1,"leaked-key-name":2}');
+    const bad = join(dir, "bad.json");
+    writeFileSync(bad, '{"leaked-token-text" 1}');
+    const run = (argv) => capture((io) => runAgent({ argv, env: {}, root: r.root, ...io }));
+    const findings = join(dir, "f.json");
+    writeFileSync(findings, "{}");
+    for (const path of [file, bad]) {
+      for (const argv of [
+        ["plan", "--repository", REPO, "--check", path],
+        ["findings", "import", "--tool", "ark", "--file", findings, "--contract", path, "--json"],
+      ]) {
+        const result = await run(argv);
+        assert.equal(result.code, 2, argv.join(" "));
+        assert.match(result.err, /the contract isn't strict JSON \(at offset \d+\)/);
+        assert.doesNotMatch(result.err, /leaked/);
+      }
+    }
+  });
+
+  it("lists an exact path's owning workspace and its dependents by name", async () => {
+    const config = JSON.stringify({
+      workflow: ".github/workflows/ci.yml",
+      workspaces: ["apps/*"],
+      jobs: { api: { paths: ["apps/api/**"] }, web: { paths: ["apps/web/**"] } },
+    });
+    const root = gitRepository({
+      "package.json": JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }),
+      "apps/api/package.json": JSON.stringify({ name: "api" }),
+      "apps/api/index.js": "export {};\n",
+      "apps/web/package.json": JSON.stringify({ name: "web", dependencies: { api: "*" } }),
+      ".github/workflows/ci.yml": WORKFLOW,
+      ".github/ci-kit.json": config,
+      ".github/CODEOWNERS": "* @acme\n",
+    });
+    const r = { root, M0: git(root, "rev-parse", "HEAD"), inside: git(root, "rev-parse", "HEAD") };
+    const grants = {
+      ...PLAN_GRANTS,
+      agents: [
+        { ...PLAN_GRANTS.agents[0], kinds: ["code"], local: { allow: ["apps/**"] }, remote: { allow: ["apps/**"] } },
+      ],
+    };
+    const { document } = await plan(r, { grants }, { issue: 1, kind: "code", scope: ["apps/api/index.js"] });
+    assert.deepEqual(document.problems, []);
+    assert.deepEqual(document.contract.affected, { workspaces: ["api", "web"], components: [], uncertain: false });
+  });
+
+  it("lists every configured job for full verification when the graph can't be read, and none without a config", async () => {
+    // A config that declares workspaces, and a clone that doesn't hold the base: the config is read
+    // through the API, the graph can't be read from the clone.
+    const withWorkspaces = JSON.stringify({ ...JSON.parse(CONFIG), workspaces: ["apps/*"], alwaysRun: ["lint"] });
+    const source = gitRepository({
+      "docs/guide.md": "# Guide\n",
+      "apps/api/package.json": JSON.stringify({ name: "api" }),
+      ".github/workflows/ci.yml": WORKFLOW,
+      ".github/ci-kit.json": withWorkspaces,
+      ".github/CODEOWNERS": "* @acme\n",
+    });
+    const r = { root: source, M0: git(source, "rev-parse", "HEAD") };
+    const empty = gitRepository({ "x.txt": "x\n" });
+    const graphless = await planContribution({
+      repository: REPO,
+      task: TASK,
+      root: empty,
+      env: {},
+      readers: readers(r, { tip: r.M0 }),
+      loadGrants,
+    });
+    const required = graphless.document.contract.verification.required;
+    assert.deepEqual(
+      [required.mode, required.basis, required.jobs, required.alwaysRun],
+      ["full", "full", ["docs", "test"], ["lint"]]
+    );
+    assert.ok(graphless.document.notes.some((n) => /can't read the base's graph/.test(n)));
+    // No config at the base: no job can be named, so the contract isn't accepted with none listed.
+    const bare = gitRepository({
+      "docs/guide.md": "# Guide\n",
+      ".github/workflows/ci.yml": WORKFLOW,
+      ".github/CODEOWNERS": "* @acme\n",
+    });
+    const b = { root: bare, M0: git(bare, "rev-parse", "HEAD") };
+    const configless = await plan(b, { tip: b.M0 });
+    assert.equal(configless.exit, 1);
+    assert.deepEqual(configless.document.contract.verification.required.jobs, []);
+    assert.ok(
+      configless.document.problems.includes(
+        "the base's config wasn't read, so the jobs full verification runs can't be listed"
+      ),
+      configless.document.problems.join("; ")
+    );
+  });
+
+  it("names the grants' own always-denied entries a directory entry could reach in its exclusions", async () => {
+    const r = repository();
+    const grants = { ...PLAN_GRANTS, alwaysDenied: ["DOCS/Private.md", "src/secret/**", "**/*.pem"] };
+    const { document } = await plan(r, { grants });
+    assert.deepEqual(document.problems, []);
+    for (const text of ["docs/private.md", "**/*.pem"]) assert.ok(document.contract.exclusions.includes(text), text);
+    assert.ok(!document.contract.exclusions.includes("src/secret/**"));
+  });
+
+  it("answers a base workflow that isn't UTF-8 as unknown policy paths, not an error", async () => {
+    const bad = Buffer.concat([Buffer.from(WORKFLOW), Buffer.from("# \xff\n", "latin1")]);
+    const root = gitRepository({
+      "docs/guide.md": "# Guide\n",
+      ".github/workflows/ci.yml": bad,
+      ".github/ci-kit.json": CONFIG,
+      ".github/CODEOWNERS": "* @acme\n",
+    });
+    const r = { root, M0: git(root, "rev-parse", "HEAD") };
+    const { exit, document } = await plan(r, { tip: r.M0 });
+    assert.equal(exit, 1);
+    assert.deepEqual(document.contract.exclusions, ["**"]);
+    assert.ok(
+      document.notes.some((n) => /isn't UTF-8/.test(n)),
+      document.notes.join("; ")
+    );
+  });
+
+  it("checks a branchless contract's change as the local draft it plans", async () => {
+    const r = repository();
+    const { exit: planned, document: made } = await plan(r, {}, { ...TASK, branch: undefined });
+    assert.equal(planned, 0, made.problems.join("; "));
+    assert.deepEqual(
+      made.contract.capabilities.map((c) => c.action),
+      ["draft.local"]
+    );
+    const { exit, document } = await check(r, made.contract, {}, { head: r.inside });
+    assert.deepEqual(document.problems, []);
+    assert.equal(exit, 0);
+    const outside = await check(r, made.contract, {}, { head: r.outside });
+    assert.equal(outside.exit, 1);
+    assert.ok(outside.document.problems.some((p) => /the change is denied/.test(p)));
+  });
+
+  it("reads an explicit findings: null as malformed, raising review without changing the verdict", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const { exit, document } = await check(r, { ...contract, findings: null });
+    assert.deepEqual([exit, document.consistency], [0, "consistent"]);
+    assert.deepEqual(document.findings, { count: 0, review: true, verification: "none", malformed: 1 });
+    const omitted = { ...contract };
+    delete omitted.findings;
+    assert.deepEqual((await check(r, omitted)).document.findings, {
+      count: 0,
+      review: false,
+      verification: "none",
+      malformed: 0,
+    });
+  });
+
+  it("is stale for a contract on another branch than the default, whatever that branch's tip is", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    const elsewhere = redigest(contract, (c) => (c.base.ref = "other"));
+    const { exit, document } = await check(r, elsewhere);
+    assert.equal(exit, 1);
+    assert.equal(document.freshness, "stale");
+    assert.ok(
+      document.problems.some((p) => /isn't the default branch now/.test(p)),
+      document.problems.join("; ")
+    );
+    // The default branch renamed since the contract: the grants and the tip are read at the new one.
+    const renamed = await checkContribution({
+      repository: REPO,
+      claim: contract,
+      root: r.root,
+      env: {},
+      readers: {
+        ...readers(r),
+        grants: grantsReader({ base: r.M0, grants: PLAN_GRANTS, defaultBranch: () => "trunk" }),
+      },
+      loadGrants,
+    });
+    assert.equal(renamed.document.freshness, "stale");
+    assert.ok(renamed.document.problems.some((p) => /isn't the default branch now/.test(p)));
+  });
+
+  it("decides an App's capabilities only once its grants entry's mapping is confirmed through GitHub", async () => {
+    const r = repository();
+    const APP = { appId: 77, appSlug: "docs-bot", botUserId: 7700 };
+    const grants = {
+      ...PLAN_GRANTS,
+      agents: [{ ...PLAN_GRANTS.agents[0], id: "docs-bot", identity: { type: "app", ...APP } }],
+    };
+    const { contract } = (await plan(r)).document;
+    const claim = redigest(contract, (c) => (c.agent.identity = { type: "app", id: APP.appId, authenticated: true }));
+    const pull = {
+      author: { id: APP.botUserId, type: "Bot", login: "docs-bot[bot]" },
+      app: { appId: APP.appId },
+      base: { ref: "main" },
+      head: { sha: r.inside, ref: BRANCH, repositoryId: REPO_ID },
+      sameRepository: true,
+      body: "ci-kit-kind: documentation\n",
+      labels: ["ci-kit/kind:documentation"],
+    };
+    const at = (bot) => {
+      const injected = readers(r, { grants, pull });
+      injected.context = {
+        ...injected.context,
+        app: async () => ({ id: APP.appId }),
+        botUser: async () => bot,
+      };
+      return checkContribution({
+        repository: REPO,
+        claim,
+        root: r.root,
+        env: {},
+        readers: injected,
+        loadGrants,
+        head: r.inside,
+        number: 9,
+        assumptions: ASSUMED,
+      });
+    };
+    const verified = await at({ type: "Bot", id: APP.botUserId });
+    assert.ok(!verified.document.notes.some((n) => /identity is unknown/.test(n)), verified.document.notes.join("; "));
+    assert.ok(!verified.document.problems.some((p) => / is denied: /.test(p)), verified.document.problems.join("; "));
+    const mismatched = await at({ type: "Bot", id: APP.botUserId + 1 });
+    assert.ok(
+      mismatched.document.notes.includes("the identity is unknown: the App's mapping in the grants isn't GitHub's")
+    );
+    assert.ok(mismatched.document.problems.includes("the identity is unknown, so no capability can be decided for it"));
+    assert.equal(mismatched.exit, 1);
+  });
+});

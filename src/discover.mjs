@@ -1868,6 +1868,8 @@ export function isDependencyFile(path) {
     READ_BY_EXTENSION.test(name) ||
     DOTNET_PROJECT.test(name) ||
     name === ".terraform.lock.hcl" ||
+    // .NET's central package management: every project's package versions (the adapter's evidence).
+    name === "Directory.Packages.props" ||
     name === "Pipfile" ||
     /^requirements[^/]*\.txt$/.test(name)
   );

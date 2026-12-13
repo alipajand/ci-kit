@@ -299,33 +299,9 @@
           }
         },
         "evidence": {
-          "description": "Derived, and empty in this version: a contract carries no check's result. agent plan --check --evidence reports each document's levels in its own document (schema/ci-kit.agent-plan.v1.json), and a contract claiming any is inconsistent. The item shape is kept for a later version.",
+          "description": "Derived, and empty in this version: a contract carries no check's result, so no item is valid. agent plan --check --evidence reports each document's levels in its own document (schema/ci-kit.agent-plan.v1.json), and a contract claiming any is inconsistent.",
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["contract", "digest", "consistency", "execution", "provenance"],
-            "additionalProperties": false,
-            "properties": {
-              "contract": {
-                "const": "ci-kit.evidence/v1"
-              },
-              "digest": {
-                "$ref": "#/$defs/digest"
-              },
-              "consistency": {
-                "enum": ["pass", "fail", "unknown"]
-              },
-              "execution": {
-                "enum": ["observed", "not-observed", "unknown"]
-              },
-              "provenance": {
-                "enum": ["authenticated", "unknown"]
-              },
-              "claim": {
-                "type": "string"
-              }
-            }
-          }
+          "items": false
         },
         "recomputation": {
           "description": "Derived, and not-active in this version: a contract carries no check's result. agent plan --check reports the verifier's recomputation on the head (level 5: the pinned verifier App's check run, counted only when its external_id records exactly base.sha, #112) in its own document.",
@@ -406,9 +382,13 @@
           "enum": ["agent", "model", "person"]
         },
         "steps": {
+          "description": "At most 50 steps, each at most 2,000 characters (code points), with no control, line-break, bidirectional, invisible or tag character: the bounds --check holds the plan to.",
           "type": "array",
+          "maxItems": 50,
           "items": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 2000,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff\\u{e0000}-\\u{e007f}]*$"
           }
         }
       }
@@ -417,9 +397,8 @@
       "description": "Asserted. Imported tool results; a finding can add review or verification, none can remove either.",
       "type": "array",
       "items": {
-        "description": "An imported finding, as schema/ci-kit.agent-findings.v1.json defines it ($defs/finding).",
-        "type": "object",
-        "required": ["tool", "format", "digest", "id", "severity", "path", "text", "raises"]
+        "description": "An imported finding, as schema/ci-kit.agent-findings.v1.json defines it ($defs/finding). --check reads a malformed one as raising review; the schema rejects it.",
+        "$ref": "ci-kit.agent-findings.v1.json#/$defs/finding"
       }
     },
     "drafts": {

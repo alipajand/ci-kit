@@ -143,6 +143,32 @@ describe("agent contribution: the contract", () => {
     assert.match(planProblems({ provenance: "robot", steps: [] })[0], /provenance/);
     assert.match(planProblems({ steps: "x" })[0], /isn't an object/);
   });
+
+  // #128 review: the schema requires a plan, and counts a step's characters as code points.
+  it("rejects a contract with no plan, and holds the plan to the schema's bounds and unit", () => {
+    assert.deepEqual(planProblems(undefined), ["the contract has no plan"]);
+    assert.deepEqual(planProblems({ provenance: "agent", steps: [] }), []);
+    const recomputed = contract();
+    const planless = { ...recomputed };
+    delete planless.plan;
+    assert.deepEqual(differences(planless, recomputed), [{ pointer: "/plan", reason: "the contract has no plan" }]);
+    const schema = loadSchema("ci-kit.contribution.v1.json");
+    assert.ok(validate(planless, schema).some((p) => p.message === "must have plan"));
+    // 2,000 astral characters are 4,000 UTF-16 units and 2,000 code points: within both validators.
+    const wide = { provenance: "agent", steps: ["\u{1f600}".repeat(PLAN_LIMITS.stepLength)] };
+    assert.deepEqual(planProblems(wide), []);
+    assert.deepEqual(validate({ ...recomputed, plan: wide }, schema), []);
+    for (const plan of [
+      { provenance: "agent", steps: Array(PLAN_LIMITS.steps + 1).fill("x") },
+      { provenance: "agent", steps: ["x".repeat(PLAN_LIMITS.stepLength + 1)] },
+      { provenance: "agent", steps: ["a\u202eb"] },
+      { provenance: "agent", steps: ["a\u{e0041}b"] },
+      { provenance: "agent", steps: ["a\nb"] },
+    ]) {
+      assert.notDeepEqual(planProblems(plan), [], JSON.stringify(plan).slice(0, 60));
+      assert.notDeepEqual(validate({ ...recomputed, plan }, schema), [], JSON.stringify(plan).slice(0, 60));
+    }
+  });
 });
 
 describe("agent contribution: freshness, read from the API", () => {
@@ -179,6 +205,18 @@ describe("agent contribution: freshness, read from the API", () => {
       assert.match(result.reasons.join("; "), reason);
     }
   });
+  // #128 review: the binding derive read the grants at, the default branch and the repository id.
+  it("is stale for a contract on another branch or repository than the binding read now, unknown unread", () => {
+    const fresh = { tip: { sha: BASE }, policies: POLICIES };
+    assert.equal(freshnessOf(claim, { ...fresh, binding: { ref: "develop", repositoryId: 42 } }).freshness, "fresh");
+    const renamed = freshnessOf(claim, { ...fresh, binding: { ref: "trunk", repositoryId: 42 } });
+    assert.deepEqual(renamed, { freshness: "stale", reasons: ["the contract's base isn't the default branch now"] });
+    const moved = freshnessOf(claim, { ...fresh, binding: { ref: "develop", repositoryId: 43 } });
+    assert.deepEqual(moved, { freshness: "stale", reasons: ["the contract is for another repository id"] });
+    const unread = freshnessOf(claim, { ...fresh, binding: { ref: null, repositoryId: null } });
+    assert.equal(unread.freshness, "unknown");
+  });
+
   it("is unknown when the tip, the policies or the pull request weren't read, never fresh", () => {
     assert.equal(freshnessOf(claim, { tip: { unknown: "403" }, policies: POLICIES }).freshness, "unknown");
     assert.equal(freshnessOf(claim, { tip: undefined, policies: POLICIES }).freshness, "unknown");
@@ -232,20 +270,31 @@ describe("agent contribution: the verifier's recomputation, bound to the base (#
   it("property: only an exact base binding of the pinned App's completed run is pass or fail", () => {
     const hex = fc.stringMatching(/^[0-9a-f]{40}$/);
     fc.assert(
+      // The generated base is the one bound to (#128 review): the run records that base, another
+      // valid commit's, text that isn't a binding, or nothing.
       fc.property(
         hex,
-        fc.option(fc.oneof(hex.map(verifiedBaseId), fc.string())),
+        hex,
+        fc.constantFrom("matching", "other", "text", "none"),
+        fc.string(),
         fc.constantFrom("success", "failure", "neutral"),
         fc.constantFrom(APP, APP + 1),
-        (base, external, conclusion, app) => {
+        (base, other, recorded, text, conclusion, app) => {
+          const external = {
+            matching: verifiedBaseId(base),
+            other: verifiedBaseId(other),
+            text,
+            none: null,
+          }[recorded];
           const result = recomputationFor([run({ external_id: external, conclusion, app: { id: app } })], {
-            baseSha: BASE,
+            baseSha: base,
             appId: APP,
           }).result;
-          const bound = app === APP && external === verifiedBaseId(BASE);
+          const bound = app === APP && external === verifiedBaseId(base);
+          if (recorded === "matching") assert.equal(bound, app === APP);
+          if (recorded === "other" && other !== base) assert.equal(bound, false);
           if (!bound) assert.equal(result, "unknown");
           else assert.equal(result, { success: "pass", failure: "fail", neutral: "unknown" }[conclusion]);
-          void base;
         }
       ),
       { numRuns: 300 }
@@ -336,5 +385,77 @@ describe("agent contribution: the --check verdict", () => {
     assert.equal(checkVerdict({ ...base, require: { provenance: true } }).ok, false);
     const observed = [{ consistency: "fail", execution: "observed", provenance: "unknown" }];
     assert.equal(checkVerdict({ ...base, evidence: observed, require: { execution: true } }).ok, false);
+  });
+});
+
+// CodeRabbit's review of #128: the published schemas hold what --check holds.
+describe("agent contribution: the published schemas (#128 review)", () => {
+  const schema = loadSchema("ci-kit.contribution.v1.json");
+  const evidence = {
+    contract: "ci-kit.evidence/v1",
+    digest: `sha256:${"a".repeat(64)}`,
+    consistency: "pass",
+    execution: "observed",
+    provenance: "authenticated",
+  };
+
+  it("accepts only an empty evidence list in a contract", () => {
+    const built = contract();
+    assert.deepEqual(validate(built, schema), []);
+    const claimed = JSON.parse(JSON.stringify(built));
+    claimed.verification.evidence = [evidence];
+    assert.deepEqual(
+      validate(claimed, schema).map((p) => p.pointer),
+      ["/verification/evidence/0"]
+    );
+  });
+
+  it("holds an embedded finding to the standalone finding schema", () => {
+    const finding = {
+      tool: "ark",
+      format: "agent-readiness-kit/1.0.0",
+      digest: `sha256:${"b".repeat(64)}`,
+      id: "instructions",
+      severity: "low",
+      path: null,
+      text: "no lint command",
+      raises: { review: false, verification: "none" },
+    };
+    assert.deepEqual(validate(contract({ findings: [finding] }), schema), []);
+    const odd = validate(contract({ findings: [{ ...finding, severity: 42 }] }), schema);
+    assert.deepEqual(
+      odd.map((p) => p.pointer),
+      ["/findings/0/severity"]
+    );
+    assert.notDeepEqual(validate(contract({ findings: [{ ...finding, extra: 1 }] }), schema), []);
+  });
+
+  it("requires a passing check's results and binding, and keeps a sparse failure valid", () => {
+    const plan = loadSchema("ci-kit.agent-plan.v1.json");
+    const passing = {
+      version: "ci-kit.agent-plan/v1",
+      ok: true,
+      command: "check",
+      consistency: "consistent",
+      freshness: "fresh",
+      recomputation: "not-active",
+      evidence: [],
+      checked: { base: BASE, head: null, pullRequest: null },
+      findings: { count: 0, review: false, verification: "none", malformed: 0 },
+      problems: [],
+      notes: [],
+    };
+    assert.deepEqual(validate(passing, plan), []);
+    const bare = { version: "ci-kit.agent-plan/v1", ok: true, command: "check", problems: [], notes: [] };
+    assert.notDeepEqual(validate(bare, plan), []);
+    const unbound = { ...passing };
+    delete unbound.checked;
+    assert.notDeepEqual(validate(unbound, plan), []);
+    assert.notDeepEqual(validate({ ...passing, freshness: "unknown" }, plan), []);
+    assert.notDeepEqual(validate({ ...passing, recomputation: "unknown" }, plan), []);
+    assert.deepEqual(validate({ ...bare, ok: false, problems: ["the grants are unreadable"] }, plan), []);
+    assert.deepEqual(validate({ ...bare, command: "plan", ok: false }, plan), []);
+    assert.notDeepEqual(validate({ ...bare, command: "plan" }, plan), [], "an accepted plan carries its contract");
+    assert.deepEqual(validate({ ...bare, command: "plan", contract: contract() }, plan), []);
   });
 });

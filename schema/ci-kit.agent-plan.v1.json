@@ -2,9 +2,31 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-plan.v1.json",
   "title": "ci-kit agent plan --json, version 1",
-  "description": "Unreleased, R14. The document `ci-kit agent plan` prints: the contribution contract for a task (command plan), or the results of `--check` on a submitted contract (command check), with consistency, freshness, the verifier's recomputation and each evidence document's levels as independent results. ok is false on any problem; for --check it is false when freshness is stale or unknown. Additive changes stay in version 1.",
+  "description": "Unreleased, R14. The document `ci-kit agent plan` prints: the contribution contract for a task (command plan), or the results of `--check` on a submitted contract (command check), with consistency, freshness, the verifier's recomputation and each evidence document's levels as independent results. ok is false on any problem; for --check it is false when freshness is stale or unknown. A passing check carries every result and `checked`; an accepted plan carries its contract. Additive changes stay in version 1.",
   "type": "object",
   "required": ["version", "ok", "command", "problems", "notes"],
+  "anyOf": [
+    {
+      "description": "Not ok: a rejected contract, a failed check, or an error that stopped either, which can leave out what it didn't establish.",
+      "properties": { "ok": { "const": false } }
+    },
+    {
+      "description": "An accepted contract (command plan, ok).",
+      "properties": { "ok": { "const": true }, "command": { "const": "plan" }, "contract": { "type": "object" } },
+      "required": ["contract"]
+    },
+    {
+      "description": "A check that passed (command check, ok): every result it reports, and what it evaluated, so a consumer can bind it to that base, head and pull request (#128 review). It passes only consistent and fresh, with no failed or unknown recomputation.",
+      "properties": {
+        "ok": { "const": true },
+        "command": { "const": "check" },
+        "consistency": { "const": "consistent" },
+        "freshness": { "const": "fresh" },
+        "recomputation": { "enum": ["pass", "not-active"] }
+      },
+      "required": ["consistency", "freshness", "recomputation", "evidence", "checked", "findings"]
+    }
+  ],
   "additionalProperties": false,
   "properties": {
     "version": { "const": "ci-kit.agent-plan/v1" },
