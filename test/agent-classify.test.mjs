@@ -35,6 +35,21 @@ const role = (subject, options = {}) =>
   classifyIdentity(subject, { current, history: history(), mappings: mapped, ...options }).role;
 
 describe("agent classify: one identity", () => {
+  // A deleted account's events are shown as GitHub's `ghost` User (id 10137). A deleted agent
+  // machine user would otherwise read as a person, so it is unknown, whatever the source.
+  it("classifies GitHub's deleted-account placeholder as unknown, never a person", () => {
+    for (const via of ["activity-actor", "timeline-actor", "pull-request-author", "commit-author"]) {
+      const answer = classifyIdentity(
+        { via, type: "User", id: 10137, login: "ghost" },
+        { current, history: history(), mappings: mapped }
+      );
+      assert.equal(answer.role, "unknown", via);
+      assert.match(answer.reason, /deleted account/);
+    }
+    // An App's id is another namespace: App 10137 isn't the placeholder.
+    assert.equal(role({ via: "pull-request-app", appId: 10137 }), "agent-unmatched");
+  });
+
   // #122 review: an account a conflicting App named only in some version is never a person's.
   it("never classifies an account a conflicting App named in any version as a person's", () => {
     const app = { type: "app", appId: 6000, appSlug: "moved-bot", botUserId: 60001 };

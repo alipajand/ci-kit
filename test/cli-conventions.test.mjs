@@ -53,8 +53,12 @@ describe("cli conventions", () => {
   });
 
   it("names a contract and a schema for every convention command", () => {
-    for (const { name, contracts = [name] } of CONVENTION_COMMANDS) {
+    for (const { name, contracts = [name], labels = [`ci-kit ${name}`] } of CONVENTION_COMMANDS) {
       assert.equal(contracts[0], name);
+      // docs/COMPATIBILITY.md names each contract's command line by its label (CodeRabbit, #126).
+      assert.equal(labels.length, contracts.length, name);
+      assert.equal(labels[0], `ci-kit ${name}`);
+      for (const label of labels) assert.ok(label.startsWith(`ci-kit ${name}`), label);
       for (const contract of contracts) {
         const schema = loadSchema(schemaOf(contract));
         assert.equal(schema.properties.version.const, contractOf(contract));

@@ -3,9 +3,11 @@
 // with the shapes src/agent/grants.mjs, src/agent/context.mjs and src/agent/activity.mjs give.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { after } from "node:test";
 import { gitBlobId } from "../src/agent/grants.mjs";
+import { isPlainBranch } from "../src/github.mjs";
 import { gitRepository } from "./cli-helpers.mjs";
 
 export const bytes = (text) => new TextEncoder().encode(text);
@@ -44,30 +46,41 @@ export const git = (root, ...args) =>
     env: GIT_ENV,
     encoding: "utf8",
   }).trim();
-export function commit(root, files, message) {
+export function commit(root, files, message, executable = []) {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);
   }
+  for (const path of executable) chmodSync(join(root, path), 0o755);
   git(root, "add", "-A");
+  // The mode committed is the one given, whatever core.fileMode says about the worktree.
+  for (const path of executable) git(root, "update-index", "--chmod=+x", "--", path);
   git(root, "commit", "-qm", message);
   return git(root, "rev-parse", "HEAD");
 }
 
 /**
  * The clone: main's first commit (M0), then the agent's branch with two commits (C1, C2). `second`
- * is what C2 writes; `advance`, when given, is a later main commit (M1) on top of M0.
+ * is what C2 writes, with the paths in `executable` committed as executable; `advance`, when
+ * given, is a later main commit (M1) on top of M0.
  */
-export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null } = {}) {
+// Every scenario's clone, removed when the importing file's tests end, whatever they did (#126 review).
+const clones = [];
+after(() => {
+  for (const root of clones) rmSync(root, { recursive: true, force: true });
+});
+
+export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null, executable = [] } = {}) {
   const root = gitRepository({
     "README.md": "# app\n",
     "docs/guide.md": "# Guide\n",
     ".github/workflows/ci.yml": WORKFLOW,
   });
+  clones.push(root);
   const M0 = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-qc", BRANCH);
   const C1 = commit(root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "one");
-  const C2 = commit(root, second, "two");
+  const C2 = commit(root, second, "two", executable);
   let M1 = null;
   if (advance) {
     git(root, "switch", "-q", "main");
@@ -77,11 +90,18 @@ export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, ad
 }
 
 /** The grants reads: the repository, the pull request's base, the file, and its history. */
-export function grantsReader({ base, grants = GRANTS, fileError = null, older = {}, listing = null }) {
+export function grantsReader({
+  base,
+  grants = GRANTS,
+  fileError = null,
+  older = {},
+  listing = null,
+  defaultBranch = () => "main",
+}) {
   const data = bytes(JSON.stringify(grants));
   return {
     async repository(name) {
-      return { id: REPO_ID, fullName: name, defaultBranch: "main" };
+      return { id: REPO_ID, fullName: name, defaultBranch: defaultBranch() };
     },
     async branchTip() {
       return base;
@@ -105,9 +125,11 @@ export function grantsReader({ base, grants = GRANTS, fileError = null, older = 
 }
 
 /** The context reads: protection by branch, App mappings, and the base's workflow files. */
-export function contextReader({ protectedBranches = { main: true }, apps = {} } = {}) {
+export function contextReader({ protectedBranches = { main: true }, apps = {}, absent = [] } = {}) {
   return {
+    // A branch that doesn't exist is a 404, as the real reader answers it (#127 review).
     async branch(repository, name) {
+      if (absent.includes(name)) return { exists: false };
       return { exists: true, protected: protectedBranches[name] === true };
     },
     async branchRules() {
@@ -208,19 +230,29 @@ export function activityReader(c, overrides = {}) {
       return answers.repository;
     },
     async activity(repository, { ref = null } = {}) {
+      if (overrides.strictBranches === true && ref !== null && !isPlainBranch(ref.slice(11))) {
+        throw new Error("refusing a ref that isn't a plain branch ref");
+      }
       reads.push(["activity", ref]);
       if (ref === null) return answers.repositoryActivity;
       return ref === "refs/heads/main" ? answers.mainActivity : answers.branchActivity;
     },
-    async pullsForHead() {
-      return answers.pulls;
+    // `pullsAgain`, when given, answers every listing after the first.
+    async pullsForHead(repository, branch) {
+      reads.push(["pulls", branch]);
+      const first = reads.filter(([what]) => what === "pulls").length === 1;
+      return first || answers.pullsAgain === undefined ? answers.pulls : answers.pullsAgain;
     },
-    async pullRequest() {
-      return answers.pullRequest ?? { status: "complete", pull };
+    async pullRequest(repository, number) {
+      reads.push(["pullRequest", number]);
+      // Each pull request's own detail: the audited one's, or another's as the listing has it.
+      const listedOne = number === pull.number ? undefined : answers.pulls?.pulls?.find((p) => p.number === number);
+      return answers.pullRequestOf?.(number) ?? answers.pullRequest ?? { status: "complete", pull: listedOne ?? pull };
     },
     async timeline(repository, number) {
       reads.push(["timeline", number]);
-      return answers.timeline;
+      // `timelines`, when given, answers per pull request (#126 review).
+      return answers.timelines?.[number] ?? answers.timeline;
     },
     async pullCommits() {
       return answers.commits;
@@ -248,6 +280,8 @@ export function activityReader(c, overrides = {}) {
       }
     },
     async head(repository, branch) {
+      if (overrides.strictBranches === true && !isPlainBranch(branch))
+        throw new Error("refusing a branch name that isn't plain");
       reads.push(["head", branch]);
       const sha = answers.heads[branch];
       return typeof sha === "string" ? { sha } : (sha ?? { absent: true });
