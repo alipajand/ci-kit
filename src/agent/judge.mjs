@@ -8,6 +8,10 @@
  * from, so revalidation can tell which pull request or branch a blocking decision is about.
  */
 
+import { isPlainBranch } from "../github.mjs";
+
+/** Whether a branch name is one the readers read by name (src/github.mjs `isPlainBranch`). */
+export const plainBranch = (name) => isPlainBranch(name);
 import { commitOf, objectsBetween, protectionOf } from "./context.mjs";
 import { creationBaseline, evaluations, pullsAt } from "./replay.mjs";
 
@@ -23,36 +27,76 @@ export function decisionOf(record) {
 }
 
 /**
+ * A deny the evaluator reached before its kind step (no grant, a capability not granted, a
+ * never-grantable action), which no kind could change. Asked with no kind when the declarations
+ * aren't established, it stands; anything else from that call doesn't (#126 review).
+ */
+export function kindFreeDeny(record) {
+  return record.decision !== "allow" && record.reason !== "context-unknown" && record.step < 7;
+}
+
+/** The kind an agent's merge is evaluated with: none, since `pr.merge` is a hard deny no kind changes. */
+const NO_KIND = Object.freeze({ status: "complete", kind: null, reason: null });
+
+/**
  * Every decision for `event`, in the order `evaluations` gives them: `[{ decision, event,
  * evaluation }]`, where `decision` is the document's form (event, action, actor, decision, reason,
- * withinCurrentGrant, authorization). `actorOf(event)` is the evaluator's actor or null;
- * `authorOf(pullNumber)` is a pull request's opener as a target fact.
+ * withinCurrentGrant, authorization, and `kindFrom` on a push's `branch.push-draft`).
+ * `actorOf(event)` is the evaluator's actor or null; `authorOf(pullNumber)` is a pull request's
+ * opener as a target fact, and `openerRoleOf(pullNumber)`, when given, its classified role: a
+ * pull request whose opener couldn't be classified, or isn't listed, has every `pr.update-draft`
+ * `unknown`, since whether this agent opened it isn't established (#126 review).
+ * `kindOf(pullNumber)` is the declared kind an evaluation of that pull request is bound to: null
+ * for the caller's own kind (the one `evaluate` uses by default), else that pull request's
+ * declarations as `declaredKind` gives them (`{ status, kind, reason }`). A `deny` declaration is a
+ * deny, one that isn't `complete` is `unknown`, and a complete one is `evaluate`'s fifth argument
+ * (#126 review). `pushKindOf(event)`, when given, is a push's or a creation's kind for its
+ * `branch.push-draft` (`pushKind` below). An agent's merge reads no kind.
+ *
+ * The draft state of an opening is decided first: one that can't be established is `unknown`,
+ * and a non-draft opening is a deny whoever's grant it is, before the actor, the kind or the
+ * objects are looked at, as is an agent's push to a pull request already marked ready. One event's evaluations name the same objects (a push's
+ * `branch.push-draft` and each `pr.update-draft`), so they are resolved once per event, while each
+ * evaluation is still its own evaluator call (#126 review).
  */
-export async function judgeEvent(event, { context, resolve, evaluate, actorOf, authorOf }) {
+export async function judgeEvent(
+  event,
+  { context, resolve, evaluate, actorOf, authorOf, openerRoleOf, kindOf = () => null, pushKindOf }
+) {
   const actor = actorOf(event);
   const where = event.kind === "opening" ? { pull: event.pull.number } : { entry: event.entry.id };
+  const resolved = new Map();
+  const objectsOf = (descriptor) => {
+    const key = JSON.stringify(descriptor);
+    if (!resolved.has(key)) resolved.set(key, resolve(descriptor));
+    return resolved.get(key);
+  };
+  const pushKind =
+    pushKindOf !== undefined && (event.kind === "push" || event.kind === "creation") ? pushKindOf(event) : null;
   const results = [];
   for (const evaluation of evaluations(event, context)) {
+    const branchPush = pushKind !== null && evaluation.action === "branch.push-draft";
     const shown = {
-      event: { kind: event.kind, ...where },
+      // A per-pull-request outcome names its pull request, whatever stops it (#126 review).
+      event: {
+        kind: event.kind,
+        ...where,
+        ...(where.pull === undefined && Number.isInteger(evaluation.pull) ? { pull: evaluation.pull } : {}),
+      },
       action: evaluation.action ?? null,
       actor: { role: event.role.role, entry: event.role.entry ?? null },
+      ...(branchPush ? { kindFrom: pushKind.from } : {}),
     };
     const push = (decision) => results.push({ decision: { ...shown, ...decision }, event, evaluation });
     if (evaluation.status === "unknown") {
       push({ decision: "unknown", reason: evaluation.reason, withinCurrentGrant: null, authorization: null });
       continue;
     }
-    if (actor === null) {
-      push({
-        decision: "unknown",
-        reason: "the agent identity matches no single entry",
-        withinCurrentGrant: null,
-        authorization: null,
-      });
-      continue;
-    }
-    if (evaluation.action === "pr.open-draft" && evaluation.target.requestedDraft === "unknown") {
+    // replay establishes the opening's draft state from its draft history and is unknown
+    // otherwise; anything but a boolean here is still unknown, never a deny or an allow. A
+    // non-draft opening is an agent's deny whoever's grant it is, so it is decided before the
+    // actor, the kind or the objects are (#126 review).
+    if (evaluation.action === "pr.open-draft" && typeof evaluation.target.requestedDraft !== "boolean") {
       push({
         decision: "unknown",
         reason: "the pull request's draft state at its opening can't be established",
@@ -70,10 +114,84 @@ export async function judgeEvent(event, { context, resolve, evaluate, actorOf, a
       });
       continue;
     }
-    const objects = await resolve(evaluation.objects);
+    // Likewise an agent's push to a pull request already marked ready: a deny whatever the grant
+    // or the kind, so a declaration that changed between reads can't hide it. replay gives an
+    // update only with its draft state at the push established (#126 review).
+    if (evaluation.action === "pr.update-draft" && evaluation.target.draft === false) {
+      push({
+        decision: "deny",
+        reason: `an agent pushed to pull request #${evaluation.pull} after it was marked ready`,
+        withinCurrentGrant: false,
+        authorization: null,
+      });
+      continue;
+    }
+    if (actor === null) {
+      push({
+        decision: "unknown",
+        reason: "the agent identity matches no single entry",
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
+    // The kind the decision is bound to: null for the caller's own, else the declarations of the
+    // pull request it judges, or for a push to the branch those of the pull requests open on the
+    // head when it landed. A malformed one is a deny, as the caller's own is; one that wasn't read
+    // is unknown, never a deny (#126 review). pr.merge is a hard deny no kind changes, so no
+    // declaration is read for it.
+    const merge = evaluation.action === "pr.merge";
+    const declared = merge ? null : branchPush ? pushKind.declared : kindOf(evaluation.pull);
+    const whose = branchPush ? pushKind.pull : evaluation.pull;
+    const which = Number.isSafeInteger(whose) ? `pull request #${whose}'s declared kind` : "the push's kind";
+    if (declared !== null && declared.status === "deny") {
+      push({
+        decision: "deny",
+        reason: `${which} is denied: ${declared.reason}`,
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
+    if (declared !== null && declared.status !== "complete") {
+      // A deny the evaluator reaches before any kind (a former agent's no-grant) stands; the
+      // kind-bound judgement is unknown, and no declaration is chosen (#126 review).
+      const update = evaluation.action === "pr.update-draft";
+      const opener = update && openerRoleOf !== undefined ? openerRoleOf(evaluation.pull) : undefined;
+      if (!update || (opener !== null && opener?.role !== "unknown")) {
+        const target = update ? { ...evaluation.target, author: authorOf(evaluation.pull) } : evaluation.target;
+        const probe = evaluate(evaluation.action, actor, target, await objectsOf(evaluation.objects), NO_KIND);
+        if (kindFreeDeny(probe)) {
+          push({ ...decisionOf(probe), reason: probe.reason, authorization: probe });
+          continue;
+        }
+      }
+      push({
+        decision: "unknown",
+        reason: `${which} isn't established: ${declared.reason}`,
+        withinCurrentGrant: null,
+        authorization: null,
+      });
+      continue;
+    }
+    const objects = await objectsOf(evaluation.objects);
     let target = evaluation.target;
-    if (evaluation.action === "pr.update-draft") target = { ...target, author: authorOf(evaluation.pull) };
-    const record = evaluate(evaluation.action, actor, target, objects);
+    if (evaluation.action === "pr.update-draft") {
+      // Whether this agent opened the pull request: unknown for that pull request alone when its
+      // opener couldn't be classified (#126 review).
+      const opener = openerRoleOf === undefined ? undefined : openerRoleOf(evaluation.pull);
+      if (opener === null || opener?.role === "unknown") {
+        push({
+          decision: "unknown",
+          reason: `pull request #${evaluation.pull}'s opener couldn't be classified, so whether this agent opened it isn't established`,
+          withinCurrentGrant: null,
+          authorization: null,
+        });
+        continue;
+      }
+      target = { ...target, author: authorOf(evaluation.pull) };
+    }
+    const record = evaluate(evaluation.action, actor, target, objects, merge ? NO_KIND : (declared ?? undefined));
     push({ ...decisionOf(record), reason: record.reason ?? "allowed", authorization: record });
   }
   return results;
@@ -109,7 +227,8 @@ export async function readBaselines({ readers, repo, repository, refs, assumptio
   if (assumptions?.gapFree !== true) return () => NOT_ASSUMED;
   const read = new Map();
   const repositoryActivity = await readers.activity.activity(repo);
-  const wanted = [...new Set(refs)].filter((ref) => typeof ref === "string" && ref !== "").sort();
+  // A base whose name isn't plain isn't read by name: its baseline stays unread, so unknown.
+  const wanted = [...new Set(refs)].filter((ref) => typeof ref === "string" && isPlainBranch(ref)).sort();
   for (const ref of wanted) {
     const [baseProtected, baseActivity, tip] = await Promise.all([
       protectionOf(readers.context, repository, ref),
@@ -143,6 +262,48 @@ export function creationBaselineOf({ pulls, intervalsOf, defaultRef, baselineFor
 }
 
 /**
+ * A push's or a creation's kind, for its `branch.push-draft` (#126 review): `pushKind(event)` is
+ * `{ from, pull, declared }`. `declared` is the agreed declared kind of the pull requests open on
+ * the head when it landed (`from: "open-pull-requests"`), from the open intervals replay uses:
+ * pull requests that disagree, or one whose declarations weren't read or can't be placed, make it
+ * `unknown`, and a malformed one is a `deny`, `pull` naming the pull request whose declaration
+ * decided it. `kindOf(n)` gives each pull request's declarations (`declaredKind`'s form). A push
+ * made while no pull request was open (before the first, or after one closed and before another
+ * opened) takes `fallback` (`{ from, pull, declared }`): the audited pull
+ * request's kind in the audit (`from: "audited-pull-request"`), the write's own in revalidation
+ * (`from: "write"`), a conditional judgement its `from` names. `unsteadyOf(n)`, when given, says why
+ * a pull request's declarations didn't hold across the reads that carried them, or null; any such
+ * pull request open at the push makes it `unknown`.
+ */
+export function pushKind({ pulls, intervalsOf, kindOf, fallback, unsteadyOf = () => null }) {
+  return (event) => {
+    const from = "open-pull-requests";
+    const open = pullsAt(pulls, intervalsOf, event.entry.time);
+    if (open.status !== "complete") {
+      const reason = `the pull requests open on the head when it landed can't be established: ${open.reason}`;
+      return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
+    }
+    if (open.numbers.length === 0) return fallback;
+    // Declarations that didn't hold across the reads that carried them can't be combined into an
+    // agreement (#126 review): `unsteadyOf(n)` says why, or null.
+    const unsteady = open.numbers.map(unsteadyOf).find((reason) => reason !== null);
+    if (unsteady !== undefined)
+      return { from, pull: null, declared: { status: "unknown", kind: null, reason: unsteady } };
+    const each = open.numbers.map((n) => ({ n, declared: kindOf(n) }));
+    const decided =
+      each.find((one) => one.declared.status === "deny") ?? each.find((one) => one.declared.status !== "complete");
+    if (decided !== undefined) return { from, pull: decided.n, declared: decided.declared };
+    const kinds = new Set(each.map((one) => one.declared.kind));
+    if (kinds.size > 1) {
+      const which = each.map((one) => `#${one.n}`).join(", ");
+      const reason = `the pull requests open on the head when it landed (${which}) declare different kinds`;
+      return { from, pull: null, declared: { status: "unknown", kind: null, reason } };
+    }
+    return { from, pull: null, declared: each[0].declared };
+  };
+}
+
+/**
  * A pull request's opener: the App it was opened through (`appOf(item)`: null for none, `{ appId }`
  * or `{ unknown }`) when that App is a current or former agent's or can't be classified, else its
  * author (#113 review: `performed_via_github_app` is an authenticated opener).
@@ -151,7 +312,9 @@ export function openerOf(item, { classify, appOf }) {
   const app = appOf(item);
   if (app !== null) {
     const viaApp = classify({ via: "pull-request-app", ...(app ?? { unknown: "the App wasn't read" }) });
-    if (["current-agent", "former-agent", "unknown"].includes(viaApp.role)) return viaApp;
+    // An App a grant links to without a confirmed mapping is an agent's opener too (#126 review).
+    const grantLinked = viaApp.role === "agent-unmatched" && viaApp.grantLinked === true;
+    if (["current-agent", "former-agent", "unknown"].includes(viaApp.role) || grantLinked) return viaApp;
   }
   return classify({ via: "pull-request-author", ...item.author });
 }

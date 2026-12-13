@@ -132,6 +132,11 @@ function parseAgentArgs(argv, env) {
       if (options["pull-request"] !== undefined && options.head === undefined) {
         return { error: "--pull-request needs --head, the head the contract is checked at" };
       }
+      // Evidence is checked against the head it is evidence for: without one, a document for any
+      // commit would read as consistent (#128 review).
+      if (options.evidence !== undefined && options.head === undefined) {
+        return { error: "--evidence needs --head, the commit the evidence must be for" };
+      }
       return { options: { ...options, command, repository, evidence: options.evidence ?? [] } };
     }
     for (const name of ["head", "pull-request", "evidence"]) {
@@ -191,6 +196,44 @@ function parseAgentArgs(argv, env) {
     return { error: "--config must be a plain path inside the repository" };
   }
   return { options: { ...options, repository, configPath, paths: options.path ?? [] } };
+}
+
+/**
+ * What `ci-kit agent --json` prints, past `version` and `ok: false`, when it stopped on an error it
+ * didn't expect (exit 4): each subcommand's own contract, never another's. For `check`, a
+ * `ci-kit.agent-check/v1` document whose verdict is `unknown`, with nothing it didn't establish;
+ * for `plan`, a `ci-kit.agent-plan/v1` document with the error as its one problem; for `findings`,
+ * a `ci-kit.agent-findings/v1` document with nothing imported; for `authorize`, the
+ * `ci-kit.agent/v1` envelope. The repository and number are the parsed arguments', never an
+ * unchecked echo.
+ */
+export function agentFailureDocument(argv, message, env = process.env) {
+  if (argv[0] === "plan") {
+    return {
+      version: contractOf("agent-plan"),
+      ok: false,
+      command: argv.includes("--check") ? "check" : "plan",
+      problems: [message],
+      notes: [],
+    };
+  }
+  if (argv[0] === "findings") {
+    return { version: contractOf("agent-findings"), ok: false, command: "findings import", notes: [], error: message };
+  }
+  if (argv[0] !== "check") return { command: "authorize", authorization: null, notes: [], error: message };
+  const { options } = parseAgentArgs(argv, env);
+  return {
+    version: contractOf("agent-check"),
+    command: "check",
+    repository: { name: options?.repository ?? "", id: null },
+    pullRequest: { number: options?.number ?? 0 },
+    assumptions: { gapFree: false, ageUniform: false },
+    notes: [],
+    verdict: "unknown",
+    grants: null,
+    decisions: [],
+    error: message,
+  };
 }
 
 /** The target facts the action acts on. */
@@ -446,10 +489,27 @@ export async function runAgent({
         )
       );
       for (const item of document.decisions ?? []) {
-        out(printable(`  step ${item.step}: ${item.decision}${item.action ? ` ${item.action}` : ""}: ${item.reason}`));
+        // A push made while no pull request was open is judged by the audited pull request's kind:
+        // a conditional judgement, said in the text as the JSON says it (#126 review).
+        const basis =
+          item.kindFrom === "audited-pull-request"
+            ? " (judged by this pull request's kind: no pull request was open on the head when it landed)"
+            : "";
+        out(
+          printable(
+            `  step ${item.step}: ${item.decision}${item.action ? ` ${item.action}` : ""}: ${item.reason}${basis}`
+          )
+        );
       }
-      if (document.cumulative?.base?.sha)
+      // Whether step 7 judged the change, apart from the base it read: `cumulative.decision` is
+      // "evaluated" only when the evaluator ran for at least one updater, even if a later pass left
+      // its result unknown (#126 review).
+      if (document.cumulative?.decision === "evaluated" && document.cumulative.base?.sha)
         out(printable(`  step 7 evaluated against the current base ${document.cumulative.base.sha}`));
+      else if (document.cumulative?.decision === "opening")
+        out("  step 7: no agent push landed while the pull request was open; the opening's decision stands");
+      else if (document.cumulative?.base?.sha)
+        out(printable(`  step 7 not evaluated (the current base read was ${document.cumulative.base.sha})`));
       for (const text of document.notes) out(`  note: ${printable(text)}`);
     }
     return exit;

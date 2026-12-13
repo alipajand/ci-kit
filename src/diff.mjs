@@ -142,15 +142,27 @@ export function runDiff({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
     return failWith(EXIT.environment, `git can't resolve ${baseSha ? "--head" : "--base"} to a commit here`);
   }
   const texts = {};
-  try {
-    texts.base = readBlobAtCommit(root, baseSha, configPath);
-    texts.head = readBlobAtCommit(root, headSha, configPath);
-  } catch {
-    return failWith(EXIT.environment, `git can't read ${configPath} at the two commits`);
-  }
   const configs = {};
   const statuses = {};
+  for (const [side, sha] of [
+    ["base", baseSha],
+    ["head", headSha],
+  ]) {
+    try {
+      texts[side] = readBlobAtCommit(root, sha, configPath);
+    } catch (problem) {
+      if (!problem?.notAFile) {
+        return failWith(EXIT.environment, `git can't read ${configPath} at the two commits`);
+      }
+      // A link or a submodule at the config's path is that side's answer: the plan refuses it
+      // as it refuses an invalid config, so it is reported the same way (#133 review).
+      statuses[side] = { status: "invalid", error: printable(`the ${side}'s config isn't a regular file`) };
+    }
+  }
   for (const side of ["base", "head"]) {
+    if (statuses[side]) {
+      continue;
+    }
     if (texts[side] === null) {
       statuses[side] = { status: "missing" };
       continue;

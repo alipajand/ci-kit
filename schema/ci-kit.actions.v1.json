@@ -203,6 +203,7 @@
           "default": "",
           "schema": { "type": "string", "pattern": "^(|[0-9a-f]{40,64})$" }
         },
+        "details": { "required": false, "default": "full", "schema": { "enum": ["full", "verdict"] } },
         "token": { "required": false, "default": "${{ github.token }}", "secret": true, "schema": { "type": "string" } }
       },
       "outputs": {

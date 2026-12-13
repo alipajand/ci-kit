@@ -68,7 +68,7 @@ None of these run in normal CI, and none needs a model to plan or judge.
 | [#29](https://github.com/alipajand/ci-kit/issues/29) | R16: Draft contribution generation             | P3       | #27, #28                | —                                                                          |
 | [#30](https://github.com/alipajand/ci-kit/issues/30) | R17: Provider-independent MCP server           | P3       | #17, #24, #26, #27, #28 | —                                                                          |
 
-The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner's decisions and the implementation sequence. R15 owns the shared taxonomy (contribution kinds, capabilities, path classes) and doesn't depend on R14; R14 depends on R15's taxonomy and `authorize`. 1.8.0 (prepared, not yet tagged) implements both as optional, read-only CLI commands that no action imports ([CHANGELOG.md](CHANGELOG.md#180-2026-12-11)). It performs no remote agent write, requires no new check and leaves the protected verifier off. 1.7.0 has none of it. R16 and R17 aren't started.
+The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner's decisions and the implementation sequence. R15 owns the shared taxonomy (contribution kinds, capabilities, path classes) and doesn't depend on R14; R14 depends on R15's taxonomy and `authorize`. 1.8.0 (prepared, not yet tagged) implements both as optional, read-only CLI commands that no action imports ([CHANGELOG.md](CHANGELOG.md)). It performs no remote agent write, requires no new check and leaves the protected verifier off. 1.7.0 has none of it. R16 and R17 aren't started.
 
 ## Continuous
 

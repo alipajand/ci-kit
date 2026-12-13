@@ -62,7 +62,8 @@ export const schemaOf = (command) => `ci-kit.${command}.v1.json`;
 /**
  * The commands that follow these conventions, in the order the usage line lists them. `writes`
  * marks the ones that take `--dry-run`: true, or for a command with subcommands the contracts of
- * the ones that do.
+ * the ones that do. A command with more than one `--json` contract lists them in `contracts`, and
+ * the command line each is printed for in `labels`, in the same order.
  */
 export const CONVENTION_COMMANDS = [
   { name: "init", writes: true, summary: "write the starter config and workflow where they're absent" },
@@ -73,8 +74,9 @@ export const CONVENTION_COMMANDS = [
     name: "explain",
     writes: false,
     summary: "say why each planned job runs or is skipped for a change, or for a change to one path",
-    // `explain <path>` prints its own document (#19).
+    // `explain <path>` prints its own document (#19). `labels` name each contract's command line.
     contracts: ["explain", "explain-path"],
+    labels: ["ci-kit explain", "ci-kit explain <path>"],
   },
   { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "diagnose", writes: false, summary: "say why a run failed, and what to do, from its needs or the jobs API" },
@@ -97,8 +99,16 @@ export const CONVENTION_COMMANDS = [
     summary:
       "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14); draft: reviewable drafts from a contract; publish: what opening a draft pull request needs, then a refusal (R16)",
     // `agent check`, `agent plan`, `agent findings import`, `agent draft` and `agent publish` print
-    // their own documents.
+    // their own documents; `labels` name each contract's command line.
     contracts: ["agent", "agent-check", "agent-plan", "agent-findings", "agent-draft", "agent-publish"],
+    labels: [
+      "ci-kit agent",
+      "ci-kit agent check",
+      "ci-kit agent plan",
+      "ci-kit agent findings import",
+      "ci-kit agent draft",
+      "ci-kit agent publish",
+    ],
   },
 ];
 
