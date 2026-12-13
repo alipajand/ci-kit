@@ -8,7 +8,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath, workflowPath } from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
@@ -781,7 +781,7 @@ const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".g
  */
 export function resultCheckName(root, config) {
   // Read as lint reads a workflow (#106, P3): a link or an oversized file throws.
-  const text = readCheckoutFile(root, repositoryPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+  const text = readCheckoutFile(root, workflowPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
   if (text === null) {
     return config.resultJob;
   }
