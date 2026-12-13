@@ -41,7 +41,14 @@ import { apiActivityReader } from "./activity.mjs";
 import { agentCheck } from "./check.mjs";
 import { apiGrantsReader, loadGrants } from "./grants.mjs";
 import { IMPORTERS, importFindings, raisedBy } from "./findings/index.mjs";
-import { PLAN_FILE_LIMIT, checkContribution, planContribution, readBounded, readClaim } from "./plan-command.mjs";
+import {
+  PLAN_FILE_LIMIT,
+  checkContribution,
+  contractFits,
+  planContribution,
+  readBounded,
+  readClaim,
+} from "./plan-command.mjs";
 import { runDraft } from "./draft.mjs";
 import { printPublish, publishChecks, publishPaths } from "./publish.mjs";
 
@@ -324,8 +331,8 @@ function runFindings(options, { out, err }) {
     contract = { ...contract, findings: [...(contract.findings ?? []), ...imported.findings] };
     // The next import, or `agent plan --check`, reads a contract file of at most PLAN_FILE_LIMIT
     // bytes: one that outgrows it is refused here, with its findings kept, not printed for a later
-    // read to refuse (#128 review). Measured as ci-kit prints it.
-    if (new TextEncoder().encode(jsonText(contract)).length > PLAN_FILE_LIMIT) {
+    // read to refuse (#128 review). Measured as ci-kit prints it, with the newline `jq` adds.
+    if (!contractFits(contract)) {
       err(`ci-kit agent: the contract with these findings would be larger than ${PLAN_FILE_LIMIT} bytes`);
       return EXIT.usage;
     }
