@@ -4,7 +4,6 @@
 // Each block names the design rule or #113 acceptance row it holds.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -638,7 +637,7 @@ describe("agent revalidation: after a write", () => {
     // main held M1 when the push landed; M1's README.md blob is gone from the clone, so the
     // comparison lists the path with content it couldn't read.
     const c = ready({ advance: { "README.md": "# app, changed on main\n" } });
-    const blob = execFileSync("git", ["-C", c.root, "rev-parse", `${c.M1}:README.md`], { encoding: "utf8" }).trim();
+    const blob = git(c.root, "rev-parse", `${c.M1}:README.md`).trim();
     rmSync(join(c.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
     const mainActivity = listing(
       entry(100, 0, "push", "e".repeat(40), c.M0, PERSON, "refs/heads/main"),

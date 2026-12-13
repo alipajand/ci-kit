@@ -79,8 +79,10 @@ export function gitBlobId(bytes, length = 40) {
  * Null when `text` is one JSON value with no object holding a key twice, or the reason it isn't.
  * `JSON.parse` keeps the last of two equal keys silently, so a file could show a reviewer one grant
  * and give another; such a file is ambiguous and rejected. Nesting deeper than `depth` is refused.
+ * With `integers` (the default, for a grants file or a contract) every number must be an exact
+ * integer; without it any JSON number is read, as another tool's report can carry a fraction.
  */
-export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth } = {}) {
+export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth, integers = true } = {}) {
   let at = 0;
   const fail = (why) => {
     throw new SyntaxError(`${why} at offset ${at}`);
@@ -161,7 +163,7 @@ export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth 
     // Every number in a grants file is an id: a plain integer that converts exactly. A fraction,
     // an exponent or a value past 2^53 - 1 could round to another account's id.
     const number = /^-?\d/.test(literal[0]);
-    if (number && (!/^-?(?:0|[1-9]\d*)$/.test(literal[0]) || !Number.isSafeInteger(Number(literal[0])))) {
+    if (integers && number && (!/^-?(?:0|[1-9]\d*)$/.test(literal[0]) || !Number.isSafeInteger(Number(literal[0])))) {
       fail("a number that isn't an exact integer");
     }
     at += literal[0].length;
