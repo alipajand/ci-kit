@@ -104,19 +104,20 @@ Path A must be chosen before the release's signed tag is pushed. The release wor
 **Path B: it needs the package to exist first.**
 
 4. Leave `NPM_PUBLISH` unset and push the signed tag of the version to publish. The GitHub release is created as before, and the npm job is skipped. For v1.7.0 this step is done: its tag was pushed on 2026-12-05 and the job was skipped.
-5. Download and verify the tarball with the release-tarball commands in [INSTALL.md](INSTALL.md#install-and-verify), then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
+5. Download and verify the tarball with the release-tarball commands in [INSTALL.md](INSTALL.md#install-and-verify), with the version you chose in place of the one they name, then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
 
    <!-- doctest: skip owner: the manual first publication, path B -->
    ```bash
    npm --version   # 11.5.1 or later; upgrade npm first if it's older
    npm login --registry=https://registry.npmjs.org/
-   npm publish alipajand-ci-kit-1.7.0.tgz --access public --provenance=false --ignore-scripts
+   VERSION=1.7.0   # the version you chose to publish first, as in the INSTALL.md commands
+   npm publish "alipajand-ci-kit-$VERSION.tgz" --access public --provenance=false --ignore-scripts
    npm logout --registry=https://registry.npmjs.org/
    ```
 
    `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. Both name the registry the tarball's `publishConfig` publishes to, so the login is the one the publish uses, whatever your default registry is. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the flag wins: npm's [`publish` command](https://github.com/npm/cli/blob/v11.5.1/lib/commands/publish.js) drops any `publishConfig` key that is also set on the command line. An environment variable such as `NPM_CONFIG_PROVENANCE=false` doesn't override `publishConfig`, so keep the flag. If npm stops with a provenance error anyway, nothing has been published.
 
-6. When the release after v1.7.0 is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push that release's signed tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From that release on, every release publishes through the workflow, with provenance.
+6. When the release after the version you published by hand is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push that release's signed tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From that release on, every release publishes through the workflow, with provenance.
 
 After the first publication, on either path:
 
