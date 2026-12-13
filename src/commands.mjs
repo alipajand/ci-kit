@@ -8,7 +8,15 @@
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath, workflowPath } from "./config.mjs";
+import {
+  DEFAULT_CONFIG_PATH,
+  LEGACY_CONFIG_NOTICE,
+  isLegacyConfig,
+  knownJobs,
+  loadConfig,
+  repositoryPath,
+  workflowPath,
+} from "./config.mjs";
 import { describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
@@ -299,6 +307,15 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
           "The plan uses the base's copy, but once this merges, a plan, result or lint that reads the checkout fails on it."
       )
     );
+  }
+  if (isLegacyConfig(config)) {
+    // The 1.x deprecation notice (#44): a notice, never a failure, and the plan is unchanged.
+    // Read from the base, the notice is about the base's copy: a change adding "version" applies once merged.
+    const where =
+      source.origin === "base"
+        ? ` The plan reads the base's copy of ${source.path}, so "version" added by this change applies once it's merged.`
+        : "";
+    log(workflowCommand("notice", `${LEGACY_CONFIG_NOTICE}${where}`));
   }
   if (config.remerge) {
     // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
