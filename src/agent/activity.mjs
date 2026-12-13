@@ -42,6 +42,10 @@ export const TIMELINE_EVENTS = Object.freeze([
   // the replay must see, whether or not a `base_ref_changed` comes with it (#125 review).
   "automatic_base_change_succeeded",
   "review_dismissed",
+  // Enabling auto-merge and adding to a merge queue are pr.merge, hard-denied: their actors are read
+  // so `agent check` can judge them (#126 review).
+  "auto_merge_enabled",
+  "added_to_merge_queue",
 ]);
 
 /**
@@ -50,12 +54,10 @@ export const TIMELINE_EVENTS = Object.freeze([
  * `unknown` wherever the draft or open state matters, since a new event could be a transition.
  */
 export const TIMELINE_IGNORED = Object.freeze([
-  "added_to_merge_queue",
   "added_to_project",
   "added_to_project_v2",
   "assigned",
   "auto_merge_disabled",
-  "auto_merge_enabled",
   "auto_rebase_enabled",
   "auto_squash_enabled",
   "automatic_base_change_failed",
@@ -430,11 +432,18 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
       const mismatch = await confirm(repo);
       if (mismatch) return { ...answer, status: "unknown", reason: mismatch };
       const listing = await list(`/repos/${segments(repo.name)}/issues/${number}/timeline`, repo);
-      if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
+      // The pages read before a later one failed are still validated and kept, and so is every
+      // valid event after a malformed or repeated one: an agent's approval among them is judged.
+      // The first such problem leaves the timeline unknown, so nothing is replayed from it (#126
+      // review).
       const ids = new Set();
+      let problem = null;
       for (const raw of listing.items) {
         const event = timelineEvent(raw);
-        if (event === null) return { ...answer, status: "unknown", reason: "a timeline event is malformed" };
+        if (event === null) {
+          problem ??= "a timeline event is malformed";
+          continue;
+        }
         if (event.type === "ignored") continue;
         if (event.type === "unrecognized") {
           answer.unrecognized.push(event.name);
@@ -444,12 +453,17 @@ export function apiActivityReader({ token, get = api, page = apiPage } = {}) {
         const id = event.type === "committed" ? event.commit : event.id;
         if (id !== undefined) {
           const key = `${event.type}:${id}`;
-          if (ids.has(key)) return { ...answer, status: "unknown", reason: "a timeline event is listed twice" };
+          if (ids.has(key)) {
+            problem ??= "a timeline event is listed twice";
+            continue;
+          }
           ids.add(key);
         }
         answer.events.push(event);
       }
       answer.unrecognized = [...new Set(answer.unrecognized)].sort();
+      if (problem !== null) return { ...answer, status: "unknown", reason: problem };
+      if (!listing.complete) return { ...answer, status: "unknown", reason: incomplete(listing) };
       return { ...answer, status: "complete", reason: null };
     },
 

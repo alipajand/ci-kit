@@ -167,8 +167,14 @@
             "type": "object",
             "required": ["kind"],
             "properties": {
-              "kind": { "enum": ["push", "creation", "opening", "merge", "deletion", "unrecognized", "cumulative"] },
+              "kind": {
+                "enum": ["push", "creation", "opening", "merge", "deletion", "unrecognized", "cumulative", "timeline"]
+              },
               "entry": { "description": "The activity entry's id.", "type": "integer" },
+              "timelineEvent": {
+                "description": "kind timeline (step 8): the timeline event's id, a ready transition, an approving review, a merge, enabling auto-merge or adding to a merge queue (#126 review).",
+                "type": "integer"
+              },
               "pull": {
                 "description": "The pull request the decision is about: an opening's, a cumulative change's, or the target of a push's pr.update-draft, whatever outcome the decision has.",
                 "type": "integer"

@@ -53,20 +53,28 @@ async function roleOf(identity, { repository, token, get }) {
     if (typeof login !== "string" || !/^[A-Za-z0-9-]{1,39}$/.test(login) || user?.id !== identity.userId) {
       return { unknown: "an unexpected answer for the account" };
     }
-    const found = await get(`/repos/${repository}/collaborators/${login}/permission`, token);
-    if (found?.user?.id !== identity.userId) return { unknown: "the permission answer isn't for the account" };
-    const permission = found?.permission;
-    const name = found?.role_name ?? permission;
-    if (typeof name !== "string" || name === "" || !Object.hasOwn(APPROVING_PERMISSION, permission)) {
-      return { unknown: "an unexpected answer for the permission" };
+    try {
+      const found = await get(`/repos/${repository}/collaborators/${login}/permission`, token);
+      if (found?.user?.id !== identity.userId) return { login, unknown: "the permission answer isn't for the account" };
+      const permission = found?.permission;
+      const name = found?.role_name ?? permission;
+      if (typeof name !== "string" || name === "" || !Object.hasOwn(APPROVING_PERMISSION, permission)) {
+        return { login, unknown: "an unexpected answer for the permission" };
+      }
+      return { login, role: BUILT_IN_ROLES.includes(name) ? name : null, permission };
+    } catch (error) {
+      return { login, unknown: error?.status ? `HTTP ${error.status}` : "no answer" };
     }
-    return { role: BUILT_IN_ROLES.includes(name) ? name : null, permission };
   } catch (error) {
     return { unknown: error?.status ? `HTTP ${error.status}` : "no answer" };
   }
 }
 
-/** Whether a pull request into the branch needs an approval: true, false or `{ unknown }`. */
+/**
+ * Whether a pull request into the branch needs an approval: true, false or `{ unknown }`. A required
+ * code owner review is one (#129 review): an agent that is a code owner, or in an owning team,
+ * satisfies it with its approval, whatever the approval count.
+ */
 function approvalsRequired(settings) {
   if (settings.rules?.unknown) return { unknown: `couldn't read the branch rules (${settings.rules.unknown})` };
   if (settings.classic?.unknown) return { unknown: `couldn't read branch protection (${settings.classic.unknown})` };
@@ -74,10 +82,12 @@ function approvalsRequired(settings) {
     (rule) =>
       rule.type === "pull_request" &&
       ((rule.parameters?.required_approving_review_count ?? 0) > 0 ||
+        rule.parameters?.require_code_owner_review === true ||
         (rule.parameters?.required_reviewers ?? []).some((reviewer) => (reviewer?.minimum_approvals ?? 1) > 0))
   );
+  const reviews = settings.classic?.value?.required_pull_request_reviews;
   const fromClassic =
-    (settings.classic?.value?.required_pull_request_reviews?.required_approving_review_count ?? 0) > 0;
+    (reviews?.required_approving_review_count ?? 0) > 0 || reviews?.require_code_owner_reviews === true;
   return fromRules || fromClassic;
 }
 
@@ -120,6 +130,30 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
       ? `the checked branch isn't the default branch the grants are read from (${grants.source?.ref ?? "unknown"})`
       : null;
 
+  // Each agent's role and login, read now: agent-role and agent-no-self-review judge the role, and
+  // agent-grants-owned the login, since an agent can't be the owner that guards its own grants.
+  const roles = [];
+  for (const identity of identities) {
+    roles.push({
+      identity,
+      ...(identity.type === "app"
+        ? {
+            login: typeof identity.appSlug === "string" ? `${identity.appSlug}[bot]` : undefined,
+            unknown: "an App's installation permissions aren't read",
+          }
+        : await roleOf(identity, { repository, token, get })),
+    });
+  }
+  const agentLogins = new Set(roles.filter((r) => typeof r.login === "string").map((r) => r.login.toLowerCase()));
+  const loginsUnread = roles.some((r) => r.identity.type !== "app" && typeof r.login !== "string");
+  // An owner that is certainly not an agent: a team (an agent in it is agent-no-self-review's
+  // concern), or a user whose login is none of the agents', when every agent's login was read. An
+  // email may be anyone's, an agent's included.
+  const personOwner = (owner) =>
+    /^@[^/\s]+\/[^/\s]+$/.test(owner) ||
+    (/^@[^/\s]+$/.test(owner) && !loginsUnread && !agentLogins.has(owner.slice(1).toLowerCase()));
+  const agentOwner = (owner) => /^@[^/\s]+$/.test(owner) && agentLogins.has(owner.slice(1).toLowerCase());
+
   // agent-grants-owned: CODEOWNERS owns where the grants are read from and the security policy.
   const owned = [...new Set([grants.source?.path, ...SECURITY_POLICY_PATHS].filter((p) => typeof p === "string"))];
   if (elsewhere) {
@@ -141,6 +175,13 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
       const assigned = owned.map((file) => ({ file, ...assignableOwners(text, file, errors) }));
       const none = assigned.filter((entry) => entry.owners.length === 0).map((entry) => entry.file);
       const unsure = assigned.filter((entry) => entry.owners.length > 0 && entry.unsure).map((entry) => entry.file);
+      // Owned only by agents: the agent would review changes to its own grants (#129 review).
+      const byAgents = assigned
+        .filter((entry) => entry.owners.length > 0 && entry.owners.every(agentOwner))
+        .map((entry) => entry.file);
+      const unconfirmed = assigned
+        .filter((entry) => entry.owners.length > 0 && !entry.owners.some(personOwner))
+        .map((entry) => entry.file);
       results.push(
         none.length > 0
           ? check(
@@ -148,9 +189,21 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
               "fail",
               `GitHub can assign no owner of ${none.join(", ")} (see ${path}'s errors)`
             )
-          : unsure.length > 0
-            ? check("agent-grants-owned", "unknown", `${path}'s errors may void the lines owning ${unsure.join(", ")}`)
-            : check("agent-grants-owned", "pass", `${path} owns ${owned.join(", ")}`)
+          : byAgents.length > 0
+            ? check("agent-grants-owned", "fail", `${path} gives ${byAgents.join(", ")} only an agent as owner`)
+            : unsure.length > 0
+              ? check(
+                  "agent-grants-owned",
+                  "unknown",
+                  `${path}'s errors may void the lines owning ${unsure.join(", ")}`
+                )
+              : unconfirmed.length > 0
+                ? check(
+                    "agent-grants-owned",
+                    "unknown",
+                    `whether an owner of ${unconfirmed.join(", ")} other than an agent exists isn't known`
+                  )
+                : check("agent-grants-owned", "pass", `${path} owns ${owned.join(", ")}`)
       );
     }
   }
@@ -204,16 +257,7 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
     }
   }
 
-  // agent-role and agent-no-self-review: each agent's role, read now.
-  const roles = [];
-  for (const identity of identities) {
-    roles.push({
-      identity,
-      ...(identity.type === "app"
-        ? { unknown: "an App's installation permissions aren't read" }
-        : await roleOf(identity, { repository, token, get })),
-    });
-  }
+  // agent-role and agent-no-self-review: each agent's role, read above.
   const roleResults = roles.map(({ identity, role, permission, unknown }) =>
     unknown !== undefined
       ? { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` }

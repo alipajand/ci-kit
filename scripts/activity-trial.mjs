@@ -16,13 +16,16 @@ import { fileURLToPath } from "node:url";
  * Whether a merged pull request's merge and its final close share a second, from its timeline
  * (oldest first). A merged pull request can't reopen, so the last `closed` event is the final
  * close: a close, a reopen and a merge compare the merge with the close that came with it, not the
- * earlier one (#125 review). Null when either is missing.
+ * earlier one (#125 review). Null when either is missing, when the timeline isn't `complete` (a
+ * capped listing can keep an earlier close and the merge but not the final close), and when the
+ * last close listed comes before the merge, which is then an earlier close (#126 review).
  */
-export function mergedAndClosedSameSecond(events) {
-  const merged = events.find((event) => event.type === "merged");
-  const closed = events.findLast((event) => event.type === "closed");
-  if (!merged || !closed) return null;
-  return Math.floor(merged.time / 1000) === Math.floor(closed.time / 1000);
+export function mergedAndClosedSameSecond(events, { complete = true } = {}) {
+  if (!complete) return null;
+  const mergedAt = events.findIndex((event) => event.type === "merged");
+  const closedAt = events.findLastIndex((event) => event.type === "closed");
+  if (mergedAt === -1 || closedAt === -1 || closedAt < mergedAt) return null;
+  return Math.floor(events[mergedAt].time / 1000) === Math.floor(events[closedAt].time / 1000);
 }
 
 /** The only API origin the trial reads: its record is of GitHub.com, and the token goes nowhere else. */
@@ -270,7 +273,9 @@ if (invoked) {
       intervalCount: intervals.intervals?.length ?? null,
       draftHistory: draft.status,
       opening: draft.opening ?? null,
-      mergedAndClosedSameSecond: mergedAndClosedSameSecond(timeline.events),
+      mergedAndClosedSameSecond: mergedAndClosedSameSecond(timeline.events, {
+        complete: timeline.status === "complete",
+      }),
     });
   }
 

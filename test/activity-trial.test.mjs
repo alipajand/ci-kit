@@ -38,6 +38,11 @@ describe("activity trial: a merged pull request's close (#125 review)", () => {
     assert.equal(mergedAndClosedSameSecond([at("merged", 0), at("closed", 1_500)]), false);
     assert.equal(mergedAndClosedSameSecond([at("closed", 0)]), null);
     assert.equal(mergedAndClosedSameSecond([at("merged", 0)]), null);
+    // A capped timeline that kept an earlier close and the merge, not the final close: unknown,
+    // never a comparison with the earlier close (#126 review).
+    const capped = [at("closed", 0), at("reopened", 500), at("merged", 9_000)];
+    assert.equal(mergedAndClosedSameSecond(capped), null);
+    assert.equal(mergedAndClosedSameSecond([at("merged", 0), at("closed", 400)], { complete: false }), null);
   });
 });
 

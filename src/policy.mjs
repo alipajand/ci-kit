@@ -619,12 +619,9 @@ function parsePolicyArgs(argv, env) {
  * `ci-kit policy check`. Exit 0 when every required check was read and passes, 1 when one fails or
  * couldn't be read, 2 on a usage error, 3 for a policy file that isn't valid (or one named that
  * isn't there), 4 when the policy file couldn't be read. Nothing is written and no setting is
- * changed. `get` is the API call, for tests.
- */
-/**
- * `ci-kit policy check`. `governance`, when given, adds checks after the report's own: the CLI
- * passes R15's agent governance checks (src/agent/governance.mjs, all `recommended`); the
- * `policy` action passes none, since no action reaches src/agent/.
+ * changed. `get` is the API call, for tests. `governance`, when given, adds checks after the
+ * report's own: the CLI passes R15's agent governance checks (src/agent/governance.mjs, all
+ * `recommended`); the `policy` action passes none, since no action reaches src/agent/.
  */
 export async function runPolicy({
   argv = [],
