@@ -117,9 +117,16 @@ function liveLines(text, files, wanted) {
     const [pattern, ...owners] = line.split(/\s+/);
     lines.push({ number: index + 1, pattern, owners });
   });
-  const live = lines.filter(
-    (entry, i) => !lines.slice(i + 1).some((later) => CATCH_ALL.has(later.pattern) || later.pattern === entry.pattern)
-  );
+  // One backward pass: a line is live unless a later line has its pattern or a catch-all one.
+  const later = new Set();
+  let catchAll = false;
+  const overridden = new Set();
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (catchAll || later.has(lines[i].pattern)) overridden.add(i);
+    later.add(lines[i].pattern);
+    if (CATCH_ALL.has(lines[i].pattern)) catchAll = true;
+  }
+  const live = lines.filter((_, i) => !overridden.has(i));
   const pending = new Set(live.filter(wanted).map((entry) => entry.number));
   const witnessed = new Set();
   if (pending.size > 0) {
