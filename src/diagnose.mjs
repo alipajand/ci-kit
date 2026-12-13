@@ -509,6 +509,27 @@ export function maskedValues(text) {
  */
 export function redact(text, masks = []) {
   const source = String(text);
+  return masked(source, secretSpans(source, masks));
+}
+
+/**
+ * `shown` with every secret replaced by `***`, where either it or `original` holds one: `original`
+ * is the same text before some characters were replaced one for one (so the two align character
+ * by character), and a secret either form shows is hidden in `shown` (#128 review). A replacement
+ * can join a split secret's pattern, and hiding the original's match first can take away the
+ * keyword a pattern on the replaced text needs: collecting both before any is hidden keeps both.
+ */
+export function redactAligned(shown, original) {
+  if (shown.length !== original.length) throw new Error("redactAligned needs texts of the same length");
+  const hidden = secretSpans(shown);
+  secretSpans(original).forEach((bit, i) => {
+    if (bit) hidden[i] = 1;
+  });
+  return masked(shown, hidden);
+}
+
+/** The characters of `source` `redact` hides: one byte per UTF-16 unit, 1 to hide. */
+function secretSpans(source, masks = []) {
   const hidden = new Uint8Array(source.length);
   const hide = (from, to) => hidden.fill(1, from, to);
   for (const value of masks) {
@@ -533,6 +554,11 @@ export function redact(text, masks = []) {
       hide(from, to);
     }
   }
+  return hidden;
+}
+
+/** `source` with each run `hidden` marks replaced by one `***`. */
+function masked(source, hidden) {
   let out = "";
   let start = 0;
   for (let i = hidden.indexOf(1); i !== -1; i = hidden.indexOf(1, start)) {

@@ -156,7 +156,8 @@ const FAILURE_DOCUMENT = {
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
   "verify-evidence": (_args, message) => ({ evidence: null, problems: [{ check: "read", message }] }),
-  // `agent check` prints its own contract, ci-kit.agent-check/v1, whose version this replaces.
+  // `agent check`, `agent plan` and `agent findings import` print their own contracts, whose
+  // versions replace this one: the spread puts the document's own `version` last.
   agent: (args, message) => agentFailureDocument(args, message),
   upgrade: (args, message) => ({
     dryRun: args.includes("--dry-run"),

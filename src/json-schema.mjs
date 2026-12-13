@@ -24,7 +24,9 @@ const ASSERTIONS = new Set([
   "minProperties",
   "items",
   "minItems",
+  "maxItems",
   "minLength",
+  "maxLength",
   "pattern",
   "anyOf",
   "contentMediaType",
@@ -166,6 +168,9 @@ export function validate(value, schema, { root = schema, pointer = "" } = {}) {
     if (schema.minLength !== undefined && [...value].length < schema.minLength) {
       add(`must be at least ${schema.minLength} characters`);
     }
+    if (schema.maxLength !== undefined && [...value].length > schema.maxLength) {
+      add(`must be at most ${schema.maxLength} characters`);
+    }
     if (schema.pattern !== undefined && !new RegExp(schema.pattern, "u").test(value)) {
       add(`must match ${schema.pattern}`);
     }
@@ -185,6 +190,9 @@ export function validate(value, schema, { root = schema, pointer = "" } = {}) {
   if (Array.isArray(value)) {
     if (schema.minItems !== undefined && value.length < schema.minItems) {
       add(`must have at least ${schema.minItems} items`);
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      add(`must have at most ${schema.maxItems} items`);
     }
     if (schema.items !== undefined) {
       value.forEach((item, index) => sub(item, `${pointer}/${index}`, schema.items));

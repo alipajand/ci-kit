@@ -155,6 +155,32 @@ export function apiContextReader({
       const read = await readFileViaApi({ sha: commit, path, repository, token, get });
       return read === null ? null : { bytes: read.bytes, blob: read.blob };
     },
+    /**
+     * `GET /repos/{owner}/{repo}/commits/{sha}/check-runs?check_name={name}`: every check run of
+     * that name on the commit, with its App, status, conclusion and `external_id`, or null when the
+     * listing isn't complete or its total_count is missing or disagrees (R14, `verification.recomputation`).
+     */
+    async checkRuns(repository, sha, name) {
+      if (!COMMIT.test(sha ?? "")) return null;
+      const listed = await listPages(
+        `/repos/${segments(repository)}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all`,
+        { token, get, key: "check_runs" }
+      );
+      // Complete only with a count that matches what was listed: an answer with no total_count
+      // can't show an empty listing is empty, and an empty one must not read as no verifier run
+      // (#128 review). An explicit total_count of 0 with no runs is complete.
+      if (!listed.complete || listed.total === null || listed.total !== listed.items.length) return null;
+      // A record whose name can't be read isn't a run of another name: the listing is unreadable,
+      // never `not-active` (#128 review).
+      if (listed.items.some((run) => typeof run?.name !== "string")) return null;
+      return listed.items.map((run) => ({
+        name: run?.name,
+        app: { id: run?.app?.id },
+        status: run?.status,
+        conclusion: run?.conclusion,
+        external_id: run?.external_id,
+      }));
+    },
   };
 }
 
