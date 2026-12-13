@@ -908,6 +908,15 @@ describe("agent grants: the API reader", () => {
     }
   });
 
+  it("reads a number token whole, however long (#128 review)", () => {
+    const long = `0.${"0".repeat(400)}1`;
+    assert.equal(strictJsonProblem(`{"ignored": ${long}}`, { integers: false }), null);
+    assert.equal(strictJsonProblem(`[${"9".repeat(500)}e-${"1".repeat(300)}]`, { integers: false }), null);
+    // Grants keep the exact-integer rule, and a long id is refused as one, not as a cut token.
+    assert.match(strictJsonProblem(`{"userId": ${long}}`), /isn't an exact integer/);
+    assert.match(strictJsonProblem(`{"userId": 1${"0".repeat(500)}}`), /isn't an exact integer/);
+  });
+
   it("confirms an absent file by reading the commit, and refuses a ref that isn't a commit", async () => {
     const { get } = routes({
       [`/repos/${REPO}`]: { id: 42, full_name: REPO, default_branch: "main" },

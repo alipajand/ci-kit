@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-plan.v1.json",
   "title": "ci-kit agent plan --json, version 1",
-  "description": "Unreleased, R14. The document `ci-kit agent plan` prints: the contribution contract for a task (command plan), or the results of `--check` on a submitted contract (command check), with consistency, freshness, the verifier's recomputation and each evidence document's levels as independent results. ok is false on any problem; for --check it is false when freshness is stale or unknown. A passing check carries every result and `checked`; an accepted plan carries its contract. Additive changes stay in version 1.",
+  "description": "Unreleased, R14. The document `ci-kit agent plan` prints: the contribution contract for a task (command plan), or the results of `--check` on a submitted contract (command check), with consistency, freshness, the verifier's recomputation and each evidence document's levels as independent results. ok is false on any problem; for --check it is false when freshness is stale or unknown. A passing check carries every result, no problem and `checked`, with the base it read (and with --pull-request the head, every push bound); an accepted plan carries its contract and no problem. Additive changes stay in version 1.",
   "type": "object",
   "required": ["version", "ok", "command", "problems", "notes"],
   "anyOf": [
@@ -12,19 +12,48 @@
     },
     {
       "description": "An accepted contract (command plan, ok).",
-      "properties": { "ok": { "const": true }, "command": { "const": "plan" }, "contract": { "type": "object" } },
+      "properties": {
+        "ok": { "const": true },
+        "command": { "const": "plan" },
+        "contract": { "type": "object" },
+        "problems": { "maxItems": 0 }
+      },
       "required": ["contract"]
     },
     {
-      "description": "A check that passed (command check, ok): every result it reports, and what it evaluated, so a consumer can bind it to that base, head and pull request (#128 review). It passes only consistent and fresh, with no failed or unknown recomputation.",
+      "description": "A check that passed (command check, ok) without --pull-request: every result it reports, with no problem, and what it evaluated, so a consumer can bind it to that base and head (#128 review). It passes only consistent and fresh, with no failed or unknown recomputation, and always at a base it read.",
       "properties": {
         "ok": { "const": true },
         "command": { "const": "check" },
         "consistency": { "const": "consistent" },
         "freshness": { "const": "fresh" },
-        "recomputation": { "enum": ["pass", "not-active"] }
+        "recomputation": { "enum": ["pass", "not-active"] },
+        "problems": { "maxItems": 0 },
+        "checked": {
+          "properties": { "base": { "type": "string" }, "pullRequest": { "type": "null" } }
+        }
       },
       "required": ["consistency", "freshness", "recomputation", "evidence", "checked", "findings"]
+    },
+    {
+      "description": "A check that passed (command check, ok) with --pull-request: as without, and the head it checked, with every push to it bound to the contract's identity (#128 review).",
+      "properties": {
+        "ok": { "const": true },
+        "command": { "const": "check" },
+        "consistency": { "const": "consistent" },
+        "freshness": { "const": "fresh" },
+        "recomputation": { "enum": ["pass", "not-active"] },
+        "problems": { "maxItems": 0 },
+        "checked": {
+          "properties": {
+            "base": { "type": "string" },
+            "head": { "type": "string" },
+            "pullRequest": { "type": "integer" }
+          }
+        },
+        "pushes": { "properties": { "status": { "const": "bound" } } }
+      },
+      "required": ["consistency", "freshness", "recomputation", "evidence", "checked", "pushes", "findings"]
     }
   ],
   "additionalProperties": false,

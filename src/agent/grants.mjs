@@ -82,10 +82,22 @@ export function gitBlobId(bytes, length = 40) {
  * With `integers` (the default, for a grants file or a contract) every number must be an exact
  * integer; without it any JSON number is read, as another tool's report can carry a fraction.
  */
-export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth, integers = true } = {}) {
+export function strictJsonProblem(text, options = {}) {
+  return strictJsonCheck(text, options)?.message ?? null;
+}
+
+const LITERAL = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+
+/**
+ * strictJsonProblem's check, with the offset apart from the message: `null`, or `{ message, offset }`,
+ * where `offset` is where the parser stopped (null when only `JSON.parse` refused the text). A
+ * caller that must not quote the file reports `offset` alone, never a number read from `message`,
+ * which can quote a key (#128 review).
+ */
+export function strictJsonCheck(text, { depth: maxDepth = GRANTS_LIMITS.depth, integers = true } = {}) {
   let at = 0;
   const fail = (why) => {
-    throw new SyntaxError(`${why} at offset ${at}`);
+    throw Object.assign(new SyntaxError(`${why} at offset ${at}`), { offset: at });
   };
   const space = () => {
     while (at < text.length && " \t\n\r".includes(text[at])) at++;
@@ -158,7 +170,10 @@ export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth,
       string();
       return;
     }
-    const literal = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(at, at + 400));
+    // The whole token, however long: a sticky match from `at`, never a window that cuts a long
+    // number short (#128 review).
+    LITERAL.lastIndex = at;
+    const literal = LITERAL.exec(text);
     if (!literal) fail("an unexpected character");
     // Every number in a grants file is an id: a plain integer that converts exactly. A fraction,
     // an exponent or a value past 2^53 - 1 could round to another account's id.
@@ -175,7 +190,10 @@ export function strictJsonProblem(text, { depth: maxDepth = GRANTS_LIMITS.depth,
     JSON.parse(text);
     return null;
   } catch (error) {
-    return String(error.message ?? error).slice(0, 200);
+    return {
+      message: String(error.message ?? error).slice(0, 200),
+      offset: Number.isSafeInteger(error?.offset) ? error.offset : null,
+    };
   }
 }
 

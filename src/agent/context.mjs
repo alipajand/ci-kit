@@ -170,6 +170,9 @@ export function apiContextReader({
       // can't show an empty listing is empty, and an empty one must not read as no verifier run
       // (#128 review). An explicit total_count of 0 with no runs is complete.
       if (!listed.complete || listed.total === null || listed.total !== listed.items.length) return null;
+      // A record whose name can't be read isn't a run of another name: the listing is unreadable,
+      // never `not-active` (#128 review).
+      if (listed.items.some((run) => typeof run?.name !== "string")) return null;
       return listed.items.map((run) => ({
         name: run?.name,
         app: { id: run?.app?.id },
