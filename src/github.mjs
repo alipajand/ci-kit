@@ -5,6 +5,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { outputFileText, plainText } from "./encode.mjs";
 
@@ -562,6 +563,13 @@ export function listTreeFiles(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
+/** The names of the submodules directly in `dir` at commit `sha`, or [] when there is no such directory. */
+export function listTreeSubmodules(root, sha, dir) {
+  return listTree(root, sha, dir)
+    .filter((entry) => entry.type === "commit")
+    .map((entry) => entry.name);
+}
+
 /** The names of the symbolic links directly in `dir` at commit `sha`, or [] when there is no such directory. */
 export function listTreeLinks(root, sha, dir) {
   return listTree(root, sha, dir)
@@ -569,8 +577,15 @@ export function listTreeLinks(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
-function listTree(root, sha, dir) {
+function listTree(root, sha, given) {
   requireCommit(root, sha);
+  // git names a tree entry without a leading `./` or a trailing `/`, so the directory is compared
+  // in that form: `./apps` is `apps`, as `sha:./apps` was (#140 review). A path above the root throws.
+  const normal = posix.normalize(given || ".").replace(/\/+$/, "");
+  if (normal === ".." || normal.startsWith("../")) {
+    throw new Error(`refusing ${given}: it isn't inside the repository`);
+  }
+  const dir = normal === "." ? "" : normal;
   const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;
   if (dir) {
     // Absent only when its parent tree, read whole, has no entry for it: a tree object the clone

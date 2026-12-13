@@ -33,7 +33,7 @@ import {
 } from "node:fs";
 import { release } from "node:os";
 import { join, relative, sep } from "node:path";
-import { listTreeDirs, listTreeFiles, listTreeLinks, readBlobAtCommit } from "../github.mjs";
+import { listTreeDirs, listTreeFiles, listTreeLinks, listTreeSubmodules, readBlobAtCommit } from "../github.mjs";
 
 /** The largest manifest a checkout reader reads. */
 export const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -337,9 +337,23 @@ export function commitReader(root, sha, { maxBytes } = {}) {
   // checkout reader does. The walk lists only directories it has found, so a path through a
   // regular file is absent, as in the checkout, and git is never asked to list a blob.
   const found = (path, isDir) => walkPath(requirePlain(path), links, dirs, isDir);
+  // A submodule is neither a file nor a directory here, so a listing leaves it out. A checkout may
+  // hold its files, though, so each one a discovery listing meets is recorded: the plan can't
+  // tell what it holds, and plans every job (#140 review).
+  const submodules = new Set();
   return {
     read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path, { maxBytes }) : null),
-    listDirs: (dir) => (found(dir, true) ? [...dirs(dir)] : []),
+    listDirs: (dir) => {
+      if (!found(dir, true)) {
+        return [];
+      }
+      for (const name of listTreeSubmodules(root, sha, dir)) {
+        submodules.add(dir ? `${dir}/${name}` : name);
+      }
+      return [...dirs(dir)];
+    },
+    /** The submodules `listDirs` has met so far, sorted. */
+    submodules: () => [...submodules].sort(compare),
     listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
     listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
   };

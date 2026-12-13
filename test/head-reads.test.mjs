@@ -108,6 +108,33 @@ describe("the actions read the head's graph from its commit (#106, P1)", () => {
     }
   );
 
+  it("a submodule a workspace listing meets plans every job, from the commit (#140 review)", async () => {
+    const { root, base } = apiChange();
+    const git = (...args) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        {
+          cwd: root,
+          encoding: "utf8",
+        }
+      ).trim();
+    // The pull request adds a submodule under apps/: a workspace the checkout may hold, which a
+    // commit's tree records only as a gitlink.
+    git("checkout", "-q", "feature");
+    git("update-index", "--add", "--cacheinfo", `160000,${base},apps/vendored`);
+    git("commit", "-qm", "a submodule");
+    const head = git("rev-parse", "HEAD");
+    git("checkout", "-q", "--detach", base);
+    git("merge", "-q", "--no-ff", "--no-edit", head);
+    const plan = await planOf({ root, base, head }, "commit");
+    assert.equal(plan.mode, "full");
+    assert.match(plan.reason, /apps\/vendored \(a submodule, which ci-kit doesn't read at a commit\)/);
+    assert.ok(Object.values(plan.jobs).every(Boolean), JSON.stringify(plan.jobs));
+    // Without one, the same change still plans only what it affects.
+    assert.equal((await planOf(apiChange(), "commit")).jobs.worker, false);
+  });
+
   it("a file the working tree adds, uncommitted, isn't part of the graph", async () => {
     const checkout = apiChange();
     const clean = await planOf(checkout, "commit");

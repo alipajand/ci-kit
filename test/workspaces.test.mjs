@@ -38,6 +38,18 @@ describe("workspaces", () => {
     assert.deepEqual(listTreeDirs(root, base, "apps/none"), []);
   });
 
+  it("lists a directory given as ./dir or dir/ as git names it, and refuses one above the root (#140 review)", () => {
+    const { root, base } = pullRequestCheckout({ "docs/note.md": "x\n" });
+    assert.deepEqual(listTreeDirs(root, base, "./apps"), ["api", "web", "worker"]);
+    assert.deepEqual(listTreeDirs(root, base, "apps/"), ["api", "web", "worker"]);
+    assert.ok(listTreeDirs(root, base, ".").includes("packages"));
+    assert.deepEqual(
+      readWorkspacesAtCommit(root, base, ["./apps/*"]),
+      readWorkspacesAtCommit(root, base, ["apps/*"]).map((ws) => ({ ...ws, dir: `./${ws.dir}` }))
+    );
+    assert.throws(() => listTreeDirs(root, base, "../outside"), /isn't inside the repository/);
+  });
+
   it("merges graphs: both names of a directory, the union of the dependencies", () => {
     const base = [
       { name: "api", dir: "apps/api", deps: ["lib"] },

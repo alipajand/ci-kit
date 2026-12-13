@@ -274,6 +274,18 @@ export async function computePlan({
     }
   }
 
+  // A submodule the head's discovery listings met is a component ci-kit can't read at a commit:
+  // any change may reach what it holds, so it plans every job (#140 review).
+  const submodules = typeof headReader.submodules === "function" ? headReader.submodules() : [];
+  const unknown = [
+    ...components.unknown,
+    ...submodules.map((path) => ({
+      ecosystem: "submodule",
+      dir: "",
+      manifest: path,
+      reason: "a submodule, which ci-kit doesn't read at a commit",
+    })),
+  ];
   const plan = planJobs(config, {
     event: context.event,
     baseRef: context.baseRef,
@@ -281,7 +293,7 @@ export async function computePlan({
     conflict,
     changedFiles,
     workspaces: [...workspaces, ...components.components],
-    unknown: components.unknown,
+    unknown,
     labels: context.labels,
     untrusted,
     queue,
