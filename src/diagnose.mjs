@@ -28,7 +28,14 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { join, resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, MAX_CONFIG_BYTES, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import {
+  DEFAULT_CONFIG_PATH,
+  MAX_CONFIG_BYTES,
+  knownJobs,
+  loadConfig,
+  repositoryPath,
+  workflowPath,
+} from "./config.mjs";
 import { isPlainBranch, verifierApi } from "./github.mjs";
 import { draftProfile, planProblems } from "./plan.mjs";
 import { PINNED_SHA, verifyResults } from "./result.mjs";
@@ -835,7 +842,7 @@ export async function runDiagnose({
       if (jobs !== null) {
         let workflowText = null;
         try {
-          workflowText = readCheckoutFile(root, repositoryPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+          workflowText = readCheckoutFile(root, workflowPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
           if (workflowText === null) throw new Error("absent");
         } catch {
           notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
