@@ -1852,3 +1852,25 @@ function readCiKitConfig({ listedSet, textOf, suggestion }) {
     workspacesMatchSuggestion: matches,
   };
 }
+
+/**
+ * Whether `path` names a dependency manifest or a lockfile discovery reads (the lists above, and
+ * Terraform's and pip's): R14's path-implied `security-remediation` floor (src/agent/verification.mjs).
+ */
+export function isDependencyFile(path) {
+  const name = baseOf(String(path));
+  return (
+    LOCKFILES.has(name) ||
+    MANIFESTS.has(name) ||
+    GRADLE_BUILD.has(name) ||
+    GEMFILES.includes(name) ||
+    PYTHON_LEGACY.has(name) ||
+    READ_BY_EXTENSION.test(name) ||
+    DOTNET_PROJECT.test(name) ||
+    name === ".terraform.lock.hcl" ||
+    // .NET's central package management: every project's package versions (the adapter's evidence).
+    name === "Directory.Packages.props" ||
+    name === "Pipfile" ||
+    /^requirements[^/]*\.txt$/.test(name)
+  );
+}

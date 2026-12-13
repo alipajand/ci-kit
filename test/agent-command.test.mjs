@@ -549,6 +549,63 @@ describe("ci-kit agent authorize", () => {
     await assert.rejects(broken.directory(REPO, MAIN, ".github/workflows"));
     await assert.rejects(broken.branch(REPO, "main"));
     assert.equal(await apiContextReader({ token: "t", get: async () => ({}) }).directory(REPO, MAIN, "x"), null);
+    // A head's check runs of one name: a listing that isn't complete, or whose total disagrees, is
+    // unknown (null), and so is a head that isn't a full commit id; only the fields --check reads.
+    const run = {
+      name: "ci-kit verify",
+      app: { id: 7, slug: "x" },
+      status: "completed",
+      conclusion: "success",
+      external_id: "e",
+      output: {},
+    };
+    const runs = (body) => apiContextReader({ token: "t", get: async (path) => (seen.push(path), body) });
+    assert.deepEqual(await runs({ total_count: 1, check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), [
+      { name: "ci-kit verify", app: { id: 7 }, status: "completed", conclusion: "success", external_id: "e" },
+    ]);
+    assert.ok(seen.at(-1).includes("check_name=ci-kit%20verify&filter=all"));
+    assert.equal(await runs({ total_count: 2, check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    // The page cap alone (#128 review): full pages whose total agrees with what more pages would
+    // hold, so only the incomplete-listing guard answers null, after the 30th page.
+    const pages = [];
+    const capped = apiContextReader({
+      token: "t",
+      get: async (path) => (
+        pages.push(path),
+        { total_count: 3000, check_runs: Array.from({ length: 100 }, () => run) }
+      ),
+    });
+    assert.equal(await capped.checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(pages.length, 30);
+    assert.ok(pages.at(-1).includes("page=30"));
+    // A count that disagrees with a complete listing, apart from the cap.
+    const full = { total_count: 0, check_runs: Array.from({ length: 100 }, () => run) };
+    assert.equal(await runs(full).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    // No count can't show an empty listing is empty (#128 review); an explicit 0 can.
+    assert.equal(await runs({ check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(await runs({ check_runs: [run] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.deepEqual(await runs({ total_count: 0, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), []);
+    assert.equal(await runs({ check_runs: [] }).checkRuns(REPO, "main", "ci-kit verify"), null);
+    // A record whose name can't be read makes the listing unreadable, not a run of another name
+    // (#128 review).
+    for (const record of [null, 7, { ...run, name: undefined }, { ...run, name: 5 }]) {
+      assert.equal(await runs({ total_count: 1, check_runs: [record] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    }
+    // Every page states its own count (#128 review): a later page without one, or with another,
+    // isn't completed by the first page's.
+    const paged = (second) =>
+      apiContextReader({
+        token: "t",
+        get: async (path) =>
+          /&page=1$/.test(path) ? { total_count: 100, check_runs: Array.from({ length: 100 }, () => run) } : second,
+      });
+    assert.equal(await paged({ check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(await paged({ total_count: 101, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify"), null);
+    assert.equal(
+      (await paged({ total_count: 100, check_runs: [] }).checkRuns(REPO, MAIN, "ci-kit verify")).length,
+      100
+    );
+    await assert.rejects(broken.checkRuns(REPO, MAIN, "ci-kit verify"));
     // Branch protection: a failed read, or a listing that isn't one, is unknown.
     assert.equal(await protectionOf(broken, REPO, "main"), "unknown");
     const odd = {
