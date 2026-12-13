@@ -2,22 +2,22 @@
 
 Every `ci-kit` command, its options and its exit codes. The [README](../README.md#cli) has the list in short, and the [actions](../README.md) run the same code in CI.
 
-| Command                                                     | Since      | What it does                                                                                                                             |
-| ----------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `lint`                                                      | 1.0.0      | The workflow rules ([RULES.md](../RULES.md)) and the config against the planned workflow, like the `lint` action                         |
-| `plan`, `result`, `merge-conflict`                          | 1.0.0      | The actions' logic, reading the Actions environment                                                                                      |
-| `settings`                                                  | 1.4.0      | A read-only check of the branch rules, rulesets and CODEOWNERS ([Settings check](#settings-check))                                       |
-| `discover`                                                  | 1.4.0      | Static repository discovery ([Repository discovery](#repository-discovery))                                                              |
-| `verify`                                                    | 1.4.0      | The [protected verifier](../README.md#protected-verifier), as the `verify` action runs it                                                |
-| `release check`, `release verify`, `release verify-upgrade` | 1.4.0      | Release readiness and published-release verification ([below](#release-commands))                                                        |
-| `generate`                                                  | 1.6.0      | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation))                                     |
-| `init`, `validate`, `doctor`, `explain`                     | 1.5.0      | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
-| `diff`                                                      | 1.6.0      | How the head's config plans a change differently from the base's ([Onboarding commands](#onboarding-commands))                           |
-| `diagnose`                                                  | 1.7.0      | Why a run is in the state CI result found, and what to do ([Onboarding commands](#onboarding-commands))                                  |
-| `policy check`                                              | 1.7.0      | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check))             |
-| `migrate`, `upgrade`                                        | 1.5.0      | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands))                |
-| `verify-evidence`                                           | 1.7.0      | Check saved run evidence (`ci-kit.evidence/v1`) offline against a repository and commit ([Run evidence](#run-evidence))                  |
-| `mcp`                                                       | Unreleased | An optional MCP server on stdin and stdout: the read-only commands as tools for any MCP client ([MCP server](#mcp-server))               |
+| Command                                                     | Since | What it does                                                                                                                             |
+| ----------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `lint`                                                      | 1.0.0 | The workflow rules ([RULES.md](../RULES.md)) and the config against the planned workflow, like the `lint` action                         |
+| `plan`, `result`, `merge-conflict`                          | 1.0.0 | The actions' logic, reading the Actions environment                                                                                      |
+| `settings`                                                  | 1.4.0 | A read-only check of the branch rules, rulesets and CODEOWNERS ([Settings check](#settings-check))                                       |
+| `discover`                                                  | 1.4.0 | Static repository discovery ([Repository discovery](#repository-discovery))                                                              |
+| `verify`                                                    | 1.4.0 | The [protected verifier](../README.md#protected-verifier), as the `verify` action runs it                                                |
+| `release check`, `release verify`, `release verify-upgrade` | 1.4.0 | Release readiness and published-release verification ([below](#release-commands))                                                        |
+| `generate`                                                  | 1.6.0 | The planned workflow from the config and the manifests ([Workflow generation](#workflow-generation))                                     |
+| `init`, `validate`, `doctor`, `explain`                     | 1.5.0 | Local onboarding: the starter files, the config check, a health check and a plan explained ([Onboarding commands](#onboarding-commands)) |
+| `diff`                                                      | 1.6.0 | How the head's config plans a change differently from the base's ([Onboarding commands](#onboarding-commands))                           |
+| `diagnose`                                                  | 1.7.0 | Why a run is in the state CI result found, and what to do ([Onboarding commands](#onboarding-commands))                                  |
+| `policy check`                                              | 1.7.0 | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check))             |
+| `migrate`, `upgrade`                                        | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands))                |
+| `verify-evidence`                                           | 1.7.0 | Check saved run evidence (`ci-kit.evidence/v1`) offline against a repository and commit ([Run evidence](#run-evidence))                  |
+| `mcp` | Unreleased | An optional MCP server on stdin and stdout: the read-only commands as tools for any MCP client ([MCP server](#mcp-server)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 
@@ -340,7 +340,6 @@ A malformed option, a missing file argument, `--repo` or `--sha` is a usage erro
 `ci-kit mcp` (Unreleased, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) is an optional [Model Context Protocol](https://modelcontextprotocol.io) server, so any MCP client, from any provider, can call ci-kit's read-only commands as tools. It speaks JSON-RPC 2.0 over stdio, one message per line, with Node.js built-ins only. No action imports it, and nothing in CI needs it.
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->
-
 ```bash
 ci-kit mcp [--root <dir>]
 ```
@@ -348,7 +347,6 @@ ci-kit mcp [--root <dir>]
 A client starts it as a subprocess, in the repository it should read. A client configuration that runs it from GitHub at a pinned commit looks like this (the key names are the client's):
 
 <!-- doctest: skip template: <sha> is a placeholder, and the surrounding keys depend on the client -->
-
 ```json
 {
   "mcpServers": {
@@ -362,16 +360,16 @@ A client starts it as a subprocess, in the repository it should read. A client c
 
 Each tool runs one command with `--json` against the root and returns that command's own document and exit code, so a tool answers exactly what the command prints, under the same contract id and [schema](COMPATIBILITY.md#cli-contracts):
 
-| Tool               | Runs                                                                  | Arguments (required in bold)                                                                                                            |
-| ------------------ | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `discover`         | `discover --json` (`ci-kit.discovery/v1`)                             | none                                                                                                                                    |
-| `explain_change`   | `explain --base` (`ci-kit.explain/v1`)                                | **`base`**, `head`, `branch`, `labels`, `config`                                                                                        |
-| `explain_path`     | `explain <path>` (`ci-kit.explain-path/v1`)                           | **`path`** (`.` for the whole repository), `ref`, `branch`, `labels`, `config`                                                          |
-| `policy_check`     | `policy check`, with the agent governance checks (`ci-kit.policy/v1`) | `repository`, `branch`, `config`, `check`, `policy`, `policyRepository`, `policyRef`                                                    |
-| `diagnose`         | `diagnose` (`ci-kit.diagnose/v1`)                                     | `needs`, `runId`, `attempt`, `repository`, `event`, `branch`, `draft`, `labels`, `noLabels`, `log`, `config`                            |
-| `verify_evidence`  | `verify-evidence` (`ci-kit.verify-evidence/v1`)                       | **`file`**, **`repo`**, **`sha`**, `repoId`, `base`, `event`, `workflow`, `workflowBlob`, `configDigest`, `runId`, `attempt`, `headSha` |
-| `agent_plan`       | `agent plan` (`ci-kit.agent-plan/v1`)                                 | **`kind`**, **`scope`**, `issue`, `branch`, `repository`                                                                                |
-| `agent_plan_check` | `agent plan --check` (`ci-kit.agent-plan/v1`)                         | **`contract`**, `head`, `pullRequest`, `evidence`, `repository`                                                                         |
+| Tool | Runs | Arguments (required in bold) |
+| --- | --- | --- |
+| `discover` | `discover --json` (`ci-kit.discovery/v1`) | none |
+| `explain_change` | `explain --base` (`ci-kit.explain/v1`) | **`base`**, `head`, `branch`, `labels`, `config` |
+| `explain_path` | `explain <path>` (`ci-kit.explain-path/v1`) | **`path`** (`.` for the whole repository), `ref`, `branch`, `labels`, `config` |
+| `policy_check` | `policy check`, with the agent governance checks (`ci-kit.policy/v1`) | `repository`, `branch`, `config`, `check`, `policy`, `policyRepository`, `policyRef` |
+| `diagnose` | `diagnose` (`ci-kit.diagnose/v1`) | `needs`, `runId`, `attempt`, `repository`, `event`, `branch`, `draft`, `labels`, `noLabels`, `log`, `config` |
+| `verify_evidence` | `verify-evidence` (`ci-kit.verify-evidence/v1`) | **`file`**, **`repo`**, **`sha`**, `repoId`, `base`, `event`, `workflow`, `workflowBlob`, `configDigest`, `runId`, `attempt`, `headSha` |
+| `agent_plan` | `agent plan` (`ci-kit.agent-plan/v1`) | **`kind`**, **`scope`**, `issue`, `branch`, `repository` |
+| `agent_plan_check` | `agent plan --check` (`ci-kit.agent-plan/v1`) | **`contract`**, `head`, `pullRequest`, `evidence`, `repository` |
 
 - **Lifecycle.** `initialize` answers with the protocol version (the client's when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`, otherwise the newest), the `tools` capability and `serverInfo`. Then `notifications/initialized`, `tools/list`, `tools/call` and `ping`. A request other than `ping` before `initialize` is refused, and so is a second `initialize`. Resources, prompts, sampling, progress and cancellation aren't offered, and the only transport is stdio.
 - **Input.** Each tool's `inputSchema` is closed: an unknown argument, a value of the wrong type or shape, or one past its bound is refused with the schema's problems, and so is a path the server refuses. In a `2025-11-25` session that refusal is a tool result with `isError` and exit code 2, which the model can read and correct, as that version asks; in earlier versions it is a JSON-RPC invalid-params error (`-32602`). An unknown tool is always invalid params. A malformed message gets its JSON-RPC error (`-32700` not JSON or not UTF-8, `-32600` an invalid request or a line over 1 MiB, `-32601` an unknown method), and the server reads on.
