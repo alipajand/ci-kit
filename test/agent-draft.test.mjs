@@ -210,7 +210,29 @@ const plainClone = () =>
  * `ci-kit agent draft` run from `cwd`, on the clone at `root`, for REPO (GITHUB_REPOSITORY), with
  * the injected `readers`.
  */
-const draft = (argv, { root, cwd, readers = readersOf(root), env = { GITHUB_REPOSITORY: REPO } } = {}) =>
+/**
+ * Readers for a run given no clone: any use is the test's mistake. They never read the checkout the
+ * tests run in, whose branches differ between a developer's clone and CI's detached checkout.
+ */
+const NO_CLONE = new Proxy(
+  {},
+  {
+    get(target, key) {
+      if (typeof key !== "string" || key === "then") return undefined;
+      throw new Error(`the test gave no clone, but ${key} was read`);
+    },
+  }
+);
+
+const draft = (
+  argv,
+  {
+    root,
+    cwd,
+    readers = root === undefined ? { context: NO_CLONE, grants: NO_CLONE } : readersOf(root),
+    env = { GITHUB_REPOSITORY: REPO },
+  } = {}
+) =>
   capture(runAgent, {
     argv: ["draft", ...(root ? ["--root", root] : []), ...argv],
     root: cwd ?? temp(),
