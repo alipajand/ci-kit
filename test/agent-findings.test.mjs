@@ -366,6 +366,28 @@ describe("findings: redaction around unsafe characters and the cut (#128 review)
     }
   });
 
+  it("reports a tool report that isn't strict JSON by offset only, never quoting a key (#128 review)", async () => {
+    // A repeated key that holds an assignment behind a NUL: the parser's message would quote it with
+    // an escape redaction can't read.
+    const key = JSON.stringify(`password\u0000=${VALUE}`);
+    const report = `{"version":"ci-kit.diagnose/v1","ok":false,"diagnoses":[],${key}:1,${key}:2}`;
+    const imported = importFindings("diagnose", bytes(report)).findings;
+    assert.equal(imported.length, 1);
+    assert.match(imported[0].text, /: the output isn't strict JSON \(at offset \d+\)$/);
+    assert.equal(imported[0].raises.review, true);
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-findings-offset-"));
+    const path = join(dir, "d.json");
+    writeFileSync(path, report);
+    for (const json of [[], ["--json"]]) {
+      const result = await capture((io) =>
+        runAgent({ argv: ["findings", "import", "--tool", "diagnose", "--file", path, ...json], env: {}, ...io })
+      );
+      assert.equal(result.code, 0, result.err);
+      assert.ok(!result.out.includes(VALUE), result.out);
+      assert.ok(!result.out.includes("password"), result.out);
+    }
+  });
+
   it("masks it in both output paths, --json and text", async () => {
     const report = {
       version: "ci-kit.diagnose/v1",
@@ -421,6 +443,16 @@ describe("findings: what they raise", () => {
     assert.deepEqual(raisedBy("nope"), { count: 0, review: true, verification: "none", malformed: 1 });
     assert.equal(findingProblem({ ...quiet[0], text: "a\nb" }), "an unbounded text");
     assert.equal(findingProblem({ ...quiet[0], tool: "other" }), "an unknown tool");
+    // A tool that isn't a string is malformed, never coerced to a key or thrown on (#128 review).
+    for (const tool of [["ark"], { toString: null }, 7]) {
+      assert.equal(findingProblem({ ...quiet[0], tool }), "an unknown tool");
+      assert.deepEqual(raisedBy([{ ...quiet[0], tool }]), {
+        count: 1,
+        review: true,
+        verification: "none",
+        malformed: 1,
+      });
+    }
     assert.equal(findingProblem({ ...quiet[0], format: "agent-readiness-kit/2.0.0" }), "an unknown format");
     assert.equal(findingProblem({ ...quiet[0], digest: "x" }), "no digest");
     assert.equal(findingProblem({ ...quiet[0], severity: "critical" }), "an unknown severity");

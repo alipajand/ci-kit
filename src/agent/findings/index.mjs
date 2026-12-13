@@ -12,7 +12,7 @@
  */
 
 import { redact, redactAligned } from "../../diagnose.mjs";
-import { sha256, strictJsonProblem } from "../grants.mjs";
+import { sha256, strictJsonCheck } from "../grants.mjs";
 import { arkAudit } from "./ark.mjs";
 import { contextDoctor } from "./context-doctor.mjs";
 import { ciKitDiagnose } from "./diagnose.mjs";
@@ -119,9 +119,13 @@ export function importFindings(tool, bytes) {
     return unknown("the output isn't UTF-8");
   }
   // Duplicate keys and depth are checked as for a contract; a fraction or an exponent isn't refused,
-  // since a tool's report can carry one in a property no importer reads (#128 review).
-  const problem = strictJsonProblem(text, { integers: false });
-  if (problem) return unknown(`the output isn't strict JSON (${problem})`);
+  // since a tool's report can carry one in a property no importer reads (#128 review). Only the
+  // offset is reported, as for a contract: the parser's message can quote a key from the file, with
+  // an escape redaction can't read (#128 review).
+  const problem = strictJsonCheck(text, { integers: false });
+  if (problem) {
+    return unknown(`the output isn't strict JSON${problem.offset === null ? "" : ` (at offset ${problem.offset})`}`);
+  }
   const document = JSON.parse(text);
   let read;
   try {
@@ -156,7 +160,8 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 /** Why `value` isn't a finding as an importer writes one, or null. */
 export function findingProblem(value) {
   if (!shapeIs(value, ["tool", "format", "digest", "id", "severity", "path", "text", "raises"])) return "not a finding";
-  if (!Object.hasOwn(IMPORTERS, value.tool)) return "an unknown tool";
+  // A string, before it is a key: an array or an object would be coerced, or throw (#128 review).
+  if (typeof value.tool !== "string" || !Object.hasOwn(IMPORTERS, value.tool)) return "an unknown tool";
   if (value.format !== "unknown" && value.format !== IMPORTERS[value.tool].format) return "an unknown format";
   if (typeof value.digest !== "string" || !DIGEST.test(value.digest)) return "no digest";
   for (const [name, max] of [
