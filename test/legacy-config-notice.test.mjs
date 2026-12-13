@@ -54,6 +54,27 @@ describe("the 1.x notice for a config without version (#44)", () => {
     assert.equal(plain.outputs.mode, planned.outputs.mode);
   });
 
+  it("with config-source base, it says the base's copy is read, even when the change adds version (review)", () => {
+    const raw = JSON.parse(readFileSync(join(checkout({ versioned: false }).root, CONFIG_PATH), "utf8"));
+    const added = JSON.stringify({ version: 1, ...raw }, null, 2);
+    const { root, base, head } = pullRequestCheckout({ [CONFIG_PATH]: added });
+    const args = ["--config-source", "base"];
+    const planned = run("plan", root, { payload: pr(base, head), env: PR_ENV, args });
+    assert.equal(planned.status, 0, planned.stderr);
+    const notices = planned.stdout.split("\n").filter((line) => line.startsWith("::notice::This ci-kit config has no"));
+    assert.equal(notices.length, 1, planned.stdout);
+    assert.ok(
+      notices[0].endsWith(
+        ` The plan reads the base's copy of ${CONFIG_PATH}, so "version" added by this change applies once it's merged.`
+      ),
+      notices[0]
+    );
+    // Read from the workspace, the notice has no such sentence.
+    const legacy = checkout({ versioned: false });
+    const workspace = run("plan", legacy.root, { payload: pr(legacy.base, legacy.head), env: PR_ENV });
+    assert.doesNotMatch(workspace.stdout, /the base's copy of/);
+  });
+
   it("validate says it in its text output only; its JSON document is unchanged", () => {
     const { root } = checkout({ versioned: false });
     const text = cli(["validate", "--root", root]);

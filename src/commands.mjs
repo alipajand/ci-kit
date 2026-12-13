@@ -310,7 +310,12 @@ export async function runPlan({ root, configPath, configSource = "workspace", to
   }
   if (isLegacyConfig(config)) {
     // The 1.x deprecation notice (#44): a notice, never a failure, and the plan is unchanged.
-    log(workflowCommand("notice", LEGACY_CONFIG_NOTICE));
+    // Read from the base, the notice is about the base's copy: a change adding "version" applies once merged.
+    const where =
+      source.origin === "base"
+        ? ` The plan reads the base's copy of ${source.path}, so "version" added by this change applies once it's merged.`
+        : "";
+    log(workflowCommand("notice", `${LEGACY_CONFIG_NOTICE}${where}`));
   }
   if (config.remerge) {
     // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
