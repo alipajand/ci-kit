@@ -11,12 +11,15 @@ const REPO = "acme/app";
 const USER = { type: "user", userId: 501 };
 const APP = { type: "app", appId: 77, appSlug: "helper", botUserId: 900 };
 const OWNERS = ".github/ @acme/admins\nSECURITY.md @acme/sec\ndocs/SECURITY.md @acme/sec\n";
+// The commit the grants and CODEOWNERS were read at, and its files.
+const COMMIT = "c".repeat(40);
+const FILES = { value: ["src/index.mjs", "docs/guide.md", ".github/ci-kit-agents.json", "SECURITY.md"] };
 
 const loaded =
   (identities, path = ".github/ci-kit-agents.json") =>
   async () => ({
     status: "loaded",
-    source: { path, ref: "main" },
+    source: { path, ref: "main", commit: COMMIT },
     policy: { agents: identities.map((identity, i) => ({ id: `a${i}`, identity })) },
   });
 
@@ -52,6 +55,8 @@ const run = (options) =>
   governanceChecks({
     repository: REPO,
     branch: "main",
+    commit: COMMIT,
+    files: FILES,
     settings: settings(),
     token: "t",
     get: api("write"),
@@ -154,12 +159,17 @@ describe("agent governance checks: code owners (#129 review)", () => {
       type: "pull_request",
       parameters: { required_approving_review_count: 0, require_code_owner_review: true },
     };
-    const ruled = await run({ loadGrants: loaded([USER]), settings: settings({ rules: [rule] }) });
-    assert.deepEqual(byId(ruled)["agent-no-self-review"], ["fail", "user 501 has write, so its approval counts"]);
+    // The agent is a code owner, so its approval satisfies the review (a non-owner's doesn't: below).
+    const codeowners = `${OWNERS}src/ @agent-bot\n`;
+    const ruled = await run({ loadGrants: loaded([USER]), settings: settings({ rules: [rule], codeowners }) });
+    assert.deepEqual(byId(ruled)["agent-no-self-review"], [
+      "fail",
+      "user 501 has write and is a code owner, so its approval counts",
+    ]);
     const classic = {
       required_pull_request_reviews: { required_approving_review_count: 0, require_code_owner_reviews: true },
     };
-    const protectedBranch = await run({ loadGrants: loaded([USER]), settings: settings({ classic }) });
+    const protectedBranch = await run({ loadGrants: loaded([USER]), settings: settings({ classic, codeowners }) });
     assert.equal(status(protectedBranch)["agent-no-self-review"], "fail");
     const off = {
       type: "pull_request",
@@ -322,5 +332,139 @@ describe("agent governance checks: the independent review's regressions", () => 
       checks.map((c) => [c.id, c.status]),
       GOVERNANCE_CHECKS.map((id) => [id, "unknown"])
     );
+  });
+});
+
+describe("agent governance checks: the #129 CodeRabbit review", () => {
+  it("counts an approval of the last push as a required approval, even with a count of 0", async () => {
+    const at = async (s) => status(await run({ loadGrants: loaded([USER]), settings: s }))["agent-no-self-review"];
+    const rule = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_last_push_approval: true },
+    };
+    assert.equal(await at(settings({ rules: [rule] })), "fail");
+    const classic = {
+      required_pull_request_reviews: { required_approving_review_count: 0, require_last_push_approval: true },
+    };
+    assert.equal(await at(settings({ classic })), "fail");
+    const off = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_last_push_approval: false },
+    };
+    assert.equal(await at(settings({ rules: [off] })), "pass");
+  });
+
+  it("agent-grants-owned is unknown unless the grants were read at the commit CODEOWNERS was", async () => {
+    // CODEOWNERS at one commit names a person; the grants come from a later tip.
+    const later = async () => ({
+      status: "loaded",
+      source: { path: ".github/ci-kit-agents.json", ref: "main", commit: "d".repeat(40) },
+      policy: { agents: [{ id: "a", identity: USER }] },
+    });
+    const skewed = byId(await run({ loadGrants: later }))["agent-grants-owned"];
+    assert.equal(skewed[0], "unknown");
+    assert.match(skewed[1], /weren't read at the commit CODEOWNERS was read at/);
+    assert.equal(status(await run({ loadGrants: loaded([USER]), commit: null }))["agent-grants-owned"], "unknown");
+    assert.equal(status(await run({ loadGrants: loaded([USER]) }))["agent-grants-owned"], "pass");
+  });
+
+  it("agent-no-bypass: an admin agent bypasses classic protection that doesn't enforce administrators", async () => {
+    const classic = (enforce) =>
+      settings({
+        classic: {
+          required_pull_request_reviews: { required_approving_review_count: 1, bypass_pull_request_allowances: {} },
+          ...(enforce === undefined ? {} : { enforce_admins: { enabled: enforce } }),
+        },
+      });
+    const at = async (role, s, identities = [USER]) =>
+      byId(await run({ loadGrants: loaded(identities), settings: s, get: api(role) }))["agent-no-bypass"];
+    assert.deepEqual(await at("admin", classic(false)), ["fail", "user 501 can bypass the branch's rules"]);
+    assert.equal((await at("admin", classic(undefined)))[0], "fail");
+    assert.equal((await at({ permission: "admin", role_name: "boss" }, classic(false)))[0], "fail");
+    // A custom role may carry "bypass branch protections"; an unread role is unknown.
+    assert.equal((await at({ permission: "write", role_name: "lead" }, classic(false)))[0], "unknown");
+    assert.match((await at(new Error("x"), classic(false)))[1], /doesn't bind administrators/);
+    assert.equal((await at("write", classic(false)))[0], "pass");
+    assert.equal((await at("admin", classic(true)))[0], "pass");
+    assert.equal((await at("admin", settings()))[0], "pass", "no classic protection to bypass");
+    assert.equal((await at("admin", classic(false), [APP]))[0], "pass", "an App isn't a repository administrator");
+  });
+
+  it("agent-no-self-review: only a code owner satisfies a required code owner review alone", async () => {
+    const rule = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_code_owner_review: true },
+    };
+    const at = async (codeowners, options = {}) =>
+      byId(await run({ loadGrants: loaded([USER]), settings: settings({ rules: [rule], codeowners }), ...options }))[
+        "agent-no-self-review"
+      ];
+    assert.deepEqual(await at("* @alice\n"), ["pass", "no agent's approval counts toward a required review"]);
+    assert.deepEqual(await at("* @alice\ndocs/ @Agent-Bot\n"), [
+      "fail",
+      "user 501 has write and is a code owner, so its approval counts",
+    ]);
+    assert.equal((await at("* @acme/devs\n"))[0], "unknown", "the agent may be in an owning team");
+    assert.equal((await at("* agent@example.com\n"))[0], "unknown", "an email may be the agent's");
+    assert.equal((await at(null))[0], "pass", "no CODEOWNERS file, no code owner");
+    assert.equal((await at(new Error("HTTP 403")))[0], "unknown");
+    assert.equal((await at("* @Agent-Bot\n", { get: api("read") }))[0], "pass", "a read role's approval never counts");
+    assert.equal((await at("* @alice\n", { commit: "e".repeat(40) }))[0], "unknown");
+    // GitHub's last-match rule: a line a later line wholly overrides owns nothing.
+    assert.equal((await at("* @Agent-Bot\n* @alice\n"))[0], "pass", "a later catch-all overrides the agent's line");
+    assert.equal((await at("docs/ @agent-bot\ndocs/ @alice\n"))[0], "pass", "the same pattern later overrides it");
+    assert.equal((await at("* @acme/devs\n* @alice\n"))[0], "pass", "an overridden team owns nothing");
+    assert.equal((await at("* @agent-bot\ndocs/ @alice\n"))[0], "fail", "src/index.mjs still takes the agent's line");
+    // A line no listed file takes its owners from may own a file not yet added.
+    const unseen = await at("* @alice\nlib/ @agent-bot\n");
+    assert.equal(unseen[0], "unknown");
+    assert.match(unseen[1], /no file of the commit is known to take its owners from/);
+    assert.equal((await at("* @alice\ndocs/ @agent-bot\n", { files: { unknown: "HTTP 502" } }))[0], "unknown");
+    // With an approval count as well, any writer's approval counts, code owner or not.
+    const both = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 1, require_code_owner_review: true },
+    };
+    const counted = await run({
+      loadGrants: loaded([USER]),
+      settings: settings({ rules: [both], codeowners: "* @alice\n" }),
+    });
+    assert.equal(status(counted)["agent-no-self-review"], "fail");
+  });
+
+  it("reads only the files it needs to witness an agent's line (#129 review)", async () => {
+    const rule = {
+      type: "pull_request",
+      parameters: { required_approving_review_count: 0, require_code_owner_review: true },
+    };
+    // A tree listing that counts the files read from it.
+    const counted = (paths) => {
+      const read = new Set();
+      const value = new Proxy(paths, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) read.add(key);
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      return { files: { value }, read };
+    };
+    const paths = ["src/index.mjs", ...Array.from({ length: 5000 }, (_, i) => `docs/page${i}.md`)];
+    const at = async (codeowners, listing) =>
+      status(
+        await run({
+          loadGrants: loaded([USER]),
+          settings: settings({ rules: [rule], codeowners }),
+          files: listing.files,
+        })
+      )["agent-no-self-review"];
+    const witnessed = counted(paths);
+    assert.equal(await at("* @alice\nsrc/ @agent-bot\n", witnessed), "fail");
+    assert.equal(witnessed.read.size, 1, "the first file witnesses the agent's line: the scan stops there");
+    const unneeded = counted(paths);
+    assert.equal(await at("* @alice\n", unneeded), "pass");
+    assert.equal(unneeded.read.size, 0, "no live line names an agent: nothing to witness");
+    const overridden = counted(paths);
+    assert.equal(await at("src/ @agent-bot\n* @alice\n", overridden), "pass");
+    assert.equal(overridden.read.size, 0, "the agent's line is overridden: nothing to witness");
   });
 });

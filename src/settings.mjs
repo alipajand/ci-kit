@@ -7,7 +7,7 @@
  * that is unknown keeps the verdict from being "compliant", the same as one that fails.
  */
 
-import { matchesAny } from "./glob.mjs";
+import { globToRegExp } from "./glob.mjs";
 
 export const STATUSES = ["pass", "fail", "unknown", "note"];
 
@@ -71,21 +71,38 @@ export function assignableOwners(codeowners, path, errors) {
 }
 
 function codeownersMatch(pattern, path) {
-  let glob = pattern;
-  const anchored = glob.startsWith("/");
-  glob = glob.replace(/^\//, "");
-  if (glob.endsWith("/")) {
-    glob = `${glob}**`;
-  } else if (!glob.endsWith("*")) {
-    // `docs` matches the file `docs` and everything under the directory `docs`.
-    return codeownersMatch(`${anchored ? "/" : ""}${glob}/`, path) || matchOne(glob, anchored, path);
-  }
-  return matchOne(glob, anchored, path);
+  return codeownersMatcher(pattern)(path);
 }
 
-function matchOne(glob, anchored, path) {
-  const floating = !anchored && !glob.replace(/\/\*\*$/, "").includes("/");
-  return matchesAny(floating ? [glob, `**/${glob}`] : [glob], path);
+const matchers = new Map();
+
+/**
+ * A CODEOWNERS pattern as a test of a path, its regular expressions built once: for a caller that
+ * tests one pattern against many paths (governance's last-match scan, #129 review).
+ */
+export function codeownersMatcher(pattern) {
+  let matcher = matchers.get(pattern);
+  if (matcher) return matcher;
+  const anchored = pattern.startsWith("/");
+  const glob = pattern.replace(/^\//, "");
+  const globs = [];
+  const one = (g) => {
+    const floating = !anchored && !g.replace(/\/\*\*$/, "").includes("/");
+    globs.push(...(floating ? [g, `**/${g}`] : [g]));
+  };
+  if (glob.endsWith("/")) {
+    one(`${glob}**`);
+  } else if (!glob.endsWith("*")) {
+    // `docs` matches the file `docs` and everything under the directory `docs`.
+    one(`${glob}/**`);
+    one(glob);
+  } else {
+    one(glob);
+  }
+  const regexes = globs.map((g) => globToRegExp(g));
+  matcher = (path) => regexes.some((regex) => regex.test(path));
+  if (matchers.size < 10_000) matchers.set(pattern, matcher);
+  return matcher;
 }
 
 const has = (rules, type) => rules.find((rule) => rule.type === type);

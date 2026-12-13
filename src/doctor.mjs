@@ -11,8 +11,9 @@
  *   CODEOWNERS gives the config and the workflows an owner, and a protected verifier is wired.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
 import { revParse } from "./github.mjs";
@@ -53,8 +54,18 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
     ? pass(`a git repository at ${head.slice(0, 12)}`)
     : fail("not a git repository with a commit: the plan compares commits with git");
 
+  // Present by its own entry, not its target: a dangling link is there, and its read refuses it,
+  // rather than reading as "no file" (#134 review).
+  const present = (path) => {
+    try {
+      lstatSync(join(root, path));
+      return true;
+    } catch (error) {
+      return error.code !== "ENOENT" && error.code !== "ENOTDIR";
+    }
+  };
   let config = null;
-  if (!existsSync(join(root, configPath))) {
+  if (!present(configPath)) {
     results.config = fail(`no ${configPath}: ci-kit init writes one`);
   } else {
     try {
@@ -82,12 +93,24 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
           `${plural(findings.length, "finding")}: run ci-kit lint (${[...new Set(findings.map((f) => f.rule))].join(", ")})`
         );
 
-  const texts = new Map(workflows.map((path) => [path, readFileSync(join(root, path), "utf8")]));
+  // Read as lint reads them (#106, P3): no symbolic link on the path, a regular file, capped.
+  const unreadable = [];
+  const texts = new Map();
+  for (const path of workflows) {
+    try {
+      const text = readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
+      if (text !== null) texts.set(path, text);
+    } catch (error) {
+      unreadable.push(`${path} (${error.message})`);
+    }
+  }
   const pins = [...texts].flatMap(([path, text]) => findPins(text, isCiKitRepository).map((pin) => ({ ...pin, path })));
   const unpinned = pins.filter((pin) => pin.sha === null);
   const zero = pins.filter((pin) => pin.sha === ZERO_SHA);
   const commits = new Set(pins.filter((pin) => pin.sha && pin.sha !== ZERO_SHA).map((pin) => pin.sha));
-  if (pins.length === 0) {
+  if (unreadable.length > 0) {
+    results.pins = fail(`can't read ${printable(unreadable[0])}, so its ci-kit pins can't be checked`);
+  } else if (pins.length === 0) {
     results.pins = warn("no workflow uses a ci-kit action");
   } else if (unpinned.length > 0) {
     const first = unpinned[0];
@@ -115,17 +138,25 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
         ? pass("the plan step reads the config from the base")
         : warn("the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)");
 
-  const owners = CODEOWNERS_PATHS.find((path) => existsSync(join(root, path)));
+  const owners = CODEOWNERS_PATHS.find(present);
   if (!owners) {
     results.codeowners = warn(`no CODEOWNERS (${CODEOWNERS_PATHS.join(", ")}) to require review of the config`);
   } else {
-    const text = readFileSync(join(root, owners), "utf8");
-    const policy = [configPath, ...(config ? [config.workflow] : [])];
-    const uncovered = policy.filter((path) => ownersFor(text, path).length === 0);
-    results.codeowners =
-      uncovered.length === 0
-        ? pass(`${owners} gives ${policy.join(" and ")} an owner`)
-        : warn(`${owners} gives no owner to ${uncovered.map(printable).join(", ")}`);
+    let text;
+    try {
+      text = readCheckoutFile(root, owners, { maxBytes: MAX_MANIFEST_BYTES }) ?? "";
+    } catch (error) {
+      text = null;
+      results.codeowners = warn(`can't read ${owners} (${printable(error.message)})`);
+    }
+    if (text !== null) {
+      const policy = [configPath, ...(config ? [config.workflow] : [])];
+      const uncovered = policy.filter((path) => ownersFor(text, path).length === 0);
+      results.codeowners =
+        uncovered.length === 0
+          ? pass(`${owners} gives ${policy.join(" and ")} an owner`)
+          : warn(`${owners} gives no owner to ${uncovered.map(printable).join(", ")}`);
+    }
   }
 
   const verifier = [...texts.values()].some((text) =>

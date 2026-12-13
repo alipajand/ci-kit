@@ -24,10 +24,18 @@
  * the plain-text encoder (src/encode.mjs) before it is shown.
  */
 
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { join, resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import {
+  DEFAULT_CONFIG_PATH,
+  MAX_CONFIG_BYTES,
+  knownJobs,
+  loadConfig,
+  repositoryPath,
+  workflowPath,
+} from "./config.mjs";
 import { isPlainBranch, verifierApi } from "./github.mjs";
 import { draftProfile, planProblems } from "./plan.mjs";
 import { PINNED_SHA, verifyResults } from "./result.mjs";
@@ -403,11 +411,14 @@ export function jobsFromApi(runJobs, workflowText) {
   };
   const byJob = new Map();
   let unplaced = 0;
+  let unplacedFailing = 0;
   for (const entry of Array.isArray(runJobs) ? runJobs : []) {
     const name = typeof entry?.name === "string" ? entry.name : "";
     const id = place(name);
     if (id === null) {
       unplaced++;
+      // A finished job left out that didn't pass is evidence the diagnosis lacks.
+      if (entry?.status === "completed" && !PASSING.has(entry?.conclusion)) unplacedFailing++;
       continue;
     }
     const conclusion =
@@ -427,7 +438,7 @@ export function jobsFromApi(runJobs, workflowText) {
     byJob.set(id, seen);
   }
   if (unplaced > 0) notes.push(`${unplaced} job(s) of the run don't match a job of the workflow and were left out`);
-  return { byJob, notes };
+  return { byJob, notes, unplacedFailing };
 }
 
 /** `needs` as the jobs API answers it: one result per job id, as `needs` would report it. */
@@ -498,6 +509,27 @@ export function maskedValues(text) {
  */
 export function redact(text, masks = []) {
   const source = String(text);
+  return masked(source, secretSpans(source, masks));
+}
+
+/**
+ * `shown` with every secret replaced by `***`, where either it or `original` holds one: `original`
+ * is the same text before some characters were replaced one for one (so the two align character
+ * by character), and a secret either form shows is hidden in `shown` (#128 review). A replacement
+ * can join a split secret's pattern, and hiding the original's match first can take away the
+ * keyword a pattern on the replaced text needs: collecting both before any is hidden keeps both.
+ */
+export function redactAligned(shown, original) {
+  if (shown.length !== original.length) throw new Error("redactAligned needs texts of the same length");
+  const hidden = secretSpans(shown);
+  secretSpans(original).forEach((bit, i) => {
+    if (bit) hidden[i] = 1;
+  });
+  return masked(shown, hidden);
+}
+
+/** The characters of `source` `redact` hides: one byte per UTF-16 unit, 1 to hide. */
+function secretSpans(source, masks = []) {
   const hidden = new Uint8Array(source.length);
   const hide = (from, to) => hidden.fill(1, from, to);
   for (const value of masks) {
@@ -522,6 +554,11 @@ export function redact(text, masks = []) {
       hide(from, to);
     }
   }
+  return hidden;
+}
+
+/** `source` with each run `hidden` marks replaced by one `***`. */
+function masked(source, hidden) {
   let out = "";
   let start = 0;
   for (let i = hidden.indexOf(1); i !== -1; i = hidden.indexOf(1, start)) {
@@ -718,11 +755,13 @@ export async function runDiagnose({
     return code;
   };
 
+  // Probed as loadConfig reads it (#106, P3): a link, a file that isn't regular or one over the
+  // cap is an I/O refusal (4), not a missing config.
   try {
-    readFileSync(join(root, configPath));
+    readCheckoutFile(root, configPath, { maxBytes: MAX_CONFIG_BYTES });
   } catch (problem) {
     if (problem.code !== "ENOENT") {
-      return failWith(EXIT.environment, `can't read ${configPath} (${problem.code ?? "error"})`);
+      return failWith(EXIT.environment, `can't read ${configPath} (${problem.code ?? problem.message ?? "error"})`);
     }
   }
   let config;
@@ -760,6 +799,7 @@ export async function runDiagnose({
     labels,
   };
   let api = null;
+  let unplacedFailing = 0;
   let runId = null;
   let headBranch = "";
   let running = false;
@@ -828,13 +868,15 @@ export async function runDiagnose({
       if (jobs !== null) {
         let workflowText = null;
         try {
-          workflowText = readFileSync(join(root, config.workflow), "utf8");
+          workflowText = readCheckoutFile(root, workflowPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+          if (workflowText === null) throw new Error("absent");
         } catch {
           notes.push(`${config.workflow} can't be read, so the run's jobs are matched by id only`);
         }
         const mapped = jobsFromApi(jobs.items, workflowText);
         notes.push(...mapped.notes);
         api = mapped.byJob;
+        unplacedFailing = mapped.unplacedFailing;
       }
     } catch (problem) {
       return failWith(EXIT.environment, `can't read run ${runId} from the API (${problem.message ?? "error"})`);
@@ -885,7 +927,16 @@ export async function runDiagnose({
       `${config.resultJob} ended ${judged} in this attempt, and the jobs API doesn't show why (the plan's outputs or its evidence): pass --needs with the result job's toJSON(needs)`
     );
   }
-  const failing = verdict ? !verdict.ok : running || result.diagnoses.length > 0 || judged !== undefined;
+  // Without a verdict, a job left out that didn't pass makes the diagnosis incomplete: it can't
+  // read as a clean run (#134 review).
+  if (!verdict && unplacedFailing > 0) {
+    allNotes.push(
+      `${unplacedFailing} job(s) that didn't pass couldn't be matched to a job of the workflow, so this diagnosis is incomplete: pass --needs with the result job's toJSON(needs)`
+    );
+  }
+  const failing = verdict
+    ? !verdict.ok
+    : running || result.diagnoses.length > 0 || judged !== undefined || unplacedFailing > 0;
   const document = {
     version: contractOf("diagnose"),
     ok: !failing,

@@ -10,7 +10,7 @@
  * `unknown`, never `pass`. Reads go through the `get` src/github.mjs gives; nothing is written.
  */
 
-import { assignableOwners, ownersFor } from "../settings.mjs";
+import { assignableOwners, codeownersMatcher, ownersFor } from "../settings.mjs";
 import { apiGrantsReader, loadGrants as defaultLoadGrants } from "./grants.mjs";
 import { SECURITY_POLICY_PATHS } from "./taxonomy.mjs";
 
@@ -71,24 +71,76 @@ async function roleOf(identity, { repository, token, get }) {
 }
 
 /**
- * Whether a pull request into the branch needs an approval: true, false or `{ unknown }`. A required
- * code owner review is one (#129 review): an agent that is a code owner, or in an owning team,
- * satisfies it with its approval, whatever the approval count.
+ * Which approval a pull request into the branch needs: "any" (an approval from anyone who can
+ * write), "code-owner" (only a code owner's), false, or `{ unknown }`. An approval of the last push
+ * by someone other than its pusher is "any", even with a count of 0 (#129 review). A required code
+ * owner review alone is "code-owner": only an agent that is a code owner, or in an owning team,
+ * satisfies it (#129 review).
  */
 function approvalsRequired(settings) {
   if (settings.rules?.unknown) return { unknown: `couldn't read the branch rules (${settings.rules.unknown})` };
   if (settings.classic?.unknown) return { unknown: `couldn't read branch protection (${settings.classic.unknown})` };
-  const fromRules = (settings.rules?.value ?? []).some(
-    (rule) =>
-      rule.type === "pull_request" &&
-      ((rule.parameters?.required_approving_review_count ?? 0) > 0 ||
-        rule.parameters?.require_code_owner_review === true ||
-        (rule.parameters?.required_reviewers ?? []).some((reviewer) => (reviewer?.minimum_approvals ?? 1) > 0))
-  );
+  const rules = (settings.rules?.value ?? []).filter((rule) => rule.type === "pull_request");
   const reviews = settings.classic?.value?.required_pull_request_reviews;
-  const fromClassic =
-    (reviews?.required_approving_review_count ?? 0) > 0 || reviews?.require_code_owner_reviews === true;
-  return fromRules || fromClassic;
+  const any =
+    rules.some(
+      (rule) =>
+        (rule.parameters?.required_approving_review_count ?? 0) > 0 ||
+        rule.parameters?.require_last_push_approval === true ||
+        (rule.parameters?.required_reviewers ?? []).some((reviewer) => (reviewer?.minimum_approvals ?? 1) > 0)
+    ) ||
+    (reviews?.required_approving_review_count ?? 0) > 0 ||
+    reviews?.require_last_push_approval === true;
+  if (any) return "any";
+  const codeOwner =
+    rules.some((rule) => rule.parameters?.require_code_owner_review === true) ||
+    reviews?.require_code_owner_reviews === true;
+  return codeOwner ? "code-owner" : false;
+}
+
+// Patterns that match every path: a later line with one owns everything an earlier line could.
+const CATCH_ALL = new Set(["*", "**", "/**"]);
+
+/**
+ * The CODEOWNERS lines that may still own a path under GitHub's last-match rule (#129 review), as
+ * `{ owners, certain }`. A line a later line overrides entirely (the same pattern, or a catch-all)
+ * owns nothing and is left out. `certain` is set when a file of the commit's tree (`files`) takes
+ * its owners from the line: its owners own that file. Only lines `wanted` names are witnessed, and
+ * the file is matched as settings.mjs's `ownerLine` matches it (the last matching line), with each
+ * pattern parsed once and the scan stopped once every wanted line has a witness.
+ */
+function liveLines(text, files, wanted) {
+  const lines = [];
+  text.split("\n").forEach((raw, index) => {
+    const line = raw.replace(/\s+#.*$/, "").trim();
+    if (!line || line.startsWith("#")) return;
+    const [pattern, ...owners] = line.split(/\s+/);
+    lines.push({ number: index + 1, pattern, owners });
+  });
+  // One backward pass: a line is live unless a later line has its pattern or a catch-all one.
+  const later = new Set();
+  let catchAll = false;
+  const overridden = new Set();
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (catchAll || later.has(lines[i].pattern)) overridden.add(i);
+    later.add(lines[i].pattern);
+    if (CATCH_ALL.has(lines[i].pattern)) catchAll = true;
+  }
+  const live = lines.filter((_, i) => !overridden.has(i));
+  const pending = new Set(live.filter(wanted).map((entry) => entry.number));
+  const witnessed = new Set();
+  if (pending.size > 0) {
+    const matchers = lines.map((entry) => codeownersMatcher(entry.pattern));
+    for (const file of files) {
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (!matchers[i](file)) continue;
+        if (pending.delete(lines[i].number)) witnessed.add(lines[i].number);
+        break;
+      }
+      if (pending.size === 0) break;
+    }
+  }
+  return live.map((entry) => ({ owners: entry.owners, certain: witnessed.has(entry.number) }));
 }
 
 /**
@@ -104,7 +156,17 @@ export async function governanceChecks(options) {
   }
 }
 
-async function checks({ repository, branch, settings, token, get, loadGrants = defaultLoadGrants, reader }) {
+async function checks({
+  repository,
+  branch,
+  commit,
+  files,
+  settings,
+  token,
+  get,
+  loadGrants = defaultLoadGrants,
+  reader,
+}) {
   let grants;
   try {
     grants = await loadGrants({
@@ -128,6 +190,12 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
   const elsewhere =
     branch !== grants.source?.ref
       ? `the checked branch isn't the default branch the grants are read from (${grants.source?.ref ?? "unknown"})`
+      : null;
+  // CODEOWNERS is the checked commit's: it says who owns the grants only when the grants were read at
+  // that commit, not at a tip the branch reached later (#129 review).
+  const skewed =
+    typeof commit !== "string" || commit !== grants.source?.commit
+      ? `the grants weren't read at the commit CODEOWNERS was read at (${commit ?? "unknown"})`
       : null;
 
   // Each agent's role and login, read now: agent-role and agent-no-self-review judge the role, and
@@ -156,8 +224,8 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
 
   // agent-grants-owned: CODEOWNERS owns where the grants are read from and the security policy.
   const owned = [...new Set([grants.source?.path, ...SECURITY_POLICY_PATHS].filter((p) => typeof p === "string"))];
-  if (elsewhere) {
-    results.push(check("agent-grants-owned", "unknown", elsewhere));
+  if (elsewhere || skewed) {
+    results.push(check("agent-grants-owned", "unknown", elsewhere ?? skewed));
   } else if (settings.codeowners?.unknown) {
     results.push(check("agent-grants-owned", "unknown", `couldn't read CODEOWNERS (${settings.codeowners.unknown})`));
   } else if (!settings.codeowners?.value) {
@@ -237,6 +305,19 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
         (apps.length > 0 && actor?.actor_type !== "Integration" && !NOT_AN_APP.includes(actor?.actor_type))
     );
     const teams = users.length > 0 && Array.isArray(allowances.teams) && allowances.teams.length > 0;
+    // Classic protection binds administrators only when it enforces them: otherwise an admin, or a
+    // custom role that may carry "bypass branch protections", bypasses it unlisted (#129 review).
+    const classic = settings.classic?.value;
+    const adminsExempt = classic !== null && typeof classic === "object" && classic.enforce_admins?.enabled !== true;
+    const userRoles = adminsExempt ? roles.filter((r) => r.identity.type !== "app") : [];
+    for (const r of userRoles) {
+      if (r.unknown === undefined && (r.role === "admin" || (r.role === null && r.permission === "admin"))) {
+        bypassing.push(r.identity);
+      }
+    }
+    const adminUnsure = userRoles.filter(
+      (r) => r.unknown !== undefined || (r.role === null && r.permission !== "admin")
+    );
     if (bypassing.length > 0) {
       results.push(
         check("agent-no-bypass", "fail", `${bypassing.map(nameOf).join(", ")} can bypass the branch's rules`)
@@ -250,6 +331,14 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
           "agent-no-bypass",
           "unknown",
           `the branch lets a ${kinds.join(", ")} bypass it; whether an agent holds it isn't read`
+        )
+      );
+    } else if (adminUnsure.length > 0) {
+      results.push(
+        check(
+          "agent-no-bypass",
+          "unknown",
+          `branch protection doesn't bind administrators, and whether ${adminUnsure.map((r) => nameOf(r.identity)).join(", ")} can bypass it isn't known`
         )
       );
     } else {
@@ -282,16 +371,37 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
   } else if (required === false) {
     results.push(check("agent-no-self-review", "pass", "no approval is required, so no agent can satisfy one"));
   } else {
-    const reviewResults = roles.map(({ identity, role, permission, unknown }) =>
-      unknown !== undefined
-        ? { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` }
-        : (role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))
-          ? {
-              status: "fail",
-              detail: `${nameOf(identity)} has ${role ?? `a custom role based on ${permission}`}, so its approval counts`,
-            }
-          : { status: "pass" }
-    );
+    // Only a code owner's approval is required: an agent's counts only if it is one (#129 review).
+    const logins = new Set(roles.filter((r) => typeof r.login === "string").map((r) => `@${r.login}`.toLowerCase()));
+    const codeOwners = required === "code-owner" ? ownership(settings, skewed, files, logins) : null;
+    const reviewResults = roles.map(({ identity, role, permission, login, unknown }) => {
+      if (unknown !== undefined) return { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` };
+      if (!(role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))) return { status: "pass" };
+      const has = role ?? `a custom role based on ${permission}`;
+      if (codeOwners === null)
+        return { status: "fail", detail: `${nameOf(identity)} has ${has}, so its approval counts` };
+      if (codeOwners.unknown) return { status: "unknown", detail: `${nameOf(identity)}: ${codeOwners.unknown}` };
+      const named = (owners) => owners.some((owner) => owner.toLowerCase() === `@${login}`.toLowerCase());
+      if (named(codeOwners.owners)) {
+        return {
+          status: "fail",
+          detail: `${nameOf(identity)} has ${has} and is a code owner, so its approval counts`,
+        };
+      }
+      if (named(codeOwners.possible)) {
+        return {
+          status: "unknown",
+          detail: `${nameOf(identity)}: CODEOWNERS names it on a line no file of the commit is known to take its owners from`,
+        };
+      }
+      if (codeOwners.unsure.length > 0) {
+        return {
+          status: "unknown",
+          detail: `${nameOf(identity)}: whether it is one of the code owners ${codeOwners.unsure.join(", ")} isn't read`,
+        };
+      }
+      return { status: "pass" };
+    });
     const reviewVerdict = combine(reviewResults);
     results.push(
       reviewVerdict
@@ -300,4 +410,26 @@ async function checks({ repository, branch, settings, token, get, loadGrants = d
     );
   }
   return results;
+}
+
+/**
+ * The code owners of the checked commit, for a required code owner review, under GitHub's
+ * last-match rule: `{ owners, possible, unsure }` or `{ unknown }`. `owners` own a file of the
+ * commit's tree (`files`, policy check's listing); `possible` are named on a line a later line
+ * doesn't wholly override but no listed file takes its owners from (a file not yet added may);
+ * `unsure` are the teams and emails, on either kind of line, an agent may be behind. No
+ * CODEOWNERS file means no code owner, so no approval an agent can give.
+ */
+function ownership(settings, skewed, files, logins) {
+  if (skewed) return { unknown: skewed };
+  if (settings.codeowners?.unknown) return { unknown: `couldn't read CODEOWNERS (${settings.codeowners.unknown})` };
+  const text = settings.codeowners?.value?.text;
+  if (typeof text !== "string") return { owners: [], possible: [], unsure: [] };
+  const lines = liveLines(text, Array.isArray(files?.value) ? files.value : [], (line) =>
+    line.owners.some((owner) => logins.has(owner.toLowerCase()))
+  );
+  const owners = lines.filter((line) => line.certain).flatMap((line) => line.owners);
+  const possible = lines.filter((line) => !line.certain).flatMap((line) => line.owners);
+  const unsure = [...new Set([...owners, ...possible].filter((owner) => !/^@[^/\s]+$/.test(owner)))];
+  return { owners, possible, unsure };
 }
