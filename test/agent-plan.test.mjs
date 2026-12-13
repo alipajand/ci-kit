@@ -16,6 +16,7 @@ import { gitBlobId, loadGrants, strictJsonCheck } from "../src/agent/grants.mjs"
 import {
   PLAN_FILE_LIMIT,
   checkContribution,
+  contractFits,
   evidenceExpectation,
   planContribution,
   readBounded,
@@ -205,6 +206,19 @@ describe("ci-kit agent plan: the contract", () => {
     assert.equal(anonymous.document.contract.agent.identity, "unknown");
     const kind = await plan(r, {}, { ...TASK, kind: "code" });
     assert.equal(kind.exit, 1);
+  });
+
+  it("doesn't accept a contract --check can't read (#128 review)", async () => {
+    const r = repository();
+    // One permitted path, repeated: planning reads it once, the contract keeps the list as given.
+    const path = `docs/${"abcdefgh/".repeat(100)}x.md`;
+    const repeated = await plan(r, {}, { ...TASK, scope: Array.from({ length: 1200 }, () => path) });
+    assert.equal(repeated.exit, 1);
+    assert.ok(repeated.document.problems.some((p) => /larger than the 1048576 bytes --check reads/.test(p)));
+    assert.equal(contractFits(repeated.document.contract), false);
+    const ordinary = await plan(r, {}, { ...TASK, scope: [path] });
+    assert.deepEqual(ordinary.document.problems, []);
+    assert.equal(contractFits(ordinary.document.contract), true);
   });
 
   it("exits 3 for invalid grants and 4 for grants it can't read", async () => {

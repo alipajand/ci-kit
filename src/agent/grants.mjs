@@ -86,6 +86,8 @@ export function strictJsonProblem(text, options = {}) {
   return strictJsonCheck(text, options)?.message ?? null;
 }
 
+const LITERAL = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+
 /**
  * strictJsonProblem's check, with the offset apart from the message: `null`, or `{ message, offset }`,
  * where `offset` is where the parser stopped (null when only `JSON.parse` refused the text). A
@@ -168,7 +170,10 @@ export function strictJsonCheck(text, { depth: maxDepth = GRANTS_LIMITS.depth, i
       string();
       return;
     }
-    const literal = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(at, at + 400));
+    // The whole token, however long: a sticky match from `at`, never a window that cuts a long
+    // number short (#128 review).
+    LITERAL.lastIndex = at;
+    const literal = LITERAL.exec(text);
     if (!literal) fail("an unexpected character");
     // Every number in a grants file is an id: a plain integer that converts exactly. A fraction,
     // an exponent or a value past 2^53 - 1 could round to another account's id.

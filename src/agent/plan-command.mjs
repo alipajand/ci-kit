@@ -16,6 +16,7 @@
 
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
+import { jsonText } from "../cli.mjs";
 import { parseConfig } from "../config.mjs";
 import { isPlainBranch } from "../github.mjs";
 import { changeGraph } from "../explain.mjs";
@@ -47,6 +48,12 @@ const { version: CI_KIT_VERSION } = createRequire(import.meta.url)("../../packag
 
 /** The largest contract or evidence file `--check` reads. */
 export const PLAN_FILE_LIMIT = 1024 * 1024;
+
+/**
+ * Whether a contract, saved as ci-kit prints it with the newline a tool such as `jq .contract`
+ * adds, is a file `--check` and the next import read: at most PLAN_FILE_LIMIT bytes (#128 review).
+ */
+export const contractFits = (contract) => new TextEncoder().encode(`${jsonText(contract)}\n`).length <= PLAN_FILE_LIMIT;
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const FS = Object.freeze({ openSync, fstatSync, readSync, closeSync });
@@ -438,6 +445,10 @@ export async function planContribution({ repository, task, root, env, readers, l
   if (result.exit)
     return { exit: result.exit, document: { ok: false, contract: null, problems: [], notes: result.notes } };
   const contract = buildContribution({ derived: result.derived, task: taskOf(task) });
+  // A contract `--check` can't read isn't accepted: a scope repeated past the read budget, say,
+  // which planning reads once but the contract keeps as given (#128 review).
+  if (!contractFits(contract))
+    result.problems.push(`the contract would be larger than the ${PLAN_FILE_LIMIT} bytes --check reads`);
   const ok = result.problems.length === 0;
   return { exit: ok ? 0 : 1, document: { ok, contract, problems: result.problems, notes: result.notes } };
 }
