@@ -52,14 +52,14 @@ function cut(text, max) {
 }
 
 /**
- * Untrusted text, redacted, on one line, cut to `max` characters. The unsafe characters are
- * replaced before redaction, so one inside a secret's assignment can't keep its pattern from
- * matching, and the cut text is redacted again, since a cut can end a run where a pattern's
- * boundary now matches (#128 review). So the result is its own bounded text: an importer's finding
- * reads back as well formed.
+ * Untrusted text, redacted, on one line, cut to `max` characters. It is redacted as given, then
+ * with the unsafe characters replaced, so a match the original holds stays masked and one inside a
+ * secret's assignment can't keep its pattern from matching (#128 review), and the cut text is
+ * redacted again, since a cut can end a run where a pattern's boundary now matches. So the result
+ * is its own bounded text: an importer's finding reads back as well formed.
  */
 export function boundedText(value, max = FINDING_LIMITS.text) {
-  const text = redact(String(value ?? "").replace(UNSAFE, " "));
+  const text = redact(redact(String(value ?? "")).replace(UNSAFE, " "));
   if (text.length <= max) return text;
   // Redaction can lengthen a short masked value to `***`: cut again, so the result stays bounded.
   return `${cut(redact(cut(text, max - 1)), max - 1)}…`;

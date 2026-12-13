@@ -16,6 +16,7 @@
 
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
+import { jsonText } from "../cli.mjs";
 import { parseConfig } from "../config.mjs";
 import { isPlainBranch } from "../github.mjs";
 import { changeGraph } from "../explain.mjs";
@@ -36,7 +37,7 @@ import { actorOf, appMappingOf, baseOf, objectsBetween, protectionOf, resultJobO
 import { classifyIdentity } from "./classify.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import { UNESTABLISHED, headCheck, nameWitness } from "./replay.mjs";
-import { gitBlobId, sha256, strictJsonProblem, taxonomyBinding } from "./grants.mjs";
+import { gitBlobId, sha256, strictJsonCheck, taxonomyBinding } from "./grants.mjs";
 import { allows, entriesIntersect, parseScope, scopeWithin } from "./scope.mjs";
 import { encodingOf, ignoreLinesFact } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
@@ -47,6 +48,12 @@ const { version: CI_KIT_VERSION } = createRequire(import.meta.url)("../../packag
 
 /** The largest contract or evidence file `--check` reads. */
 export const PLAN_FILE_LIMIT = 1024 * 1024;
+
+/**
+ * Whether a contract, saved as ci-kit prints it with the newline a tool such as `jq .contract`
+ * adds, is a file `--check` and the next import read: at most PLAN_FILE_LIMIT bytes (#128 review).
+ */
+export const contractFits = (contract) => new TextEncoder().encode(`${jsonText(contract)}\n`).length <= PLAN_FILE_LIMIT;
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const FS = Object.freeze({ openSync, fstatSync, readSync, closeSync });
@@ -97,10 +104,10 @@ export function readClaim(path) {
   }
   // The parser's diagnostic can quote the file (a repeated key, a token JSON.parse shows): only
   // its offset is reported, so the error is the same whatever the file holds (#128 review).
-  const problem = strictJsonProblem(text);
+  const problem = strictJsonCheck(text);
   if (problem) {
-    const offset = /at offset (\d+)/.exec(problem)?.[1];
-    return { error: `the contract isn't strict JSON${offset === undefined ? "" : ` (at offset ${offset})`}` };
+    const { offset } = problem;
+    return { error: `the contract isn't strict JSON${offset === null ? "" : ` (at offset ${offset})`}` };
   }
   return { claim: JSON.parse(text) };
 }
@@ -438,6 +445,10 @@ export async function planContribution({ repository, task, root, env, readers, l
   if (result.exit)
     return { exit: result.exit, document: { ok: false, contract: null, problems: [], notes: result.notes } };
   const contract = buildContribution({ derived: result.derived, task: taskOf(task) });
+  // A contract `--check` can't read isn't accepted: a scope repeated past the read budget, say,
+  // which planning reads once but the contract keeps as given (#128 review).
+  if (!contractFits(contract))
+    result.problems.push(`the contract would be larger than the ${PLAN_FILE_LIMIT} bytes --check reads`);
   const ok = result.problems.length === 0;
   return { exit: ok ? 0 : 1, document: { ok, contract, problems: result.problems, notes: result.notes } };
 }
@@ -757,6 +768,19 @@ export async function checkContribution({
       : { unknown: defaultRef === null ? "the default branch wasn't read" : "an unexpected branch tip" };
   } catch (error) {
     tip = { unknown: `${error?.status ?? "error"}` };
+  }
+  // The default branch can change after derive read it while the old branch keeps its tip: read the
+  // repository again, after the tip, and take the tip only when it still names the branch and the
+  // repository derive read (#128 review).
+  if (tip.sha !== undefined) {
+    try {
+      const again = await readers.grants.repository(repository);
+      if (again?.id !== context.governed?.repository?.id || again?.defaultBranch !== defaultRef) {
+        tip = { unknown: "the repository's default branch changed while it was read" };
+      }
+    } catch (error) {
+      tip = { unknown: `the repository couldn't be read again (${error?.status ?? "error"})` };
+    }
   }
   const freshness = freshnessOf(claim, {
     tip,

@@ -343,6 +343,17 @@ describe("findings: redaction around unsafe characters and the cut (#128 review)
     }
   });
 
+  it("keeps a match the original holds when an unsafe character splits its value (#128 review)", () => {
+    // Characters that aren't whitespace: the original's value runs through them, so its match is
+    // kept. A line separator ends the value, before and after, as a newline does.
+    for (const split of ["\u200b", "\u0000", "\u00ad", "\u2060"]) {
+      const text = boundedText(`password=${VALUE.slice(0, 2)}${split}${VALUE.slice(2)}`);
+      assert.ok(!text.includes(VALUE.slice(2)), JSON.stringify(text));
+      assert.ok(!text.includes(VALUE.slice(0, 2) + " "), JSON.stringify(text));
+      assert.equal(boundedText(text), text, "the bounded text is its own bounded text");
+    }
+  });
+
   it("masks it in both output paths, --json and text", async () => {
     const report = {
       version: "ci-kit.diagnose/v1",
@@ -507,7 +518,8 @@ describe("ci-kit agent findings import", () => {
   it("refuses an append that would make the contract larger than the next read takes", async () => {
     // A contract just under the limit, as ci-kit prints it: any finding appended outgrows it.
     const base = { version: "ci-kit.contribution/v1", findings: [], pad: "" };
-    const room = PLAN_FILE_LIMIT - new TextEncoder().encode(jsonText(base)).length;
+    // The room left once the contract is saved with the newline `jq .contract` adds (#128 review).
+    const room = PLAN_FILE_LIMIT - new TextEncoder().encode(`${jsonText(base)}\n`).length;
     const big = file("big.json", JSON.stringify({ ...base, pad: "x".repeat(room) }));
     assert.equal(readBounded(big).error, undefined, "the contract itself is readable");
     const grown = await run([
@@ -534,6 +546,24 @@ describe("ci-kit agent findings import", () => {
     ]);
     assert.equal(none.code, 0, none.err);
     assert.equal(none.json.contract.pad.length, room);
+    // Saved as `jq .contract` saves it, the printed contract is a file the next read takes.
+    const saved = file("saved.json", `${jsonText(none.json.contract)}\n`);
+    assert.equal(readBounded(saved).error, undefined);
+    // One byte more fits only without that newline, so it isn't printed for a later read to refuse.
+    const edge = file("edge.json", JSON.stringify({ ...base, pad: "x".repeat(room + 1) }));
+    assert.equal(readBounded(edge).error, undefined, "the contract itself is readable");
+    const refused = await run([
+      "--tool",
+      "policy",
+      "--file",
+      file("p5.json", { version: "ci-kit.policy/v1", ok: true, checks: [], failed: 0, unknown: 0 }),
+      "--contract",
+      edge,
+      "--json",
+    ]);
+    assert.equal(refused.code, 2);
+    assert.equal(refused.out, "");
+    assert.match(refused.err, /would be larger than 1048576 bytes/);
   });
 
   // #128 review (CLI.md): output over the 1 MiB read limit can't be read, so the command stops with

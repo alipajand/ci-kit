@@ -458,4 +458,35 @@ describe("agent contribution: the published schemas (#128 review)", () => {
     assert.notDeepEqual(validate({ ...bare, command: "plan" }, plan), [], "an accepted plan carries its contract");
     assert.deepEqual(validate({ ...bare, command: "plan", contract: contract() }, plan), []);
   });
+
+  it("holds every success to no problem, a base it read and, with a pull request, a bound head (#128 review)", () => {
+    const plan = loadSchema("ci-kit.agent-plan.v1.json");
+    const passing = {
+      version: "ci-kit.agent-plan/v1",
+      ok: true,
+      command: "check",
+      consistency: "consistent",
+      freshness: "fresh",
+      recomputation: "not-active",
+      evidence: [],
+      checked: { base: BASE, head: null, pullRequest: null },
+      findings: { count: 0, review: false, verification: "none", malformed: 0 },
+      problems: [],
+      notes: [],
+    };
+    const denied = ["the change is denied"];
+    assert.notDeepEqual(validate({ ...passing, problems: denied }, plan), []);
+    const accepted = { version: "ci-kit.agent-plan/v1", ok: true, command: "plan", contract: contract(), notes: [] };
+    assert.deepEqual(validate({ ...accepted, problems: [] }, plan), []);
+    assert.notDeepEqual(validate({ ...accepted, problems: denied }, plan), []);
+    assert.deepEqual(validate({ ...accepted, ok: false, problems: denied }, plan), [], "a failure keeps its problems");
+    assert.notDeepEqual(validate({ ...passing, checked: { base: null, head: null, pullRequest: null } }, plan), []);
+    assert.deepEqual(validate({ ...passing, checked: { base: BASE, head: BASE, pullRequest: null } }, plan), []);
+    const named = { ...passing, checked: { base: BASE, head: BASE, pullRequest: 9 } };
+    assert.notDeepEqual(validate(named, plan), [], "a pull request's check carries its pushes");
+    assert.deepEqual(validate({ ...named, pushes: { status: "bound", reasons: [] } }, plan), []);
+    assert.notDeepEqual(validate({ ...named, pushes: { status: "unknown", reasons: ["x"] } }, plan), []);
+    const headless = { ...named, checked: { base: BASE, head: null, pullRequest: 9 } };
+    assert.notDeepEqual(validate({ ...headless, pushes: { status: "bound", reasons: [] } }, plan), []);
+  });
 });

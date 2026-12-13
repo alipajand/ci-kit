@@ -12,10 +12,11 @@ import { describe, it } from "node:test";
 import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
 import { importFindings } from "../src/agent/findings/index.mjs";
-import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
+import { gitBlobId, loadGrants, strictJsonCheck } from "../src/agent/grants.mjs";
 import {
   PLAN_FILE_LIMIT,
   checkContribution,
+  contractFits,
   evidenceExpectation,
   planContribution,
   readBounded,
@@ -205,6 +206,19 @@ describe("ci-kit agent plan: the contract", () => {
     assert.equal(anonymous.document.contract.agent.identity, "unknown");
     const kind = await plan(r, {}, { ...TASK, kind: "code" });
     assert.equal(kind.exit, 1);
+  });
+
+  it("doesn't accept a contract --check can't read (#128 review)", async () => {
+    const r = repository();
+    // One permitted path, repeated: planning reads it once, the contract keeps the list as given.
+    const path = `docs/${"abcdefgh/".repeat(100)}x.md`;
+    const repeated = await plan(r, {}, { ...TASK, scope: Array.from({ length: 1200 }, () => path) });
+    assert.equal(repeated.exit, 1);
+    assert.ok(repeated.document.problems.some((p) => /larger than the 1048576 bytes --check reads/.test(p)));
+    assert.equal(contractFits(repeated.document.contract), false);
+    const ordinary = await plan(r, {}, { ...TASK, scope: [path] });
+    assert.deepEqual(ordinary.document.problems, []);
+    assert.equal(contractFits(ordinary.document.contract), true);
   });
 
   it("exits 3 for invalid grants and 4 for grants it can't read", async () => {
@@ -1011,6 +1025,28 @@ describe("ci-kit agent plan: CodeRabbit's review (#128)", () => {
     }
   });
 
+  it("reports the parser's own offset, never a number a repeated key spells, in both commands", async () => {
+    const r = repository();
+    const dir = mkdtempSync(join(tmpdir(), "ci-kit-plan-"));
+    const text = '{"at offset 12345":1,"at offset 12345":2}';
+    const file = join(dir, "dup.json");
+    writeFileSync(file, text);
+    const { offset } = strictJsonCheck(text);
+    assert.ok(Number.isSafeInteger(offset) && offset < text.length);
+    const findings = join(dir, "f.json");
+    writeFileSync(findings, "{}");
+    const run = (argv) => capture((io) => runAgent({ argv, env: {}, root: r.root, ...io }));
+    for (const argv of [
+      ["plan", "--repository", REPO, "--check", file],
+      ["findings", "import", "--tool", "ark", "--file", findings, "--contract", file, "--json"],
+    ]) {
+      const result = await run(argv);
+      assert.equal(result.code, 2, argv.join(" "));
+      assert.match(result.err, new RegExp(`the contract isn't strict JSON \\(at offset ${offset}\\)`));
+      assert.doesNotMatch(result.err, /12345/);
+    }
+  });
+
   it("lists an exact path's owning workspace and its dependents by name", async () => {
     const config = JSON.stringify({
       workflow: ".github/workflows/ci.yml",
@@ -1167,6 +1203,47 @@ describe("ci-kit agent plan: CodeRabbit's review (#128)", () => {
     });
     assert.equal(renamed.document.freshness, "stale");
     assert.ok(renamed.document.problems.some((p) => /isn't the default branch now/.test(p)));
+  });
+
+  it("isn't fresh when the default branch switches after the check read the old one's tip", async () => {
+    const r = repository();
+    const { contract } = (await plan(r)).document;
+    // The switch lands right after the check's last tip read: the old branch keeps its tip, so
+    // only a second read of the repository shows it. A dry run counts the tip reads first.
+    const run = async (switchAt) => {
+      let tips = 0;
+      const base = grantsReader({
+        base: r.M0,
+        grants: PLAN_GRANTS,
+        defaultBranch: () => (switchAt !== null && tips >= switchAt ? "release" : "main"),
+      });
+      const counting = {
+        ...base,
+        async branchTip(...args) {
+          const sha = await base.branchTip(...args);
+          tips++;
+          return sha;
+        },
+      };
+      const result = await checkContribution({
+        repository: REPO,
+        claim: contract,
+        root: r.root,
+        env: {},
+        readers: { ...readers(r), grants: counting },
+        loadGrants,
+      });
+      return { tips, document: result.document };
+    };
+    const steady = await run(null);
+    assert.equal(steady.document.freshness, "fresh");
+    const switched = await run(steady.tips);
+    assert.notEqual(switched.document.freshness, "fresh");
+    assert.equal(switched.document.ok, false);
+    assert.ok(
+      switched.document.problems.some((p) => /default branch changed while it was read/.test(p)),
+      switched.document.problems.join("; ")
+    );
   });
 
   it("decides an App's capabilities only once its grants entry's mapping is confirmed through GitHub", async () => {
