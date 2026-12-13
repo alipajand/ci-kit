@@ -11,8 +11,9 @@ const REPO = "acme/app";
 const USER = { type: "user", userId: 501 };
 const APP = { type: "app", appId: 77, appSlug: "helper", botUserId: 900 };
 const OWNERS = ".github/ @acme/admins\nSECURITY.md @acme/sec\ndocs/SECURITY.md @acme/sec\n";
-// The commit the grants and CODEOWNERS were read at.
+// The commit the grants and CODEOWNERS were read at, and its files.
 const COMMIT = "c".repeat(40);
+const FILES = { value: ["src/index.mjs", "docs/guide.md", ".github/ci-kit-agents.json", "SECURITY.md"] };
 
 const loaded =
   (identities, path = ".github/ci-kit-agents.json") =>
@@ -55,6 +56,7 @@ const run = (options) =>
     repository: REPO,
     branch: "main",
     commit: COMMIT,
+    files: FILES,
     settings: settings(),
     token: "t",
     get: api("write"),
@@ -408,6 +410,16 @@ describe("agent governance checks: the #129 CodeRabbit review", () => {
     assert.equal((await at(new Error("HTTP 403")))[0], "unknown");
     assert.equal((await at("* @Agent-Bot\n", { get: api("read") }))[0], "pass", "a read role's approval never counts");
     assert.equal((await at("* @alice\n", { commit: "e".repeat(40) }))[0], "unknown");
+    // GitHub's last-match rule: a line a later line wholly overrides owns nothing.
+    assert.equal((await at("* @Agent-Bot\n* @alice\n"))[0], "pass", "a later catch-all overrides the agent's line");
+    assert.equal((await at("docs/ @agent-bot\ndocs/ @alice\n"))[0], "pass", "the same pattern later overrides it");
+    assert.equal((await at("* @acme/devs\n* @alice\n"))[0], "pass", "an overridden team owns nothing");
+    assert.equal((await at("* @agent-bot\ndocs/ @alice\n"))[0], "fail", "src/index.mjs still takes the agent's line");
+    // A line no listed file takes its owners from may own a file not yet added.
+    const unseen = await at("* @alice\nlib/ @agent-bot\n");
+    assert.equal(unseen[0], "unknown");
+    assert.match(unseen[1], /no file of the commit is known to take its owners from/);
+    assert.equal((await at("* @alice\ndocs/ @agent-bot\n", { files: { unknown: "HTTP 502" } }))[0], "unknown");
     // With an approval count as well, any writer's approval counts, code owner or not.
     const both = {
       type: "pull_request",

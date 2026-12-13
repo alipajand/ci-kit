@@ -488,7 +488,9 @@ describe("policy check: the policy file", () => {
     });
     // The commit the report read CODEOWNERS at, so the grants can be bound to it (#129 review).
     assert.match(governed.json.commit, /^[0-9a-f]{40}$/);
-    assert.deepEqual(seen, [[["branch", "commit", "get", "repository", "settings", "token"], governed.json.commit]]);
+    assert.deepEqual(seen, [
+      [["branch", "commit", "files", "get", "repository", "settings", "token"], governed.json.commit],
+    ]);
     assert.equal(governed.code, plain.code);
     assert.deepEqual(
       [governed.json.ok, governed.json.failed, governed.json.unknown],

@@ -10,7 +10,7 @@
  * `unknown`, never `pass`. Reads go through the `get` src/github.mjs gives; nothing is written.
  */
 
-import { assignableOwners, ownersFor } from "../settings.mjs";
+import { assignableOwners, ownerLine, ownersFor } from "../settings.mjs";
 import { apiGrantsReader, loadGrants as defaultLoadGrants } from "./grants.mjs";
 import { SECURITY_POLICY_PATHS } from "./taxonomy.mjs";
 
@@ -98,15 +98,29 @@ function approvalsRequired(settings) {
   return codeOwner ? "code-owner" : false;
 }
 
-/** Every owner CODEOWNERS names, on any line. */
-function allOwners(text) {
-  const owners = new Set();
-  for (const raw of text.split("\n")) {
+// Patterns that match every path: a later line with one owns everything an earlier line could.
+const CATCH_ALL = new Set(["*", "**", "/**"]);
+
+/**
+ * The CODEOWNERS lines that may still own a path under GitHub's last-match rule (#129 review), as
+ * `{ owners, certain }`. A line a later line overrides entirely (the same pattern, or a catch-all)
+ * owns nothing and is left out. `certain` is set when a file of the commit's tree (`files`) takes
+ * its owners from the line (settings.mjs's `ownerLine`): its owners own that file.
+ */
+function liveLines(text, files) {
+  const lines = [];
+  text.split("\n").forEach((raw, index) => {
     const line = raw.replace(/\s+#.*$/, "").trim();
-    if (!line || line.startsWith("#")) continue;
-    for (const owner of line.split(/\s+/).slice(1)) owners.add(owner);
-  }
-  return [...owners];
+    if (!line || line.startsWith("#")) return;
+    const [pattern, ...owners] = line.split(/\s+/);
+    lines.push({ number: index + 1, pattern, owners });
+  });
+  const witnessed = new Set(files.map((file) => ownerLine(text, file).line));
+  return lines
+    .filter(
+      (entry, i) => !lines.slice(i + 1).some((later) => CATCH_ALL.has(later.pattern) || later.pattern === entry.pattern)
+    )
+    .map((entry) => ({ owners: entry.owners, certain: witnessed.has(entry.number) }));
 }
 
 /**
@@ -122,7 +136,17 @@ export async function governanceChecks(options) {
   }
 }
 
-async function checks({ repository, branch, commit, settings, token, get, loadGrants = defaultLoadGrants, reader }) {
+async function checks({
+  repository,
+  branch,
+  commit,
+  files,
+  settings,
+  token,
+  get,
+  loadGrants = defaultLoadGrants,
+  reader,
+}) {
   let grants;
   try {
     grants = await loadGrants({
@@ -328,7 +352,7 @@ async function checks({ repository, branch, commit, settings, token, get, loadGr
     results.push(check("agent-no-self-review", "pass", "no approval is required, so no agent can satisfy one"));
   } else {
     // Only a code owner's approval is required: an agent's counts only if it is one (#129 review).
-    const codeOwners = required === "code-owner" ? ownership(settings, skewed) : null;
+    const codeOwners = required === "code-owner" ? ownership(settings, skewed, files) : null;
     const reviewResults = roles.map(({ identity, role, permission, login, unknown }) => {
       if (unknown !== undefined) return { status: "unknown", detail: `${nameOf(identity)}: ${unknown}` };
       if (!(role === null ? APPROVING_PERMISSION[permission] : APPROVERS.includes(role))) return { status: "pass" };
@@ -336,10 +360,17 @@ async function checks({ repository, branch, commit, settings, token, get, loadGr
       if (codeOwners === null)
         return { status: "fail", detail: `${nameOf(identity)} has ${has}, so its approval counts` };
       if (codeOwners.unknown) return { status: "unknown", detail: `${nameOf(identity)}: ${codeOwners.unknown}` };
-      if (codeOwners.owners.some((owner) => owner.toLowerCase() === `@${login}`.toLowerCase())) {
+      const named = (owners) => owners.some((owner) => owner.toLowerCase() === `@${login}`.toLowerCase());
+      if (named(codeOwners.owners)) {
         return {
           status: "fail",
           detail: `${nameOf(identity)} has ${has} and is a code owner, so its approval counts`,
+        };
+      }
+      if (named(codeOwners.possible)) {
+        return {
+          status: "unknown",
+          detail: `${nameOf(identity)}: CODEOWNERS names it on a line no file of the commit is known to take its owners from`,
         };
       }
       if (codeOwners.unsure.length > 0) {
@@ -361,15 +392,21 @@ async function checks({ repository, branch, commit, settings, token, get, loadGr
 }
 
 /**
- * The code owners of the checked commit, for a required code owner review: `{ owners, unsure }`,
- * where `unsure` are the teams and emails an agent may be behind, or `{ unknown }`. No CODEOWNERS
- * file means no code owner, so no approval an agent can give.
+ * The code owners of the checked commit, for a required code owner review, under GitHub's
+ * last-match rule: `{ owners, possible, unsure }` or `{ unknown }`. `owners` own a file of the
+ * commit's tree (`files`, policy check's listing); `possible` are named on a line a later line
+ * doesn't wholly override but no listed file takes its owners from (a file not yet added may);
+ * `unsure` are the teams and emails, on either kind of line, an agent may be behind. No
+ * CODEOWNERS file means no code owner, so no approval an agent can give.
  */
-function ownership(settings, skewed) {
+function ownership(settings, skewed, files) {
   if (skewed) return { unknown: skewed };
   if (settings.codeowners?.unknown) return { unknown: `couldn't read CODEOWNERS (${settings.codeowners.unknown})` };
   const text = settings.codeowners?.value?.text;
-  if (typeof text !== "string") return { owners: [], unsure: [] };
-  const owners = allOwners(text);
-  return { owners, unsure: owners.filter((owner) => !/^@[^/\s]+$/.test(owner)) };
+  if (typeof text !== "string") return { owners: [], possible: [], unsure: [] };
+  const lines = liveLines(text, Array.isArray(files?.value) ? files.value : []);
+  const owners = lines.filter((line) => line.certain).flatMap((line) => line.owners);
+  const possible = lines.filter((line) => !line.certain).flatMap((line) => line.owners);
+  const unsure = [...new Set([...owners, ...possible].filter((owner) => !/^@[^/\s]+$/.test(owner)))];
+  return { owners, possible, unsure };
 }
