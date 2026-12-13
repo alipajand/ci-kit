@@ -115,11 +115,11 @@ gh release download v1.8.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '
 
 **npm, once published.** The package isn't on npm yet: publishing is the owner's step ([docs/DISTRIBUTION.md](DISTRIBUTION.md)), and until then the commands below fail. Once it is enabled, the release workflow publishes the attested release tarball itself, so npm's integrity hash matches the GitHub release, and npm adds its own provenance statement. The first version may be published by hand without npm provenance (docs/DISTRIBUTION.md). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
 
-Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them at the root of the project that will use ci-kit. The install adds the package as an exact dev dependency, changing package.json and the lockfile: `npm audit signatures` checks the project's declared dependencies, and would skip a package installed with `--no-save`. `npx --no` refuses to fetch anything that isn't installed:
+Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them at the root of the project that will use ci-kit. The install adds the package as an exact dev dependency, changing package.json and the lockfile: `npm audit signatures` checks the project's declared dependencies, and would skip a package installed with `--no-save`. `npx --no` refuses to fetch anything that isn't installed. Set `VERSION` to a version npm lists (`npm view @alipajand/ci-kit versions`): a release is on npm only once it is published there, so 1.8.0 needs its own publication even when an earlier version is on npm:
 
 <!-- doctest: skip network: reads the package from npm -->
 ```bash
-VERSION=1.8.0   # the release you adopt
+VERSION=1.8.0   # the release you adopt, once npm lists it
 npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
   npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
   npm audit signatures &&
