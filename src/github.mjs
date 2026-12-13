@@ -5,6 +5,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { outputFileText, plainText } from "./encode.mjs";
 
@@ -562,6 +563,13 @@ export function listTreeFiles(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
+/** The names of the submodules directly in `dir` at commit `sha`, or [] when there is no such directory. */
+export function listTreeSubmodules(root, sha, dir) {
+  return listTree(root, sha, dir)
+    .filter((entry) => entry.type === "commit")
+    .map((entry) => entry.name);
+}
+
 /** The names of the symbolic links directly in `dir` at commit `sha`, or [] when there is no such directory. */
 export function listTreeLinks(root, sha, dir) {
   return listTree(root, sha, dir)
@@ -569,11 +577,26 @@ export function listTreeLinks(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
-function listTree(root, sha, dir) {
+function listTree(root, sha, given) {
   requireCommit(root, sha);
+  // git names a tree entry without a leading `./` or a trailing `/`, so the directory is compared
+  // in that form: `./apps` is `apps`, as `sha:./apps` was (#140 review). A path above the root throws.
+  const normal = posix.normalize(given || ".").replace(/\/+$/, "");
+  if (normal === ".." || normal.startsWith("../")) {
+    throw new Error(`refusing ${given}: it isn't inside the repository`);
+  }
+  const dir = normal === "." ? "" : normal;
   const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;
-  if (gitRead(root, ["cat-file", "-e", tree]).status !== 0) {
-    return [];
+  if (dir) {
+    // Absent only when its parent tree, read whole, has no entry for it: a tree object the clone
+    // lacks (a partial clone whose fetch failed) throws instead of listing as empty (#140 review).
+    const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", dir]);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't list ${dir} at ${sha.slice(0, 9)}`);
+    }
+    if (!entry.stdout.split("\0").some((line) => line.endsWith(`\t${dir}`))) {
+      return [];
+    }
   }
   const listed = gitRead(root, ["ls-tree", "-z", tree]);
   if (listed.status !== 0) {
@@ -630,9 +653,9 @@ const notAFile = (message) => Object.assign(new Error(message), { notAFile: true
 /**
  * The text of `path` at commit `sha`, or null when the commit has no such file. A symbolic link
  * (mode 120000) or a submodule there throws: its blob is a target path, not the file's text (#106,
- * P5).
+ * P5). With `maxBytes` (below `GIT_READ_BYTES`), a blob larger than that throws before it is read.
  */
-export function readBlobAtCommit(root, sha, path) {
+export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } = {}) {
   requireCommit(root, sha);
   // The tree entry decides first, whether or not its object is in the clone: absent only when the
   // lookup succeeds and lists nothing, so a submodule whose commit isn't fetched is refused, not
@@ -654,6 +677,16 @@ export function readBlobAtCommit(root, sha, path) {
   // An entry git lists in a form it never writes is no answer about the file.
   if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
     throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
+  }
+  if (maxBytes < GIT_READ_BYTES) {
+    const size = gitRead(root, ["cat-file", "-s", oid]);
+    const bytes = size.status === 0 && /^\d+\n?$/.test(size.stdout) ? Number(size.stdout) : NaN;
+    if (!Number.isSafeInteger(bytes)) {
+      throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+    }
+    if (bytes > maxBytes) {
+      throw new Error(`${path} is larger than ${maxBytes} bytes`);
+    }
   }
   const blob = gitRead(root, ["cat-file", "blob", oid]);
   if (blob.status !== 0) {

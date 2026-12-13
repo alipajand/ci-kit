@@ -51,7 +51,9 @@ const RUNS = { numRuns: 40, ...(process.env.FC_SEED ? { seed: Number(process.env
 
 /** A temporary tree from `{ path: text }`; returns its real path. */
 function tree(files) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "ci-kit-discover-")));
+  // The native real path, as the readers resolve the root (#106 P2): on Windows a temp directory
+  // under an 8.3 short name (RUNNER~1) has another long name, and the races below compare paths.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ci-kit-discover-")));
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
@@ -1038,7 +1040,7 @@ describe("discovery bound properties", () => {
     });
     fc.assert(
       fc.property(fc.array(ENTRY, { maxLength: 25 }), BOUNDS, (entries, limits) => {
-        const root = realpathSync(mkdtempSync(join(tmpdir(), "ci-kit-discover-prop-")));
+        const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ci-kit-discover-prop-")));
         try {
           for (const entry of entries) {
             const dir = join(root, ...entry.dir);
