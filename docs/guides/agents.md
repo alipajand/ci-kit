@@ -28,16 +28,20 @@ ci-kit agent 2>&1
 
 <!-- doctest: output -->
 ```text
-ci-kit agent: needs a subcommand: authorize, check, plan or findings
+ci-kit agent: needs a subcommand: authorize, check, plan, findings, draft or publish
 usage: ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] [--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>] [--issue <n>] [--artifact <file>] [--config <path>] [--root <dir>] [--json]
        ci-kit agent check --pull-request <n> [--repository <owner/name>] [--root <dir>] [--json]
        ci-kit agent plan --kind <kind> --scope <entry>... [--issue <n>] [--branch <name>] [--repository <owner/name>] [--root <dir>] [--json]
        ci-kit agent plan --check <contract.json> [--head <sha>] [--pull-request <n>] [--evidence <file>]... [--repository <owner/name>] [--root <dir>] [--json]
        ci-kit agent findings import --tool <policy|diagnose|ark|context-doctor|pr-reviewer> --file <json> [--contract <contract.json>] [--json]
+       ci-kit agent draft --contract <contract.json> --out <dir> [--head <rev>] [--repository <owner/name>] [--root <dir>] [--force] [--dry-run] [--json]
+       ci-kit agent publish --contract <contract.json> --draft <dir> [--repository <owner/name>] [--root <dir>] [--json]
 exit codes: 0 ok; 1 findings, or a check failed; 2 usage error; 3 configuration error; 4 environment or I/O error, or a check that couldn't run
 ```
 
 No option names a grants file, an identity, a base or a fact. A caller can't widen what is allowed.
+
+`agent draft` and `agent publish` are R16's ([#29](https://github.com/alipajand/ci-kit/issues/29)). `agent draft` writes reviewable local drafts from a contract. `agent publish` runs its checks and stops: remote publication is disabled in this release. The [CLI reference](../CLI.md#agent-draft) has both.
 
 ## The grants file
 
