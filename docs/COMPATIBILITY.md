@@ -91,6 +91,8 @@ The convention commands parse their arguments strictly, print one document with 
 | `ci-kit agent check` | `ci-kit.agent-check/v1` | [`schema/ci-kit.agent-check.v1.json`](../schema/ci-kit.agent-check.v1.json) | no (writes nothing) |
 | `ci-kit agent plan` | `ci-kit.agent-plan/v1` | [`schema/ci-kit.agent-plan.v1.json`](../schema/ci-kit.agent-plan.v1.json) | no (writes nothing) |
 | `ci-kit agent findings import` | `ci-kit.agent-findings/v1` | [`schema/ci-kit.agent-findings.v1.json`](../schema/ci-kit.agent-findings.v1.json) | no (writes nothing) |
+| `ci-kit agent draft` | `ci-kit.agent-draft/v1` | [`schema/ci-kit.agent-draft.v1.json`](../schema/ci-kit.agent-draft.v1.json) | yes |
+| `ci-kit agent publish` | `ci-kit.agent-publish/v1` | [`schema/ci-kit.agent-publish.v1.json`](../schema/ci-kit.agent-publish.v1.json) | no (writes nothing) |
 
 | Exit code | Meaning |
 | --- | --- |

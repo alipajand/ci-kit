@@ -126,6 +126,9 @@ describe("agentFailureDocument", () => {
       [["plan", "--check", "c.json", "--repository", REPO, "--json"], "agent-plan", "check"],
       [["findings", "import", "--tool", "policy", "--file", "p.json", "--json"], "agent-findings", "findings import"],
       [["check", "--pull-request", "7", "--repository", REPO, "--json"], "agent-check", "check"],
+      [["draft", "--contract", "c.json", "--out", "d", "--json"], "agent-draft", "draft"],
+      [["draft", "--contract", "c.json", "--out", "d", "--dry-run", "--json"], "agent-draft", "draft"],
+      [["publish", "--contract", "c.json", "--draft", "d", "--json"], "agent-publish", "publish"],
       [["authorize", "--action", "read", "--json"], "agent", "authorize"],
     ];
     for (const [argv, contract, command] of cases) {
@@ -135,6 +138,16 @@ describe("agentFailureDocument", () => {
     }
     assert.deepEqual(built(["plan", "--json"]).problems, ["boom"]);
     assert.equal(built(["findings", "import", "--json"]).error, "boom");
+    // draft and publish (#137 review): their own contracts, nothing drafted and nothing published.
+    const drafted = built(["draft", "--dry-run", "--json"]);
+    assert.deepEqual([drafted.dryRun, drafted.files, drafted.error], [true, [], "boom"]);
+    const published = built(["publish", "--json"]);
+    assert.equal(published.published, false);
+    assert.deepEqual(
+      published.checks.map((item) => item.status),
+      ["unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "fail"]
+    );
+    assert.equal(published.problems[0], "boom");
   });
 });
 

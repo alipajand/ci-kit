@@ -60,8 +60,9 @@ export const schemaOf = (command) => `ci-kit.${command}.v1.json`;
 
 /**
  * The commands that follow these conventions, in the order the usage line lists them. `writes`
- * marks the ones that take `--dry-run`. A command with more than one `--json` contract lists them
- * in `contracts`, and the command line each is printed for in `labels`, in the same order.
+ * marks the ones that take `--dry-run`: true, or for a command with subcommands the contracts of
+ * the ones that do. A command with more than one `--json` contract lists them in `contracts`, and
+ * the command line each is printed for in `labels`, in the same order.
  */
 export const CONVENTION_COMMANDS = [
   { name: "init", writes: true, summary: "write the starter config and workflow where they're absent" },
@@ -92,13 +93,21 @@ export const CONVENTION_COMMANDS = [
   },
   {
     name: "agent",
-    writes: false,
+    // Only `agent draft` writes (its drafts) and takes `--dry-run`: `writes` names its contract.
+    writes: ["agent-draft"],
     summary:
-      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14)",
-    // `agent check`, `agent plan` and `agent findings import` print their own documents; `labels`
-    // name each contract's command line.
-    contracts: ["agent", "agent-check", "agent-plan", "agent-findings"],
-    labels: ["ci-kit agent", "ci-kit agent check", "ci-kit agent plan", "ci-kit agent findings import"],
+      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14); draft: reviewable drafts from a contract; publish: what opening a draft pull request needs, then a refusal (R16)",
+    // `agent check`, `agent plan`, `agent findings import`, `agent draft` and `agent publish` print
+    // their own documents; `labels` name each contract's command line.
+    contracts: ["agent", "agent-check", "agent-plan", "agent-findings", "agent-draft", "agent-publish"],
+    labels: [
+      "ci-kit agent",
+      "ci-kit agent check",
+      "ci-kit agent plan",
+      "ci-kit agent findings import",
+      "ci-kit agent draft",
+      "ci-kit agent publish",
+    ],
   },
 ];
 
@@ -182,7 +191,9 @@ function editScript(a, b) {
   const midB = b.slice(start, endB);
   const middle = [];
   if (midA.length * midB.length > MAX_CELLS || midA.length === 0 || midB.length === 0) {
-    middle.push(...midA.map((line) => ({ op: "-", line })), ...midB.map((line) => ({ op: "+", line })));
+    // One entry at a time: a spread of a large file's lines would pass the engine's argument limit.
+    for (const line of midA) middle.push({ op: "-", line });
+    for (const line of midB) middle.push({ op: "+", line });
   } else {
     // Longest common subsequence, then read back from the start.
     const width = midB.length + 1;
@@ -208,11 +219,11 @@ function editScript(a, b) {
       }
     }
   }
-  return [
-    ...a.slice(0, start).map((line) => ({ op: " ", line })),
-    ...middle,
-    ...a.slice(endA).map((line) => ({ op: " ", line })),
-  ];
+  const script = [];
+  for (let i = 0; i < start; i++) script.push({ op: " ", line: a[i] });
+  for (const entry of middle) script.push(entry);
+  for (let i = endA; i < a.length; i++) script.push({ op: " ", line: a[i] });
+  return script;
 }
 
 /**
@@ -243,7 +254,7 @@ export function unifiedDiff(path, before, after, context = 3) {
     const countA = body.filter((entry) => entry.op !== "+").length;
     const countB = body.filter((entry) => entry.op !== "-").length;
     out.push(`@@ -${countA === 0 ? lineA : lineA + 1},${countA} +${countB === 0 ? lineB : lineB + 1},${countB} @@`);
-    out.push(...body.flatMap(diffLines));
+    for (const entry of body) for (const line of diffLines(entry)) out.push(line);
   }
   return `${out.join("\n")}\n`;
 }

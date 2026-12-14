@@ -14,7 +14,10 @@
  * - declared, checked against the grant and the taxonomy and never lowering verification: `task`;
  * - asserted, trusted for nothing: `agent.attribution`, `plan`, `findings`, `drafts`,
  *   `verification.evidence[].claim`.
- * `digest` is the SHA-256 of the canonical JSON of the derived and declared fields.
+ * `digest` is the SHA-256 of the canonical JSON of the derived and declared fields. It is unkeyed:
+ * it detects an edit to a contract ci-kit printed, and anyone can compute it for a contract they
+ * wrote, so it authorizes nothing. Every command that acts on a contract decides through R15
+ * again, for the token's identity against the trusted grants (`agent draft`, `agent publish`).
  */
 
 import { canonicalJson, sha256 } from "./grants.mjs";
@@ -69,7 +72,10 @@ function covered(document) {
   );
 }
 
-/** The contract's digest: SHA-256 of the canonical JSON of its derived and declared fields. */
+/**
+ * The contract's digest: SHA-256 of the canonical JSON of its derived and declared fields. No key:
+ * it shows a field changed since the digest was computed, never who computed it.
+ */
 export const digestOf = (document) => sha256(new TextEncoder().encode(canonicalJson(covered(document))));
 
 /**
