@@ -50,7 +50,7 @@ import {
   readClaim,
 } from "./plan-command.mjs";
 import { runDraft } from "./draft.mjs";
-import { printPublish, publishChecks, publishPaths } from "./publish.mjs";
+import { PUBLISH_CHECKS, REMOTE_DISABLED, printPublish, publishChecks, publishPaths } from "./publish.mjs";
 
 export const AGENT_USAGE = usageText(
   "ci-kit agent authorize --action <capability> [--kind <kind>] [--repository <owner/name>] " +
@@ -215,7 +215,10 @@ function parseAgentArgs(argv, env) {
  * didn't expect (exit 4): each subcommand's own contract, never another's. For `check`, a
  * `ci-kit.agent-check/v1` document whose verdict is `unknown`, with nothing it didn't establish;
  * for `plan`, a `ci-kit.agent-plan/v1` document with the error as its one problem; for `findings`,
- * a `ci-kit.agent-findings/v1` document with nothing imported; for `authorize`, the
+ * a `ci-kit.agent-findings/v1` document with nothing imported; for `draft`, a
+ * `ci-kit.agent-draft/v1` document with nothing drafted or written and the error; for `publish`,
+ * a `ci-kit.agent-publish/v1` document whose checks are unknown (remote still fails, as it always
+ * does) and whose problems carry the error; for `authorize`, the
  * `ci-kit.agent/v1` envelope. The repository and number are the parsed arguments', never an
  * unchecked echo.
  */
@@ -231,6 +234,40 @@ export function agentFailureDocument(argv, message, env = process.env) {
   }
   if (argv[0] === "findings") {
     return { version: contractOf("agent-findings"), ok: false, command: "findings import", notes: [], error: message };
+  }
+  if (argv[0] === "draft") {
+    return {
+      version: contractOf("agent-draft"),
+      ok: false,
+      command: "draft",
+      dryRun: argv.includes("--dry-run"),
+      contract: null,
+      head: null,
+      files: [],
+      authorizations: [],
+      problems: [],
+      notes: [],
+      error: message,
+    };
+  }
+  if (argv[0] === "publish") {
+    return {
+      version: contractOf("agent-publish"),
+      ok: false,
+      command: "publish",
+      published: false,
+      remote: "disabled",
+      contract: null,
+      head: null,
+      checks: PUBLISH_CHECKS.map((check) =>
+        check === "remote"
+          ? { check, status: "fail", reasons: [REMOTE_DISABLED] }
+          : { check, status: "unknown", reasons: [message] }
+      ),
+      authorizations: [],
+      problems: [message, `remote: ${REMOTE_DISABLED}`],
+      notes: [],
+    };
   }
   if (argv[0] !== "check") return { command: "authorize", authorization: null, notes: [], error: message };
   const { options } = parseAgentArgs(argv, env);
