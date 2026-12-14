@@ -995,6 +995,8 @@ describe("verifier policy inputs (#26)", () => {
     exactPlan: [{ ...raw, exactPlan: true }],
     remerge: [{ ...raw, remerge: { workflow: "ci.yml" } }],
     lint: [{ ...raw, lint: { ignore: { timeout: [".github/workflows/ci.yml"] } } }],
+    migrationDirectories: [{ ...raw, migrationDirectories: ["db/migrations"] }],
+    adrDirectory: [{ ...raw, adrDirectory: "docs/adr" }],
     components: [
       { ...raw, components: ["node"] },
       { ...raw, components: [] },

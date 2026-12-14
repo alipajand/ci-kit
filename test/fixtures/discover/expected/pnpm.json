@@ -108,6 +108,7 @@
       "manager": "pnpm"
     }
   ],
+  "testDirectories": [],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",

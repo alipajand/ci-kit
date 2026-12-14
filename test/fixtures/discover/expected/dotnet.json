@@ -130,6 +130,12 @@
       "manager": "nuget"
     }
   ],
+  "testDirectories": [
+    {
+      "dir": "tests",
+      "confidence": "inferred"
+    }
+  ],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",

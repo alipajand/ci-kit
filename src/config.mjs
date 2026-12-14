@@ -54,6 +54,8 @@ const DEFAULTS = {
   release: { jobs: [] },
   manual: false,
   lint: { ignore: {} },
+  migrationDirectories: [],
+  adrDirectory: null,
 };
 
 const KEYS = new Set([...Object.keys(DEFAULTS), "$schema", "version", "jobs"]);
@@ -93,6 +95,20 @@ const globList = (value, where) => {
 };
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * A directory named in the config for agent planning (`migrationDirectories`, `adrDirectory`): a
+ * plain repository-relative path of literal segments, never a glob, so it names exactly one
+ * directory. The same pattern is the schema's `directory`.
+ */
+export const DIRECTORY = /^(?!\.\.?(?:\/|$))[A-Za-z0-9_.-]+(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9_.-]+)*$/;
+
+const directory = (value, where) => {
+  if (typeof value !== "string" || !DIRECTORY.test(value)) {
+    fail(`${where} must be a directory inside the repository, such as db/migrations: plain segments, no glob`);
+  }
+  return value;
+};
 
 /** Fails on a key of `object` that isn't in `allowed`: a versioned config's nested objects. */
 const onlyKeys = (object, allowed, where) => {
@@ -392,6 +408,18 @@ export function normalizeConfigShape(raw) {
     globList(patterns, `lint.ignore.${rule}`);
   }
   config.lint = { ignore };
+
+  // New with R14's kinds (#27), so held to the schema whether or not the config has a version: the
+  // directories the database-migration and adr kinds may change. Unset, those kinds have no paths.
+  if (!Array.isArray(config.migrationDirectories)) {
+    fail("migrationDirectories must be a list of directories");
+  }
+  config.migrationDirectories = config.migrationDirectories.map((dir, index) =>
+    directory(dir, `migrationDirectories[${index}]`)
+  );
+  if (config.adrDirectory !== null) {
+    directory(config.adrDirectory, "adrDirectory");
+  }
   Object.defineProperty(config, LEGACY, { value: !strict });
 
   return config;
