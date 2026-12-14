@@ -43,6 +43,8 @@ const COMMANDS = {
   policy: ["test/fixtures/cli/policy.json", "test/policy.test.mjs"],
   "verify-evidence": ["test/fixtures/cli/verify-evidence.json", "test/run-evidence.test.mjs"],
   agent: ["test/fixtures/cli/agent.json", "test/agent-command.test.mjs"],
+  // The MCP server prints no --json document: its golden is the tools/list answer.
+  mcp: ["test/fixtures/cli/mcp.json", "test/mcp.test.mjs"],
 };
 
 /** The commands bin/ci-kit.mjs runs: its switch's cases and the convention commands. */

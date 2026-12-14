@@ -536,10 +536,12 @@ describe("agent taxonomy: path classes", () => {
 });
 
 // The actions run without agent functionality (docs/design/README.md, acceptance requirements).
-// Walk each action's static and dynamic imports and require that none reaches src/agent/.
+// Walk each action's static and dynamic imports and require that none reaches src/agent/, or the
+// MCP server in src/mcp/ (R17), which imports it.
 describe("agent taxonomy: import boundary", () => {
   const ACTIONS = ["plan", "result", "merge-conflict", "lint", "verify", "policy"];
   const AGENT = join(ROOT, "src/agent") + "/";
+  const MCP = join(ROOT, "src/mcp") + "/";
   const IMPORT =
     /(?:\bimport\s*(?:[\w*{}\s,$]+?\s*from\s*)?|\bexport\s*[\w*{}\s,$]+?\s*from\s*|\bimport\s*\(\s*)["']([^"']+)["']/g;
 
@@ -564,13 +566,13 @@ describe("agent taxonomy: import boundary", () => {
     return [...seen];
   }
 
-  it("keeps every action free of src/agent/", () => {
+  it("keeps every action free of src/agent/ and src/mcp/", () => {
     for (const action of ACTIONS) {
       const files = reachable(join(ROOT, action, "index.mjs"));
       // The walk follows the action into the code it runs, so an empty walk can't pass.
       assert.ok(files.includes(join(ROOT, "src/commands.mjs")), `${action} reaches src/commands.mjs`);
       assert.deepEqual(
-        files.filter((file) => file.startsWith(AGENT)).map((file) => relative(ROOT, file)),
+        files.filter((file) => file.startsWith(AGENT) || file.startsWith(MCP)).map((file) => relative(ROOT, file)),
         [],
         action
       );

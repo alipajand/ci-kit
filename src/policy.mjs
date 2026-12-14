@@ -66,7 +66,7 @@ export const NEW_WORKFLOWS = [".github/workflows/<new>.yml", ".github/workflows/
  * A check name: printable text, no control or bidirectional characters, up to 255 code points
  * (GitHub's limit; the `u` flag counts as the policy file's schema does).
  */
-const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]{1,255}$/u;
+export const CHECK_NAME = /^[^\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]{1,255}$/u;
 const FULL_SHA = /^[0-9a-f]{40,64}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 

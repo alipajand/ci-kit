@@ -15,10 +15,43 @@
  * an attestation over the file (`gh attestation verify`, docs/TRUST_MODEL.md, "Run evidence").
  */
 
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { verifyRunEvidence } from "./run-evidence.mjs";
+
+/**
+ * The most evidence the MCP server reads (src/mcp/tools.mjs): far more than any run's evidence.
+ * The standalone CLI reads a regular file of any size, as it always has (#136 review).
+ */
+export const MAX_EVIDENCE_FILE = 16 * 1024 * 1024;
+
+/**
+ * The bytes of the evidence file at `path`: opened without blocking, so a named pipe can't hold
+ * the command (or the MCP server that runs it) forever, then read only when it is a regular file,
+ * and at most `max` bytes. Throws an error with a `code` otherwise (#136 review).
+ */
+function readEvidenceFile(path, max) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw Object.assign(new Error("not a regular file"), { code: "EISDIR" });
+    if (stat.size > max) throw Object.assign(new Error("too large"), { code: "EFBIG" });
+    const chunks = [];
+    let total = 0;
+    const chunk = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const read = readSync(fd, chunk, 0, Math.min(chunk.length, max + 1 - total), null);
+      if (read === 0) break;
+      chunks.push(Buffer.from(chunk.subarray(0, read)));
+      total += read;
+      if (total > max) throw Object.assign(new Error("too large"), { code: "EFBIG" });
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export const VERIFY_EVIDENCE_USAGE = usageText(
   "ci-kit verify-evidence <evidence.json> --repo <owner/name> --sha <sha> [--repo-id <id>] [--base <sha>] " +
@@ -60,7 +93,17 @@ const SHAPES = {
   "head-sha": SHA,
 };
 
-export function runVerifyEvidence({ argv = [], root: cwd = process.cwd(), out = STDIO.out, err = STDIO.err } = {}) {
+/**
+ * `ci-kit verify-evidence`. `maxBytes` bounds the file it reads: unbounded for the CLI, and
+ * MAX_EVIDENCE_FILE when the MCP server runs it.
+ */
+export function runVerifyEvidence({
+  argv = [],
+  root: cwd = process.cwd(),
+  out = STDIO.out,
+  err = STDIO.err,
+  maxBytes = Infinity,
+} = {}) {
   const usage = (message) => {
     err(`ci-kit verify-evidence: ${printable(message)}`);
     err(VERIFY_EVIDENCE_USAGE);
@@ -85,7 +128,7 @@ export function runVerifyEvidence({ argv = [], root: cwd = process.cwd(), out = 
 
   let bytes;
   try {
-    bytes = readFileSync(resolve(cwd, file));
+    bytes = readEvidenceFile(resolve(cwd, file), maxBytes);
   } catch (problem) {
     const message = `the evidence file can't be read (${problem.code ?? "error"})`;
     report({ ok: false, problems: [{ check: "read", message }], document: null });
