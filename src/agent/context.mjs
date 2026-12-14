@@ -17,6 +17,9 @@
  * - A pull request: `GET /repos/{owner}/{repo}/pulls/{number}` (draft state, author).
  * - The base: every file in `.github/workflows` at the trusted commit, through the contents API
  *   with its blob id and bytes, and the config there for its `resultJob`.
+ * - The kind envelope sources (R14, #27): resolved at the same trusted commit as `agent plan`
+ *   resolves them, from that config (checked against its blob id) and the clone's tree and
+ *   component graph at that commit (`baseEnvelope`). Never from a pull request's head.
  * - The changed objects: between two commits of the local clone, the base one in the history of
  *   the default branch's tip (`GET /repos/{owner}/{repo}/compare/{base}...{tip}`). Every commit,
  *   tree and blob is read with `git cat-file` and checked against its id, so an object store the
@@ -39,9 +42,11 @@ import {
   isPlainBranch,
   isPlainPath,
   listPages,
+  pathAtCommit,
   readFileViaApi,
 } from "../github.mjs";
-import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
+import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "../config.mjs";
+import { changeGraph } from "../explain.mjs";
 import { isCiKit, jobSteps } from "../plan-job.mjs";
 import {
   fieldKeys,
@@ -55,8 +60,9 @@ import {
   unreadableStructure,
 } from "../workflow.mjs";
 import { encodingOf, ignoreLinesFact, lintKeyFact, workflowEffectsFact } from "./facts.mjs";
+import { resolveEnvelopeSources, RESOLVED_SOURCES } from "./envelope.mjs";
 import { gitBlobId } from "./grants.mjs";
-import { pathKey } from "./taxonomy.mjs";
+import { kindOf, pathKey } from "./taxonomy.mjs";
 
 /**
  * The most workflow files, changed objects and blob bytes the command reads, and the most entries
@@ -460,6 +466,65 @@ async function localActionsProblem(reader, repository, commit, locals) {
     }
   }
   return null;
+}
+
+/**
+ * The kind envelope sources at the trusted base (R14, #27), for the evaluator's
+ * `context.envelopeSources`, resolved as `agent plan` resolves them: `base` is `baseOf`'s answer
+ * at `commit`, the commit the grants were read at, and `root` the clone whose tree and component
+ * graph are read at that commit. Returns `envelopeOf(kind)`, `{ sources, notes }`, memoized by
+ * kind: `sources` is undefined for a kind that names no source resolved here (so its records stay
+ * as they were), else the object `resolveEnvelopeSources` gives. Fail closed: a config that
+ * wasn't read or doesn't match its blob id, a commit the clone lacks, or a graph that can't be read
+ * leaves the sources that need it out, never `unknown`, so the kind's paths stay outside its
+ * envelope. Nothing is read from a pull request's head. Never throws.
+ */
+export function baseEnvelope({ root, commit, base }) {
+  let config = null;
+  const configNotes = [];
+  const file = base?.unknown ? null : (base?.config ?? null);
+  if (file && COMMIT.test(file.blob ?? "") && gitBlobId(file.bytes, file.blob.length) === file.blob) {
+    try {
+      config = parseConfig(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes), base.configPath);
+    } catch (error) {
+      configNotes.push(`the base's config can't be read for the envelope sources: ${error.message}`);
+    }
+  }
+  const known = typeof commit === "string" && COMMIT.test(commit);
+  let graph;
+  const graphOf = () => {
+    if (graph === undefined) {
+      graph = null;
+      if (config !== null && known) {
+        try {
+          graph = changeGraph(root, config, commit, commit).graph;
+        } catch {
+          graph = null;
+        }
+      }
+    }
+    return graph;
+  };
+  const cache = new Map();
+  return (kind) => {
+    if (cache.has(kind)) return cache.get(kind);
+    const names = (kindOf(kind)?.envelope.sources ?? []).filter((name) => RESOLVED_SOURCES.includes(name));
+    let answer = { sources: undefined, notes: [] };
+    if (names.length > 0) {
+      const resolved = resolveEnvelopeSources({
+        kind,
+        config,
+        graph: names.some((name) => name.startsWith("adapter-roots.")) ? graphOf() : null,
+        listFiles: () => {
+          if (!known) throw new Error("the base commit isn't known");
+          return pathAtCommit(root, commit, "").files;
+        },
+      });
+      answer = { sources: resolved.sources, notes: [...configNotes, ...resolved.notes] };
+    }
+    cache.set(kind, answer);
+    return answer;
+  };
 }
 
 /** The base config's result job, or null when it can't be read. */

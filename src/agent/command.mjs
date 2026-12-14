@@ -21,6 +21,7 @@ import { authorize, policyFromLoad } from "./authorize.mjs";
 import {
   actorOf,
   apiContextReader,
+  baseEnvelope,
   baseOf,
   commitOf,
   isPlainBranch,
@@ -528,6 +529,10 @@ export async function runAgent({
     }),
     configPath,
   };
+  // The kind's envelope sources, at the base the grants and the config were read at (R14, #27).
+  const envelope = baseEnvelope({ root: clone, commit: governed?.commit, base })(options.kind);
+  for (const text of envelope.notes) note(text);
+  if (envelope.sources !== undefined) context.envelopeSources = envelope.sources;
   // The ci-kit that decided, when it runs as a pinned action: recorded, never read for the decision.
   const implementation = verifierImplementation(env);
   const record = authorize(

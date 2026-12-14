@@ -49,7 +49,7 @@ import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import { attributionOf, classifyIdentity, classifyPullRequest } from "./classify.mjs";
 import { isPlainBranch } from "../github.mjs";
-import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
+import { appMappingOf, baseEnvelope, baseOf, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import {
   UNESTABLISHED,
@@ -670,13 +670,33 @@ export async function agentCheck({
   if (own.draft.status !== "complete") unknownDecision(5, own.draft.reason);
 
   const implementation = verifierImplementation(env);
-  const evaluate = (action, actor, target, objects, declared = kind) =>
-    authorize(
+  // Each kind's envelope sources, at the base the grants and the config were read at (R14, #27),
+  // never at the pull request's head. A note for each source that adds nothing, once per kind.
+  const envelopeAt = baseEnvelope({ root, commit: governed?.commit, base });
+  const envelopeNoted = new Set();
+  const envelopeOf = (name) => {
+    const envelope = envelopeAt(name);
+    if (!envelopeNoted.has(name)) {
+      envelopeNoted.add(name);
+      notes.push(...envelope.notes);
+    }
+    return envelope.sources;
+  };
+  const evaluate = (action, actor, target, objects, declared = kind) => {
+    const envelopeSources = envelopeOf(declared.kind ?? undefined);
+    return authorize(
       policy,
-      { repository: { id: repo.id }, actor: actor ?? undefined, target, configPath },
+      {
+        repository: { id: repo.id },
+        actor: actor ?? undefined,
+        target,
+        configPath,
+        ...(envelopeSources === undefined ? {} : { envelopeSources }),
+      },
       { action, kind: declared.kind ?? undefined, objects },
       { implementation }
     );
+  };
   // The kind a pull request's authorization is bound to: the declarations of the pull request it
   // judges, read from the listing as the audited one's are from its detail, never the audited
   // pull request's for another one (#126 review).
