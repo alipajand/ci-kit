@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.contribution.v1.json",
   "title": "ci-kit contribution contract, version 1",
-  "description": "What a contribution may touch and what must be proven before review (R14, src/agent/contribution.mjs). Unreleased. A contract is CLI output, a local artifact or a pull request attachment, never committed policy. Each field is derived (computed by ci-kit from trusted inputs, and recomputed by agent plan --check), declared (task: checked against the grant and the taxonomy, never lowering verification) or asserted (agent.attribution, plan, findings, drafts, verification.evidence[].claim: trusted for nothing). digest covers the derived and declared fields. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
+  "description": "What a contribution may touch and what must be proven before review (R14, src/agent/contribution.mjs). 1.8.0. A contract is CLI output, a local artifact or a pull request attachment, never committed policy. Each field is derived (computed by ci-kit from trusted inputs, and recomputed by agent plan --check), declared (task: checked against the grant and the taxonomy, never lowering verification) or asserted (agent.attribution, plan, findings, drafts, verification.evidence[].claim: trusted for nothing). digest covers the derived and declared fields. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
   "type": "object",
   "required": [
     "version",
