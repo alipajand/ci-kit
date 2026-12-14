@@ -90,6 +90,7 @@
       "manager": "yarn"
     }
   ],
+  "testDirectories": [],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",
