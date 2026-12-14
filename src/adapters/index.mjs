@@ -130,6 +130,20 @@ export function readComponents(reader, selection) {
   return { components, unknown };
 }
 
+/**
+ * The directories `ecosystem`'s components are at, in a graph of readComponents' shape: that
+ * adapter's roots, sorted and each once. A component at the repository root is left out, since it
+ * would name every path, and so is one only a pull request's manifests declare (`placesFiles:
+ * false`), which places no file. `ci-kit agent plan` resolves the `infrastructure` kind's envelope
+ * from the Docker and Terraform adapters' roots.
+ */
+export function adapterRoots(components, ecosystem) {
+  const dirs = components
+    .filter((item) => item.ecosystem === ecosystem && item.placesFiles !== false && item.dir !== "" && item.dir !== ".")
+    .map((item) => item.dir);
+  return [...new Set(dirs)].sort(compare);
+}
+
 /** The graph of the checkout at `root`. */
 export const readComponentsInCheckout = (root, selection) => readComponents(checkoutReader(root), selection);
 

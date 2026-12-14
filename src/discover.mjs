@@ -1062,6 +1062,32 @@ const workspace = ({ ecosystem, dir, manifest, tool, toolConfidence, patterns, m
   confidence: "declared",
 });
 
+/** Directory names reported as test directories: the conventional ones, matched exactly. */
+export const TEST_DIRECTORY_NAMES = Object.freeze(["__tests__", "spec", "specs", "test", "tests"]);
+const TEST_NAMES = new Set(TEST_DIRECTORY_NAMES);
+
+/**
+ * The test directories a file listing holds, sorted: each directory named as TEST_DIRECTORY_NAMES
+ * names one (exactly, so `Tests` or `testing` isn't one) that holds a listed file, outermost only
+ * (`test`, not also `test/unit`), and none inside a skipped directory (SKIPPED_DIRS). It is
+ * inferred from names alone: a test file elsewhere (`src/app.test.js`) is in none, and a file in
+ * one isn't proven to be a test. `ci-kit agent plan` resolves the `tests` kind's envelope from it.
+ */
+export function testDirectories(files) {
+  const found = new Set();
+  for (const path of files) {
+    const segments = path.split("/").slice(0, -1);
+    if (segments.some((segment) => SKIP.has(segment))) {
+      continue;
+    }
+    const at = segments.findIndex((segment) => TEST_NAMES.has(segment));
+    if (at !== -1) {
+      found.add(segments.slice(0, at + 1).join("/"));
+    }
+  }
+  return sorted(found);
+}
+
 /**
  * The discovery document for a file listing. `read(path)` returns `{ text }` or `{ skipped }`;
  * it is called only for listed manifest files, shallowest first.
@@ -1707,6 +1733,7 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
     components: components.sort(byPath),
     workspaces: workspaces.sort(byPath),
     lockfiles: lockfiles.sort((a, b) => compare(a.path, b.path)),
+    testDirectories: testDirectories(listed).map((dir) => ({ dir, confidence: "inferred" })),
     workflows,
     config,
     suggestion,

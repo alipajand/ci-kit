@@ -163,6 +163,7 @@ The verifier is the only check of the third kind outside the pull request's cont
 | `mergeQueue`, `manual` | The base's config | Select jobs only on `merge_group` and `workflow_dispatch`, which the verifier doesn't judge |
 | `exactPlan` | The base's config | Changes how results are judged, not which jobs are required |
 | `$schema`, `version`, `lint`, `remerge` | The base's config | Select nothing (`remerge` is ignored since 1.3.2) |
+| `migrationDirectories`, `adrDirectory` | The base's config | Select nothing: only `ci-kit agent plan` reads them, for the `database-migration` and `adr` kinds' envelopes (#27) |
 | Any other config key | | Requires every job, until it is classified |
 
 `POLICY_INPUTS` in `src/verify.mjs` is this table's config rows, and `test/verify.test.mjs` fails when the config schema or the normalizer has a key the table doesn't list. A key a later release adds therefore can't shorten the verifier's plan before someone decides how the verifier reads it. An entry the verifier can't interpret (an unknown handling, or an activity test that is missing or throws) requires every job too. The same tests run each key, top-level and nested values alike, through the verifier and the planner. The two must recompute the same plan. A reconstructed key must change the verifier's plan or its verdict, and a key listed as scoped to another event, or inert, must change neither.

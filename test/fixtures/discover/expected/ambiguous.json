@@ -146,6 +146,7 @@
       "manager": "yarn"
     }
   ],
+  "testDirectories": [],
   "workflows": [
     {
       "path": ".github/workflows/flow.yml",

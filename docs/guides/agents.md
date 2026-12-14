@@ -132,7 +132,9 @@ Exit codes: `0` allow or not-applicable, `1` deny or unknown, `2` a usage error,
 
 `ci-kit agent plan --kind <kind> --scope <entry>...` prints the contribution contract for a task, `ci-kit.contribution/v1`, inside a `ci-kit.agent-plan/v1` document. For example: `ci-kit agent plan --repository octo-org/app --kind documentation --scope 'docs/**' --branch agent/docs-bot/typos`.
 
-Every derived field comes from the default branch's tip, read through the API, and from the clone at that commit: the base, the grants, config and CODEOWNERS digests, the token's identity, R15's decisions for the actions the task needs (`draft.local`, and with `--branch` also `branch.push-draft` and `pr.open-draft`), the components the scope can reach, the verification requirement and the code owners to ask. A scope entry outside the grant, or any deny, rejects the contract (exit 1).
+Every derived field comes from the default branch's tip, read through the API, and from the clone at that commit: the base, the grants, config and CODEOWNERS digests, the token's identity, R15's decisions for the actions the task needs (`draft.local`, and with `--branch` also `branch.push-draft` and `pr.open-draft`; `comment` on `--issue` for `issue` and `review`, which change no path), the components the scope can reach, the verification requirement and the code owners to ask. A scope entry outside the grant, or any deny, rejects the contract (exit 1).
+
+Some kinds' path envelopes come from the repository: `tests` from the test directories discovery finds, `infrastructure` from the `docker` and `terraform` adapters' component directories, `database-migration` from the config's `migrationDirectories` and `adr` from its `adrDirectory`. When the base has none, the kind has no paths, so set those keys before an agent plans either kind.
 
 The verification requirement plans exact paths with the planner itself. A directory or suffix entry gets an over-approximation, and `full` wherever ci-kit can't decide. The kind's floor raises it, and nothing removes a job.
 

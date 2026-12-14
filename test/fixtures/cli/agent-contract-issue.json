@@ -1,106 +1,99 @@
 {
-  "expected": "rejection",
-  "exit": 1,
-  "problems": [
-    "draft.local is denied: empty-scope (step 10): a path-scoped action names no path"
+  "version": "ci-kit.contribution/v1",
+  "repository": {
+    "name": "acme/app",
+    "id": 42
+  },
+  "base": {
+    "ref": "main",
+    "sha": "b18e360bbb301e05d63adb74ba95f8f100dead19"
+  },
+  "ciKit": {
+    "version": "<ci-kit version>",
+    "commit": null
+  },
+  "taxonomy": {
+    "version": "ci-kit.agent-taxonomy/v1",
+    "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+  },
+  "policies": [
+    {
+      "kind": "agent-grants",
+      "path": ".github/ci-kit-agents.json",
+      "source": "base",
+      "digest": "sha256:82f0b624a72219b882b49310bfaecf4f9af7e05e233db3636ef1a06f9badb86f"
+    },
+    {
+      "kind": "config",
+      "path": ".github/ci-kit.json",
+      "source": "base",
+      "digest": "sha256:3f4652bff1f02d5024e24912f7f7ba694f97c5f63025113c1e2597a52eb7d811"
+    },
+    {
+      "kind": "codeowners",
+      "path": ".github/CODEOWNERS",
+      "source": "base",
+      "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
+    }
   ],
-  "contract": {
-    "version": "ci-kit.contribution/v1",
-    "repository": {
-      "name": "acme/app",
-      "id": 42
+  "agent": {
+    "identity": {
+      "type": "user",
+      "id": 1234567,
+      "authenticated": true
     },
-    "base": {
-      "ref": "main",
-      "sha": "3c5ac5c32ac879a3ec56032bcefe92b49ada6f7a"
+    "attribution": []
+  },
+  "capabilities": [
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "comment",
+      "decision": "allow",
+      "digest": "sha256:8afbd9c67a99c7f666011a8242b339e92b14c8197b63c330605e6c7d5247bed4"
+    }
+  ],
+  "task": {
+    "issue": {
+      "number": 27
     },
-    "ciKit": {
-      "version": "<ci-kit version>",
-      "commit": null
+    "kind": "issue",
+    "scope": []
+  },
+  "affected": {
+    "workspaces": [],
+    "components": [],
+    "uncertain": false
+  },
+  "exclusions": [],
+  "verification": {
+    "required": {
+      "mode": "none",
+      "basis": "proven",
+      "jobs": [],
+      "alwaysRun": [],
+      "kindFloor": "none"
     },
-    "taxonomy": {
-      "version": "ci-kit.agent-taxonomy/v1",
-      "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+    "evidence": [],
+    "recomputation": "not-active"
+  },
+  "review": {
+    "required": [],
+    "independent": {
+      "required": true,
+      "excluded": [
+        "author",
+        "known-agents",
+        "dispatcher"
+      ]
     },
-    "policies": [
-      {
-        "kind": "agent-grants",
-        "path": ".github/ci-kit-agents.json",
-        "source": "base",
-        "digest": "sha256:19d65ccc0b1eef8def304014c28df057a94470a13d79b14e92b9d037c1759c6b"
-      },
-      {
-        "kind": "config",
-        "path": ".github/ci-kit.json",
-        "source": "base",
-        "digest": "sha256:7ce7ce57611abd92f00233413dca370a1429d467d933183d2bde9292eb469478"
-      },
-      {
-        "kind": "codeowners",
-        "path": ".github/CODEOWNERS",
-        "source": "base",
-        "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
-      }
-    ],
-    "agent": {
-      "identity": {
-        "type": "user",
-        "id": 1234567,
-        "authenticated": true
-      },
-      "attribution": []
-    },
-    "capabilities": [
-      {
-        "contract": "ci-kit.authorization/v1",
-        "action": "draft.local",
-        "decision": "deny",
-        "digest": "sha256:5f0f66ac42a4eb62806f8bc75b219978b17395e5f599d2cf88bedb396ab5c43b"
-      }
-    ],
-    "task": {
-      "issue": {
-        "number": 27
-      },
-      "kind": "issue",
-      "scope": []
-    },
-    "affected": {
-      "workspaces": [],
-      "components": [],
-      "uncertain": false
-    },
-    "exclusions": [],
-    "verification": {
-      "required": {
-        "mode": "none",
-        "basis": "proven",
-        "jobs": [],
-        "alwaysRun": [],
-        "kindFloor": "none"
-      },
-      "evidence": [],
-      "recomputation": "not-active"
-    },
-    "review": {
-      "required": [],
-      "independent": {
-        "required": true,
-        "excluded": [
-          "author",
-          "known-agents",
-          "dispatcher"
-        ]
-      },
-      "ownerReview": null,
-      "policyChange": false
-    },
-    "plan": {
-      "provenance": "agent",
-      "steps": []
-    },
-    "findings": [],
-    "drafts": [],
-    "digest": "sha256:5ac35a7b6cbb782047b69e7b4ab79a07a27cd09775f76a551288f460e928a9ea"
-  }
+    "ownerReview": null,
+    "policyChange": false
+  },
+  "plan": {
+    "provenance": "agent",
+    "steps": []
+  },
+  "findings": [],
+  "drafts": [],
+  "digest": "sha256:7a2de83805e558f2e473d55e7f5698c54410e8273c74c9d48e9d348493429452"
 }
