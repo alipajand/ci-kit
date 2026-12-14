@@ -648,6 +648,64 @@ describe("the draft and publish modules can't write remotely", () => {
 });
 
 describe("ci-kit agent publish: the second review (#137)", () => {
+  it("allows a sourced kind's change inside its envelope: the sources are resolved at the base", async () => {
+    // A test directory at the base is the `tests` kind's envelope (discovery.test-directories).
+    const files = {
+      "README.md": "# app\n",
+      "test/example.test.mjs": "export {};\n",
+      ".github/workflows/ci.yml": WORKFLOW,
+      ".github/ci-kit.json": CONFIG,
+    };
+    const grants = structuredClone(PUBLISH_GRANTS);
+    Object.assign(grants.agents[0], {
+      kinds: ["tests"],
+      remote: { allow: ["test/**"] },
+      local: { allow: ["test/**"] },
+    });
+    const task = { issue: 29, kind: "tests", scope: ["test/**"], branch: BRANCH };
+    const sourced = async (base) => {
+      const root = gitRepository(base);
+      const r = { root, base: git(root, "rev-parse", "HEAD") };
+      git(root, "switch", "-qc", BRANCH);
+      r.head = commit(root, { "test/example.test.mjs": "export const one = 1;\n" }, "tests");
+      const readers = () => readersOf(r, { grants });
+      const planned = await planContribution({
+        repository: REPO,
+        task,
+        root,
+        env: {},
+        readers: { grants: readers().grants, context: readers().context, activity: {} },
+        loadGrants,
+      });
+      return { r, readers, planned };
+    };
+
+    const { r, readers, planned } = await sourced(files);
+    assert.equal(planned.exit, 0, planned.document.problems.join("; "));
+    const path = join(temp(), "contract.json");
+    writeFileSync(path, `${JSON.stringify(planned.document.contract, null, 2)}\n`);
+    const cwd = temp();
+    const dir = join(cwd, "drafts");
+    mkdirSync(dir);
+    const drafted = await capture(runAgent, {
+      argv: ["draft", "--contract", path, "--out", dir, "--root", r.root],
+      root: cwd,
+      env: { GITHUB_REPOSITORY: REPO },
+      reader: readers().context,
+      grantsReader: readers().grants,
+    });
+    assert.equal(drafted.code, EXIT.ok, drafted.out);
+    const result = await publish(r, { path, dir, readers: readers() });
+    changedOnly(result, {});
+    assert.deepEqual(
+      result.json.authorizations.map((item) => [item.action, item.decision]),
+      [
+        ["branch.push-draft", "allow"],
+        ["pr.open-draft", "allow"],
+      ]
+    );
+  });
+
   it("fails a draft directory reached through a symbolic link", async () => {
     const { r, path, dir } = await baseline();
     // The draft moves; a link named as the old directory points at it.
