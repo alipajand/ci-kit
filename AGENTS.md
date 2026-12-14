@@ -7,7 +7,6 @@ ci-kit plans which CI jobs a change needs and judges, at the end of a run, wheth
 ## Commands
 
 <!-- doctest: dev -->
-
 ```bash
 npm ci --ignore-scripts       # dev dependencies only: fast-check and Prettier
 npm test                      # node --test: test/**/*.test.mjs and the property tests (*.test.js)
