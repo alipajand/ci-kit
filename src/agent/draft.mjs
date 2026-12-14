@@ -17,9 +17,11 @@
  * - `adr.md`: for the kinds that call for an architecture decision record;
  * - `release-notes.md`: a release-notes entry, or for `release-preparation` a release's notes.
  *
- * A contract authorizes nothing. Its digest is an unkeyed SHA-256 over its own fields: it shows
- * that nobody edited a contract `agent plan` printed, and anyone can write a contract with any
- * identity, scope and decisions and compute a digest that covers it. So `contractProblems` is only
+ * A contract authorizes nothing. Its digest is an unkeyed SHA-256 over its derived and declared
+ * fields: it shows that nobody edited those fields in a contract `agent plan` printed. It doesn't
+ * cover `plan`, whose steps can change without changing the digest (only the plan's bounds are
+ * checked). And anyone can write a contract with any identity, scope and decisions and compute a
+ * digest that covers it. So `contractProblems` is only
  * a precondition (its schema, its digest, a known kind, an unambiguous scope, a plan within
  * bounds), and the draft is authorized through R15, as `ci-kit agent authorize` decides:
  *
