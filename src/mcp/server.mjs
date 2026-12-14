@@ -74,11 +74,15 @@ const describe = (tool) => ({
   },
 });
 
-/** A tool's answer as a `tools/call` result: the document as text and as structured content. */
+/**
+ * A tool's answer as a `tools/call` result: `{ exitCode, document, error? }` as structured content,
+ * and the same object as text, so a client that reads only the text (2024-11-05) keeps the exit
+ * code too (#136 review).
+ */
 function toolResult({ exitCode, document, error }) {
   const structured = { exitCode, document, ...(document === null ? { error } : {}) };
   return {
-    content: [{ type: "text", text: JSON.stringify(document ?? { exitCode, error }) }],
+    content: [{ type: "text", text: JSON.stringify(structured) }],
     structuredContent: structured,
     isError: document === null || exitCode >= EXIT.usage,
   };
@@ -195,7 +199,9 @@ export function createServer({
       root: top,
       env: toolEnv,
       deps,
-      path: (name, options = {}, index) => resolved(name, index, options).path,
+      // A command takes an argument that starts with "-" as an option, so such a name gets "./",
+      // which every command reads as the same repository-relative path (#136 review).
+      path: (name, options = {}, index) => optionSafe(resolved(name, index, options).path),
       absolute: (name, index, options = {}) => resolved(name, index, options).absolute,
       plain: (name) => {
         try {
@@ -283,25 +289,54 @@ export function createServer({
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
+/** A repository-relative path a command can't take for an option: "./" before a leading "-". */
+const optionSafe = (path) => (path.startsWith("-") ? `./${path}` : path);
+
+/** How much may wait to be handled before the server stops reading stdin: requests and bytes. */
+export const MAX_PENDING = Object.freeze({ messages: 64, bytes: 4 * MAX_LINE_BYTES });
+
 /**
  * Serves `server` over `input` (a readable byte stream) and `write` (one wire line at a time),
  * one message at a time and in order, until `input` ends. A line longer than `maxLine` bytes is
  * answered with an invalid request and skipped.
+ *
+ * Both sides are bounded (#136 review). `write` may return a promise, settled once the line is
+ * written out (stdout drained): the next message waits for it. And while more than `pending`
+ * messages or bytes wait to be handled, `input` is paused, then resumed once they drop below half;
+ * the order of the answers doesn't change.
  */
-export function serve({ server, input, write, maxLine = MAX_LINE_BYTES }) {
+export function serve({ server, input, write, maxLine = MAX_LINE_BYTES, pending: most = MAX_PENDING }) {
   let queue = Promise.resolve();
-  const enqueue = (task) => {
-    queue = queue.then(task).catch(() => {});
+  let waiting = { messages: 0, bytes: 0 };
+  let paused = false;
+  const over = () => waiting.messages > most.messages || waiting.bytes > most.bytes;
+  const under = () => waiting.messages <= most.messages / 2 && waiting.bytes <= most.bytes / 2;
+  const enqueue = (size, task) => {
+    waiting = { messages: waiting.messages + 1, bytes: waiting.bytes + size };
+    if (!paused && over()) {
+      paused = true;
+      input.pause();
+    }
+    queue = queue
+      .then(task)
+      .catch(() => {})
+      .then(() => {
+        waiting = { messages: waiting.messages - 1, bytes: waiting.bytes - size };
+        if (paused && under()) {
+          paused = false;
+          input.resume();
+        }
+      });
   };
   const splitter = lineSplitter({
     max: maxLine,
     onLine: (bytes) =>
-      enqueue(async () => {
+      enqueue(bytes.length, async () => {
         const response = await server.handle(readMessage(bytes));
-        if (response !== null) write(wireText(response));
+        if (response !== null) await write(wireText(response));
       }),
     onOverflow: () =>
-      enqueue(() =>
+      enqueue(0, () =>
         write(
           wireText(
             errorOf(null, ERROR.invalidRequest, `the message is longer than ${maxLine} bytes`, { limit: maxLine })
@@ -316,6 +351,24 @@ export function serve({ server, input, write, maxLine = MAX_LINE_BYTES }) {
       queue.then(resolve);
     });
     input.on("error", reject);
+  });
+}
+
+/**
+ * Settles once `output` has drained what it buffered, or can't take more: closed or failed, so a
+ * client that went away can't hold the queue.
+ */
+export function drained(output) {
+  return new Promise((resolve) => {
+    const done = () => {
+      output.off("drain", done);
+      output.off("error", done);
+      output.off("close", done);
+      resolve();
+    };
+    output.on("drain", done);
+    output.on("error", done);
+    output.on("close", done);
   });
 }
 
@@ -354,7 +407,7 @@ export async function runMcp({
   const original = process.stdout.write;
   if (guarded) process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
   try {
-    await serve({ server, input, write: (line) => write(line) });
+    await serve({ server, input, write: (line) => (write(line) ? undefined : drained(output)) });
   } finally {
     if (guarded) process.stdout.write = original;
   }

@@ -19,8 +19,8 @@ import { printable } from "../cli.mjs";
 import { runDiscover } from "../commands.mjs";
 import { runDiagnose } from "../diagnose.mjs";
 import { runExplain } from "../explain.mjs";
-import { runPolicy } from "../policy.mjs";
-import { runVerifyEvidence } from "../verify-evidence.mjs";
+import { CHECK_NAME, runPolicy } from "../policy.mjs";
+import { MAX_EVIDENCE_FILE, runVerifyEvidence } from "../verify-evidence.mjs";
 
 // The shapes the commands check, so a client sees them in the schema; the command checks again.
 const REVISION = "^[A-Za-z0-9_][A-Za-z0-9_./@^~-]{0,199}$";
@@ -159,7 +159,8 @@ export const TOOLS = Object.freeze([
       repository: pattern(REPOSITORY, "owner/name (default: the server's GITHUB_REPOSITORY)."),
       branch: pattern(BRANCH, "The branch (default main)."),
       config: CONFIG,
-      check: pattern("^[A-Za-z0-9 _.:()/-]{1,100}$", "The result job's required check name.", 100),
+      // The CLI's own rule (src/policy.mjs): printable, at most 255 code points (#136 review).
+      check: pattern(CHECK_NAME.source, "The result job's required check name.", 255),
       policy: path("The policy file's path in the repository (default .github/ci-kit-policy.json)."),
       policyRepository: pattern(REPOSITORY, "A repository to read the policy file from, with policyRef."),
       policyRef: pattern("^[0-9a-f]{40,64}$", "The full commit SHA of policyRepository to read it at.", 64),
@@ -184,6 +185,8 @@ export const TOOLS = Object.freeze([
   }),
   read({
     name: "diagnose",
+    // With runId it reads the jobs API, so it is open-world even when a call only reads a file.
+    openWorld: true,
     title: "Diagnose a run",
     description:
       "Why a run is in the state CI result found, and what to do (ci-kit diagnose --json, ci-kit.diagnose/v1), from a saved toJSON(needs) file in the repository, the jobs API (runId, with the server's GITHUB_TOKEN), or both. Read-only.",
@@ -210,7 +213,8 @@ export const TOOLS = Object.freeze([
       option(argv, "branch", args.branch);
       if (args.draft !== undefined) argv.push(args.draft ? "--draft" : "--ready");
       for (const label of args.labels ?? []) option(argv, "label", label);
-      if (args.noLabels === true) argv.push("--no-labels");
+      // An empty labels list is the pull request's labels too: none, not the API's (#136 review).
+      if (args.noLabels === true || (Array.isArray(args.labels) && args.labels.length === 0)) argv.push("--no-labels");
       option(argv, "log", args.log === undefined ? undefined : ctx.path("log"));
       option(argv, "config", args.config === undefined ? undefined : ctx.path("config", { kind: "file-or-absent" }));
       argv.push("--json");
@@ -258,7 +262,8 @@ export const TOOLS = Object.freeze([
       option(argv, "attempt", args.attempt);
       option(argv, "head-sha", args.headSha);
       argv.push("--json");
-      return captured(runVerifyEvidence, { argv, root: ctx.root });
+      // The server reads at most 16 MiB of evidence; the standalone CLI has no limit (#136 review).
+      return captured(runVerifyEvidence, { argv, root: ctx.root, maxBytes: MAX_EVIDENCE_FILE });
     },
   }),
   read({
@@ -272,10 +277,10 @@ export const TOOLS = Object.freeze([
         kind: { type: "string", enum: KINDS.map((kind) => kind.id), description: "The task's kind." },
         scope: {
           type: "array",
-          minItems: 1,
           maxItems: 100,
           items: { type: "string", minLength: 1, maxLength: MAX_ENTRY_LENGTH },
-          description: "Scope entries in R15's restricted scope language (an exact path, dir/**, **/*.suffix).",
+          description:
+            "Scope entries in R15's restricted scope language (an exact path, dir/**, **/*.suffix); empty for issue and review, which change no path.",
         },
         issue: { ...ID, maximum: 9999999999, description: "The issue the task is for." },
         branch: pattern(BRANCH, "The branch the contribution goes to."),

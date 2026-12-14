@@ -230,8 +230,8 @@
         },
         "check": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9 _.:()/-]{1,100}$",
-          "maxLength": 100,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]{1,255}$",
+          "maxLength": 255,
           "description": "The result job's required check name."
         },
         "policy": {
@@ -395,7 +395,7 @@
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
-      "openWorldHint": false
+      "openWorldHint": true
     }
   },
   {
@@ -546,14 +546,13 @@
         },
         "scope": {
           "type": "array",
-          "minItems": 1,
           "maxItems": 100,
           "items": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024
           },
-          "description": "Scope entries in R15's restricted scope language (an exact path, dir/**, **/*.suffix)."
+          "description": "Scope entries in R15's restricted scope language (an exact path, dir/**, **/*.suffix); empty for issue and review, which change no path."
         },
         "issue": {
           "type": "integer",

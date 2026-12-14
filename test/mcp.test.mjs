@@ -18,7 +18,7 @@ import { CI_KIT_VERSION } from "../src/evidence.mjs";
 import { authorizeWithAgent, checkMutation, GateError, repositoryState } from "../src/mcp/gate.mjs";
 import { PathError, plainSegments, realRoot, resolveInRoot } from "../src/mcp/paths.mjs";
 import { ERROR, lineSplitter, readMessage, wireText } from "../src/mcp/protocol.mjs";
-import { createServer, MCP_USAGE, PROTOCOL_VERSIONS, runMcp } from "../src/mcp/server.mjs";
+import { createServer, drained, MCP_USAGE, PROTOCOL_VERSIONS, runMcp, serve } from "../src/mcp/server.mjs";
 import { captured, OUTPUT_SCHEMA, RESERVED_MUTATIONS, TOOLS } from "../src/mcp/tools.mjs";
 import { buildRunEvidence, sealEvidence } from "../src/run-evidence.mjs";
 import {
@@ -35,6 +35,7 @@ import {
   GIT_ENV,
 } from "./agent-history-fixtures.mjs";
 import { CLI, assertGolden, capture, cli, gitRepository } from "./cli-helpers.mjs";
+import { validate } from "../src/json-schema.mjs";
 import { unknownKeywords } from "./json-schema.mjs";
 import { SYSTEM_ENV } from "./platform.mjs";
 
@@ -174,7 +175,8 @@ const toolResponse = (id, code, document) => ({
   jsonrpc: "2.0",
   id,
   result: {
-    content: [{ type: "text", text: JSON.stringify(document) }],
+    // The text is the structured content as JSON, so a text-only client keeps the exit code.
+    content: [{ type: "text", text: JSON.stringify({ exitCode: code, document }) }],
     structuredContent: { exitCode: code, document },
     isError: code >= EXIT.usage,
   },
@@ -461,7 +463,8 @@ describe("ci-kit mcp: each tool answers what the CLI prints", () => {
         repo: "acme/other",
         sha,
         runId: 1002,
-        attempt: 2,
+        // The fixture's attempt is 2: a mismatch shows --attempt is passed on (#136 review).
+        attempt: 3,
         repoId: 42,
         base: "2".repeat(40),
         event: "push",
@@ -517,7 +520,7 @@ describe("ci-kit mcp: each tool answers what the CLI prints", () => {
         "--run-id",
         "1002",
         "--attempt",
-        "2",
+        "3",
         "--head-sha",
         sha,
         "--json",
@@ -527,6 +530,11 @@ describe("ci-kit mcp: each tool answers what the CLI prints", () => {
     assert.equal(responses[3].result.structuredContent.exitCode, EXIT.ok);
     assert.equal(responses[4].result.structuredContent.exitCode, EXIT.findings);
     assert.equal(responses[4].result.isError, false);
+    const runProblems = responses[4].result.structuredContent.document.problems.filter((p) => p.check === "run");
+    assert.ok(
+      runProblems.some((p) => /attempt/.test(p.message)),
+      JSON.stringify(responses[4].result.structuredContent.document.problems)
+    );
   });
 
   it("policy_check, agent_plan and agent_plan_check, through the API, never printing the token", () => {
@@ -697,36 +705,44 @@ describe("ci-kit mcp: paths stay inside the root", () => {
     const root = repository();
     const outside = temp();
     writeFileSync(join(outside, "needs.json"), NEEDS);
-    symlinkSync(outside, join(root, "linked"), "dir");
-    symlinkSync(join(outside, "needs.json"), join(root, "saved/linked.json"), "file");
-    symlinkSync(join(outside, "missing"), join(root, "saved/dangling.json"), "file");
-    // A link that stays inside the root is refused too: the server reads through none.
-    symlinkSync(join(root, "saved/needs.json"), join(root, "saved/inside.json"), "file");
-    const { responses } = transcript(root, [
-      INIT,
-      call(1, "diagnose", { needs: "linked/needs.json" }),
-      call(2, "diagnose", { needs: "saved/linked.json" }),
-      call(3, "diagnose", { needs: "saved/dangling.json" }),
-      call(4, "diagnose", { needs: "saved/inside.json" }),
-      call(5, "explain_path", { path: "linked/needs.json" }),
-      call(6, "explain_path", { path: "linked" }),
-      call(7, "diagnose", { log: "linked/new.log", needs: "saved/needs.json" }),
-      call(8, "explain_change", { base: "HEAD", config: "linked/ci-kit.json" }),
-    ]);
+    // A directory link is a junction on Windows, which needs no privilege; a file symbolic link
+    // does, so without it only the file-link cases are left out (#136 review).
+    symlinkSync(outside, join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
+    let fileLinks = true;
+    try {
+      symlinkSync(join(outside, "needs.json"), join(root, "saved/linked.json"), "file");
+    } catch (error) {
+      if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+      fileLinks = false;
+    }
+    if (fileLinks) {
+      symlinkSync(join(outside, "missing"), join(root, "saved/dangling.json"), "file");
+      // A link that stays inside the root is refused too: the server reads through none.
+      symlinkSync(join(root, "saved/needs.json"), join(root, "saved/inside.json"), "file");
+    }
+    const cases = [
+      ["diagnose", { needs: "linked/needs.json" }, "needs", "linked/needs.json"],
+      ...(fileLinks
+        ? [
+            ["diagnose", { needs: "saved/linked.json" }, "needs", "saved/linked.json"],
+            ["diagnose", { needs: "saved/dangling.json" }, "needs", "saved/dangling.json"],
+            ["diagnose", { needs: "saved/inside.json" }, "needs", "saved/inside.json"],
+          ]
+        : []),
+      ["explain_path", { path: "linked/needs.json" }, "path", "linked/needs.json"],
+      ["explain_path", { path: "linked" }, "path", "linked"],
+      ["diagnose", { log: "linked/new.log", needs: "saved/needs.json" }, "log", "linked/new.log"],
+      ["explain_change", { base: "HEAD", config: "linked/ci-kit.json" }, "config", "linked/ci-kit.json"],
+    ];
+    const { responses } = transcript(root, [INIT, ...cases.map(([tool, args], i) => call(i + 1, tool, args))]);
     const link = (id, argument, path) =>
       invalidParams(id, `${argument}: ${path} is or goes through a symbolic link; the server reads through none`, {
         argument,
       });
-    assert.deepEqual(responses.slice(1), [
-      link(1, "needs", "linked/needs.json"),
-      link(2, "needs", "saved/linked.json"),
-      link(3, "needs", "saved/dangling.json"),
-      link(4, "needs", "saved/inside.json"),
-      link(5, "path", "linked/needs.json"),
-      link(6, "path", "linked"),
-      link(7, "log", "linked/new.log"),
-      link(8, "config", "linked/ci-kit.json"),
-    ]);
+    assert.deepEqual(
+      responses.slice(1),
+      cases.map(([, , argument, path], i) => link(i + 1, argument, path))
+    );
   });
 });
 
@@ -855,7 +871,7 @@ describe("the dispatcher", () => {
       jsonrpc: "2.0",
       id: 1,
       result: {
-        content: [{ type: "text", text: JSON.stringify({ exitCode: 4, error: "boom?[31m" }) }],
+        content: [{ type: "text", text: JSON.stringify({ exitCode: 4, document: null, error: "boom?[31m" }) }],
         structuredContent: { exitCode: 4, document: null, error: "boom?[31m" },
         isError: true,
       },
@@ -1163,13 +1179,14 @@ function agentContext(r, { identity = { id: USER_ID, type: "User" } } = {}) {
   };
 }
 
-/** The readers runAgent takes, with grants that allow draft.local in docs/**. */
-function agentReaders(r) {
+/** The readers runAgent takes, with grants that allow draft.local in docs/** (for `kinds`). */
+function agentReaders(r, { kinds = GRANTS.agents[0].kinds } = {}) {
   const grants = {
     ...GRANTS,
     agents: [
       {
         ...GRANTS.agents[0],
+        kinds,
         capabilities: [...GRANTS.agents[0].capabilities, "draft.local"],
         local: { allow: ["docs/**"] },
       },
@@ -1262,5 +1279,191 @@ describe("ci-kit mcp: protocol versions and named pipes (#136 review)", () => {
     });
     assert.equal(result.status, EXIT.environment, result.stderr);
     assert.match(result.stdout + result.stderr, /the evidence file can't be read \(EISDIR\)/);
+  });
+});
+
+describe("ci-kit mcp: the second review (#136)", () => {
+  const message = (value) => readMessage(Buffer.from(JSON.stringify(value)));
+  const ready = async (options) => {
+    const server = createServer({ root: temp(), ...options });
+    await server.handle(message(INIT));
+    await server.handle(message(INITIALIZED));
+    return server;
+  };
+  const validateArgs = (tool, args) => validate(args, tool.inputSchema);
+
+  it("passes a path that starts with - as a path, not an option", () => {
+    const root = repository();
+    const sha = "a".repeat(40);
+    writeFileSync(join(root, "--notes"), "notes\n");
+    writeFileSync(join(root, "--needs.json"), NEEDS);
+    writeFileSync(join(root, "--evidence.json"), evidenceText(sha));
+    const { responses } = transcript(root, [
+      INIT,
+      call(1, "explain_path", { path: "--notes" }),
+      call(2, "diagnose", { needs: "--needs.json", noLabels: true }),
+      call(3, "verify_evidence", { file: "--evidence.json", repo: "acme/repo", sha }),
+    ]);
+    assert.deepEqual(responses.slice(1), [
+      expected(1, root, ["explain", "./--notes", "--json"]),
+      expected(2, root, ["diagnose", "--needs", "./--needs.json", "--no-labels", "--json"]),
+      expected(3, root, ["verify-evidence", "./--evidence.json", "--repo", "acme/repo", "--sha", sha, "--json"]),
+    ]);
+    // None is a usage error: each command read its file.
+    for (const response of responses.slice(1)) assert.notEqual(response.result.structuredContent.exitCode, EXIT.usage);
+    assert.equal(responses[3].result.structuredContent.exitCode, EXIT.ok);
+  });
+
+  it("takes any check name the CLI takes, and sends an empty labels list as --no-labels", () => {
+    const root = repository();
+    const env = { ...OFFLINE, GITHUB_TOKEN: TOKEN, GITHUB_REPOSITORY: "acme/repo" };
+    const { responses } = transcript(
+      root,
+      [
+        INIT,
+        call(1, "policy_check", { check: "CI résultat" }),
+        call(2, "diagnose", { runId: 77, repository: "acme/repo", labels: [] }),
+      ],
+      { env }
+    );
+    assert.deepEqual(responses.slice(1), [
+      expected(1, root, ["policy", "check", "--check", "CI résultat", "--json"], env),
+      expected(2, root, ["diagnose", "--run-id", "77", "--repository", "acme/repo", "--no-labels", "--json"], env),
+    ]);
+    const tool = TOOLS.find((t) => t.name === "policy_check");
+    const problems = (value) => validateArgs(tool, { check: value });
+    assert.deepEqual(problems("CI résultat"), []);
+    assert.deepEqual(problems("x".repeat(255)), []);
+    assert.notDeepEqual(problems("x".repeat(256)), []);
+    assert.notDeepEqual(problems("CI‮result"), []);
+  });
+
+  it("plans issue and review tasks, whose scope is empty", async () => {
+    const r = agentRepository();
+    const agent = agentReaders(r, { kinds: ["documentation", "issue", "review"] });
+    const server = await ready({ root: r.root, deps: { agent } });
+    for (const [id, kind] of [
+      [1, "issue"],
+      [2, "review"],
+    ]) {
+      const response = await server.handle(
+        message(call(id, "agent_plan", { kind, scope: [], issue: 12, repository: REPO }))
+      );
+      const direct = await capture(runAgent, {
+        argv: ["plan", "--kind", kind, "--issue", "12", "--repository", REPO, "--json"],
+        root: realpathSync(r.root),
+        env: {},
+        ...agent,
+      });
+      assert.deepEqual(response, toolResponse(id, direct.code, direct.json));
+      assert.equal(direct.code, EXIT.ok, JSON.stringify(direct.json));
+      assert.equal(direct.json.ok, true);
+    }
+  });
+
+  it("bounds verify_evidence at 16 MiB in the server only: the CLI reads a larger file", () => {
+    const root = repository();
+    const sha = "a".repeat(40);
+    // Not evidence, and over the server's limit: the CLI reads it and finds it isn't evidence.
+    writeFileSync(join(root, "saved/large.json"), Buffer.alloc(16 * 1024 * 1024 + 1, 0x20));
+    const { responses } = transcript(root, [
+      INIT,
+      call(1, "verify_evidence", { file: "saved/large.json", repo: "acme/repo", sha }),
+    ]);
+    const served = responses[1].result.structuredContent;
+    assert.equal(served.exitCode, EXIT.environment);
+    assert.deepEqual(served.document.problems, [{ check: "read", message: "the evidence file can't be read (EFBIG)" }]);
+    const result = cli(["verify-evidence", "saved/large.json", "--repo", "acme/repo", "--sha", sha, "--json"], {
+      cwd: root,
+      env: SYSTEM_ENV,
+    });
+    const document = JSON.parse(result.stdout);
+    assert.notEqual(result.status, EXIT.environment);
+    assert.ok(!document.problems.some((p) => p.check === "read"), JSON.stringify(document.problems));
+  });
+
+  it("waits for each answer to be written out before handling the next message", async () => {
+    const input = new PassThrough();
+    const handled = [];
+    const server = {
+      handle: async (msg) => {
+        handled.push(msg.id);
+        return { jsonrpc: "2.0", id: msg.id, result: {} };
+      },
+    };
+    const releases = [];
+    const written = [];
+    const done = serve({
+      server,
+      input,
+      write: (line) => {
+        written.push(JSON.parse(line).id);
+        return new Promise((resolve) => releases.push(resolve));
+      },
+    });
+    input.end(`${[1, 2].map((id) => JSON.stringify({ jsonrpc: "2.0", id, method: "ping" })).join("\n")}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    // The first answer isn't drained yet, so the second message waits.
+    assert.deepEqual(handled, [1]);
+    releases.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(handled, [1, 2]);
+    releases.shift()();
+    await done;
+    assert.deepEqual(written, [1, 2]);
+  });
+
+  it("pauses stdin while too much waits, and resumes in order", async () => {
+    const input = new PassThrough();
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    const server = {
+      handle: async (msg) => {
+        if (msg.id === 0) await gate;
+        return { jsonrpc: "2.0", id: msg.id, result: {} };
+      },
+    };
+    const written = [];
+    const done = serve({
+      server,
+      input,
+      write: (line) => written.push(JSON.parse(line).id),
+      pending: { messages: 4, bytes: 1024 * 1024 },
+    });
+    const lines = Array.from({ length: 12 }, (_, id) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "ping" })}\n`);
+    input.write(lines.join(""));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(input.isPaused(), true, "intake stops while the first request runs");
+    release();
+    input.end();
+    await done;
+    assert.equal(input.isPaused(), false);
+    assert.deepEqual(written, [...Array(12).keys()]);
+    // The byte bound pauses too: three 40-byte lines over a 64-byte bound.
+    const bytes = new PassThrough();
+    let open;
+    const held = new Promise((resolve) => (open = resolve));
+    const finished = serve({
+      server: { handle: async (msg) => (await held, { jsonrpc: "2.0", id: msg.id, result: {} }) },
+      input: bytes,
+      write: () => {},
+      pending: { messages: 100, bytes: 64 },
+    });
+    bytes.write(lines.slice(0, 3).join(""));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(bytes.isPaused(), true);
+    open();
+    bytes.end();
+    await finished;
+  });
+
+  it("drained settles on drain, close or error", async () => {
+    for (const event of ["drain", "close", "error"]) {
+      const output = new PassThrough();
+      const wait = drained(output);
+      output.emit(event, event === "error" ? new Error("gone") : undefined);
+      await wait;
+      assert.equal(output.listenerCount("drain"), 0, event);
+    }
   });
 });
