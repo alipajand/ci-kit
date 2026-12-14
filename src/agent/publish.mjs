@@ -77,18 +77,25 @@ function draftCheck(dir, c, from) {
     linkOnTheWay(dir, from);
     body = readTarget(dir, DRAFT_FILES.pullRequest);
   } catch (error) {
-    const reason = /is larger than \d+ bytes/.test(error.message ?? "")
+    // A path that isn't allowed and a body that is too large fail; a read that failed
+    // (EACCES, an I/O error) is unknown, never a pass (#137 review).
+    // The checkout reader reports a failed read as EUNSAFE too: "can't read <path> (<code>)".
+    const message = error.message ?? "";
+    const failedRead = / \(([A-Z0-9]+)\)$/.exec(message);
+    const unread = error.code !== "EUNSAFE" || (/^can't read /.test(message) && failedRead !== null);
+    const reason = /is larger than \d+ bytes/.test(message)
       ? `is larger than ${BODY_LIMIT} bytes`
-      : error.code === "EUNSAFE"
-        ? /symbolic link/.test(error.message ?? "")
+      : unread
+        ? `can't be read (${error.code !== "EUNSAFE" ? (error.code ?? "error") : failedRead[1]})`
+        : /symbolic link/.test(message)
           ? "is reached through a symbolic link"
-          : "isn't a plain path"
-        : `can't be read (${error.code ?? "error"})`;
-    return check("draft", [`${DRAFT_FILES.pullRequest} ${reason}`]);
+          : "isn't a plain path";
+    return check("draft", [`${DRAFT_FILES.pullRequest} ${reason}`], unread);
   }
   if (body === null)
     return check("draft", [`the draft has no ${DRAFT_FILES.pullRequest}: run ci-kit agent draft first`]);
-  if (c === null) return check("draft", []);
+  // With no valid contract there is no digest or kind to bind the body to: unknown, not a pass.
+  if (c === null) return check("draft", ["no valid contract to bind the draft to"], true);
   const reasons = [];
   const lines = body.split(/\r?\n/);
   const digests = lines.filter((line) => /^ci-kit-contract:/.test(line));
@@ -218,6 +225,11 @@ export async function publishChecks({ repository, claim, dir, root, from, env = 
     if (contracted.type !== identity.actor.type || contracted.id !== identity.actor.id) {
       grantReasons.push("the token's identity isn't the contract's");
     }
+  }
+  if (c === null && grantReasons.length === 0) {
+    // Nothing to authorize: neither decision ran, so the check can't pass (#137 review).
+    grantReasons.push("no valid contract to authorize, so neither authorization ran");
+    grantUnknown = true;
   }
   if (c !== null && loaded.status === "loaded" && governed?.repository?.id !== c.repository.id) {
     // The name matched; the numeric id must be the governed one too, as agent draft requires.

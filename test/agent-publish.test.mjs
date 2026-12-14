@@ -5,7 +5,16 @@
 // network write, whatever the checks find, and never exits 0.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -305,7 +314,7 @@ describe("ci-kit agent publish", () => {
 // other check as in the baseline. Where one input necessarily reaches a second check (no valid
 // contract names a base or a scope; the grants' digest is what `base` compares), the comment says so.
 describe("ci-kit agent publish: the contract check", () => {
-  it("fails a contract edited by hand; with no valid contract, base and scope have nothing to check", async () => {
+  it("fails a contract edited by hand; with no valid contract, draft, base, grant and scope can't pass", async () => {
     const { r, contract, dir } = await baseline();
     const edited = structuredClone(contract);
     edited.task.scope = ["**/*.md"];
@@ -314,7 +323,10 @@ describe("ci-kit agent publish: the contract check", () => {
     const result = await publish(r, { path, dir });
     changedOnly(result, {
       contract: ["fail", /digest isn't the digest of its fields/],
+      // Nothing binds the body and nothing is authorized: unknown, never a pass (#137 review).
+      draft: ["unknown", /^no valid contract to bind the draft to$/],
       base: ["fail", /^no valid contract names a base$/],
+      grant: ["unknown", /^no valid contract to authorize, so neither authorization ran$/],
       scope: ["fail", /^no valid contract names a scope$/],
     });
     assert.equal(result.json.contract, null);
@@ -714,6 +726,21 @@ describe("ci-kit agent publish: the second review (#137)", () => {
     symlinkSync(moved, dir, process.platform === "win32" ? "junction" : "dir");
     const result = await publish(r, { path, dir });
     changedOnly(result, { draft: ["fail", /^pull-request\.md is reached through a symbolic link$/] });
+  });
+
+  it("reports a body that can't be read as unknown, not failed", async (t) => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      t.skip("file modes don't deny this read here");
+      return;
+    }
+    const { r, path, dir } = await baseline();
+    chmodSync(join(dir, "pull-request.md"), 0o000);
+    try {
+      const result = await publish(r, { path, dir });
+      changedOnly(result, { draft: ["unknown", /^pull-request\.md can't be read \(EACCES\)$/] });
+    } finally {
+      chmodSync(join(dir, "pull-request.md"), 0o644);
+    }
   });
 
   it("reports a body over the size limit as too large", async () => {
