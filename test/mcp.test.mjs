@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { after, describe, it } from "node:test";
 import { runAgent } from "../src/agent/command.mjs";
 import { gitBlobId } from "../src/agent/grants.mjs";
@@ -1461,7 +1461,6 @@ describe("ci-kit mcp: the second review (#136)", () => {
     const input = new PassThrough();
     // A one-byte buffer: every write returns false, so each answer waits for drain.
     const output = new PassThrough({ highWaterMark: 1 });
-    output.on("error", () => {});
     const done = runMcp({ argv: ["--root", temp()], input, output, env: {} });
     const pings = Array.from({ length: 5 }, (_, id) => JSON.stringify({ jsonrpc: "2.0", id: id + 1, method: "ping" }));
     input.write(`${[JSON.stringify(INIT), ...pings].join("\n")}\n`);
@@ -1470,6 +1469,29 @@ describe("ci-kit mcp: the second review (#136)", () => {
     output.destroy();
     input.end();
     assert.equal(await done, EXIT.ok);
+  });
+
+  it("handles an error on stdout after a write that returned true, and drops the answers after it", async () => {
+    const input = new PassThrough();
+    // Each write returns true (it is below the buffer's mark), then fails: an EPIPE once the
+    // client has gone. The test attaches no error listener of its own.
+    let writes = 0;
+    const output = new Writable({
+      write(chunk, encoding, callback) {
+        writes++;
+        // Later, as a pipe reports it: the write itself returned true.
+        setImmediate(() => callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })));
+      },
+    });
+    const done = runMcp({ argv: ["--root", temp()], input, output, env: {} });
+    const pings = Array.from({ length: 5 }, (_, id) => JSON.stringify({ jsonrpc: "2.0", id: id + 1, method: "ping" }));
+    input.write(`${[JSON.stringify(INIT), ...pings].join("\n")}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    input.end();
+    assert.equal(await done, EXIT.ok);
+    // The answer still in flight fails after the server stopped: still handled.
+    if (!output.destroyed) await new Promise((resolve) => output.once("close", resolve));
+    assert.equal(writes, 1);
   });
 
   it("drained settles at once on a stream that is already closed or ended", async () => {

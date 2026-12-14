@@ -414,12 +414,21 @@ export async function runMcp({
   const guarded = output === process.stdout;
   const original = process.stdout.write;
   if (guarded) process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
+  // An error on stdout can come after a write that returned true (EPIPE once the client has
+  // gone): it is handled, and every later answer is dropped (#136 review). The listener stays
+  // once serving ends: the last answer can still be in flight then, and its error would
+  // otherwise end the process.
+  let failed = false;
+  const onError = () => {
+    failed = true;
+  };
+  output.on("error", onError);
   try {
     // Once stdout is gone, answers are dropped: nothing can read them, and the queue must not wait.
     await serve({
       server,
       input,
-      write: (line) => (gone(output) || write(line) ? undefined : drained(output)),
+      write: (line) => (failed || gone(output) || write(line) ? undefined : drained(output)),
     });
   } finally {
     if (guarded) process.stdout.write = original;
