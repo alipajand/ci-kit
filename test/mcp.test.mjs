@@ -1457,6 +1457,31 @@ describe("ci-kit mcp: the second review (#136)", () => {
     await finished;
   });
 
+  it("keeps serving queued requests after stdout closes, and drops their answers", async () => {
+    const input = new PassThrough();
+    // A one-byte buffer: every write returns false, so each answer waits for drain.
+    const output = new PassThrough({ highWaterMark: 1 });
+    output.on("error", () => {});
+    const done = runMcp({ argv: ["--root", temp()], input, output, env: {} });
+    const pings = Array.from({ length: 5 }, (_, id) => JSON.stringify({ jsonrpc: "2.0", id: id + 1, method: "ping" }));
+    input.write(`${[JSON.stringify(INIT), ...pings].join("\n")}\n`);
+    // The client goes away while the first answer waits, with the others still queued.
+    await new Promise((resolve) => setImmediate(resolve));
+    output.destroy();
+    input.end();
+    assert.equal(await done, EXIT.ok);
+  });
+
+  it("drained settles at once on a stream that is already closed or ended", async () => {
+    const closed = new PassThrough();
+    closed.destroy();
+    await new Promise((resolve) => closed.once("close", resolve));
+    await drained(closed);
+    const ended = new PassThrough();
+    ended.end();
+    await drained(ended);
+  });
+
   it("drained settles on drain, close or error", async () => {
     for (const event of ["drain", "close", "error"]) {
       const output = new PassThrough();

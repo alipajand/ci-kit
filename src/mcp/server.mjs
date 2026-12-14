@@ -354,12 +354,20 @@ export function serve({ server, input, write, maxLine = MAX_LINE_BYTES, pending:
   });
 }
 
+/** Whether `output` can take no more writes: destroyed, closed, or ended. */
+const gone = (output) => output.destroyed === true || output.closed === true || output.writableEnded === true;
+
 /**
  * Settles once `output` has drained what it buffered, or can't take more: closed or failed, so a
- * client that went away can't hold the queue.
+ * client that went away can't hold the queue. A stream that is already closed, destroyed or ended
+ * settles it at once: none of those events would come again (#136 review).
  */
 export function drained(output) {
   return new Promise((resolve) => {
+    if (gone(output)) {
+      resolve();
+      return;
+    }
     const done = () => {
       output.off("drain", done);
       output.off("error", done);
@@ -407,7 +415,12 @@ export async function runMcp({
   const original = process.stdout.write;
   if (guarded) process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
   try {
-    await serve({ server, input, write: (line) => (write(line) ? undefined : drained(output)) });
+    // Once stdout is gone, answers are dropped: nothing can read them, and the queue must not wait.
+    await serve({
+      server,
+      input,
+      write: (line) => (gone(output) || write(line) ? undefined : drained(output)),
+    });
   } finally {
     if (guarded) process.stdout.write = original;
   }
