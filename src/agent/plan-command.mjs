@@ -18,13 +18,14 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
 import { jsonText } from "../cli.mjs";
 import { parseConfig } from "../config.mjs";
-import { isPlainBranch } from "../github.mjs";
+import { isPlainBranch, pathAtCommit } from "../github.mjs";
 import { changeGraph } from "../explain.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { CODEOWNERS_PATHS, ownersFor } from "../settings.mjs";
 import { ownersOf, withDependents } from "../workspaces.mjs";
 import { authorizationJson, authorize, policyFromLoad } from "./authorize.mjs";
 import { declaredKind } from "./check.mjs";
+import { resolveEnvelopeSources } from "./envelope.mjs";
 import {
   buildContribution,
   checkVerdict,
@@ -219,6 +220,19 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     }
   }
   const floor = kindOf(task.kind)?.floor ?? "full";
+  // The kind's envelope sources at the base: test directories, adapter roots, config directories.
+  // One that can't be resolved adds nothing, so its kind's paths stay outside the envelope.
+  const envelope = resolveEnvelopeSources({
+    kind: task.kind,
+    config,
+    graph: config && !graphUnknown ? graph : null,
+    listFiles: () => {
+      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+      return pathAtCommit(root, commit, "").files;
+    },
+  });
+  notes.push(...envelope.notes);
+  const envelopeSources = envelope.sources;
   let pre;
   if (config === null || graphUnknown) {
     // Nothing can be planned without the base's config and graph: everything runs. With the config
@@ -255,9 +269,17 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     : await actorOf(readers.context);
   if (identity.unknown) notes.push(`the identity is unknown: ${identity.unknown}`);
   const actor = identity.actor ?? null;
-  // The actions the contribution needs: draft.local, and the remote ones when it leaves the machine.
-  const actions = ["draft.local", ...(task.branch ? ["branch.push-draft", "pr.open-draft"] : [])];
   const entries = parsed.entries;
+  // The actions the contribution needs: draft.local, and the remote ones when it leaves the machine.
+  // A kind that changes no path (issue, review) needs `comment` instead, on the task's issue or, for
+  // a review, the pull request it names: the path-free action R14 gives these kinds. Asked to change
+  // a path or leave the machine as well, it is also held to the path actions, which deny it.
+  const pathFree = floor === "none";
+  const changes = !pathFree || entries.length > 0 || Boolean(task.branch);
+  const actions = [
+    ...(pathFree ? ["comment"] : []),
+    ...(changes ? ["draft.local", ...(task.branch ? ["branch.push-draft", "pr.open-draft"] : [])] : []),
+  ];
   // The planned objects: each exact path, and for a directory or suffix entry a path inside it, so
   // the evaluator's own steps run (the whole entry is held to the grant by scopeWithin below). A
   // planned path is a regular file with no content yet: the change's real objects, with their modes
@@ -300,7 +322,9 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
           }
         : action === "pr.open-draft"
           ? { type: "pull-request", draft: true }
-          : { type: "local" };
+          : action === "comment"
+            ? { type: task.kind === "review" ? "pull-request" : "issue", number: task.issue ?? undefined }
+            : { type: "local" };
     const record = authorize(
       policy,
       {
@@ -308,6 +332,7 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
         actor: actor ?? undefined,
         target,
         configPath: base.configPath ?? undefined,
+        envelopeSources,
       },
       { action, kind: task.kind, objects },
       { implementation }
@@ -322,6 +347,8 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
       problems.push(`${action} is denied: ${record.reason} (step ${record.step}): ${record.detail}`);
       continue;
     }
+    // A path-free action has no scope to hold the entries to: it allows only when there are none.
+    if (record.rule.scope === null) continue;
     const agent = loaded.policy?.agents?.find((item) => item.id === record.rule.agent);
     const scope = agent?.[record.rule.scope];
     const within = scope ? scopeWithin(entries, scope) : { within: false, outside: entries.map((e) => e.text) };
@@ -422,7 +449,21 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     derived,
     problems,
     notes,
-    context: { loaded, base, config, commit, ref, governed, policy, implementation, actor, graph, unknown, pre },
+    context: {
+      loaded,
+      base,
+      config,
+      commit,
+      ref,
+      governed,
+      policy,
+      implementation,
+      actor,
+      graph,
+      unknown,
+      pre,
+      envelopeSources,
+    },
   };
 }
 
@@ -614,25 +655,32 @@ export async function checkContribution({
       const actor = context.actor;
       // A contract that names a branch is checked as the push it plans; one with none planned only
       // a local draft (draft.local), so its change is judged as that, on a local target (#128 review).
+      // A kind that changes no path passes with no change, and any change is judged as a draft,
+      // which its empty envelope denies.
       const action = task.branch ? "branch.push-draft" : "draft.local";
-      const record = authorize(
-        context.policy,
-        {
-          repository: { id: context.governed?.repository?.id },
-          actor: actor ?? undefined,
-          target: task.branch
-            ? {
-                type: "branch",
-                branch: task.branch,
-                protected: await protectionOf(readers.context, repository, task.branch),
-              }
-            : { type: "local" },
-          configPath: context.base.configPath ?? undefined,
-        },
-        { action, kind: task.kind, objects: objects.objects },
-        { implementation: context.implementation }
-      );
-      if (record.decision !== "allow")
+      const pathFree = kindOf(task.kind)?.floor === "none";
+      const record =
+        pathFree && objects.objects.length === 0
+          ? null
+          : authorize(
+              context.policy,
+              {
+                repository: { id: context.governed?.repository?.id },
+                actor: actor ?? undefined,
+                target: task.branch
+                  ? {
+                      type: "branch",
+                      branch: task.branch,
+                      protected: await protectionOf(readers.context, repository, task.branch),
+                    }
+                  : { type: "local" },
+                configPath: context.base.configPath ?? undefined,
+                envelopeSources: context.envelopeSources,
+              },
+              { action, kind: task.kind, objects: objects.objects },
+              { implementation: context.implementation }
+            );
+      if (record !== null && record.decision !== "allow")
         problems.push(`the change is denied: ${record.reason} (step ${record.step}): ${record.detail}`);
       // After the change: the union of the contract's requirement, the floors of every kind the
       // change touches and the actual change's plan. A change that needs more than the contract
@@ -708,6 +756,7 @@ export async function checkContribution({
                     protected: task.branch ? await protectionOf(readers.context, repository, task.branch) : "unknown",
                   },
                   configPath: context.base.configPath ?? undefined,
+                  envelopeSources: context.envelopeSources,
                 },
                 { action: "branch.push-draft", kind: task.kind, objects },
                 { implementation: context.implementation }

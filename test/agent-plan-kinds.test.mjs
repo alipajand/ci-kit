@@ -11,16 +11,16 @@
 // changes: the golden writes it as "<ci-kit version>" and carries the digest recomputed over that
 // (so the golden's digest still covers every other derived and declared field).
 //
-// Seven kinds get an accepted contract today. Six can't, and their goldens record the rejection
-// (`expected: "rejection"`, with the exit and problems) rather than a weakened contract:
-// - tests, infrastructure, database-migration, adr: their envelopes are only sources
-//   (`discovery.test-directories`, `adapter-roots.docker`/`adapter-roots.terraform`,
-//   `config.migration-directories`, `config.adr-directory`). `agent plan` hands the evaluator no
-//   `envelopeSources`, so each resolves to nothing and every path is `outside-kind-envelope`.
-//   Discovery reports no test directories, and the config has no key naming migration or ADR
-//   directories (src/config.mjs rejects an unknown key), so even a resolver would find none.
-// - issue, review: `agent plan` always asks for `draft.local`, a path-scoped action, and these
-//   kinds change no path, so `draft.local` is `empty-scope` whatever the grant.
+// Every kind gets an accepted contract. A kind the code can't plan would record the rejection
+// instead (`accepted: false`: its golden holds `expected: "rejection"`, with the exit and
+// problems), never a weakened contract.
+// - tests, infrastructure, database-migration, adr: their envelopes are only sources, which
+//   `agent plan` resolves at the base (src/agent/envelope.mjs): discovery's test directories, the
+//   docker and terraform adapters' component roots, and the config's `migrationDirectories` and
+//   `adrDirectory`. A source that resolves to nothing adds nothing, so its kind's paths stay
+//   `outside-kind-envelope` (the "fail closed" cases at the end).
+// - issue, review: they change no path, so `agent plan` asks for `comment` on the task's issue
+//   (or, for a review, the pull request it names) instead of `draft.local`.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { digestOf } from "../src/agent/contribution.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
-import { planContribution } from "../src/agent/plan-command.mjs";
+import { checkContribution, planContribution } from "../src/agent/plan-command.mjs";
 import { KINDS } from "../src/agent/taxonomy.mjs";
 import { GRANTS, REPO, USER_ID, grantsReader } from "./agent-history-fixtures.mjs";
 import { assertGolden } from "./cli-helpers.mjs";
@@ -49,6 +49,8 @@ const CONFIG = {
     infra: { paths: ["docker/**", "infra/**"] },
     db: { paths: ["db/**"] },
   },
+  migrationDirectories: ["db/migrations"],
+  adrDirectory: "docs/adr",
 };
 
 const ACTION = (name) =>
@@ -109,8 +111,8 @@ before(() => {
 });
 after(() => rmSync(fixture.root, { recursive: true, force: true }));
 
-/** The context reads, served from the fixture at the asked commit. */
-function contextReader() {
+/** The context reads, served from the fixture at the asked commit; `config` replaces its config's text. */
+function contextReader({ config } = {}) {
   return {
     async identity() {
       return { id: USER_ID, type: "User" };
@@ -131,6 +133,10 @@ function contextReader() {
       return [{ type: "file", path: ".github/workflows/ci.yml" }];
     },
     async file(repo, sha, path) {
+      if (config !== undefined && path === ".github/ci-kit.json") {
+        const data = new TextEncoder().encode(config);
+        return { bytes: data, blob: gitBlobId(data) };
+      }
       let found;
       try {
         found = execFileSync("git", ["show", `${sha}:${path}`], { cwd: fixture.root, env: GIT_ENV });
@@ -168,7 +174,7 @@ const grantFor = (kind, { capabilities = REMOTE, allow, deny, policyPaths = [] }
 
 /**
  * Each kind: the scope planned, the grant that allows it, and whether it leaves the machine (a
- * branch). `accepted: false` records why today's code rejects it (see the header). `wider`: scopes
+ * branch). `accepted: false` would record that the code rejects it (see the header). `wider`: scopes
  * wider than the kind's envelope or than the grant, each with the deny it must get.
  */
 const CASES = {
@@ -207,10 +213,15 @@ const CASES = {
     ],
   },
   tests: {
+    // Discovery's test directory at the base.
     scope: ["test/**"],
     grant: { allow: ["test/**"] },
-    accepted: false,
-    wider: [{ scope: ["test/**", "src/**"], grant: { allow: ["test/**", "src/**"] }, expect: /kind tests$/ }],
+    wider: [
+      { scope: ["test/**", "src/**"], grant: { allow: ["test/**", "src/**"] }, expect: /kind tests$/ },
+      // A test file outside a test directory isn't in the envelope: it holds directories only.
+      { scope: ["test/**", "src/app.test.js"], grant: { allow: ["test/**", "src/**"] }, expect: /kind tests$/ },
+      { scope: ["test/**", "test.md"], expect: /kind tests$/ },
+    ],
   },
   documentation: {
     scope: ["docs/**"],
@@ -237,16 +248,20 @@ const CASES = {
     // The terraform adapter's component root.
     scope: ["infra/**"],
     grant: { allow: ["infra/**"] },
-    accepted: false,
     wider: [
       { scope: ["infra/**", "src/**"], grant: { allow: ["infra/**", "src/**"] }, expect: /kind infrastructure$/ },
+      // The docker adapter's root is in the envelope too, but not in this grant.
+      { scope: ["infra/**", "docker/**"], expect: /path-not-granted .*outside the local grant/ },
     ],
   },
   "database-migration": {
+    // The config's migrationDirectories.
     scope: ["db/migrations/**"],
     grant: { allow: ["db/migrations/**"] },
-    accepted: false,
-    wider: [{ scope: ["db/**"], grant: { allow: ["db/**"] }, expect: /kind database-migration$/ }],
+    wider: [
+      { scope: ["db/**"], grant: { allow: ["db/**"] }, expect: /kind database-migration$/ },
+      { scope: ["db/migrations/**"], grant: { allow: ["db/seeds/**"] }, expect: /path-not-granted/ },
+    ],
   },
   ci: {
     // Local only: no branch, and only draft.local. A local action, exactly: a planned workflow's
@@ -269,24 +284,49 @@ const CASES = {
     ],
   },
   issue: {
+    // `comment` on the task's issue: no path, no branch.
     scope: [],
     local: true,
-    grant: { capabilities: ["read", "draft.local", "comment"] },
-    accepted: false,
-    wider: [{ scope: ["docs/guide.md"], expect: /outside-kind-envelope .*kind issue$/, also: /changes no path/ }],
+    grant: { capabilities: ["read", "comment"] },
+    wider: [
+      // Even with draft.local granted over the path, the kind's empty envelope denies it, and a
+      // comment changes no path.
+      {
+        scope: ["docs/guide.md"],
+        grant: { capabilities: ["read", "draft.local", "comment"], allow: ["docs/**"] },
+        expect: /draft\.local is denied: outside-kind-envelope .*kind issue$/,
+        also: /comment is denied: object-denied .*a comment changes no path$/,
+      },
+      // A branch is a push, which a kind that changes no path never plans.
+      { scope: [], local: false, expect: /branch\.push-draft is denied: capability-not-granted/ },
+      // Without comment, nothing is granted.
+      { scope: [], grant: { capabilities: ["read"] }, expect: /comment is denied: capability-not-granted/ },
+    ],
   },
   review: {
+    // `comment` on the pull request the task names: never an approval (a hard deny).
     scope: [],
     local: true,
-    grant: { capabilities: ["read", "draft.local", "comment"] },
-    accepted: false,
-    wider: [{ scope: ["docs/guide.md"], expect: /outside-kind-envelope .*kind review$/, also: /changes no path/ }],
+    grant: { capabilities: ["read", "comment"] },
+    wider: [
+      {
+        scope: ["docs/guide.md"],
+        grant: { capabilities: ["read", "draft.local", "comment"], allow: ["docs/**"] },
+        expect: /draft\.local is denied: outside-kind-envelope .*kind review$/,
+        also: /comment is denied: object-denied .*a comment changes no path$/,
+      },
+      { scope: [], local: false, expect: /branch\.push-draft is denied: capability-not-granted/ },
+      { scope: [], grant: { capabilities: ["read"] }, expect: /comment is denied: capability-not-granted/ },
+    ],
   },
   adr: {
+    // The config's adrDirectory.
     scope: ["docs/adr/**"],
     grant: { allow: ["docs/adr/**"] },
-    accepted: false,
-    wider: [{ scope: ["docs/**"], grant: { allow: ["docs/**"] }, expect: /kind adr$/ }],
+    wider: [
+      { scope: ["docs/**"], grant: { allow: ["docs/**"] }, expect: /kind adr$/ },
+      { scope: ["docs/adr/**", "README.md"], grant: { allow: ["docs/**", "README.md"] }, expect: /kind adr$/ },
+    ],
   },
   "release-preparation": {
     // CHANGELOG.md is the envelope's only literal path; its sources don't resolve (see the header).
@@ -307,15 +347,15 @@ const CASES = {
   },
 };
 
-const plan = (kind, { scope, grant, local = false }) => {
+const plan = (kind, { scope, grant, local = false, issue = 27, config }) => {
   const grants = grantFor(kind, grant);
-  const task = { issue: 27, kind, scope, ...(local ? {} : { branch: `agent/${kind}` }) };
+  const task = { issue, kind, scope, ...(local ? {} : { branch: `agent/${kind}` }) };
   return planContribution({
     repository: REPO,
     task,
     root: fixture.root,
     env: {},
-    readers: { grants: grantsReader({ base: fixture.sha, grants }), context: contextReader() },
+    readers: { grants: grantsReader({ base: fixture.sha, grants }), context: contextReader({ config }) },
     loadGrants,
   });
 };
@@ -372,7 +412,12 @@ describe("ci-kit agent plan: a scope wider than the kind's envelope or the grant
   for (const [kind, spec] of Object.entries(CASES)) {
     it(`${kind}: rejects ${spec.wider.map((wider) => JSON.stringify(wider.scope)).join(" and ")}`, async () => {
       for (const wider of spec.wider) {
-        const { exit, document } = await plan(kind, { ...spec, scope: wider.scope, grant: wider.grant ?? spec.grant });
+        const { exit, document } = await plan(kind, {
+          ...spec,
+          scope: wider.scope,
+          grant: wider.grant ?? spec.grant,
+          local: wider.local ?? spec.local,
+        });
         const shown = `${JSON.stringify(wider.scope)}: ${document.problems.join("; ")}`;
         assert.equal(exit, 1, shown);
         assert.equal(document.ok, false);
@@ -391,6 +436,140 @@ describe("ci-kit agent plan: a scope wider than the kind's envelope or the grant
         assert.ok(!document.problems.some((problem) => /context-unknown/.test(problem)), shown);
         assert.deepEqual(document.notes, [], shown);
       }
+    });
+  }
+});
+
+describe("ci-kit agent plan: a source that resolves to nothing adds nothing (#27, fail closed)", () => {
+  // The fixture's config without the agent directories or the components: the same files.
+  const { migrationDirectories, adrDirectory, components, ...bare } = CONFIG;
+  const BARE = `${JSON.stringify(bare, null, 2)}\n`;
+
+  const cases = [
+    {
+      kind: "database-migration",
+      scope: ["db/migrations/**"],
+      note: /config\.migration-directories resolves to no path \(the base's config sets no migrationDirectories\)/,
+    },
+    { kind: "adr", scope: ["docs/adr/**"], note: /config\.adr-directory resolves to no path/ },
+    { kind: "infrastructure", scope: ["infra/**"], note: /adapter-roots\.terraform resolves to no path/ },
+    { kind: "infrastructure", scope: ["docker/**"], note: /adapter-roots\.docker resolves to no path/ },
+  ];
+  for (const { kind, scope, note } of cases) {
+    it(`${kind}: ${JSON.stringify(scope)} is outside the envelope when the config doesn't name it`, async () => {
+      const { exit, document } = await plan(kind, { scope, grant: { allow: scope }, config: BARE });
+      const shown = document.problems.join("; ");
+      assert.equal(exit, 1, shown);
+      assert.equal(document.ok, false);
+      assert.ok(
+        document.problems.some((problem) => new RegExp(`outside-kind-envelope .*kind ${kind}$`).test(problem)),
+        shown
+      );
+      assert.ok(!document.problems.some((problem) => /context-unknown/.test(problem)), shown);
+      assert.ok(
+        document.notes.some((line) => note.test(line)),
+        document.notes.join("; ")
+      );
+    });
+  }
+
+  it("tests: a test directory the base doesn't have is outside the envelope", async () => {
+    const { exit, document } = await plan("tests", { scope: ["spec/**"], grant: { allow: ["spec/**"] } });
+    assert.equal(exit, 1);
+    assert.ok(document.problems.some((problem) => /outside-kind-envelope .*kind tests$/.test(problem)));
+    assert.deepEqual(document.notes, []);
+  });
+
+  it("tests: without the base's config, nothing is planned and the envelope still holds", async () => {
+    const { exit, document } = await plan("tests", {
+      scope: ["test/**"],
+      grant: { allow: ["test/**"] },
+      config: "{ not json",
+    });
+    assert.equal(exit, 1);
+    assert.ok(document.notes.some((line) => /the base's config can't be read/.test(line)));
+  });
+
+  for (const kind of ["issue", "review"]) {
+    it(`${kind}: with no issue or pull request to comment on, the comment's target is unknown`, async () => {
+      const { exit, document } = await plan(kind, {
+        scope: [],
+        local: true,
+        issue: null,
+        grant: { capabilities: ["read", "comment"] },
+      });
+      assert.equal(exit, 1);
+      assert.ok(
+        document.problems.some((problem) =>
+          /^comment is denied: context-unknown \(step 4\): target\.number/.test(problem)
+        ),
+        document.problems.join("; ")
+      );
+    });
+  }
+});
+
+describe("ci-kit agent plan --check: the kinds whose envelope is resolved, and the path-free ones (#27)", () => {
+  // Changes on a side branch of the fixture; the base, and so every golden, stays as it is.
+  const heads = {};
+  before(() => {
+    const git = (...args) => execFileSync("git", args, { cwd: fixture.root, env: GIT_ENV, encoding: "utf8" }).trim();
+    const commit = (name, files) => {
+      git("checkout", "-q", "-B", `heads/${name}`, fixture.sha);
+      for (const [path, text] of Object.entries(files)) writeFileSync(join(fixture.root, path), text);
+      git("add", ".");
+      git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", name);
+      heads[name] = git("rev-parse", "HEAD");
+    };
+    commit("test", { "test/more.test.js": 'import "../src/app.js";\n' });
+    commit("src", { "src/app.js": "export const app = 2;\n" });
+    commit("adr", { "docs/adr/0002-next.md": "# 2. Next\n" });
+    commit("empty", {});
+    git("checkout", "-q", "main");
+  });
+
+  const check = async (kind, spec, head) => {
+    const { document: planned } = await plan(kind, spec);
+    assert.equal(planned.ok, true, planned.problems.join("; "));
+    const grants = grantFor(kind, spec.grant);
+    return checkContribution({
+      repository: REPO,
+      claim: planned.contract,
+      root: fixture.root,
+      env: {},
+      readers: { grants: grantsReader({ base: fixture.sha, grants }), context: contextReader() },
+      loadGrants,
+      head,
+    });
+  };
+
+  it("tests: a change in the test directory passes; one outside it is denied by the envelope", async () => {
+    const inside = await check("tests", { ...CASES.tests, local: true }, heads.test);
+    assert.deepEqual(inside.document.problems, []);
+    assert.equal(inside.exit, 0);
+    const outside = await check("tests", { ...CASES.tests, local: true }, heads.src);
+    assert.equal(outside.exit, 1);
+    assert.ok(
+      outside.document.problems.some((p) => /the change is denied: outside-kind-envelope/.test(p)),
+      outside.document.problems.join("; ")
+    );
+  });
+
+  it("adr: a new record in the configured directory passes", async () => {
+    const { exit, document } = await check("adr", { ...CASES.adr, local: true }, heads.adr);
+    assert.deepEqual(document.problems, []);
+    assert.equal(exit, 0);
+  });
+
+  for (const kind of ["issue", "review"]) {
+    it(`${kind}: no change passes; any change is outside the scope and the envelope`, async () => {
+      const none = await check(kind, CASES[kind], heads.empty);
+      assert.deepEqual(none.document.problems, []);
+      assert.equal(none.exit, 0);
+      const changed = await check(kind, CASES[kind], heads.test);
+      assert.equal(changed.exit, 1);
+      assert.ok(changed.document.problems.some((p) => /outside task\.scope/.test(p)));
+      assert.ok(changed.document.problems.some((p) => /the change is denied/.test(p)));
     });
   }
 });

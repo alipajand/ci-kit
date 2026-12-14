@@ -105,6 +105,7 @@
       "manager": "npm"
     }
   ],
+  "testDirectories": [],
   "workflows": [
     {
       "path": ".github/workflows/ci.yml",

@@ -97,6 +97,7 @@
       "manager": "gradle"
     }
   ],
+  "testDirectories": [],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",

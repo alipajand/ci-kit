@@ -97,6 +97,7 @@
       "manager": "cargo"
     }
   ],
+  "testDirectories": [],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",
