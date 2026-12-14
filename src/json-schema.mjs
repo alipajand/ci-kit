@@ -27,6 +27,8 @@ const ASSERTIONS = new Set([
   "maxItems",
   "minLength",
   "maxLength",
+  "minimum",
+  "maximum",
   "pattern",
   "anyOf",
   "contentMediaType",
@@ -186,6 +188,10 @@ export function validate(value, schema, { root = schema, pointer = "" } = {}) {
         sub(parsed, pointer, schema.contentSchema);
       }
     }
+  }
+  if (typeof value === "number") {
+    if (schema.minimum !== undefined && value < schema.minimum) add(`must be at least ${schema.minimum}`);
+    if (schema.maximum !== undefined && value > schema.maximum) add(`must be at most ${schema.maximum}`);
   }
   if (Array.isArray(value)) {
     if (schema.minItems !== undefined && value.length < schema.minItems) {
