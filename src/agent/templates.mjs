@@ -89,7 +89,7 @@ export const TEMPLATES = frozen({
     adr: false,
     checklist: [
       "Full verification runs (floor full).",
-      "`ci-kit policy check` passes at the base.",
+      "`ci-kit policy check --repository <owner/name> --branch <the contract's base ref>` passes, run while that branch's tip is still the contract's base SHA.",
       "The description discloses no unfixed vulnerability: link the advisory once it is public.",
     ],
   },

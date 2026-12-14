@@ -46,7 +46,9 @@ import { lstatSync } from "node:fs";
 import { join, parse, resolve, sep } from "node:path";
 import { EXIT, applyWrites, contractOf, jsonText, planWrite, printable, unifiedDiff, writeTarget } from "../cli.mjs";
 import { codeBlock, plainText, postedText } from "../encode.mjs";
-import { isPlainBranch } from "../github.mjs";
+import { parseConfig } from "../config.mjs";
+import { changeGraph } from "../explain.mjs";
+import { isPlainBranch, pathAtCommit } from "../github.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { loadSchema, validate } from "../json-schema.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
@@ -65,7 +67,8 @@ import {
 import { CONTRIBUTION_CONTRACT, digestOf, planProblems } from "./contribution.mjs";
 import { encodingOf } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
-import { sha256 } from "./grants.mjs";
+import { gitBlobId, sha256 } from "./grants.mjs";
+import { resolveEnvelopeSources } from "./envelope.mjs";
 import { capabilityDigest } from "./plan-command.mjs";
 import { allows, parseScope } from "./scope.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
@@ -228,7 +231,11 @@ export function changeOf(root, contract, rev) {
     if (oldId !== newId) {
       // The hunks only: the file header is git's, with /dev/null for an added or removed file.
       const hunks = unifiedDiff(path, textBefore, textAfter).split("\n").slice(2, -1);
-      if (hunks.length > 0) out.push(`--- ${a}`, `+++ ${b}`, ...hunks);
+      if (hunks.length > 0) {
+        out.push(`--- ${a}`, `+++ ${b}`);
+        // One line at a time: a spread of a large file's lines would pass the engine's argument limit.
+        for (const line of hunks) out.push(line);
+      }
     }
     listed.push({
       status: oldId === null ? "added" : newId === null ? "deleted" : "modified",
@@ -562,6 +569,47 @@ function placeDrafts(dir, files, from) {
   for (const file of files) writeTarget(dir, file.path);
 }
 
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const utf8 = new TextDecoder();
+
+/**
+ * The kind envelope sources at the base the grants were read at (`commit`), as `agent plan`
+ * resolves them (src/agent/envelope.mjs): the base's config, read through the API and checked
+ * against its blob id (`base` from `baseOf`), and the clone's graph and file listing at that
+ * commit. `{ sources, notes }`. Fail closed: what can't be read adds no path, so a sourced kind's
+ * paths stay outside its envelope (#137 review).
+ */
+export function envelopeAtBase({ clone, commit, base, kind }) {
+  const notes = [];
+  let config = null;
+  const file = base.unknown ? null : (base.config ?? null);
+  if (file && COMMIT.test(file.blob ?? "") && gitBlobId(file.bytes, file.blob.length) === file.blob) {
+    try {
+      config = parseConfig(utf8.decode(file.bytes), base.configPath ?? undefined);
+    } catch (error) {
+      notes.push(`the base's config can't be read: ${error.message}`);
+    }
+  }
+  let graph = null;
+  if (config !== null) {
+    try {
+      graph = changeGraph(clone, config, commit, commit).graph;
+    } catch (error) {
+      notes.push(`the clone can't read the base's graph at ${commit} (${error.message})`);
+    }
+  }
+  const envelope = resolveEnvelopeSources({
+    kind,
+    config,
+    graph,
+    listFiles: () => {
+      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+      return pathAtCommit(clone, commit, "").files;
+    },
+  });
+  return { sources: envelope.sources, notes: [...notes, ...envelope.notes] };
+}
+
 /**
  * R15's decisions for a draft of contract `c`, which already passed `contractProblems`: the
  * grants from the default branch's tip (never the clone, the contract or an option), the token's
@@ -612,10 +660,23 @@ async function authorizeDraft({ c, repository, clone, dir, files, change, env, r
   const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
   // The ci-kit that decided, when it runs as a pinned action: recorded, never read for the decision.
   const implementation = verifierImplementation(env);
+  // The kind's envelope sources, resolved at the same base, as agent plan resolves them: without
+  // them a sourced kind (tests, adr, infrastructure, database-migration) has an empty envelope.
+  const envelope =
+    change === null
+      ? { sources: {}, notes: [] }
+      : envelopeAtBase({ clone, commit: governed?.commit, base, kind: c.task.kind });
+  notes.push(...envelope.notes);
   const decide = (action, target, objects) => {
     const record = authorize(
       policy,
-      { repository: { id: governed?.repository?.id }, actor: identity.actor, target, configPath },
+      {
+        repository: { id: governed?.repository?.id },
+        actor: identity.actor,
+        target,
+        configPath,
+        envelopeSources: envelope.sources,
+      },
       { action, kind: c.task.kind, objects },
       { implementation }
     );
@@ -666,6 +727,20 @@ async function authorizeDraft({ c, repository, clone, dir, files, change, env, r
     decide("branch.push-draft", target, objects);
   }
   return answer(problems.length > 0 ? EXIT.findings : EXIT.ok);
+}
+
+/**
+ * The first line of a draft's text report: drafted, a dry run, refused before any write, or
+ * stopped after some files were written (the file lines then say which) (#137 review).
+ */
+export function draftHeadline(document) {
+  if (document.ok) {
+    const kind = document.contract ? ` (${document.contract.kind})` : "";
+    return `draft: ${document.dryRun ? "dry run, nothing written" : "drafted"}${kind}`;
+  }
+  return document.files.some((file) => file.written === true)
+    ? "draft: stopped after a partial write; the files below say which were written"
+    : "draft: refused, nothing written";
 }
 
 const VERB = {
@@ -723,13 +798,7 @@ export async function runDraft({ options, claim, cwd, out, repository, env = {},
     if (options.json) {
       out(jsonText(document));
     } else {
-      out(
-        printable(
-          document.ok
-            ? `draft: ${dryRun ? "dry run, nothing written" : "drafted"}${document.contract ? ` (${document.contract.kind})` : ""}`
-            : "draft: refused, nothing written"
-        )
-      );
+      out(printable(draftHeadline(document)));
       for (const file of document.files) out(printable(`  ${VERB[file.action][dryRun ? 1 : 0]} ${file.path}`));
       for (const item of document.authorizations) out(printable(`  ${item.action}: ${item.decision}`));
       for (const item of document.problems) out(`  problem: ${printable(item)}`);

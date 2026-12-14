@@ -24,10 +24,17 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runAgent } from "../src/agent/command.mjs";
 import { buildContribution } from "../src/agent/contribution.mjs";
-import { DRAFT_FILES, changeOf, contractProblems, draftFiles, writeDrafts } from "../src/agent/draft.mjs";
+import {
+  DRAFT_FILES,
+  changeOf,
+  contractProblems,
+  draftFiles,
+  draftHeadline,
+  writeDrafts,
+} from "../src/agent/draft.mjs";
 import { KINDS } from "../src/agent/taxonomy.mjs";
 import { COMMON_CHECKLIST, TEMPLATES, templateOf } from "../src/agent/templates.mjs";
-import { EXIT } from "../src/cli.mjs";
+import { EXIT, unifiedDiff } from "../src/cli.mjs";
 import {
   GIT_ENV,
   GRANTS,
@@ -818,6 +825,8 @@ describe("ci-kit agent draft --head: the change", () => {
     }
     assert.equal(git(check, "ls-files", "-s", "docs/new.md").split(" ")[0], "100755");
     assert.equal(existsSync(join(check, "docs/old.md")), false);
+    // Every path, blob and mode: the patched index is the head's tree (#137 review).
+    assert.equal(git(check, "write-tree"), git(r.root, "rev-parse", `${r.modes}^{tree}`));
 
     // The same head again: the same bytes.
     const again = await draft(
@@ -963,5 +972,79 @@ describe("ci-kit agent draft --head: R15 authorizes the push the patch prepares"
     const grants = grantsWith((agent) => (agent.remote = { allow: ["docs/guide.md"] }));
     const result = await drafted(r, contractOf("documentation", { base: r.base }), r.modes, { grants });
     refusedPush(result, /branch\.push-draft is denied: path-not-granted/);
+  });
+});
+
+describe("ci-kit agent draft: the second review (#137)", () => {
+  it("drafts a many-line change: the patch is built without spreading its lines", async () => {
+    const lines = "\n".repeat(200_000);
+    assert.equal(unifiedDiff("many.md", null, lines).split("\n").length, 200_000 + 4);
+    const r = clone();
+    const head = commit(r.root, { "docs/many.md": lines }, "many");
+    const found = changeOf(r.root, contractOf("documentation", { base: r.base }), head);
+    assert.equal(found.problems, undefined);
+    assert.match(found.change.patch, /^@@ -0,0 \+1,200000 @@$/m);
+  });
+
+  it("allows a sourced kind's change inside its envelope: the sources are resolved at the base", async () => {
+    // A test directory at the base is the `tests` kind's envelope (discovery.test-directories).
+    const root = gitRepository({
+      "README.md": "# app\n",
+      "test/a.test.js": "export {};\n",
+      ".github/workflows/ci.yml": WORKFLOW,
+    });
+    const base = git(root, "rev-parse", "HEAD");
+    git(root, "switch", "-qc", "agent/docs/fix");
+    const head = commit(root, { "test/b.test.js": "export {};\n" }, "tests");
+    const grants = grantsWith((agent) => {
+      agent.kinds = ["tests"];
+      agent.remote = { allow: ["test/**"] };
+    });
+    const result = await drafted({ root, base }, contractOf("tests", { base }), head, { grants });
+    assert.equal(result.code, EXIT.ok, result.out);
+    assert.deepEqual(
+      result.json.authorizations.map((item) => [item.action, item.decision]),
+      [
+        ["artifact.write", "allow"],
+        ["branch.push-draft", "allow"],
+      ]
+    );
+    // Without the test directory at the base, the same change is outside the kind's envelope.
+    const bare = gitRepository({ "README.md": "# app\n", ".github/workflows/ci.yml": WORKFLOW });
+    const bareBase = git(bare, "rev-parse", "HEAD");
+    git(bare, "switch", "-qc", "agent/docs/fix");
+    const bareHead = commit(bare, { "test/b.test.js": "export {};\n" }, "tests");
+    const refused = await drafted({ root: bare, base: bareBase }, contractOf("tests", { base: bareBase }), bareHead, {
+      grants,
+    });
+    assert.equal(refused.code, EXIT.findings, refused.out);
+    assert.match(refused.json.problems.join("\n"), /branch\.push-draft is denied: outside-kind-envelope/);
+    assert.match(refused.json.notes.join("\n"), /discovery\.test-directories resolves to no path/);
+  });
+
+  it("says a partial write was partial, and a refusal before any write wrote nothing", () => {
+    const document = { ok: false, dryRun: false, contract: { kind: "documentation" }, files: [] };
+    assert.equal(draftHeadline(document), "draft: refused, nothing written");
+    const partial = {
+      ...document,
+      files: [
+        { path: "pull-request.md", action: "create", written: true },
+        { path: "change-summary.md", action: "create", written: false },
+      ],
+    };
+    assert.match(draftHeadline(partial), /^draft: stopped after a partial write/);
+    assert.equal(draftHeadline({ ...document, ok: true }), "draft: drafted (documentation)");
+    assert.equal(
+      draftHeadline({ ...document, ok: true, dryRun: true }),
+      "draft: dry run, nothing written (documentation)"
+    );
+  });
+
+  it("tells reviewers to check the contract's repository and base branch", () => {
+    for (const template of Object.values(TEMPLATES)) {
+      for (const line of template.checklist) {
+        if (/policy check/.test(line)) assert.match(line, /--repository .*--branch <the contract's base ref>/);
+      }
+    }
   });
 });

@@ -191,7 +191,9 @@ function editScript(a, b) {
   const midB = b.slice(start, endB);
   const middle = [];
   if (midA.length * midB.length > MAX_CELLS || midA.length === 0 || midB.length === 0) {
-    middle.push(...midA.map((line) => ({ op: "-", line })), ...midB.map((line) => ({ op: "+", line })));
+    // One entry at a time: a spread of a large file's lines would pass the engine's argument limit.
+    for (const line of midA) middle.push({ op: "-", line });
+    for (const line of midB) middle.push({ op: "+", line });
   } else {
     // Longest common subsequence, then read back from the start.
     const width = midB.length + 1;
@@ -217,11 +219,11 @@ function editScript(a, b) {
       }
     }
   }
-  return [
-    ...a.slice(0, start).map((line) => ({ op: " ", line })),
-    ...middle,
-    ...a.slice(endA).map((line) => ({ op: " ", line })),
-  ];
+  const script = [];
+  for (let i = 0; i < start; i++) script.push({ op: " ", line: a[i] });
+  for (const entry of middle) script.push(entry);
+  for (let i = endA; i < a.length; i++) script.push({ op: " ", line: a[i] });
+  return script;
 }
 
 /**
@@ -252,7 +254,7 @@ export function unifiedDiff(path, before, after, context = 3) {
     const countA = body.filter((entry) => entry.op !== "+").length;
     const countB = body.filter((entry) => entry.op !== "-").length;
     out.push(`@@ -${countA === 0 ? lineA : lineA + 1},${countA} +${countB === 0 ? lineB : lineB + 1},${countB} @@`);
-    out.push(...body.flatMap(diffLines));
+    for (const entry of body) for (const line of diffLines(entry)) out.push(line);
   }
   return `${out.join("\n")}\n`;
 }

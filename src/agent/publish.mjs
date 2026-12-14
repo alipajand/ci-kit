@@ -31,8 +31,18 @@ import { resolve } from "node:path";
 import { EXIT, contractOf, jsonText, printable, readTarget } from "../cli.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
-import { actorOf, baseOf, isAncestorOf, objectsBetween, protectionOf, resultJobOf, worktreeOf } from "./context.mjs";
-import { DRAFT_FILES, contractProblems } from "./draft.mjs";
+import { MAX_MANIFEST_BYTES } from "../adapters/reader.mjs";
+import {
+  actorOf,
+  baseOf,
+  changesBetween,
+  isAncestorOf,
+  objectsBetween,
+  protectionOf,
+  resultJobOf,
+  worktreeOf,
+} from "./context.mjs";
+import { DRAFT_FILES, contractProblems, envelopeAtBase, linkOnTheWay } from "./draft.mjs";
 import { capabilityDigest } from "./plan-command.mjs";
 import { allows, parseScope } from "./scope.mjs";
 import { templateOf } from "./templates.mjs";
@@ -44,9 +54,10 @@ export const REMOTE_DISABLED =
 /** The checks, in the order they are reported. */
 export const PUBLISH_CHECKS = Object.freeze(["contract", "draft", "tree", "base", "grant", "scope", "remote"]);
 
-/** The largest pull request body read from a draft. */
-const BODY_LIMIT = 1024 * 1024;
-const COMMIT = /^[0-9a-f]{40}$/;
+/** The largest pull request body read from a draft, in bytes: the checkout reader's limit. */
+const BODY_LIMIT = MAX_MANIFEST_BYTES;
+// A commit id of either hash, as the clone's reader gives it (src/agent/context.mjs).
+const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REGULAR = new Set(["100644", "100755"]);
 
 const check = (name, reasons, unknown = false) => ({
@@ -55,22 +66,28 @@ const check = (name, reasons, unknown = false) => ({
   reasons,
 });
 
-/** The draft check: `pull-request.md` in `dir`, bound to contract `c` by its digest and kind lines. */
-function draftCheck(dir, c) {
+/**
+ * The draft check: `pull-request.md` in `dir`, bound to contract `c` by its digest and kind lines.
+ * No symbolic link on the way down to `dir` from `from` (where the caller stands), as the draft
+ * writer requires, nor below it (#137 review).
+ */
+function draftCheck(dir, c, from) {
   let body;
   try {
+    linkOnTheWay(dir, from);
     body = readTarget(dir, DRAFT_FILES.pullRequest);
   } catch (error) {
-    return check("draft", [
-      error.code === "EUNSAFE"
-        ? `${DRAFT_FILES.pullRequest} ${error.message.includes("symbolic link") ? "is reached through a symbolic link" : "isn't a plain path"}`
-        : `${DRAFT_FILES.pullRequest} can't be read (${error.code ?? "error"})`,
-    ]);
+    const reason = /is larger than \d+ bytes/.test(error.message ?? "")
+      ? `is larger than ${BODY_LIMIT} bytes`
+      : error.code === "EUNSAFE"
+        ? /symbolic link/.test(error.message ?? "")
+          ? "is reached through a symbolic link"
+          : "isn't a plain path"
+        : `can't be read (${error.code ?? "error"})`;
+    return check("draft", [`${DRAFT_FILES.pullRequest} ${reason}`]);
   }
   if (body === null)
     return check("draft", [`the draft has no ${DRAFT_FILES.pullRequest}: run ci-kit agent draft first`]);
-  if (body.length > BODY_LIMIT)
-    return check("draft", [`${DRAFT_FILES.pullRequest} is larger than ${BODY_LIMIT} characters`]);
   if (c === null) return check("draft", []);
   const reasons = [];
   const lines = body.split(/\r?\n/);
@@ -90,7 +107,7 @@ function draftCheck(dir, c) {
  * draft directory, `root` the clone, `readers` `{ grants, context }`. Returns `{ exit, document }`;
  * never throws for a failed read, and never writes.
  */
-export async function publishChecks({ repository, claim, dir, root, env = {}, readers, loadGrants }) {
+export async function publishChecks({ repository, claim, dir, root, from, env = {}, readers, loadGrants }) {
   const notes = [];
   const contractReasons = contractProblems(claim);
   const c = contractReasons.length === 0 ? claim : null;
@@ -104,7 +121,7 @@ export async function publishChecks({ repository, claim, dir, root, env = {}, re
     }
   }
   const checks = [check("contract", contractReasons)];
-  checks.push(draftCheck(dir, c));
+  checks.push(draftCheck(dir, c, from));
 
   // The clone: on the contract's branch, clean, and holding a change over the contract's base.
   const tree = worktreeOf(root);
@@ -130,6 +147,16 @@ export async function publishChecks({ repository, claim, dir, root, env = {}, re
       treeUnknown = true;
     } else if (ancestry === false) treeReasons.push("HEAD doesn't descend from the contract's base");
     else if (tree.head === c.base.sha) treeReasons.push("HEAD is the contract's base: there is no change to publish");
+    else {
+      // A descendant with the base's tree (an empty commit) changes nothing either (#137 review).
+      const changed = changesBetween(root, c.base.sha, tree.head);
+      if (changed.unknown) {
+        treeReasons.push(`whether HEAD changes anything can't be read: ${changed.unknown}`);
+        treeUnknown = true;
+      } else if (changed.changes.length === 0) {
+        treeReasons.push("HEAD has the contract's base's tree: there is no change to publish");
+      }
+    }
   }
   checks.push(check("tree", treeReasons, treeUnknown && treeReasons.length > 0));
 
@@ -192,9 +219,16 @@ export async function publishChecks({ repository, claim, dir, root, env = {}, re
       grantReasons.push("the token's identity isn't the contract's");
     }
   }
+  if (c !== null && loaded.status === "loaded" && governed?.repository?.id !== c.repository.id) {
+    // The name matched; the numeric id must be the governed one too, as agent draft requires.
+    grantReasons.push("the contract's repository id isn't the one the grants govern");
+  }
   if (c !== null && loaded.status === "loaded") {
     const base = await baseOf(readers.context, repository, governed?.commit, undefined);
     if (base.unknown) notes.push(`the base's policy paths are unknown: ${base.unknown}`);
+    // The kind's envelope sources at the same base, as agent plan and agent draft resolve them.
+    const envelope = envelopeAtBase({ clone: root, commit: governed?.commit, base, kind: c.task.kind });
+    notes.push(...envelope.notes);
     const configPath = base.unknown ? undefined : (base.configPath ?? undefined);
     if (COMMIT.test(tree.head ?? "") && configPath !== undefined && tree.head !== c.base.sha) {
       const found = objectsBetween(root, c.base.sha, tree.head, {
@@ -224,6 +258,7 @@ export async function publishChecks({ repository, claim, dir, root, env = {}, re
           actor: identity.actor ?? undefined,
           target: targets[action],
           configPath,
+          envelopeSources: envelope.sources,
         },
         { action, kind: c.task.kind, objects },
         { implementation }

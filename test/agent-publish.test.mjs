@@ -5,15 +5,15 @@
 // network write, whatever the checks find, and never exits 0.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { runAgent } from "../src/agent/command.mjs";
 import { buildContribution } from "../src/agent/contribution.mjs";
 import { loadGrants } from "../src/agent/grants.mjs";
 import { planContribution } from "../src/agent/plan-command.mjs";
-import { PUBLISH_CHECKS, REMOTE_DISABLED } from "../src/agent/publish.mjs";
+import { PUBLISH_CHECKS, REMOTE_DISABLED, publishChecks } from "../src/agent/publish.mjs";
 import { EXIT } from "../src/cli.mjs";
 import {
   BRANCH,
@@ -150,6 +150,9 @@ async function publish(r, { path, dir, readers = readersOf(r), json = true, extr
         ...(json ? ["--json"] : []),
         ...extra,
       ],
+      // Run from where the draft was written, as agent draft is: the directories above it are
+      // trusted as they are, and a symbolic link below them is refused (#137 review).
+      root: dirname(dir),
       env: {},
       reader: readers.context,
       grantsReader: readers.grants,
@@ -641,5 +644,70 @@ describe("the draft and publish modules can't write remotely", () => {
     const started = [...github.matchAll(/\b(?:execFileSync|spawnSync)\(([^,]*),/g)].map((match) => match[1]);
     assert.ok(started.length >= 3);
     for (const command of started) assert.equal(command, '"git"');
+  });
+});
+
+describe("ci-kit agent publish: the second review (#137)", () => {
+  it("fails a draft directory reached through a symbolic link", async () => {
+    const { r, path, dir } = await baseline();
+    // The draft moves; a link named as the old directory points at it.
+    const moved = join(temp(), "real-drafts");
+    renameSync(dir, moved);
+    symlinkSync(moved, dir, process.platform === "win32" ? "junction" : "dir");
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { draft: ["fail", /^pull-request\.md is reached through a symbolic link$/] });
+  });
+
+  it("reports a body over the size limit as too large", async () => {
+    const { r, path, dir } = await baseline();
+    writeFileSync(join(dir, "pull-request.md"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    const result = await publish(r, { path, dir });
+    changedOnly(result, { draft: ["fail", /^pull-request\.md is larger than 1048576 bytes$/] });
+  });
+
+  it("fails an empty commit over the base: no net change", async () => {
+    const r = clone();
+    // The branch's only commit is empty: HEAD descends from the base with the same tree.
+    git(r.root, "reset", "-q", "--hard", r.base);
+    git(r.root, "commit", "-q", "--allow-empty", "-m", "empty");
+    const { path } = await contractFor(r, TASK);
+    const dir = await draftOf(r, path);
+    const result = await publish(r, { path, dir });
+    assert.match(reasonsOf(result.json, "tree"), /HEAD has the contract's base's tree: there is no change to publish/);
+    assert.equal(statuses(result.json).tree, "fail");
+  });
+
+  it("fails a contract whose repository id isn't the governed one", async () => {
+    const { r, contract, dir } = await baseline();
+    const other = resigned(contract, (value) => (value.repository.id = value.repository.id + 1));
+    const result = await publish(r, { path: other.path, dir });
+    assert.match(reasonsOf(result.json, "grant"), /the contract's repository id isn't the one the grants govern/);
+    assert.equal(statuses(result.json).grant, "fail");
+  });
+
+  it("reports a SHA-256 HEAD", async (t) => {
+    const root = temp();
+    try {
+      git(root, "init", "-q", "--object-format=sha256");
+    } catch {
+      t.skip("this git can't make a SHA-256 repository");
+      return;
+    }
+    writeFileSync(join(root, "a.md"), "a\n");
+    git(root, "add", "a.md");
+    git(root, "commit", "-qm", "a");
+    const head = git(root, "rev-parse", "HEAD");
+    assert.match(head, /^[0-9a-f]{64}$/);
+    const { document } = await publishChecks({
+      repository: REPO,
+      claim: {},
+      dir: join(root, "drafts"),
+      root,
+      from: root,
+      readers: { grants: {}, context: { identity: async () => Promise.reject(new Error("offline")) } },
+      loadGrants: async () => ({ status: "absent" }),
+    });
+    assert.equal(document.head, head);
+    assert.doesNotMatch(reasonsOf(document, "tree"), /HEAD can't be read/);
   });
 });

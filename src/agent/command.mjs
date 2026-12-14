@@ -410,6 +410,7 @@ export async function runAgent({
       claim: read.claim,
       dir: paths.dir,
       root: paths.root,
+      from: root,
       env,
       readers,
       loadGrants,
