@@ -9,7 +9,7 @@ Versions follow semantic versioning. Consumers pin a release commit SHA, with th
   - This version ships no mutation tool (R16's drafting isn't in it), and no flag enables mutation, so every call to one is refused with "mutation is disabled". The gate a later mutation tool would go through is in place and tested: a local R15 capability, in-root paths, an `expectedHead` equal to HEAD with a clean working tree, and an allow from `ci-kit agent authorize`.
   - The schema checker (`src/json-schema.mjs`) also knows `maxLength`, `maxItems`, `minimum` and `maximum`, which the tools' input schemas use.
 
-## 1.8.0 (unreleased: dated on the owner's acceptance)
+## 1.8.0 (2026-12-13)
 
 A feature release: R15's agent capability engine and R14's contribution planning, as optional CLI commands that no action imports ([#27](https://github.com/alipajand/ci-kit/issues/27), [#28](https://github.com/alipajand/ci-kit/issues/28), [#113](https://github.com/alipajand/ci-kit/issues/113)); the actions' reading the head's graph from its commit, and the readers' refusal of symbolic links, junctions and other entries they used to read through (P1 to P7 of [#106](https://github.com/alipajand/ci-kit/issues/106)); a notice for a config with no `version` key ([#44](https://github.com/alipajand/ci-kit/issues/44)); release tags bound to `main`'s first-parent history ([#110](https://github.com/alipajand/ci-kit/issues/110)); and the protected verifier's recorded base ([#112](https://github.com/alipajand/ci-kit/issues/112)). It activates nothing: no ci-kit command writes for an agent, no new check is required, and the protected verifier stays off.
 
@@ -162,6 +162,7 @@ No action path, input, output, configuration key or command is removed or rename
   - A property test holds every import to well-formed findings and every list to never lowering what it raises when more findings are added; another holds the importers to no file, environment or network reads of their own.
   - With `--json`, an error ci-kit didn't expect (exit 4) prints a `ci-kit.agent-findings/v1` document with `ok: false`, nothing imported and the `error`, not `agent authorize`'s envelope. The schema's `ok` is a boolean: `true` requires what was imported, `false` requires `error`.
 - The R15 design no longer says the base race merges nothing: ci-kit never marks a pull request ready or merges it, and whether a person merges an out-of-grant change is governed by review, required checks and rulesets; the post-push check and `agent check` report the deny (#113, finding 4).
+- A task guide for the agent commands, [docs/guides/agents.md](docs/guides/agents.md) (R20, [#33](https://github.com/alipajand/ci-kit/issues/33)): the grants file, `agent authorize`, `agent check`, `agent plan` and `--check`, `agent findings import`, and `policy check`'s four `recommended` agent checks, with what is disabled or advisory. Its samples run offline: `ci-kit agent`'s usage, two of `agent plan --check`'s argument checks, and two imports.
 
 ## 1.7.0 (2026-12-05)
 
