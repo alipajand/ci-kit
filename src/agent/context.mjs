@@ -56,10 +56,10 @@ import {
   unreadableJob,
   unreadableStructure,
 } from "../workflow.mjs";
-import { resolveEnvelopeSources } from "./envelope.mjs";
+import { RESOLVED_SOURCES, resolveEnvelopeSources } from "./envelope.mjs";
 import { encodingOf, ignoreLinesFact, lintKeyFact, workflowEffectsFact } from "./facts.mjs";
 import { gitBlobId } from "./grants.mjs";
-import { pathKey } from "./taxonomy.mjs";
+import { kindOf, pathKey } from "./taxonomy.mjs";
 
 /**
  * The most workflow files, changed objects and blob bytes the command reads, and the most entries
@@ -454,6 +454,10 @@ export async function baseOf(reader, repository, commit, requested) {
  * each event names.
  */
 export function envelopeAtBase({ clone, commit, base, kind }) {
+  // A kind that names no source the clone resolves reads nothing, and so notes nothing.
+  if (!(kindOf(kind)?.envelope.sources ?? []).some((name) => RESOLVED_SOURCES.includes(name))) {
+    return { sources: {}, notes: [] };
+  }
   const notes = [];
   let config = null;
   const file = base?.unknown ? null : (base?.config ?? null);

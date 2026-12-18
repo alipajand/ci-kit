@@ -65,8 +65,6 @@ import {
   protectionOf,
   resultJobOf,
 } from "./context.mjs";
-
-export { envelopeAtBase };
 import { CONTRIBUTION_CONTRACT, digestOf, planProblems } from "./contribution.mjs";
 import { encodingOf } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";

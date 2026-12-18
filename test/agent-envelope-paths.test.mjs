@@ -39,6 +39,7 @@ import {
   pullOf,
   scenario,
 } from "./agent-history-fixtures.mjs";
+import { added, draft, local, policyOf } from "./agent-fixtures.mjs";
 import { assertContract, capture, gitRepository } from "./cli-helpers.mjs";
 
 const CONFIG = {
@@ -109,12 +110,13 @@ const grantFor = (kind) => ({
 const again = (files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, `${text}// two\n`]));
 
 /** The clone: M0 is BASE, C1 and C2 the agent's two commits of `files`, C3 the next one. */
-function clone(files, options = {}) {
+function clone(files, { initial = {}, ...options } = {}) {
+  // `initial` adds to BASE, never replaces it.
   const c = scenario({
-    initial: { ...BASE, ...(options.initial ?? {}) },
+    ...options,
+    initial: { ...BASE, ...initial },
     first: files,
     second: again(files),
-    ...options,
   });
   git(c.root, "switch", "-q", BRANCH);
   c.C3 = commit(c.root, again(again(files)), "three");
@@ -277,11 +279,22 @@ describe("the sourced kinds: the envelope is the trusted base's, never the head'
       ".github/ci-kit.json": `${JSON.stringify({ ...CONFIG, adrDirectory: "src" }, null, 2)}\n`,
       "src/0002-adr.md": "# 2\n",
     };
-    const got = reasonsOf(await decide(clone(files), "adr", { scope: ["src/**"] }));
+    const c = clone(files);
+    const got = reasonsOf(await decide(c, "adr", { scope: ["src/**"] }));
     assert.notEqual(got.plan, "allow");
     assert.notEqual(got.authorize, "allow");
     assert.notEqual(got.check, "allow");
     assert.notEqual(got.revalidate, "allow");
+    // And the envelope those paths were given is the base's: the clone's checkout (C3) names src, the
+    // trusted commit's config names docs/adr, and only the latter is read.
+    const data = new TextEncoder().encode(CONFIG_TEXT);
+    const base = { configPath: ".github/ci-kit.json", config: { bytes: data, blob: gitBlobId(data) } };
+    assert.match(git(c.root, "show", "HEAD:.github/ci-kit.json"), /"adrDirectory": "src"/);
+    assert.deepEqual(envelopeResolver({ clone: c.root, commit: c.M0, base }).of("adr").sources, {
+      "config.adr-directory": ["docs/adr/**"],
+    });
+    const record = (await decide(clone({ "src/0002-adr.md": "# 2\n" }), "adr", { scope: ["src/**"] })).authorized;
+    assert.equal(record.json.authorization.reason, "outside-kind-envelope");
   });
 
   it("adr: every path reads the envelope at the commit the current grants were read at", async () => {
@@ -320,10 +333,24 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
       assert.ok(at.authorized.json.notes.some((note) => /envelope source .* is unknown/.test(note)));
       assert.equal(at.audited.document.verdict, "unknown");
       assert.ok(at.audited.document.decisions.every((d) => d.reason !== "outside-kind-envelope"));
-      assert.notEqual(at.revalidated.decision, "allow");
-      assert.notEqual(reasonsOf(at).plan, "allow");
+      const got = reasonsOf(at);
+      assert.equal(got.revalidate, "deny");
+      assert.ok(got.revalidateReasons.includes("context-unknown"), JSON.stringify(got.revalidateReasons));
+      assert.match(got.plan, /context-unknown|envelope source .* is unknown/, got.plan);
     });
   }
+
+  it("tests: grants read at a commit the clone doesn't hold make check unknown and revalidation deny", async () => {
+    const c = clone(KINDS.tests.inside);
+    const got = reasonsOf(
+      await decide(c, "tests", { trusted: "f".repeat(40), scope: Object.keys(KINDS.tests.inside) })
+    );
+    assert.equal(got.authorize, "context-unknown", JSON.stringify(got));
+    assert.equal(got.check, "unknown", JSON.stringify(got));
+    assert.ok(!got.checkReasons.includes("outside-kind-envelope"), JSON.stringify(got.checkReasons));
+    assert.equal(got.revalidate, "deny", JSON.stringify(got));
+    assert.ok(got.revalidateReasons.includes("context-unknown"), JSON.stringify(got.revalidateReasons));
+  });
 
   it("tests: a trusted commit the clone doesn't hold can't be listed, so the source is unknown", () => {
     const c = clone(KINDS.tests.inside);
@@ -472,33 +499,32 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
   });
 
   it("the evaluator never allows a sourced kind's mutation on an unknown source, whatever the paths", () => {
-    const policy = (kind) => ({
-      status: "loaded",
-      grants: grantFor(kind),
-      source: { commit: "a".repeat(40), path: ".github/ci-kit-agents.json", blob: "b".repeat(40) },
-    });
+    // A real loaded policy (test/agent-fixtures.mjs), so the only thing that differs between the
+    // control and the case is the envelope: resolved, every path is allowed; unknown, every path is
+    // denied as context-unknown on that source, never on anything else.
+    const actor = { type: "user", id: USER_ID, authenticatedBy: "user-token" };
     const path = fc
       .tuple(fc.constantFrom(...ALLOW.map((entry) => entry.slice(0, -3))), segment)
       .map(([d, f]) => `${d}/${f}.txt`);
     fc.assert(
       fc.property(fc.constantFrom(...SOURCED), fc.array(path, { minLength: 1, maxLength: 4 }), (kind, paths) => {
-        const sources = Object.fromEntries(kindOf(kind).envelope.sources.map((name) => [name, "unknown"]));
-        const record = authorize(
-          policy(kind),
-          {
-            repository: { id: 42 },
-            actor: { type: "user", id: USER_ID, authenticatedBy: "user-token" },
-            target: { type: "local" },
-            configPath: ".github/ci-kit.json",
-            envelopeSources: sources,
-          },
-          {
-            action: "draft.local",
-            kind,
-            objects: [...new Set(paths)].map((p) => ({ old: null, new: p })),
-          }
+        const names = kindOf(kind).envelope.sources.filter((name) => RESOLVED_SOURCES.includes(name));
+        const request = draft(
+          [...new Set(paths)].map((p) => added(p)),
+          kind
         );
-        assert.equal(record.decision, "deny");
+        const decided = (value) =>
+          authorize(
+            policyOf(grantFor(kind)),
+            local({ actor, envelopeSources: Object.fromEntries(names.map((name) => [name, value])) }),
+            request
+          );
+        const resolved = decided(ALLOW);
+        assert.equal(resolved.decision, "allow", `${kind}: ${resolved.reason} ${resolved.fact}`);
+        const unknown = decided("unknown");
+        assert.equal(unknown.decision, "deny");
+        assert.equal(unknown.reason, "context-unknown");
+        assert.match(unknown.fact, /^envelopeSources\./);
       })
     );
   });
@@ -539,15 +565,23 @@ describe("envelopeResolver (#27)", () => {
     assert.deepEqual(resolver.of(undefined), { sources: {}, notes: [] });
   });
 
-  it("an incomplete component graph makes that ecosystem's source unknown", () => {
+  it("an incomplete component graph makes that ecosystem's source unknown, and only that one", () => {
+    // ONBUILD reads a later build's context, so the docker adapter can't read the image: its graph is
+    // unknown at the trusted commit. The terraform source still resolves.
     const c = clone(KINDS.infrastructure.inside, {
-      initial: { "docker/broken/Dockerfile": Buffer.from([0xff, 0xfe, 0x00]).toString("latin1") },
+      initial: { "docker/Dockerfile": "FROM scratch\nONBUILD COPY . /app\n" },
     });
-    writeFileSync(join(c.root, "unused"), "");
     const data = new TextEncoder().encode(CONFIG_TEXT);
     const base = { configPath: ".github/ci-kit.json", config: { bytes: data, blob: gitBlobId(data) } };
-    const { sources } = envelopeAtBase({ clone: c.root, commit: c.M0, base, kind: "infrastructure" });
-    // Whatever the adapters make of the bytes, a source is either resolved entries or unknown.
-    for (const value of Object.values(sources)) assert.ok(value === "unknown" || Array.isArray(value));
+    const { sources, notes } = envelopeAtBase({ clone: c.root, commit: c.M0, base, kind: "infrastructure" });
+    assert.deepEqual(
+      sources,
+      { "adapter-roots.docker": "unknown", "adapter-roots.terraform": ["infra/**"] },
+      JSON.stringify(notes)
+    );
+    assert.ok(
+      notes.some((note) => /adapter-roots\.docker is unknown/.test(note)),
+      JSON.stringify(notes)
+    );
   });
 });
