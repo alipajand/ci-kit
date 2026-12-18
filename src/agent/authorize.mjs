@@ -672,24 +672,26 @@ function decide(policyRead, contextRead, requestRead, options) {
   const envelopeRaw = own(context, "envelopeSources");
   // The envelope sources as facts: each a valid scope list of a source the taxonomy names, or
   // "unknown". Only these are read and digested, never the raw value (a byte array, say, which
-  // canonical JSON would spell out byte by byte).
-  const envelope = isObject(envelopeRaw)
-    ? Object.fromEntries(
-        Object.entries(envelopeRaw)
-          .sort(([a], [b]) => byText(a, b))
-          .map(([name, value]) => [
-            name,
-            CONTEXT_SOURCES.has(name) &&
-            Array.isArray(value) &&
-            value.every((entry) => typeof entry === "string") &&
-            parseScope(value).problems.length === 0
-              ? value
-              : "unknown",
-          ])
-      )
-    : envelopeRaw === undefined
-      ? null
-      : "unknown";
+  // canonical JSON would spell out byte by byte). No source at all is the same fact as none given,
+  // so a kind that names none has the context digest 1.8.0 gave it, on every path (#27).
+  const envelope =
+    isObject(envelopeRaw) && Object.keys(envelopeRaw).length > 0
+      ? Object.fromEntries(
+          Object.entries(envelopeRaw)
+            .sort(([a], [b]) => byText(a, b))
+            .map(([name, value]) => [
+              name,
+              CONTEXT_SOURCES.has(name) &&
+              Array.isArray(value) &&
+              value.every((entry) => typeof entry === "string") &&
+              parseScope(value).problems.length === 0
+                ? value
+                : "unknown",
+            ])
+        )
+      : envelopeRaw === undefined || (isObject(envelopeRaw) && Object.keys(envelopeRaw).length === 0)
+        ? null
+        : "unknown";
   const workflows = workflowsOf(own(policy, "basePolicyPaths"));
   const source = sourceOf(own(policy, "source"));
   const status = own(policy, "status");

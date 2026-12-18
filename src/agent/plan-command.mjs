@@ -226,6 +226,7 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
     kind: task.kind,
     config,
     graph: config && !graphUnknown ? graph : null,
+    graphUnknown: unknown,
     listFiles: () => {
       if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
       return pathAtCommit(root, commit, "").files;
