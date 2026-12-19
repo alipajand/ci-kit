@@ -1,6 +1,6 @@
 # CLI reference
 
-Every `ci-kit` command, its options and its exit codes. The [README](../README.md#cli) has the list in short, and the [actions](../README.md) run the same code in CI.
+Every `ci-kit` command, its options and its exit codes. The [README](../README.md#cli) has the list in short, [CLI-USAGE.md](CLI-USAGE.md) has every synopsis exactly as the commands print it (generated from their definitions and checked in CI), and the [actions](../README.md) run the same code in CI.
 
 | Command | Since | What it does |
 | --- | --- | --- |
@@ -17,6 +17,8 @@ Every `ci-kit` command, its options and its exit codes. The [README](../README.m
 | `policy check` | 1.7.0 | A read-only report of the branch rules, CODEOWNERS, workflows and config CI result relies on ([Policy check](#policy-check)) |
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
 | `verify-evidence` | 1.7.0 | Check saved run evidence (`ci-kit.evidence/v1`) offline against a repository and commit ([Run evidence](#run-evidence)) |
+| `agent authorize`, `check`, `plan`, `findings import` | 1.8.0 | R15 and R14's agent commands: decide one action, audit a pull request, plan a contribution, import findings ([Agent authorization](#agent-authorization)) |
+| `agent draft`, `agent publish` | Unreleased | Local drafts from a contract, each decided by R15; `publish` checks and always refuses the remote write ([Agent draft](#agent-draft)) |
 | `mcp` | Unreleased | An optional MCP server on stdin and stdout: the read-only commands as tools for any MCP client ([MCP server](#mcp-server)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
@@ -396,13 +398,14 @@ ci-kit mcp [--root <dir>]
 
 A client starts it as a subprocess, in the repository it should read. A client configuration that runs it from GitHub at a pinned commit looks like this (the key names are the client's):
 
-<!-- doctest: skip template: <sha> is a placeholder, and the surrounding keys depend on the client -->
+<!-- doctest: skip template: <sha> and the token are placeholders, and the surrounding keys depend on the client -->
 ```json
 {
   "mcpServers": {
     "ci-kit": {
       "command": "npx",
-      "args": ["--yes", "--allow-git=all", "github:alipajand/ci-kit#<sha>", "mcp", "--root", "."]
+      "args": ["--yes", "--allow-git=all", "github:alipajand/ci-kit#<sha>", "mcp", "--root", "."],
+      "env": { "GITHUB_TOKEN": "<a read-only token>", "GITHUB_REPOSITORY": "owner/name" }
     }
   }
 }
