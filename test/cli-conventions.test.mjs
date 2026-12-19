@@ -350,7 +350,9 @@ describe("the commands that came before keep their arguments and behaviour", () 
     assert.equal(JSON.parse(discovered.stdout).version, "ci-kit.discovery/v1");
     const release = cli(["release", "nope"]);
     assert.equal(release.status, 2);
-    assert.match(release.stdout, /^ci-kit release: the release commands are check, verify and verify-upgrade$/m);
+    // 2.0 moves release's usage error to stderr, as the onboarding commands print theirs.
+    assert.match(release.stderr, /^ci-kit release: the release commands are check, verify and verify-upgrade$/m);
+    assert.equal(release.stdout, "");
   });
 });
 

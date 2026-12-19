@@ -10,7 +10,10 @@ ci-kit 2.0.0 is unreleased. This page says what it changes for a repository that
 | `config-source: workspace`, written out | the default | an explicit opt-out that `ci-kit lint` reports (`workspace-config`) |
 | A config without `version` | read as legacy version 1, leniently in a few places | refused: the plan fails, so every job runs, and CI result fails |
 | `ci-kit migrate` on a config without `version` | writes nothing, and notes that the key is missing | adds `"version": 1` |
+| A `ci-kit release` usage error (an unknown subcommand or option, a malformed value, `verify` without a repository or tag) | its message and the synopsis on stdout | the same text on stderr, and nothing on stdout, as the onboarding commands print theirs; the exit code is still 2 |
 | The actions contract | `ci-kit.actions/v1` | `ci-kit.actions/v2`: the same inputs and outputs, with `config-source` defaulting to `base` ([schema](../schema/ci-kit.actions.v2.json)) |
+
+A script that reads `ci-kit release`'s usage error from stdout reads stderr instead (`2>&1` keeps both on one stream); one that checks the exit code needs no change. A table, a `--json` document and the job summary stay on stdout as before.
 
 Nothing else about the config changes: it is still contract version 1, held to [the same schema](../schema/ci-kit.config.v1.json), which now lists `version` as required.
 

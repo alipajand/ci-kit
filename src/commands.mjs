@@ -1060,7 +1060,8 @@ export async function runPolicyStep({
  * - `verify-upgrade --from <sha> --to <sha>`: upgrade provenance, read-only.
  *
  * Exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be
- * verified, and 2 on a usage error. Nothing here creates a tag, a ref, a release, an asset or a
+ * verified, and 2 on a usage error, whose message and synopsis go to `err` (stderr) as the onboarding
+ * commands' do; 1.x printed them to stdout. Nothing here creates a tag, a ref, a release, an asset or a
  * commit, pushes or publishes. In Actions it writes an `::error::` line per failure, a
  * `::warning::` line per check it couldn't verify, and the table to the job summary. `checks` and
  * `remote` inject the local and remote dependencies for tests.
@@ -1070,14 +1071,15 @@ export async function runRelease({
   root: defaultRoot,
   env = process.env,
   out = log,
+  err = (line) => process.stderr.write(`${line}\n`),
   writeSummary = summary,
   checks = {},
   remote,
 }) {
   const { command, options, error } = parseReleaseArgs(argv);
   const usage = (message) => {
-    out(`ci-kit release: ${message}`);
-    out(RELEASE_USAGE);
+    err(`ci-kit release: ${message}`);
+    err(RELEASE_USAGE);
     return 2;
   };
   if (error) return usage(error);

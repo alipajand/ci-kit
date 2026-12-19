@@ -213,11 +213,16 @@ describe("release check arguments", () => {
     assert.match(parseReleaseArgs(["check", "--only", "version,publish"]).error, /comma-separated list/);
   });
 
-  it("exits 2 on a usage error without echoing the input", async () => {
-    const log = capture();
-    assert.equal(await runRelease({ argv: ["check", "--branch", "$(evil)"], root: ".", out: log.out }), 2);
-    assert.ok(!log.text().includes("evil"), log.text());
-    assert.match(log.text(), /usage: ci-kit release check/);
+  it("exits 2 on a usage error without echoing the input, on stderr only (2.0)", async () => {
+    const out = capture();
+    const err = capture();
+    assert.equal(
+      await runRelease({ argv: ["check", "--branch", "$(evil)"], root: ".", out: out.out, err: err.out }),
+      2
+    );
+    assert.ok(!err.text().includes("evil"), err.text());
+    assert.match(err.text(), /usage: ci-kit release check/);
+    assert.equal(out.text(), "");
   });
 });
 
@@ -1100,9 +1105,13 @@ describe("ci-kit release check in a git repository", () => {
     assert.deepEqual(snapshot(repo), before);
   });
 
-  it("exits 2 on a usage error", () => {
+  it("exits 2 on a usage error, with the message and synopsis on stderr and nothing on stdout (2.0)", () => {
     const repo = make();
-    assert.equal(cli(repo.root, ["--publish", "now"]).status, 2);
+    const run = cli(repo.root, ["--publish", "now"]);
+    assert.equal(run.status, 2);
+    assert.equal(run.stdout, "");
+    assert.match(run.stderr, /^ci-kit release: /);
+    assert.match(run.stderr, /usage: ci-kit release check/);
   });
 });
 
