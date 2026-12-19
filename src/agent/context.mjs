@@ -39,7 +39,6 @@ import {
   isPlainBranch,
   isPlainPath,
   listPages,
-  pathAtCommit,
   readFileViaApi,
 } from "../github.mjs";
 import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "../config.mjs";
@@ -441,9 +440,11 @@ export async function baseOf(reader, repository, commit, requested) {
  *
  * The inputs are the trusted base's, never the head's or the working tree's: the config is
  * `base.config`, read through the API at `commit` and held to its blob id; the component graph and
- * the file listing are read from the clone at `commit` itself (git with `--no-replace-objects`,
- * objects checked by id), so a branch that edits its config or adds a directory can't widen its own
- * envelope. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
+ * the file listing are read from the clone at `commit` itself, never the head or the working tree,
+ * so a branch that edits its config or adds a directory can't widen its own envelope. The listing
+ * goes through `listAtCommit`, with no caller's `GIT_*` variable and no lazy fetch. The graph goes
+ * through src/github.mjs's readers (`--no-replace-objects`, which pass the caller's environment:
+ * #27), and git, not ci-kit, checks the trees it reads against their ids. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
  * listing the clone can't give at `commit` (a clone that doesn't hold it), and an incomplete graph
  * make the source `unknown`, which denies that kind's mutations as `context-unknown`.
  *
@@ -487,12 +488,28 @@ export function envelopeAtBase({ clone, commit, base, kind }) {
     config,
     graph,
     graphUnknown,
-    listFiles: () => {
-      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
-      return pathAtCommit(clone, commit, "").files;
-    },
+    listFiles: () => listAtCommit(clone, commit),
   });
   return { sources: envelope.sources, notes: [...notes, ...envelope.notes] };
+}
+
+/**
+ * Every path in the tree of `commit` in the clone, sorted; throws when the clone doesn't hold the
+ * commit or git can't list it. Through `git` below, so no caller's `GIT_*` variable (a `GIT_DIR`
+ * naming another repository, say) chooses what is listed, as for the changed-object reads. Every
+ * path that resolves the `tests` envelope lists through it (`agent plan` too). A missing tree in a
+ * partial clone isn't fetched (`GIT_NO_LAZY_FETCH`): the listing then fails, and the source is
+ * unknown.
+ */
+export function listAtCommit(clone, commit) {
+  if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+  if (git(clone, ["cat-file", "-e", `${commit}^{commit}`]) === null) {
+    throw new Error(`commit ${commit.slice(0, 9)} isn't in the clone`);
+  }
+  const listed = git(clone, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], CONTEXT_LIMITS.blobBytes);
+  if (listed === null) throw new Error(`git couldn't list the root at ${commit.slice(0, 9)}`);
+  const files = listed.toString("utf8").split("\0").filter(Boolean);
+  return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /**
