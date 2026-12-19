@@ -110,7 +110,7 @@ jobs:
           fetch-depth: 0 # the score baseline and the review diff need the base
 
       - name: Agent readiness and instruction files
-        uses: alipajand/agent-readiness-action@8e3b737539789992397b50496cf9c9ff23420b9e # v1.2.0
+        uses: alipajand/agent-readiness-action@1587b2c7bee6f83261eb26a8293016b76445cb2f # v1.2.1
         with:
           min-score: "55"
           context-audit: "true"
