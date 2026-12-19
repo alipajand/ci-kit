@@ -1,4 +1,14 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  cpSync,
+  ftruncateSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.mjs";
@@ -19,11 +29,24 @@ export function migratedFixture(name) {
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
   cpSync(join(import.meta.dirname, "fixtures", name), dir, { recursive: true });
   const visit = (at) => {
-    const config = join(at, ".github/ci-kit.json");
-    if (existsSync(config)) {
-      const text = readFileSync(config, "utf8");
-      const raw = JSON.parse(text);
-      if (!Object.hasOwn(raw, "version")) writeFileSync(config, versionedText(text, raw));
+    // One descriptor for the read and the write, so nothing can swap the file between them.
+    let fd;
+    try {
+      fd = openSync(join(at, ".github/ci-kit.json"), "r+");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (fd !== undefined) {
+      try {
+        const text = readFileSync(fd, "utf8");
+        const raw = JSON.parse(text);
+        if (!Object.hasOwn(raw, "version")) {
+          ftruncateSync(fd, 0);
+          writeSync(fd, versionedText(text, raw), 0);
+        }
+      } finally {
+        closeSync(fd);
+      }
     }
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       if (entry.isDirectory() && entry.name !== ".github" && entry.name !== "node_modules") visit(join(at, entry.name));
