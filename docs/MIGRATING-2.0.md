@@ -1,6 +1,6 @@
 # Migrating from 1.x to 2.0
 
-ci-kit 2.0.0 is unreleased. This page says what it changes for a repository that runs 1.x, and the order to move in so no pull request is left without a passing CI result ([#44](https://github.com/alipajand/ci-kit/issues/44)). [VERSIONING.md](VERSIONING.md) is the policy behind it.
+This page says what it changes for a repository that runs 1.x, and the order to move in so no pull request is left without a passing CI result ([#44](https://github.com/alipajand/ci-kit/issues/44)). [VERSIONING.md](VERSIONING.md) is the policy behind it.
 
 ## What changes
 
@@ -23,7 +23,7 @@ Nothing else about the config changes: it is still contract version 1, held to [
 
 The order matters because 2.0 reads the base's config. The pull request that moves the pins to 2.0 is planned and judged by the config on its base branch, so that config must already have `version`. If it doesn't, 2.0 refuses it, the plan fails and CI result fails for every pull request, the upgrade included: the error names the base commit's copy. A pull request that adds `version` doesn't pass on its own, since its base still has none. The way out without an administrator is one pull request that adds `version` and moves the pins back to the 1.x release: a pull request runs its own copy of the workflow, so 1.x plans it. Merge it, then upgrade again. That doesn't work where the [protected verifier](VERIFIER.md) is the required check: it runs from the default branch, already on 2.0, and reads the base's config, so there an administrator has to merge the fix.
 
-1. **Add `version`, on 1.x.** Any release from 1.4.0 reads `"version": 1`. Run `ci-kit validate`, fix what it reports, then `ci-kit migrate`, which adds the key and keeps every other key and value (it adds one line at the file's own indentation when the first key stands on its own line; a config laid out any other way, on one line say, is rewritten as two-space JSON). Merge that pull request while CI still runs 1.x.
+1. **Add `version`, on 1.x.** Any release from 1.4.0 reads `"version": 1`. Run `ci-kit validate`, fix what it reports, then 2.0.0's `ci-kit migrate` (`npx --yes --allow-git=all github:alipajand/ci-kit#<2.0.0 sha> migrate`, from the verified release commit; 1.x's `migrate` only notes that the key is missing), which adds the key and keeps every other key and value (it adds one line at the file's own indentation when the first key stands on its own line; a config laid out any other way, on one line say, is rewritten as two-space JSON). Merge that pull request while CI still runs 1.x.
 2. **Decide where the config comes from.** If the plan and result steps already set `config-source: base`, as the template has since 1.4.0, nothing changes. If they omit it, 2.0 reads the base's config: a pull request that edits the config is planned and judged by the base's copy, and the change applies once it's merged; the pull request that first adds the config runs every job, as an adoption; and a merge queue whose base config opts in to `mergeQueue` is planned by impact where 1.x ran every job. To keep the 1.x behaviour, set `config-source: workspace` on both steps with an ignore comment for the lint finding. Either way, keep the input written out: lint, `doctor` and `policy check` confirm an omitted one only on a release's commit ci-kit knows, and a release can't list its own commit, so a step on 2.0.0 that omits it gets a `config-source` finding.
 3. **Upgrade.** `ci-kit upgrade --to v2.0.0` checks the repository before it reads anything from GitHub. It stops (exit 3, nothing written) while the config in the checkout has no `version`, and it notes each plan or result step it finds whose meaning changes: one that omits `config-source`, one that sets `workspace`, and one it can't read. It reads the checkout only, so it can't see whether step 1 is merged: run it on a branch cut from the base branch after that merge. It says so in a note, and it notes a step whose `config` input names a file other than the one it checked (`--config <path>` checks that one), and a config that isn't in the checkout. Then it verifies the release and moves the pins as for any upgrade. Move `ci-kit/plan` and `ci-kit/result` together.
 
@@ -110,11 +110,11 @@ The configs that released 1.x versions documented without `version` are kept as 
 <!-- doctest: skip fragment: two steps of a workflow -->
 ```yaml
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
       # …
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
           needs: ${{ toJSON(needs) }}
