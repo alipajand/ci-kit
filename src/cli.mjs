@@ -766,6 +766,19 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
 }
 
 /**
+ * The top-level usage line `ci-kit` prints for no command or an unknown one (bin/ci-kit.mjs). The
+ * commands without a usage of their own (`lint`, `plan`, `result`, `merge-conflict`, `settings`,
+ * `verify`, `discover`) take the options it lists; docs/CLI-USAGE.md is generated from it and from
+ * each command's own usage (test/cli-reference.mjs).
+ */
+export const CLI_USAGE =
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
+  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
+  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
+
+/**
  * The usage text of a convention command: its synopsis, then the shared exit codes. Printed to
  * stderr on a usage error.
  */

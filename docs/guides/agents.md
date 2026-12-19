@@ -1,6 +1,6 @@
 # AI agents
 
-1.8.0 adds optional CLI commands for AI agents that contribute to a repository. R15, the [agent capability engine](../design/R15-agent-capability-engine.md), gives a grants file that says what each agent may do, `ci-kit agent authorize` to decide one action against it, and `ci-kit agent check` to audit an agent's pull request. R14, [contribution planning](../design/R14-ai-contribution-planning.md), gives `ci-kit agent plan` to state what a task may touch and must prove before review, and `ci-kit agent findings import` to add other tools' findings to that. `ci-kit policy check` gains four agent governance checks. The commands are unreleased on `main` until the owner accepts 1.8.0.
+1.8.0 adds optional CLI commands for AI agents that contribute to a repository. R15, the [agent capability engine](../design/R15-agent-capability-engine.md), gives a grants file that says what each agent may do, `ci-kit agent authorize` to decide one action against it, and `ci-kit agent check` to audit an agent's pull request. R14, [contribution planning](../design/R14-ai-contribution-planning.md), gives `ci-kit agent plan` to state what a task may touch and must prove before review, and `ci-kit agent findings import` to add other tools' findings to that. `ci-kit policy check` gains four agent governance checks. These shipped in 1.8.0 (2026-12-13). `ci-kit agent draft`, `ci-kit agent publish` (checks only) and the [MCP server](#mcp-server) are unreleased on `main`, for 1.9.0.
 
 Every command here decides and reports. None writes, pushes, opens, comments or merges for an agent, locally or on GitHub. No action runs them, and no workflow needs them.
 
@@ -255,6 +255,30 @@ raises: review yes, verification none
 ```
 
 With `--contract <contract.json>`, which needs `--json`, the document's `contract` is the contract with the findings appended; save it with `jq .contract`. Findings sit outside the contract's digest, and `agent plan --check` reports what they raise without changing its verdict. Imported text is untrusted: it is kept to one line, redacted, cut to 500 characters and never parsed. The code owners to ask always come from the base's CODEOWNERS, never from a finding.
+
+## MCP server
+
+`ci-kit mcp` (unreleased, for 1.9.0, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) serves two of the commands above, `agent plan` and `agent plan --check` (the tools `agent_plan` and `agent_plan_check`; `agent authorize`, `agent check` and `agent findings import` aren't tools), and `discover`, `explain`, `policy check`, `diagnose` and `verify-evidence`, as Model Context Protocol tools over stdio, so an agent from any provider can ask ci-kit the same questions without a shell. A client starts it as a subprocess in the repository it should read; the [CLI reference](../CLI.md#mcp-server) has a client configuration, the tool table and every rule.
+
+One message per line, JSON-RPC 2.0. A session starts with `initialize`, whose answer names the server's version (left out below). A call to the reserved mutation tool is refused, since this version serves none and no flag enables one, and a path that leaves the repository is a tool error:
+
+<!-- doctest: run -->
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"guide","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent_draft","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"explain_path","arguments":{"path":"../outside"}}}' \
+  | ci-kit mcp | tail -n +2
+```
+
+<!-- doctest: output -->
+```text
+{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"mutation is disabled: agent_draft changes the repository, and this version of the server serves no mutation tool","data":{"reason":"mutation-disabled"}}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"exitCode\":2,\"document\":null,\"error\":\"path: the path must not have an empty, `.` or `..` segment\"}"}],"structuredContent":{"exitCode":2,"document":null,"error":"path: the path must not have an empty, `.` or `..` segment"},"isError":true}}
+```
+
+The server reads `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_API_URL` from its own environment (the client's `env` for the server), for `policy_check`, `agent_plan` and `agent_plan_check`; no tool argument takes a token. Give it a read-only token: no tool writes, and the token is never printed.
 
 ## What it doesn't cover
 
