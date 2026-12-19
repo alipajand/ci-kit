@@ -9,14 +9,15 @@ name: CI
 # - The tests and the reproducible-tarball check run when the code, the tests, the scripts or the
 #   actions change, on Linux (Node 22 and 24) and on macOS and Windows (Node 24, "CLI tests");
 #   the lint job always runs.
-# - A push to main runs everything.
+# - A push to main or to a next/* release lane (such as next/2.0, the 2.0 line) runs everything:
+#   what a merge leaves on the branch is verified again, whatever its pull request ran.
 on:
   pull_request:
     # labeled/unlabeled: adding the ci:full label (fullLabels) re-runs CI on the current merge
     # candidate with every job; any other label change re-plans it as usual.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   push:
-    branches: [main]
+    branches: [main, "next/**"]
 
 permissions:
   contents: read
