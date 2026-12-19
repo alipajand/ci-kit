@@ -1601,6 +1601,16 @@ describe("ci-kit mcp: the v1.9.0 audit", () => {
         error: "the root no longer resolves to the directory the server started in: restart the server",
       });
       assert.equal(after.result.isError, true);
+      // The link swapped back, the root is itself again and calls run.
+      rmSync(join(dir, "anc"));
+      renameSync(join(dir, "moved"), join(dir, "anc"));
+      const back = await server.handle(message(discover));
+      assert.notEqual(back.result.structuredContent.exitCode, EXIT.environment);
+      // Another directory made at the root's path resolves to the same path, and is still refused.
+      renameSync(join(dir, "anc/repo"), join(dir, "anc/repo.old"));
+      mkdirSync(join(dir, "anc/repo"));
+      const replaced = await server.handle(message(discover));
+      assert.equal(replaced.result.structuredContent.exitCode, EXIT.environment);
     }
   );
 

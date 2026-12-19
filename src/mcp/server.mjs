@@ -15,7 +15,7 @@
  * before a later version's first mutation tool, and nothing outside the tests sets it.
  */
 
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { CI_KIT_VERSION } from "../evidence.mjs";
 import { EXIT, STDIO, parseArgs, printable, usageText } from "../cli.mjs";
@@ -106,9 +106,16 @@ export function createServer({
   state,
 } = {}) {
   const top = realRoot(root);
+  // The directory itself, by device and inode (NTFS's file id on Windows): a root renamed away and
+  // another directory made at its path resolves to the same path but isn't the same directory.
+  const identity = (path) => {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  };
+  const started = identity(top);
   const sameRoot = () => {
     try {
-      return realpathSync.native(top) === top;
+      return realpathSync.native(top) === top && identity(top) === started;
     } catch {
       return false;
     }
