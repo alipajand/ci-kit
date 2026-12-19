@@ -755,6 +755,43 @@ describe("ci-kit doctor", () => {
     assert.match(checks.pins.detail, /^6 ci-kit actions pinned to aaaaaaaaaaaa$/);
   });
 
+  it("takes no pin comment as evidence of the plan step's release (#138)", () => {
+    const workflow = STARTER[".github/workflows/ci.yml"];
+    const PLACEHOLDER = `@${"0".repeat(40)} # vX.Y.Z: replace with a release commit SHA`;
+    const PLAN_INPUT =
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n";
+    assert.ok(workflow.includes(PLACEHOLDER) && workflow.includes(PLAN_INPUT));
+    const source = (text) =>
+      diagnose({
+        root: gitRepository({ ...STARTER, ".github/workflows/ci.yml": text, ".github/CODEOWNERS": "* @owner\n" }),
+        nodeVersion: "24.1.0",
+      }).find((check) => check.id === "config-source");
+    const at = (sha, comment, text = workflow) => text.replaceAll(PLACEHOLDER, `@${sha} # ${comment}`);
+    const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
+    const omitted = workflow.replace(PLAN_INPUT, "");
+    // v1.9.0's commit commented as 2.0 runs v1.9.0, whose default is the pull request's own config.
+    const misled = source(at(V190, "v2.0.0", omitted));
+    assert.equal(misled.status, "warn", misled.detail);
+    assert.match(misled.detail, /pinned to a 1\.x release/);
+    // A commit ci-kit doesn't know, commented as 2.0: not known, never a pass.
+    const claimed = source(at("a".repeat(40), "v2.0.0", omitted));
+    assert.equal(claimed.status, "warn", claimed.detail);
+    assert.match(claimed.detail, /its pin is no release ci-kit knows by its commit/);
+    // v1.3.0's commit has no config-source input, whatever the step and the comment say.
+    const old = source(at("6522385e29306252a8c6cf22b91a38eadf976a70", "v1.9.0"));
+    assert.equal(old.status, "warn", old.detail);
+    assert.match(old.detail, /before 1\.4\.0/);
+    // Controls: `base` written out on v1.9.0's commit is confirmed; on an unknown commit it passes
+    // and says the release isn't confirmed.
+    assert.deepEqual(
+      { ...source(at(V190, "v1.9.0")) },
+      { id: "config-source", status: "pass", detail: "the plan step reads the config from the base" }
+    );
+    const unconfirmed = source(at("a".repeat(40), "v2.0.0"));
+    assert.equal(unconfirmed.status, "pass");
+    assert.match(unconfirmed.detail, /isn't confirmed/);
+  });
+
   it("fails an old Node.js, a broken config, unpinned and mixed pins; warns on governance gaps", () => {
     const workflow = STARTER[".github/workflows/ci.yml"];
     const at = (results) => Object.fromEntries(results.map((check) => [check.id, check]));
@@ -832,7 +869,7 @@ describe("ci-kit doctor", () => {
       })
     );
     assert.equal(workspaceSource["config-source"].status, "warn");
-    // An omitted input is the pinned release's default, not this ci-kit's: base from 2.0, the pull
+    // An omitted input is the pinned release's default, not this ci-kit's: base on a known 2.x commit, the pull
     // request's own config in 1.x, and unknown when the pin names no release (#138 review).
     const omitted = (comment) =>
       at(
@@ -845,12 +882,16 @@ describe("ci-kit doctor", () => {
           }),
         })
       )["config-source"];
-    assert.equal(omitted("# v2.0.0").status, "pass");
-    assert.equal(omitted("# v2.0.0").detail, "the plan step reads the config from the base");
+    // A `# v2.0.0` comment on a commit ci-kit doesn't know is a claim, not evidence (#138).
+    assert.equal(omitted("# v2.0.0").status, "warn");
+    assert.match(omitted("# v2.0.0").detail, /its pin is no release ci-kit knows by its commit/);
     assert.equal(omitted("# v1.9.0").status, "warn");
     assert.match(omitted("# v1.9.0").detail, /pinned to a 1\.x release, which reads the pull request's own config/);
     assert.equal(omitted("# a release").status, "warn");
-    assert.match(omitted("# a release").detail, /its pin names no one release, so its default isn't known/);
+    assert.match(
+      omitted("# a release").detail,
+      /its pin is no release ci-kit knows by its commit .*so its default isn't known/
+    );
     // The input's name whatever its case, and a release that has no such input (#138 second review).
     const written = (to, comment) =>
       at(

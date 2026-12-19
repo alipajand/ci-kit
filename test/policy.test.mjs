@@ -914,23 +914,56 @@ describe("policy check: the checks", () => {
 
   it("fails config-source when any plan or result step in the job reads the workspace", async () => {
     const ci = fixture("compliant").files[".github/workflows/ci.yml"];
-    const second = (input, tag = "vX.Y.Z") =>
+    const second = (input, tag = "vX.Y.Z", sha = "e409b01d51f12dffef9aa2fa42e2e31ddd6211bd") =>
       check("compliant", {
         argv: ["--json"],
         files: {
           ".github/workflows/ci.yml":
             `${ci.trimEnd()}\n\n      - name: Judge again\n` +
-            `        uses: alipajand/ci-kit/result@e409b01d51f12dffef9aa2fa42e2e31ddd6211bd # ${tag}\n` +
+            `        uses: alipajand/ci-kit/result@${sha} # ${tag}\n` +
             `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`,
         },
       });
     const base = await second("          config-source: base\n");
     assert.equal(statusOf(base.json)["config-source"], "pass", detailOf(base.json, "config-source"));
-    // An omitted input takes the default of the release the step is pinned to (#44): the base
-    // from 2.0.0, the pull request's own config in 1.x, and unknown when the pin names no release.
-    // A checker that read every omitted input as `base` would pass a 1.x workflow.
+    // An omitted input takes the default of the release the step runs (#44): the pull request's own
+    // config in 1.x, and unknown when the pin is no release ci-kit knows by its commit, whatever its
+    // comment claims (#138): a 1.x commit commented `# v2.0.0` runs 1.x. A checker that read every
+    // omitted input as `base`, or believed the comment, would pass a 1.x workflow.
     const omitted = await second("", "v2.0.0");
-    assert.equal(statusOf(omitted.json)["config-source"], "pass", detailOf(omitted.json, "config-source"));
+    assert.equal(statusOf(omitted.json)["config-source"], "unknown", detailOf(omitted.json, "config-source"));
+    const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
+    const misled = await second("", "v2.0.0", V190);
+    assert.equal(statusOf(misled.json)["config-source"], "fail", detailOf(misled.json, "config-source"));
+    assert.match(detailOf(misled.json, "config-source"), /the result step reads the pull request's own config/);
+    // v1.3.0 has no config-source input: `base` on its commit reads the pull request's config,
+    // whatever the comment says.
+    const preInput = await second(
+      "          config-source: base\n",
+      "v1.9.0",
+      "6522385e29306252a8c6cf22b91a38eadf976a70"
+    );
+    assert.equal(statusOf(preInput.json)["config-source"], "fail", detailOf(preInput.json, "config-source"));
+    assert.match(detailOf(preInput.json, "config-source"), /a release before 1\.4\.0 has no config-source input/);
+    // `base` written out passes; the detail says whether the release that runs is confirmed.
+    assert.match(detailOf(base.json, "config-source"), /pins are no release ci-kit knows by its commit/);
+    const known = await second("          config-source: base\n", "v1.9.0", V190);
+    assert.equal(statusOf(known.json)["config-source"], "pass");
+    assert.match(
+      detailOf(known.json, "config-source"),
+      /the result step's pin is no release|steps' pins are no release/
+    );
+    const confirmed = await check("compliant", {
+      argv: ["--json"],
+      files: {
+        ".github/workflows/ci.yml": ci.replace(/(alipajand\/ci-kit\/(?:plan|result)@)[0-9a-f]{40}/g, `$1${V190}`),
+      },
+    });
+    assert.equal(
+      detailOf(confirmed.json, "config-source"),
+      "the plan and result steps read the config from the base",
+      "every pin is a release ci-kit knows: confirmed"
+    );
     const onOne = await second("", "v1.9.0");
     assert.equal(statusOf(onOne.json)["config-source"], "fail", detailOf(onOne.json, "config-source"));
     assert.match(detailOf(onOne.json, "config-source"), /the result step reads the pull request's own config/);

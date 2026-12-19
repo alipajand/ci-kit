@@ -43,7 +43,7 @@ import {
   readTarget,
   usageText,
 } from "./cli.mjs";
-import { ZERO_SHA, findPins, isCiKitRepository, majorOf, repin, workflowFiles } from "./pins.mjs";
+import { ZERO_SHA, findPins, isCiKitRepository, knownRelease, majorOf, repin, workflowFiles } from "./pins.mjs";
 import { SIGNERS_PATH, isReleaseTag, loadSigners, renderReport, verdictOf } from "./release.mjs";
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 
@@ -57,8 +57,10 @@ const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 /**
  * What 2.0 changes for a repository upgrading from 1.x (#44): `{ blocking, notes }`. Only when
- * `tag` is 2.0 or later and some pin's `# vX.Y.Z` comment is a 1.x release or names none (a pin
- * that may be 1.x). `blocking` is why the upgrade must wait: the config at `configPath` has no
+ * `tag` is 2.0 or later and some pin may be 1.x: one whose commit is no 2.x release ci-kit knows
+ * (`knownRelease`). Its `# vX.Y.Z` comment is no evidence: a 1.x commit commented `# v2.0.0`
+ * still runs 1.x, and skipping the check for it would hide the config 2.0 refuses (`release` reads
+ * a pin's commit, `knownRelease` unless a test gives another table). `blocking` is why the upgrade must wait: the config at `configPath` has no
  * `version`, which 2.0 refuses. With `config-source: base`, now the default, the pull request
  * that moves the pins is planned and judged by the base's copy of the config, so the migration
  * must be merged first, while CI still runs 1.x. `notes` names each plan or result step whose
@@ -67,9 +69,16 @@ const same = (a, b) => a.toLowerCase() === b.toLowerCase();
  * can't see whether the migration is merged: a config that has `version` here gets a note saying the
  * base branch's copy is what counts, and a step whose `config` input names another file is noted too.
  */
-export function majorUpgradeCheck({ root, tag, pins, texts, configPath = DEFAULT_CONFIG_PATH }) {
+export function majorUpgradeCheck({
+  root,
+  tag,
+  pins,
+  texts,
+  configPath = DEFAULT_CONFIG_PATH,
+  release = knownRelease,
+}) {
   const major = majorOf(tag);
-  if (major === null || major < 2 || !pins.some((pin) => (majorOf(pin.comment) ?? 1) < 2)) {
+  if (major === null || major < 2 || !pins.some((pin) => (release(pin.sha)?.major ?? 1) < 2)) {
     return { blocking: null, notes: [] };
   }
   const notes = [];

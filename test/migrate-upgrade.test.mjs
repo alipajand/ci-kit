@@ -734,8 +734,24 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
   it("checks only a move from 1.x (or an unnamed release) to 2.0 or later", () => {
     const root = configRoot({ jobs: { test: JOB } });
     assert.deepEqual(check(root, "v1.8.0"), { blocking: null, notes: [] });
+    // A pin's comment is no evidence of its release (#138): a commit commented `# v2.0.0` may be
+    // 1.x (v1.9.0's own commit, here), so the check runs. Only a 2.x release's commit skips it.
     const moved = STEPS.replaceAll("# v1.7.0", "# v2.0.0");
-    assert.deepEqual(check(root, "v2.1.0", moved), { blocking: null, notes: [] });
+    assert.ok(check(root, "v2.1.0", moved).blocking, "a # v2.0.0 comment on a commit ci-kit doesn't know may be 1.x");
+    const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
+    const misled = moved.replaceAll(OLD, V190);
+    assert.ok(check(root, "v2.1.0", misled).blocking, "v1.9.0's commit commented # v2.0.0 runs 1.9.0");
+    const fromTwo = (text, release) =>
+      majorUpgradeCheck({
+        root,
+        tag: "v2.1.0",
+        pins: findPins(text, isCiKitRepository),
+        texts: new Map([[PATH, text]]),
+        release,
+      });
+    const twoZero = (sha) => (sha === OLD ? { tag: "v2.0.0", major: 2, minor: 0, patch: 0 } : null);
+    assert.deepEqual(fromTwo(STEPS, twoZero), { blocking: null, notes: [] }, "a known 2.x release's commit skips it");
+    assert.ok(fromTwo(misled, twoZero).blocking, "and a commit that isn't one doesn't, whatever its comment");
     assert.ok(
       check(root, "v2.1.0", STEPS.replaceAll(" # v1.7.0", "")).blocking,
       "a pin without a version comment may be 1.x"

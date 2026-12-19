@@ -38,6 +38,15 @@ import { AGENT_INSTRUCTIONS, isAgentInstruction } from "./plan.mjs";
 import { assessSettings } from "./settings.mjs";
 import { doubleQuotedScalars, quotedScalar, readWorkflow, scalarValue, splitLines, textLines } from "./workflow.mjs";
 
+/**
+ * The `config-source` pass for steps that set `base` on a pin whose release ci-kit can't confirm:
+ * a comment or a tag only claims one, and only a known release's commit is evidence (#138).
+ */
+const unconfirmed = (names) =>
+  "the plan and result steps set config-source: base, which every release since 1.4.0 reads; the " +
+  (names.length === 1 ? `${names[0]} step's pin is` : `${names.join(" and ")} steps' pins are`) +
+  " no release ci-kit knows by its commit, so the release that runs isn't confirmed";
+
 export const POLICY_CHECKS = [
   "config",
   "pull-request",
@@ -462,7 +471,11 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
             ? unknown(
                 `ci-kit can't read the config-source of the ${uncertain.map((step) => step.name).join(" and ")} step`
               )
-            : pass("the plan and result steps read the config from the base");
+            : pass(
+                steps.every((step) => step.found.verified)
+                  ? "the plan and result steps read the config from the base"
+                  : unconfirmed(steps.filter((step) => !step.found.verified).map((step) => step.name))
+              );
   }
 
   if (!workflows) {

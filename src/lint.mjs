@@ -16,7 +16,7 @@ import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { CONFIG_SOURCES, DEFAULT_CONFIG_SOURCE } from "./config-source.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
-import { releaseOf } from "./pins.mjs";
+import { knownRelease, releaseOf } from "./pins.mjs";
 import { isCiKit, planJobProblems } from "./plan-job.mjs";
 import {
   fieldKeys,
@@ -51,7 +51,8 @@ export const RULES = {
   "always-run": "An always-run job runs whenever the plan job didn't succeed.",
   "draft-profile":
     "With a draft profile, the plan job runs on drafts, and each profile job skips a draft only when the plan didn't succeed.",
-  "result-job": "The result job runs always() and needs every other job of the workflow.",
+  "result-job":
+    "The result job runs always(), needs every other job of the workflow, and judges them with a ci-kit result step of its own.",
   "config-job": "Every job the config names exists in the planned workflow.",
   "config-source": "The plan and result steps read the config from the same `config-source`.",
   "workspace-config":
@@ -421,7 +422,8 @@ export function lintWorkflow(file, text, config = null) {
               "workspace-config",
               step.line,
               `ci-kit can't tell which config this ${which} step reads: it can't read the step or its \`config-source\` ` +
-                "with certainty, or the step gives none and its pin names no one release. It could be the pull " +
+                "with certainty, or the step gives none and its pin is no release ci-kit knows by its commit (a comment or a " +
+                "tag only claims one). It could be the pull " +
                 "request's own. Write the step as plain block YAML, with `config-source: base`."
             );
           }
@@ -617,6 +619,18 @@ function lintPlanWiring(file, wf, config) {
     if (missing.length > 0) {
       add("result-job", result.line, `The result job doesn't need ${missing.map((id) => `\`${id}\``).join(", ")}.`);
     }
+    // The judge is ci-kit's result step, in the job itself: one inside a composite action or a called
+    // reusable workflow isn't seen, so nothing here says the jobs are judged against the plan, or
+    // which config judges them (#138). A step ci-kit can't read is reported by `config-source`.
+    if (ciKitSteps(wf, result, "result").length === 0 && unreadCiKitSteps(wf, result, "result").length === 0) {
+      add(
+        "result-job",
+        result.line,
+        `The result job \`${config.resultJob}\` has no ci-kit result step of its own, so ci-kit can't check that it ` +
+          "judges the jobs against the plan, or which config it reads: a step inside a composite action or a called " +
+          "reusable workflow isn't seen. Run `ci-kit/result` as a step of the job."
+      );
+    }
   }
 
   // The plan job only checks out and plans (src/plan-job.mjs): the same reading the evidence's
@@ -642,8 +656,12 @@ function lintPlanWiring(file, wf, config) {
       add(
         "merge-queue",
         planned.line,
-        "ci-kit can't read the plan step's `config-source` with certainty, so it can't tell whether the merge group's " +
-          `base config plans it. ${simpler("merge-queue")}`
+        planned.why === "pin"
+          ? "The plan step gives no `config-source`, and its pin is no release ci-kit knows by its commit (a comment or " +
+              "a tag only claims one), so ci-kit can't tell whether the merge group's base config plans it: set " +
+              "`config-source: base` on the plan and result steps."
+          : "ci-kit can't read the plan step's `config-source` with certainty, so it can't tell whether the merge group's " +
+              `base config plans it. ${simpler("merge-queue")}`
       );
     } else if (planned && planned.source !== "base") {
       add(
@@ -663,9 +681,9 @@ function lintPlanWiring(file, wf, config) {
         "config-source",
         step.line,
         step.why === "pin"
-          ? `This ${which} step gives no \`config-source\`, and its pin names no one release (a \`# vX.Y.Z\` comment), ` +
-              "so ci-kit can't tell which default it runs with: a 1.x release reads the pull request's own config, " +
-              "2.0 the base's. Set `config-source: base` on it."
+          ? `This ${which} step gives no \`config-source\`, and its pin is no release ci-kit knows by its commit ` +
+              "(a `# vX.Y.Z` comment or a tag only claims one), so ci-kit can't tell which default it runs with: a 1.x " +
+              "release reads the pull request's own config, 2.0 the base's. Set `config-source: base` on it."
           : step.why === "step"
             ? `ci-kit can't read this ${which} step (its \`uses:\` isn't a plain key on the step's own \`- \` line, or a ` +
               "quoted value in it runs past its line), so it can't tell which config it reads. Write the step as " +
@@ -724,64 +742,81 @@ function lintPlanWiring(file, wf, config) {
 }
 
 /**
- * The release the ci-kit step `step` is pinned to: `{ own: true }` for ci-kit's own `$/<name>` or
- * `./<name>` (this ci-kit), else `{ major, minor }` from its ref when that is a version tag (`@v2`,
- * `@v1.9.0`; `minor` is null for `@v1`, the newest 1.x) or from the one `vX.Y.Z` its line's comment
- * names (`# v1.9.0`), and `{ major: null }` when neither names one release. The ref decides when
- * both do. The comment is the workflow's word, as `ci-kit upgrade` reads it: a pin that names no
- * release, or two, may be 1.x.
+ * What the pin of ci-kit step `step` says about the release it runs: `{ own, known, claimsOld,
+ * claims1x }`. `own` is ci-kit's own `$/<name>` or `./<name>` (this ci-kit). `known` is the release
+ * whose commit the ref is (`knownRelease`), the only evidence of a release: a version tag in the
+ * ref (`@v2`, `@v1.9.0`) and the one `vX.Y.Z` its line's comment names (`# v1.9.0`) are claims, which
+ * anyone can write on any commit, and a tag can be moved. A claim may only make the verdict
+ * stricter: `claimsOld` when one names a release before 1.4.0 (which has no `config-source`
+ * input), `claims1x` when one names a 1.x release (whose default is `workspace`). No claim makes a
+ * step read `base`.
  */
 function pinRelease(wf, step) {
   const at = step.ref.indexOf("@");
   if (at === -1) {
-    return { own: true, major: null, minor: null };
+    return { own: true, known: null, claimsOld: false, claims1x: false };
   }
-  const tag = /^v(\d+)(?:\.(\d+))?(?:\.\d+)?$/.exec(step.ref.slice(at + 1));
+  const ref = step.ref.slice(at + 1);
+  const claims = [];
+  const tag = /^v(\d+)(?:\.(\d+))?(?:\.\d+)?$/.exec(ref);
   if (tag) {
-    return { own: false, major: Number(tag[1]), minor: tag[2] === undefined ? null : Number(tag[2]) };
+    claims.push({ major: Number(tag[1]), minor: tag[2] === undefined ? null : Number(tag[2]) });
   }
   const named = releaseOf(/[ \t]#(.*)$/.exec(wf.lines[step.line])?.[1] ?? "");
-  return { own: false, major: named?.major ?? null, minor: named?.minor ?? null };
+  if (named) {
+    claims.push(named);
+  }
+  return {
+    own: false,
+    known: knownRelease(ref),
+    claimsOld: claims.some(beforeConfigSource),
+    claims1x: claims.some((claim) => claim.major < 2),
+  };
 }
+
+/** Whether release `{ major, minor }` predates `config-source` (1.4.0); a major-only `v1` doesn't say. */
+const beforeConfigSource = ({ major, minor }) => major < 1 || (major === 1 && minor !== null && minor < 4);
 
 /**
  * The config a ci-kit plan or result step reads, from its `config-source` input as `stepInput`
- * found it: `{ source, uncertain, why }`.
+ * found it: `{ source, uncertain, why, verified }`. `verified` is whether the pin's release is
+ * known (ci-kit's own action, or a release's commit), not only claimed.
  *
  * - A literal `base` or `workspace` is the source, on a release that has the input: one before
- *   1.4.0 ignores it and reads the pull request's own config (`workspace`, `why: "old"`).
+ *   1.4.0 ignores it and reads the pull request's own config (`workspace`, `why: "old"`). A known
+ *   release decides that; on a commit that is no known release, a claim of one before 1.4.0 does
+ *   too, and no claim can clear it.
  * - An expression, or any other value, is `uncertain`: the runner decides what an expression
  *   gives, and the action refuses a value it doesn't know.
- * - An omitted input is the default of the release the step is pinned to, never this ci-kit's own
- *   default for another release's action: `base` from 2.0.0 and for ci-kit's own `$/<name>`,
- *   `workspace` for a 1.x pin (`why: "pin"`), and `uncertain` for a pin that names no one release
- *   (`why: "pin"`). A checker that read every omitted input as `base` would pass a 1.x workflow
- *   that reads the pull request's own config.
+ * - An omitted input is the default of the release the step runs, never this ci-kit's own default
+ *   for another release's action: `base` for ci-kit's own `$/<name>` and a known 2.x release,
+ *   `workspace` for a known 1.x release or a pin that claims one (`why: "pin"`), and `uncertain`
+ *   otherwise (`why: "pin"`): a comment or a tag that names 2.0.0 is no evidence the commit is
+ *   2.0, and a 1.x commit with that comment reads the pull request's own config.
  */
 function sourceOf(wf, step, found) {
   if (found.uncertain) {
-    return { source: found.value ?? DEFAULT_CONFIG_SOURCE, uncertain: true, why: "input" };
+    return { source: found.value ?? DEFAULT_CONFIG_SOURCE, uncertain: true, why: "input", verified: false };
   }
   const pin = pinRelease(wf, step);
+  const verified = pin.own || pin.known !== null;
+  const old = pin.known ? beforeConfigSource(pin.known) : pin.claimsOld;
   if (found.value !== null) {
     if (!CONFIG_SOURCES.includes(found.value)) {
-      return { source: found.value, uncertain: true, why: "input" };
+      return { source: found.value, uncertain: true, why: "input", verified };
     }
     // `config-source` came with 1.4.0: an older release has no such input and reads the checkout.
-    return pin.major === 1 && pin.minor !== null && pin.minor < 4
-      ? { source: "workspace", uncertain: false, why: "old" }
-      : { source: found.value, uncertain: false, why: "input" };
+    return old
+      ? { source: "workspace", uncertain: false, why: "old", verified }
+      : { source: found.value, uncertain: false, why: "input", verified };
   }
-  if (pin.own || (pin.major !== null && pin.major >= 2)) {
-    return { source: DEFAULT_CONFIG_SOURCE, uncertain: false, why: "default" };
+  if (pin.own || pin.known?.major >= 2) {
+    return { source: DEFAULT_CONFIG_SOURCE, uncertain: false, why: "default", verified };
   }
-  return pin.major === null
-    ? { source: DEFAULT_CONFIG_SOURCE, uncertain: true, why: "pin" }
-    : {
-        source: "workspace",
-        uncertain: false,
-        why: pin.minor !== null && pin.minor < 4 && pin.major === 1 ? "old" : "pin",
-      };
+  if (pin.known || pin.claims1x) {
+    return { source: "workspace", uncertain: false, why: old ? "old" : "pin", verified };
+  }
+  return { source: DEFAULT_CONFIG_SOURCE, uncertain: true, why: "pin", verified };
 }
 
 /**
@@ -802,6 +837,7 @@ function configSourcesOf(wf, job, name) {
     source: DEFAULT_CONFIG_SOURCE,
     uncertain: true,
     why: "step",
+    verified: false,
   }));
   return [...read, ...unread].sort((a, b) => a.line - b.line);
 }
@@ -912,8 +948,9 @@ function unreadCiKitSteps(wf, job, name) {
 
 /**
  * The `config-source` the ci-kit `name` steps (`plan`, `result`) of job `jobId` read, as
- * `{ source, uncertain, why }` (sourceOf: `uncertain` when ci-kit can't read the input with certainty, or
- * can't tell which release's default an omitted one takes; `why: "pin"` when the pin decided it), or null
+ * `{ source, uncertain, why, verified }` (sourceOf: `uncertain` when ci-kit can't read the input with certainty, or
+ * can't tell which release's default an omitted one takes; `why: "pin"` when the pin decided it; `verified`
+ * when the pin is ci-kit's own action or a known release's commit, not only a claimed one), or null
  * when the job has no such step. With more than one step, the one configSourceOf picks: any step
  * that reads the pull request's config makes the job read it.
  */
@@ -924,7 +961,7 @@ export function stepConfigSource(text, jobId, name) {
     wf.jobs.find((job) => job.id === jobId),
     name
   );
-  return found && { source: found.source, uncertain: found.uncertain, why: found.why };
+  return found && { source: found.source, uncertain: found.uncertain, why: found.why, verified: found.verified };
 }
 
 /**

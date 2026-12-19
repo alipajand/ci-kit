@@ -137,14 +137,20 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
       : source.uncertain
         ? warn(
             source.why === "pin"
-              ? "the plan step gives no config-source and its pin names no one release, so its default isn't known (1.x " +
+              ? "the plan step gives no config-source and its pin is no release ci-kit knows by its commit (a comment or a " +
+                  "tag only claims one), so its default isn't known (1.x " +
                   "reads the pull request's own config): set config-source: base (docs/guides/trusted-config.md)"
               : source.why === "step"
                 ? "ci-kit can't read the plan step, so it can't tell which config it reads: write the step as plain block YAML"
                 : "ci-kit can't read the plan step's config-source with certainty: write it as a plain `config-source: base`"
           )
         : source.source === "base"
-          ? pass("the plan step reads the config from the base")
+          ? pass(
+              source.verified
+                ? "the plan step reads the config from the base"
+                : "the plan step's config-source: base reads the config from the base on every release since 1.4.0; its " +
+                    "pin is no release ci-kit knows by its commit, so that release isn't confirmed"
+            )
           : warn(
               source.why === "old"
                 ? "the plan step is pinned to a release before 1.4.0, which has no config-source input and reads the pull " +
