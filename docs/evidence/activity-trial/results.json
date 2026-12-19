@@ -1,0 +1,482 @@
+{
+  "recorded": "2026-12-11",
+  "repository": "alipajand/ci-kit",
+  "repositoryAgeDays": 20,
+  "tokenKind": "a user token (gh auth token)",
+  "cases": {
+    "unfiltered": {
+      "status": "complete",
+      "reason": null,
+      "entries": 742,
+      "unrecognized": 0,
+      "equalSecondNeighbours": 32,
+      "types": {
+        "push": 480,
+        "force_push": 1,
+        "branch_creation": 90,
+        "branch_deletion": 87,
+        "pr_merge": 84
+      },
+      "newestAgeDays": 0,
+      "oldestAgeDays": 20,
+      "oldestAfterRepositoryCreationDays": 0,
+      "refs": 88
+    },
+    "filteredMain": {
+      "status": "complete",
+      "reason": null,
+      "entries": 89,
+      "unrecognized": 0,
+      "equalSecondNeighbours": 0,
+      "types": {
+        "push": 3,
+        "force_push": 1,
+        "branch_creation": 1,
+        "pr_merge": 84
+      },
+      "newestAgeDays": 4,
+      "oldestAgeDays": 20,
+      "oldestAfterRepositoryCreationDays": 0,
+      "everyFilteredEntryInUnfiltered": true,
+      "sameEntriesAsUnfilteredForTheRef": true
+    },
+    "deletedBranches": {
+      "count": 85,
+      "sampled": [
+        {
+          "status": "complete",
+          "sequenceOldestFirst": [
+            "branch_creation",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "branch_deletion"
+          ],
+          "sameEntriesAsUnfilteredForTheRef": true,
+          "oldestIsCreation": true
+        },
+        {
+          "status": "complete",
+          "sequenceOldestFirst": [
+            "branch_creation",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "branch_deletion"
+          ],
+          "sameEntriesAsUnfilteredForTheRef": true,
+          "oldestIsCreation": true
+        },
+        {
+          "status": "complete",
+          "sequenceOldestFirst": [
+            "branch_creation",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "push",
+            "branch_deletion",
+            "branch_creation",
+            "branch_deletion"
+          ],
+          "sameEntriesAsUnfilteredForTheRef": true,
+          "oldestIsCreation": true
+        },
+        {
+          "status": "complete",
+          "sequenceOldestFirst": [
+            "branch_creation",
+            "branch_deletion"
+          ],
+          "sameEntriesAsUnfilteredForTheRef": true,
+          "oldestIsCreation": true
+        },
+        {
+          "status": "complete",
+          "sequenceOldestFirst": [
+            "branch_creation",
+            "push",
+            "branch_deletion"
+          ],
+          "sameEntriesAsUnfilteredForTheRef": true,
+          "oldestIsCreation": true
+        }
+      ]
+    },
+    "neverUsedRef": {
+      "status": "complete",
+      "entries": 0
+    },
+    "smallPages": [
+      {
+        "items": 2,
+        "next": true,
+        "cursorKey": [
+          "after"
+        ]
+      },
+      {
+        "items": 2,
+        "next": true,
+        "cursorKey": [
+          "after"
+        ]
+      },
+      {
+        "items": 2,
+        "next": true,
+        "cursorKey": [
+          "after"
+        ]
+      },
+      {
+        "items": 2,
+        "next": true,
+        "cursorKey": [
+          "after"
+        ]
+      }
+    ],
+    "listAllUnfiltered": {
+      "complete": true,
+      "pages": 8,
+      "reason": null,
+      "items": 742
+    },
+    "errors": {
+      "unknownActivityTypeFilter": 200,
+      "missingRepository": 404
+    },
+    "headCheckMain": {
+      "status": "complete",
+      "reason": null
+    },
+    "mergedTimelines": [
+      {
+        "timeline": "complete",
+        "unrecognized": [],
+        "intervals": "complete",
+        "intervalCount": 1,
+        "draftHistory": "complete",
+        "opening": "draft",
+        "mergedAndClosedSameSecond": true
+      },
+      {
+        "timeline": "complete",
+        "unrecognized": [],
+        "intervals": "complete",
+        "intervalCount": 1,
+        "draftHistory": "complete",
+        "opening": "draft",
+        "mergedAndClosedSameSecond": true
+      },
+      {
+        "timeline": "complete",
+        "unrecognized": [],
+        "intervals": "complete",
+        "intervalCount": 1,
+        "draftHistory": "complete",
+        "opening": "draft",
+        "mergedAndClosedSameSecond": true
+      },
+      {
+        "timeline": "complete",
+        "unrecognized": [],
+        "intervals": "complete",
+        "intervalCount": 1,
+        "draftHistory": "complete",
+        "opening": "draft",
+        "mergedAndClosedSameSecond": true
+      },
+      {
+        "timeline": "complete",
+        "unrecognized": [],
+        "intervals": "complete",
+        "intervalCount": 1,
+        "draftHistory": "complete",
+        "opening": "draft",
+        "mergedAndClosedSameSecond": true
+      }
+    ],
+    "pullsForDeletedHead": {
+      "status": "complete",
+      "reason": null,
+      "pulls": 1
+    }
+  },
+  "requests": [
+    {
+      "path": "/repos/alipajand/ci-kit",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 42,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 89,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 10,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 7,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 10,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 2,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 3,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 0,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 2,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 2,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 2,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 2,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 100,
+      "next": true
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200,
+      "items": 42,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/activity",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit-does-not-exist/activity",
+      "status": 404
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/git/ref/heads/<branch>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls",
+      "status": 200,
+      "items": 85,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>/timeline",
+      "status": 200,
+      "items": 19,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>/timeline",
+      "status": 200,
+      "items": 20,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>/timeline",
+      "status": 200,
+      "items": 9,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>/timeline",
+      "status": 200,
+      "items": 12,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/issues/<number>/timeline",
+      "status": 200,
+      "items": 59,
+      "next": false
+    },
+    {
+      "path": "/repos/alipajand/ci-kit",
+      "status": 200
+    },
+    {
+      "path": "/repos/alipajand/ci-kit/pulls",
+      "status": 200,
+      "items": 1,
+      "next": false
+    }
+  ]
+}

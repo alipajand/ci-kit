@@ -1,0 +1,136 @@
+{
+  "version": "ci-kit.contribution/v1",
+  "repository": {
+    "name": "acme/app",
+    "id": 42
+  },
+  "base": {
+    "ref": "main",
+    "sha": "8bd7dce4de66116549ffeef758ef41820a0d3f44"
+  },
+  "ciKit": {
+    "version": "<ci-kit version>",
+    "commit": null
+  },
+  "taxonomy": {
+    "version": "ci-kit.agent-taxonomy/v1",
+    "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+  },
+  "policies": [
+    {
+      "kind": "agent-grants",
+      "path": ".github/ci-kit-agents.json",
+      "source": "base",
+      "digest": "sha256:ecac8d474c315641d5b418fd01a01937deda87a7ff3eb5d4c3dbcc0c65e54a05"
+    },
+    {
+      "kind": "config",
+      "path": ".github/ci-kit.json",
+      "source": "base",
+      "digest": "sha256:768735d86ca2f4a85135218e52b99d622386e100d4909e0424b166cb67012d00"
+    },
+    {
+      "kind": "codeowners",
+      "path": ".github/CODEOWNERS",
+      "source": "base",
+      "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
+    }
+  ],
+  "agent": {
+    "identity": {
+      "type": "user",
+      "id": 1234567,
+      "authenticated": true
+    },
+    "attribution": []
+  },
+  "capabilities": [
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "draft.local",
+      "decision": "allow",
+      "digest": "sha256:de5d33c280a1d15a853b2d9f8b5c999bff3516c0860a527c0ed310a0f3b6623a"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "branch.push-draft",
+      "decision": "allow",
+      "digest": "sha256:6412a3fccd0bc7ca9e36caebf7d1f9a56d416b1d8502291bb626b7366a8112ea"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "pr.open-draft",
+      "decision": "allow",
+      "digest": "sha256:b31e827957aee9ba47616139a8522c3a07b39249ee2f5ea36b6ed67d9cafa0e1"
+    }
+  ],
+  "task": {
+    "issue": {
+      "number": 27
+    },
+    "kind": "database-migration",
+    "scope": [
+      "db/migrations/**"
+    ],
+    "branch": "agent/database-migration"
+  },
+  "affected": {
+    "workspaces": [],
+    "components": [],
+    "uncertain": false
+  },
+  "exclusions": [
+    "**/action.yaml",
+    "**/action.yml",
+    "**/agent.md",
+    "**/agents.md",
+    "**/claude.local.md",
+    "**/claude.md",
+    "**/gemini.md"
+  ],
+  "verification": {
+    "required": {
+      "mode": "full",
+      "basis": "full",
+      "jobs": [
+        "db",
+        "docs",
+        "infra",
+        "test"
+      ],
+      "alwaysRun": [],
+      "kindFloor": "full"
+    },
+    "evidence": [],
+    "recomputation": "not-active"
+  },
+  "review": {
+    "required": [
+      {
+        "path": "db/migrations/**",
+        "owners": [
+          "@acme/docs",
+          "@acme/maintainers",
+          "@acme/platform"
+        ]
+      }
+    ],
+    "independent": {
+      "required": true,
+      "excluded": [
+        "author",
+        "known-agents",
+        "dispatcher"
+      ]
+    },
+    "ownerReview": null,
+    "policyChange": false
+  },
+  "plan": {
+    "provenance": "agent",
+    "steps": []
+  },
+  "findings": [],
+  "drafts": [],
+  "digest": "sha256:df92f7410dc4a1d3472740a0e9917e9fee6aa22e2a8a374a5e774c947caf5d6b"
+}

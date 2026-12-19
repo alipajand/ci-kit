@@ -185,9 +185,25 @@
         }
       },
       "default": { "ignore": {} }
+    },
+    "migrationDirectories": {
+      "description": "Directories that hold database migrations: what an agent contribution of the kind database-migration may change (ci-kit agent plan). Empty, the kind changes nothing.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/directory" },
+      "default": []
+    },
+    "adrDirectory": {
+      "description": "The directory that holds architecture decision records: what an agent contribution of the kind adr may change (ci-kit agent plan). null, the kind changes nothing.",
+      "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/directory" }],
+      "default": null
     }
   },
   "$defs": {
+    "directory": {
+      "description": "A directory inside the repository: plain segments of letters, digits, _, . and -, none of them . or .., and no glob.",
+      "type": "string",
+      "pattern": "^(?!\\.\\.?(?:/|$))[A-Za-z0-9_.-]+(?:/(?!\\.\\.?(?:/|$))[A-Za-z0-9_.-]+)*$"
+    },
     "nonEmptyString": { "type": "string", "minLength": 1 },
     "stringList": { "type": "array", "items": { "$ref": "#/$defs/nonEmptyString" } },
     "globList": {

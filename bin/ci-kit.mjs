@@ -49,13 +49,16 @@
  *                          [--base <rev> --head <rev>] [--path <path>]... [--branch <name>] [--pull-request <n>]
  *                          [--issue <n>] [--artifact <file>] [--config <path>] [--root <dir>] [--json]
  *                                     (GITHUB_TOKEN; read-only: decides, never writes; R15)
+ *   ci-kit mcp [--root <dir>]
+ *                                     (an MCP server on stdin and stdout: read-only tools, R17)
  *   ci-kit verify [--config <path>] [--run-id <id>] [--check-name <name>] [--app-id <id>]
  *                 [--approve-policy <pr> --head-sha <sha>] [--no-check]
  *                                     (GITHUB_REPOSITORY, GITHUB_TOKEN, a workflow_run event)
  */
 
 import { resolve } from "node:path";
-import { runAgent } from "../src/agent/command.mjs";
+import { agentFailureDocument, runAgent } from "../src/agent/command.mjs";
+import { governanceChecks } from "../src/agent/governance.mjs";
 import {
   runDiscover,
   runLint,
@@ -68,7 +71,7 @@ import {
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
 import { DEFAULT_CONFIG_SOURCE } from "../src/config-source.mjs";
-import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
+import { CLI_USAGE, EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDiff } from "../src/diff.mjs";
 import { runDiagnose } from "../src/diagnose.mjs";
 import { runDoctor } from "../src/doctor.mjs";
@@ -76,6 +79,7 @@ import { runExplain } from "../src/explain.mjs";
 import { runGenerate } from "../src/generate.mjs";
 import { errorText, escapeData, eventPayload } from "../src/github.mjs";
 import { runInit } from "../src/init.mjs";
+import { runMcp } from "../src/mcp/server.mjs";
 import { runMigrate } from "../src/migrate.mjs";
 import { runPolicy } from "../src/policy.mjs";
 import { isReleaseTag } from "../src/release.mjs";
@@ -83,12 +87,7 @@ import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 import { runVerifyEvidence } from "../src/verify-evidence.mjs";
 
-const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
-  "[--config-source base|workspace] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
-  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
-  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
-  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
+const USAGE = CLI_USAGE;
 
 /** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
@@ -114,7 +113,8 @@ const CONVENTION_COMMANDS = {
   diagnose: runDiagnose,
   migrate: runMigrate,
   upgrade: runUpgrade,
-  policy: runPolicy,
+  // The CLI adds R15's agent governance checks; the policy action doesn't (no action reaches src/agent/).
+  policy: (options) => runPolicy({ ...options, governance: governanceChecks }),
   "verify-evidence": runVerifyEvidence,
   agent: runAgent,
 };
@@ -157,7 +157,9 @@ const FAILURE_DOCUMENT = {
   migrate: (args, message) => ({ config: configArgument(args), dryRun: args.includes("--dry-run"), error: message }),
   policy: (_args, message) => ({ checks: [], failed: 0, unknown: 0, error: message }),
   "verify-evidence": (_args, message) => ({ evidence: null, problems: [{ check: "read", message }] }),
-  agent: (_args, message) => ({ command: "authorize", authorization: null, notes: [], error: message }),
+  // `agent check`, `agent plan` and `agent findings import` print their own contracts, whose
+  // versions replace this one: the spread puts the document's own `version` last.
+  agent: (args, message) => agentFailureDocument(args, message),
   upgrade: (args, message) => ({
     dryRun: args.includes("--dry-run"),
     // upgrade checks --to before anything that can throw; the fallback only keeps the shape.
@@ -199,6 +201,11 @@ async function main(argv) {
     // `ci-kit verify <evidence.json> --repo <owner/name> --sha <sha>` (#26): a file argument is
     // saved run evidence. The protected verifier takes options only, so it never sees one.
     return runConvention("verify-evidence", args);
+  }
+  switch (command) {
+    // Before the shared options below: the MCP server parses its own, strictly (src/cli.mjs).
+    case "mcp":
+      return runMcp({ argv: args, root: process.cwd() });
   }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);

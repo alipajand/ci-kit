@@ -89,6 +89,7 @@
       "manager": "go"
     }
   ],
+  "testDirectories": [],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",

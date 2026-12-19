@@ -1,0 +1,134 @@
+{
+  "version": "ci-kit.contribution/v1",
+  "repository": {
+    "name": "acme/app",
+    "id": 42
+  },
+  "base": {
+    "ref": "main",
+    "sha": "8bd7dce4de66116549ffeef758ef41820a0d3f44"
+  },
+  "ciKit": {
+    "version": "<ci-kit version>",
+    "commit": null
+  },
+  "taxonomy": {
+    "version": "ci-kit.agent-taxonomy/v1",
+    "digest": "sha256:b06504123ac4c405e0793b150052ec2c6cb4d821b5023557c45a9d626451349f"
+  },
+  "policies": [
+    {
+      "kind": "agent-grants",
+      "path": ".github/ci-kit-agents.json",
+      "source": "base",
+      "digest": "sha256:7399778db1124ac26bf95a39b8c2f4b776d8007c581da21d6ba9c9ec25d39b23"
+    },
+    {
+      "kind": "config",
+      "path": ".github/ci-kit.json",
+      "source": "base",
+      "digest": "sha256:768735d86ca2f4a85135218e52b99d622386e100d4909e0424b166cb67012d00"
+    },
+    {
+      "kind": "codeowners",
+      "path": ".github/CODEOWNERS",
+      "source": "base",
+      "digest": "sha256:cf2ddc0a83c09dd18ee8104cb1a92ad9e5a1406e85db2bf2bf4fdd165f8d132d"
+    }
+  ],
+  "agent": {
+    "identity": {
+      "type": "user",
+      "id": 1234567,
+      "authenticated": true
+    },
+    "attribution": []
+  },
+  "capabilities": [
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "draft.local",
+      "decision": "allow",
+      "digest": "sha256:25a5854a088852c2e5e2df667bc5599338f130a2bfea12bc5a5c111e9d1dbb29"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "branch.push-draft",
+      "decision": "allow",
+      "digest": "sha256:9e7b5df6456327cc21b7b935db21c4e5bfd17bde42c41382604c0e5f75373e67"
+    },
+    {
+      "contract": "ci-kit.authorization/v1",
+      "action": "pr.open-draft",
+      "decision": "allow",
+      "digest": "sha256:c0cbd167c99cdf1803d798b3acfcc9a8b987e89ff26d4d1f1c337414d2798e09"
+    }
+  ],
+  "task": {
+    "issue": {
+      "number": 27
+    },
+    "kind": "tests",
+    "scope": [
+      "test/**"
+    ],
+    "branch": "agent/tests"
+  },
+  "affected": {
+    "workspaces": [],
+    "components": [],
+    "uncertain": false
+  },
+  "exclusions": [
+    "**/action.yaml",
+    "**/action.yml",
+    "**/agent.md",
+    "**/agents.md",
+    "**/claude.local.md",
+    "**/claude.md",
+    "**/gemini.md"
+  ],
+  "verification": {
+    "required": {
+      "mode": "impact",
+      "basis": "proven",
+      "jobs": [
+        "docs",
+        "test"
+      ],
+      "alwaysRun": [],
+      "kindFloor": "plan"
+    },
+    "evidence": [],
+    "recomputation": "not-active"
+  },
+  "review": {
+    "required": [
+      {
+        "path": "test/**",
+        "owners": [
+          "@acme/docs",
+          "@acme/maintainers",
+          "@acme/platform"
+        ]
+      }
+    ],
+    "independent": {
+      "required": true,
+      "excluded": [
+        "author",
+        "known-agents",
+        "dispatcher"
+      ]
+    },
+    "ownerReview": null,
+    "policyChange": false
+  },
+  "plan": {
+    "provenance": "agent",
+    "steps": []
+  },
+  "findings": [],
+  "drafts": [],
+  "digest": "sha256:66b853f1031c4260797f8eea480e9c4f799350d09976027beca7160bfbdb6367"
+}

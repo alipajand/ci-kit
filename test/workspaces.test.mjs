@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { listTreeDirs, readBlobAtCommit } from "../src/github.mjs";
 import { mergeWorkspaces, ownersOf, readWorkspacesAtCommit, scanWorkspaces } from "../src/workspaces.mjs";
@@ -23,6 +26,28 @@ describe("workspaces", () => {
     assert.match(readBlobAtCommit(root, base, "apps/api/package.json"), /"name": ?"api"/);
     assert.throws(() => listTreeDirs(root, "f".repeat(40), "apps"), /isn't in the clone/);
     assert.throws(() => readBlobAtCommit(root, "HEAD", "x"), /isn't a full SHA/);
+  });
+
+  it("refuses a directory whose tree object the clone lacks, instead of listing it as empty (#140 review)", () => {
+    const { root, base } = pullRequestCheckout({ "docs/note.md": "x\n" });
+    const oid = execFileSync("git", ["rev-parse", `${base}:apps/api`], { cwd: root, encoding: "utf8" }).trim();
+    rmSync(join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    assert.throws(() => listTreeDirs(root, base, "apps/api"), /git couldn't list apps\/api/);
+    // Its parent is still read, and a path that isn't there is still absent.
+    assert.deepEqual(listTreeDirs(root, base, "apps"), ["api", "web", "worker"]);
+    assert.deepEqual(listTreeDirs(root, base, "apps/none"), []);
+  });
+
+  it("lists a directory given as ./dir or dir/ as git names it, and refuses one above the root (#140 review)", () => {
+    const { root, base } = pullRequestCheckout({ "docs/note.md": "x\n" });
+    assert.deepEqual(listTreeDirs(root, base, "./apps"), ["api", "web", "worker"]);
+    assert.deepEqual(listTreeDirs(root, base, "apps/"), ["api", "web", "worker"]);
+    assert.ok(listTreeDirs(root, base, ".").includes("packages"));
+    assert.deepEqual(
+      readWorkspacesAtCommit(root, base, ["./apps/*"]),
+      readWorkspacesAtCommit(root, base, ["apps/*"]).map((ws) => ({ ...ws, dir: `./${ws.dir}` }))
+    );
+    assert.throws(() => listTreeDirs(root, base, "../outside"), /isn't inside the repository/);
   });
 
   it("merges graphs: both names of a directory, the union of the dependencies", () => {

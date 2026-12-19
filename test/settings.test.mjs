@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -463,6 +463,35 @@ describe("settings", () => {
     // An error GitHub places on no line may be about a policy file's line.
     assert.equal(statusOf(at(".github/CODEOWNERS", "* @a\n", [{ kind: "Unknown owner" }]), "codeowners"), "unknown");
     assert.equal(statusOf(at(".github/CODEOWNERS", "* @a\n", [{ line: "1" }]), "codeowners"), "unknown");
+  });
+
+  // #134 review: a refused checkout read is reported through the settings document, with or
+  // without --check, never as an uncaught error.
+  it("reports a linked workflow as a refusal in its JSON document", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-settings-"));
+    const outside = mkdtempSync(join(tmpdir(), "ci-kit-settings-out-"));
+    t.after(() => [root, outside].forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(join(root, ".github/ci-kit.json"), JSON.stringify(JOBS));
+    writeFileSync(join(outside, "ci.yml"), "on: pull_request\njobs:\n  result:\n    name: CI result\n");
+    symlinkSync(join(outside, "ci.yml"), join(root, ".github/workflows/ci.yml"));
+    for (const check of [undefined, "CI result"]) {
+      const output = [];
+      const code = await runSettings({
+        root,
+        repository: "o/r",
+        branch: "main",
+        get: fakeApi(GOOD).get,
+        out: (line) => output.push(line),
+        json: true,
+        check,
+      });
+      assert.equal(code, 2, String(check));
+      const document = JSON.parse(output.join("\n"));
+      assert.equal(document.version, "ci-kit.settings/v1");
+      assert.equal(document.ok, false);
+      assert.match(document.error, /symbolic link/);
+    }
   });
 
   it("normalizes the config and workflow paths, and refuses a workflow that isn't a plain path", async () => {

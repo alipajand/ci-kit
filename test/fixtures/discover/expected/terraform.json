@@ -94,6 +94,7 @@
       "manager": "tofu"
     }
   ],
+  "testDirectories": [],
   "workflows": [],
   "config": {
     "path": ".github/ci-kit.json",

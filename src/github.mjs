@@ -5,6 +5,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { outputFileText, plainText } from "./encode.mjs";
 
@@ -562,6 +563,13 @@ export function listTreeFiles(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
+/** The names of the submodules directly in `dir` at commit `sha`, or [] when there is no such directory. */
+export function listTreeSubmodules(root, sha, dir) {
+  return listTree(root, sha, dir)
+    .filter((entry) => entry.type === "commit")
+    .map((entry) => entry.name);
+}
+
 /** The names of the symbolic links directly in `dir` at commit `sha`, or [] when there is no such directory. */
 export function listTreeLinks(root, sha, dir) {
   return listTree(root, sha, dir)
@@ -569,11 +577,26 @@ export function listTreeLinks(root, sha, dir) {
     .map((entry) => entry.name);
 }
 
-function listTree(root, sha, dir) {
+function listTree(root, sha, given) {
   requireCommit(root, sha);
+  // git names a tree entry without a leading `./` or a trailing `/`, so the directory is compared
+  // in that form: `./apps` is `apps`, as `sha:./apps` was (#140 review). A path above the root throws.
+  const normal = posix.normalize(given || ".").replace(/\/+$/, "");
+  if (normal === ".." || normal.startsWith("../")) {
+    throw new Error(`refusing ${given}: it isn't inside the repository`);
+  }
+  const dir = normal === "." ? "" : normal;
   const tree = dir ? `${sha}:${dir}` : `${sha}^{tree}`;
-  if (gitRead(root, ["cat-file", "-e", tree]).status !== 0) {
-    return [];
+  if (dir) {
+    // Absent only when its parent tree, read whole, has no entry for it: a tree object the clone
+    // lacks (a partial clone whose fetch failed) throws instead of listing as empty (#140 review).
+    const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", dir]);
+    if (entry.status !== 0) {
+      throw new Error(`git couldn't list ${dir} at ${sha.slice(0, 9)}`);
+    }
+    if (!entry.stdout.split("\0").some((line) => line.endsWith(`\t${dir}`))) {
+      return [];
+    }
   }
   const listed = gitRead(root, ["ls-tree", "-z", tree]);
   if (listed.status !== 0) {
@@ -620,14 +643,52 @@ export function pathAtCommit(root, sha, path) {
   return { kind, files: files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
 }
 
-/** The text of `path` at commit `sha`, or null when the commit has no such file. */
-export function readBlobAtCommit(root, sha, path) {
+/**
+ * The refusal of an entry at a path that isn't a regular file (a symbolic link, a submodule, a
+ * directory): a confirmed answer about the commit, not a failed read, so `notAFile` is set for a
+ * caller that reports the two apart (`ci-kit diff`, `release verify`).
+ */
+const notAFile = (message) => Object.assign(new Error(message), { notAFile: true });
+
+/**
+ * The text of `path` at commit `sha`, or null when the commit has no such file. A symbolic link
+ * (mode 120000) or a submodule there throws: its blob is a target path, not the file's text (#106,
+ * P5). With `maxBytes` (below `GIT_READ_BYTES`), a blob larger than that throws before it is read.
+ */
+export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } = {}) {
   requireCommit(root, sha);
-  const object = `${sha}:${path}`;
-  if (gitRead(root, ["cat-file", "-e", object]).status !== 0) {
+  // The tree entry decides first, whether or not its object is in the clone: absent only when the
+  // lookup succeeds and lists nothing, so a submodule whose commit isn't fetched is refused, not
+  // read as no file (#133 review). Literal: a leading ":" or a "*" isn't pathspec magic.
+  const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path]);
+  if (entry.status !== 0) {
+    throw new Error(`git couldn't read the tree of ${sha.slice(0, 9)}`);
+  }
+  if (entry.stdout === "") {
     return null;
   }
-  const blob = gitRead(root, ["cat-file", "blob", object]);
+  const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
+  if (mode === "120000") {
+    throw notAFile(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
+  }
+  if (type !== "blob") {
+    throw notAFile(`${path} at ${sha.slice(0, 9)} isn't a file`);
+  }
+  // An entry git lists in a form it never writes is no answer about the file.
+  if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+    throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
+  }
+  if (maxBytes < GIT_READ_BYTES) {
+    const size = gitRead(root, ["cat-file", "-s", oid]);
+    const bytes = size.status === 0 && /^\d+\n?$/.test(size.stdout) ? Number(size.stdout) : NaN;
+    if (!Number.isSafeInteger(bytes)) {
+      throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+    }
+    if (bytes > maxBytes) {
+      throw new Error(`${path} is larger than ${maxBytes} bytes`);
+    }
+  }
+  const blob = gitRead(root, ["cat-file", "blob", oid]);
   if (blob.status !== 0) {
     throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
   }
@@ -661,8 +722,15 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
       return null;
     }
     const [mode, type, oid] = entry.stdout.split("\t")[0].split(" ");
-    if (type !== "blob" || !/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
-      throw new Error(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+    // A symbolic link's blob is its target path, not the file's text (#106, P5).
+    if (mode === "120000") {
+      throw notAFile(`${path} at ${sha.slice(0, 9)} is a symbolic link, not a file`);
+    }
+    if (type !== "blob") {
+      throw notAFile(`${path} at ${sha.slice(0, 9)} isn't a file (${mode} ${type})`);
+    }
+    if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
+      throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
     }
     const blob = git("cat-file", "blob", oid);
     if (blob.status !== 0) {
@@ -711,8 +779,19 @@ export async function readFileViaApi({ sha, path, repository, token, get = api }
     await get(`/repos/${repository}/commits/${sha}`, token);
     return null;
   }
+  // A directory (a listing) or an entry the API names as something else isn't a file; a file it
+  // won't return inline (too large) is no answer.
+  if (Array.isArray(body) || (typeof body?.type === "string" && body.type !== "file")) {
+    throw notAFile(`the contents API says ${path} at ${sha.slice(0, 9)} isn't a file`);
+  }
   if (body?.type !== "file" || body.encoding !== "base64" || typeof body.content !== "string") {
     throw new Error(`the contents API didn't return ${path} at ${sha.slice(0, 9)} as a base64 file`);
+  }
+  // The contents API follows a symbolic link to a file in the repository and answers with the
+  // target as a "file": an answer for another path is that, and is refused (#133 review). The git
+  // reader refuses the link entry itself; this API can't show it when it reports the asked path.
+  if (body.path !== undefined && body.path !== path) {
+    throw notAFile(`the contents API answered for another path than ${path} at ${sha.slice(0, 9)} (a symbolic link)`);
   }
   const blob = typeof body.sha === "string" && /^[0-9a-f]{40,64}$/.test(body.sha) ? body.sha : "";
   // `bytes` too, for a caller that must check the encoding or the blob id itself (R15's grants).
@@ -1183,19 +1262,25 @@ export async function listAll(
 /**
  * Every item of a list endpoint, 100 per page, for at most `maxPages` pages. `key` names the
  * array in an object answer (`{ total_count, jobs }`). `complete` is false when the last page
- * read was full, so more may exist; `total` is the answer's `total_count`, when it has one.
+ * read was full, so more may exist; `total` is the answer's `total_count`, when every page read
+ * gave the same one, and null otherwise.
  */
 export async function listPages(path, { token, get = api, key = "", maxPages = 30 } = {}) {
   const items = [];
   let total = null;
+  let counted = true;
   for (let page = 1; page <= maxPages; page++) {
     const body = await get(`${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`, token);
     const list = key ? body?.[key] : body;
     if (!Array.isArray(list)) {
       throw new Error(`an unexpected answer from ${path.split("?")[0]}`);
     }
-    if (key && Number.isSafeInteger(body.total_count)) {
-      total = body.total_count;
+    // Every page states its own count, and they agree: a page without one, or with another, leaves
+    // the total unknown, never carried forward from an earlier page (#128 review).
+    if (key) {
+      const stated = Number.isSafeInteger(body.total_count) ? body.total_count : null;
+      counted = counted && stated !== null && (page === 1 || stated === total);
+      total = counted ? stated : null;
     }
     items.push(...list);
     if (list.length < 100) {

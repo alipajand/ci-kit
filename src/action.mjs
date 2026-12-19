@@ -14,7 +14,8 @@ export function runAction(command) {
   const run = async () => {
     switch (command) {
       case "plan":
-        return runPlan({ root, configPath, configSource, token, payload: eventPayload() });
+        // The actions read the head's graph from its commit, never the working tree (#106, P1).
+        return runPlan({ root, configPath, configSource, token, payload: eventPayload(), headSource: "commit" });
       case "result":
         return runResult({
           root,
@@ -29,6 +30,7 @@ export function runAction(command) {
           runEvidence: input("run-evidence", "off"),
           runEvidencePath: input("run-evidence-path", ""),
           payload: eventPayload(),
+          headSource: "commit",
         });
       case "merge-conflict":
         return runMergeConflict({ token, fail: input("fail", "true") === "true", payload: eventPayload() });

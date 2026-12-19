@@ -11,6 +11,7 @@ import { ADAPTER_IDS } from "../src/adapters/patterns.mjs";
 import {
   CONFIG_KEYS,
   CONFIG_VERSIONS,
+  DIRECTORY,
   MISSING_VERSION,
   normalizeConfig,
   normalizeConfigShape,
@@ -157,6 +158,10 @@ describe("config schema", () => {
     assert.equal(CONFIG_VERSIONS.length, 1, "a new config version needs its own schema file");
   });
 
+  it("spells an agent directory with the validator's pattern", () => {
+    assert.equal(CONFIG_SCHEMA.$defs.directory.pattern, DIRECTORY.source.replaceAll("\\/", "/"));
+  });
+
   const valid = {
     "the minimal config": base,
     "the template": readJson("templates/.github/ci-kit.json"),
@@ -187,12 +192,16 @@ describe("config schema", () => {
       release: { jobs: ["e2e"] },
       manual: { event: "workflow_dispatch", jobs: ["e2e"], pinnedSha: false },
       lint: { ignore: { "pin-actions": [".github/workflows/legacy.yml"] } },
+      migrationDirectories: ["db/migrations", "services/api/.migrations"],
+      adrDirectory: "docs/adr",
     },
     "markdownOnly true, empty nested objects": { ...base, markdownOnly: true, manual: {}, release: {}, lint: {} },
     "every off switch": { ...base, markdownOnly: false, remerge: false, mergeQueue: false, manual: false },
     "a merge queue that plans every job": { ...base, mergeQueue: { plan: "full" } },
     "no draft profile": { ...base, draft: false },
     "a draft profile": { ...base, draft: { jobs: ["test"] } },
+    "no agent directories": { ...base, migrationDirectories: [], adrDirectory: null },
+    "a migration directory at the root's child": { ...base, migrationDirectories: ["migrations"], adrDirectory: "adr" },
   };
   for (const [name, config] of Object.entries(valid)) {
     it(`accepts ${name}, and refuses it without a version`, () => {
@@ -286,6 +295,25 @@ describe("config schema", () => {
     { ...base, mergeQueue: { plan: "markdown" } },
     { ...base, mergeQueue: { plan: "impact", typo: 1 } },
     { ...base, draft: true },
+    // Agent directories: plain directories inside the repository, never a glob, `.` or `..`.
+    { ...base, migrationDirectories: "db/migrations" },
+    { ...base, migrationDirectories: null },
+    { ...base, migrationDirectories: [""] },
+    { ...base, migrationDirectories: ["db/**"] },
+    { ...base, migrationDirectories: ["db/migrations/"] },
+    { ...base, migrationDirectories: ["/db"] },
+    { ...base, migrationDirectories: ["../db"] },
+    { ...base, migrationDirectories: ["db/./migrations"] },
+    { ...base, migrationDirectories: ["."] },
+    { ...base, migrationDirectories: ["db\\migrations"] },
+    { ...base, migrationDirectories: ["db migrations"] },
+    { ...base, migrationDirectories: [1] },
+    { ...base, adrDirectory: "" },
+    { ...base, adrDirectory: [] },
+    { ...base, adrDirectory: ["docs/adr"] },
+    { ...base, adrDirectory: "docs/*" },
+    { ...base, adrDirectory: ".." },
+    { ...base, adrDirectory: false },
     { ...base, draft: null },
     { ...base, draft: [] },
     { ...base, draft: {} },

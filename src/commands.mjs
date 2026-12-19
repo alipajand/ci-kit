@@ -5,10 +5,10 @@
  * require every job).
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
-import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath, workflowPath } from "./config.mjs";
 import { DEFAULT_CONFIG_SOURCE, describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
@@ -43,6 +43,7 @@ import { checkMergeConflict } from "./merge-conflict.mjs";
 import { isAgentInstruction, mergeQueuePlan, planJobs } from "./plan.mjs";
 import {
   CHECKS,
+  RELEASE_FILE_BYTES,
   RELEASE_USAGE,
   SIGNERS_PATH,
   isReleaseTag,
@@ -72,8 +73,9 @@ import { assessSettings } from "./settings.mjs";
 import { DEFAULT_CHECK_NAME, printable, verifiedBaseId, verifyRun } from "./verify.mjs";
 import { verifierImplementation } from "./implementation.mjs";
 import { needsList, readWorkflow, unreadableJob } from "./workflow.mjs";
-import { mergeComponentGraphs, readComponentsAtCommit, readComponentsInCheckout } from "./adapters/index.mjs";
-import { mergeWorkspaces, readWorkspaces, readWorkspacesAtCommit } from "./workspaces.mjs";
+import { mergeComponentGraphs, readComponents, readComponentsAtCommit } from "./adapters/index.mjs";
+import { MAX_MANIFEST_BYTES, checkoutReader, commitReader, readCheckoutFile } from "./adapters/reader.mjs";
+import { mergeWorkspaces, readWorkspacesAtCommit, workspacesOf } from "./workspaces.mjs";
 
 const log = (line) => process.stdout.write(`${line}\n`);
 
@@ -182,6 +184,15 @@ function pullRequestRange(root, payload) {
  * `checkConflict: false` skips the merge-conflict lookup (the judge fails a conflict anyway).
  * `configOrigin` is where `config` came from (config-source.mjs): a merge group is planned from
  * its changes only with the base commit's config (`mergeQueuePlan`).
+ *
+ * `headSource` is where the head's graph (its workspace and component manifests) is read from.
+ * `"commit"`, what the plan and result actions pass, reads the checkout's HEAD commit through git
+ * (`commitReader`, with the checkout reader's 1 MiB limit on a file), so nothing in the working
+ * tree (a link, a junction, a FIFO, a file changed or added after the checkout, or one changed
+ * while the plan reads) changes what is read (#106, P1). A checkout with no HEAD commit is read
+ * from the working tree, as before; it has no comparison, so no plan narrows by its graph.
+ * `"checkout"`, the default and what `ci-kit plan` and `ci-kit result` pass, reads the working
+ * tree with the checkout reader, local changes included.
  */
 export async function computePlan({
   root,
@@ -193,6 +204,7 @@ export async function computePlan({
   token,
   checkConflict = true,
   say = log,
+  headSource = "checkout",
 }) {
   let conflict = false;
   if (checkConflict && context.event === "pull_request" && !context.draft) {
@@ -208,9 +220,14 @@ export async function computePlan({
   let changedFiles = null;
   let compared = null;
   let queue = mergeQueuePlan(config, { ...context, configOrigin });
-  let workspaces = readWorkspaces(root, config.workspaces);
+  const checkout = revParse(root, "HEAD");
+  const headReader =
+    headSource === "commit" && checkout
+      ? commitReader(root, checkout, { maxBytes: MAX_MANIFEST_BYTES })
+      : checkoutReader(root);
+  let workspaces = workspacesOf(headReader, config.workspaces);
   const adapters = config.components ?? [];
-  let components = adapters.length > 0 ? readComponentsInCheckout(root, adapters) : { components: [], unknown: [] };
+  let components = adapters.length > 0 ? readComponents(headReader, adapters) : { components: [], unknown: [] };
   if (context.event === "pull_request") {
     const range = pullRequestRange(root, payload);
     compared = { base: range.base, head: range.head };
@@ -249,6 +266,18 @@ export async function computePlan({
     }
   }
 
+  // A submodule the head's discovery listings met is a component ci-kit can't read at a commit:
+  // any change may reach what it holds, so it plans every job (#140 review).
+  const submodules = typeof headReader.submodules === "function" ? headReader.submodules() : [];
+  const unknown = [
+    ...components.unknown,
+    ...submodules.map((path) => ({
+      ecosystem: "submodule",
+      dir: "",
+      manifest: path,
+      reason: "a submodule, which ci-kit doesn't read at a commit",
+    })),
+  ];
   const plan = planJobs(config, {
     event: context.event,
     baseRef: context.baseRef,
@@ -256,14 +285,15 @@ export async function computePlan({
     conflict,
     changedFiles,
     workspaces: [...workspaces, ...components.components],
-    unknown: components.unknown,
+    unknown,
     labels: context.labels,
     untrusted,
     queue,
   });
-  return { plan, changedFiles, compared, checkout: revParse(root, "HEAD") };
+  return { plan, changedFiles, compared, checkout };
 }
 
+/** The plan step. `headSource` is computePlan's: `"commit"` from the action, `"checkout"` from the CLI. */
 export async function runPlan({
   root,
   configPath,
@@ -271,6 +301,7 @@ export async function runPlan({
   token,
   payload,
   env = process.env,
+  headSource = "checkout",
 }) {
   const context = runContext(env, payload);
   const source = await resolveConfig({
@@ -320,6 +351,7 @@ export async function runPlan({
     context,
     payload,
     token,
+    headSource,
   });
   const evidence = evidenceOutputs(
     buildEvidence({ plan, source, context, payload, env, checkout, compared, changedFiles })
@@ -408,6 +440,7 @@ export async function planEvidenceProblems({
   env,
   readAt = readFileAtCommit,
   readJobs = readRunJobs,
+  headSource = "checkout",
 }) {
   const config = source.config;
   const planJob = needs?.[config.planJob];
@@ -453,6 +486,7 @@ export async function planEvidenceProblems({
       token,
       checkConflict: false,
       say: quiet,
+      headSource,
     });
   } catch (error) {
     return { problems: [`the judge couldn't recompute the plan (${error.message})`], lines };
@@ -558,6 +592,7 @@ export async function runResult({
   env = process.env,
   readAt = readFileAtCommit,
   readJobs = readRunJobs,
+  headSource = "checkout",
 }) {
   if (!RUN_EVIDENCE.includes(runEvidence)) {
     throw new Error(`ci-kit: run-evidence must be ${RUN_EVIDENCE.join(" or ")}`);
@@ -617,6 +652,7 @@ export async function runResult({
       env,
       readAt,
       readJobs,
+      headSource,
     });
   }
   if (source.config && runEvidence === "write" && planEvidence === "off") {
@@ -785,11 +821,12 @@ const ROOT_AGENT_FILES = ["AGENTS.md", "AGENT.md", "CLAUDE.md", "GEMINI.md", ".g
  * with an expression is only known at run time, so it gives null: the caller must ask for --check.
  */
 export function resultCheckName(root, config) {
-  const path = join(root, config.workflow);
-  if (!existsSync(path)) {
+  // Read as lint reads a workflow (#106, P3): a link or an oversized file throws.
+  const text = readCheckoutFile(root, workflowPath(config.workflow), { maxBytes: MAX_MANIFEST_BYTES });
+  if (text === null) {
     return config.resultJob;
   }
-  const job = readWorkflow(readFileSync(path, "utf8")).jobs.find((entry) => entry.id === config.resultJob);
+  const job = readWorkflow(text).jobs.find((entry) => entry.id === config.resultJob);
   const name = job?.keys.get("name")?.inline?.replace(/^["']|["']$/g, "");
   if (name?.includes("${{")) {
     return null;
@@ -843,7 +880,14 @@ export async function runSettings({
   } catch {
     return stop("ci-kit settings: the config's workflow isn't a plain path inside the repository.");
   }
-  const expected = check || resultCheckName(root, config);
+  // A refused checkout read (a link, an oversized file) is reported like any other refusal, so
+  // --json still prints its document (#134 review).
+  let expected;
+  try {
+    expected = check || resultCheckName(root, config);
+  } catch (error) {
+    return stop(`ci-kit settings: ${error.message}`);
+  }
   if (!expected) {
     return stop("ci-kit settings: the result job's name is an expression; pass --check with its check name.");
   }
@@ -864,8 +908,14 @@ export async function runSettings({
   const policyPaths = [...new Set([workflowFile, configFile, ...ROOT_AGENT_FILES, ...present])];
   // The report names the workflow, the config and the check from the checkout, so the checkout
   // must hold the branch's copies of them: readSettings reads the branch's, and they're compared.
-  const local = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null);
-  const files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  // Read as lint reads them (#106, P3): absent is null; a link or an oversized file throws.
+  const local = (path) => readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
+  let files;
+  try {
+    files = Object.fromEntries([configFile, workflowFile].map((path) => [path, local(path)]));
+  } catch (error) {
+    return stop(`ci-kit settings: ${error.message}`);
+  }
   const settings = await readSettings({ repository, branch, token, get, files: Object.keys(files) });
   const report = assessSettings(settings, { branch, check: expected, policyPaths, files });
   if (json) {
@@ -1063,7 +1113,10 @@ export async function runRelease({
   } else {
     let pkg;
     try {
-      pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+      // Through the bounded checkout reader (#106, P3): no link, nothing but a regular file, and the
+      // same 16 MiB `release check` reads it with, so a manifest that passed readiness names the
+      // repository here too (#134 review).
+      pkg = JSON.parse(readCheckoutFile(root, "package.json", { maxBytes: RELEASE_FILE_BYTES }) ?? "");
     } catch {
       pkg = undefined;
     }

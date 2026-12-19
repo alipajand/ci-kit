@@ -57,6 +57,8 @@ When a config version 2 exists, it comes with:
 
 A version is dropped only in a major release, and only after at least one minor release that read both it and its successor. The legacy reading (no `version` key) was to go with version 1; [#44](https://github.com/alipajand/ci-kit/issues/44) decided to drop it in 2.0.0 instead, while version 1 itself stays. Every release from 1.4.0 reads both forms, so a repository can add the key on 1.x before it upgrades, and must: with `config-source: base` the default, the pull request that upgrades is planned by the base's config. `ci-kit migrate` adds the key, and `ci-kit upgrade` refuses to move the pins to 2.0 while the config lacks it. As a deprecation (below), 2.0.0 also waits for a 1.x minor release that warns on a config without `version`.
 
+The [upgrade guide](guides/migrating.md) lists the opt-ins by release, walks a legacy config to `"version": 1` and says what 2.0 is planned to change.
+
 ## Deprecations
 
 A key or input that is going away keeps working and warns first. It warns for at least one minor release before a major release removes it, and the CHANGELOG names the release that deprecated it. When a feature has to stop working sooner, for safety, ci-kit keeps accepting the key so the config still loads, ignores it with a warning, and documents why: `remerge` is accepted and ignored since 1.3.2 ([remerge is disabled](../README.md#remerge-is-disabled)).

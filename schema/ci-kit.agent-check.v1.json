@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-check.v1.json",
+  "title": "ci-kit agent check --json, version 1",
+  "description": "An audit of whether an agent-authored pull request stayed inside its grant (R15, src/agent/check.mjs). Optional and read-only: it is not a required check and isn't connected to the protected verifier. Every decision is src/agent/authorize.mjs against the current grants, so it reports whether a change falls within the current grant (withinCurrentGrant), never whether it was authorized when it happened. verdict is allow or not-applicable only with exit 0; deny and unknown exit 1; an invalid grants file exits 3, and one that couldn't be read, or an error ci-kit didn't expect, exits 4. An unknown classification is never not-applicable. With the retention assumptions unestablished, as in production, neither allow nor not-applicable is reachable: the audit ends unknown or deny. Additive changes stay in version 1; a removal or a change of meaning needs version 2.",
+  "type": "object",
+  "required": [
+    "version",
+    "ok",
+    "command",
+    "repository",
+    "pullRequest",
+    "assumptions",
+    "notes",
+    "verdict",
+    "grants",
+    "decisions"
+  ],
+  "properties": {
+    "version": { "const": "ci-kit.agent-check/v1" },
+    "ok": { "description": "True only for allow and not-applicable.", "type": "boolean" },
+    "command": { "const": "check" },
+    "repository": {
+      "type": "object",
+      "required": ["name", "id"],
+      "properties": {
+        "name": { "type": "string" },
+        "id": {
+          "description": "The repository's numeric id the grants were bound to; null when the grants didn't load.",
+          "type": ["integer", "null"]
+        }
+      }
+    },
+    "pullRequest": {
+      "type": "object",
+      "required": ["number"],
+      "properties": { "number": { "type": "integer" } }
+    },
+    "assumptions": {
+      "description": "The retention assumptions the replay ran under (docs/evidence/activity-trial/). Both are false in production: no option sets them. gapFree is A1 (no interior gap in a ref's retained activity), ageUniform is A2 (activity ages out only by age, uniformly across refs).",
+      "type": "object",
+      "required": ["gapFree", "ageUniform"],
+      "properties": {
+        "gapFree": { "type": "boolean" },
+        "ageUniform": { "type": "boolean" }
+      }
+    },
+    "notes": {
+      "description": "Why a read was incomplete or a fact unknown, in plain text, for a person.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "verdict": {
+      "description": "deny when any decision denies; otherwise unknown when any decision is unknown or the pull request couldn't be classified; otherwise allow. allow also needs the head branch's activity shown complete (witness W1, which needs assumption A1) and the grants read at the default branch's current tip, from a branch that is still the repository's default; otherwise a step 6 or step 7 decision is unknown, and so is every decision that would have allowed from grants a newer tip may have changed. not-applicable only when every authenticated identity is a person's, every listing was complete and the branch's listing holds the pull request, a second listing of the branch's pull requests, read after the timelines, holds the same pull requests in the same draft states, the head ref's activity has caught up with the pull request's head, witness W1 shows the head branch's history complete (assumption A1), the grants were read at the default branch's current tip, and no attribution names an agent; otherwise a step 5, 6 or 7 decision says which is missing and the verdict is unknown.",
+      "enum": ["allow", "deny", "unknown", "not-applicable"]
+    },
+    "grants": {
+      "description": "Step 2: the grants as loaded. null only when the audit stopped on an error ci-kit didn't expect (exit 4, with error), before or without reporting them.",
+      "type": ["object", "null"],
+      "required": ["status", "reason", "digest", "source"],
+      "properties": {
+        "status": { "enum": ["loaded", "absent", "invalid", "unreadable"] },
+        "reason": { "type": ["string", "null"] },
+        "digest": { "type": ["string", "null"] },
+        "source": {
+          "type": ["object", "null"],
+          "required": ["commit", "via"],
+          "properties": {
+            "commit": { "type": ["string", "null"] },
+            "via": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "history": {
+      "description": "Step 1: the grants file's trusted history (src/agent/history.mjs), by size only.",
+      "type": "object",
+      "required": ["status", "reason", "versions", "sources", "identities", "conflicts"],
+      "properties": {
+        "status": { "enum": ["complete", "unknown"] },
+        "reason": { "type": ["string", "null"] },
+        "versions": { "type": "integer" },
+        "sources": { "type": "integer" },
+        "identities": { "type": "integer" },
+        "conflicts": { "type": "integer" }
+      }
+    },
+    "classification": {
+      "description": "Step 1: the pull request's classification (src/agent/classify.mjs).",
+      "type": "object",
+      "required": ["classification", "reason", "complete", "attribution"],
+      "properties": {
+        "classification": { "enum": ["agent", "agent-claimed", "not-applicable", "unknown"] },
+        "reason": { "type": "string" },
+        "complete": { "type": "boolean" },
+        "attribution": {
+          "description": "Self-declared attribution: it never authenticates, and only adds scrutiny. claims record where and under which key, never the text.",
+          "type": "object",
+          "required": ["claimed", "claims"],
+          "properties": {
+            "claimed": { "enum": [true, false, "unknown"] },
+            "claims": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["source", "key"],
+                "properties": {
+                  "source": { "enum": ["trailer", "label", "body"] },
+                  "key": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "head": {
+      "type": "object",
+      "required": ["ref", "sha"],
+      "properties": {
+        "ref": { "type": "string" },
+        "sha": { "type": "string" }
+      }
+    },
+    "kind": {
+      "description": "Step 4: the contribution kind, from one ci-kit-kind: body line and one ci-kit/kind: label that agree on a kind the taxonomy knows. deny for a malformed declaration; unknown when the body or labels weren't read, and then every step 6 and step 7 decision that needs the kind is unknown, never a deny.",
+      "type": "object",
+      "required": ["status", "kind", "reason"],
+      "properties": {
+        "status": { "enum": ["complete", "deny", "unknown"] },
+        "kind": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "cumulative": {
+      "description": "Step 7: the cumulative change, evaluated against the current base, which base names. This is the current-base verdict; the landing-base verdict is enforced on the write path, not preserved here. decision is evaluated when an agent push updated the open pull request, and opening when only the opening's own decision applies.",
+      "type": "object",
+      "required": ["base", "basis"],
+      "properties": {
+        "base": {
+          "type": "object",
+          "required": ["ref", "sha"],
+          "properties": {
+            "ref": { "type": "string" },
+            "sha": { "type": ["string", "null"] }
+          }
+        },
+        "basis": { "const": "current-base" },
+        "decision": {
+          "description": "evaluated when the evaluator ran for at least one agent that updated the pull request (its result may still be unknown, as for grants not read at the default branch's tip); opening when no agent push landed while it was open, so the opening's decision stands; absent when step 7 judged nothing.",
+          "enum": ["evaluated", "opening"]
+        }
+      }
+    },
+    "error": {
+      "description": "Present only when the audit stopped on an error ci-kit didn't expect: exit 4, ok false, verdict unknown and no decisions.",
+      "type": "string"
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step", "decision", "reason", "withinCurrentGrant", "authorization"],
+        "properties": {
+          "step": { "enum": [1, 2, 3, 4, 5, 6, 7, 8] },
+          "event": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "enum": ["push", "creation", "opening", "merge", "deletion", "unrecognized", "cumulative", "timeline"]
+              },
+              "entry": { "description": "The activity entry's id.", "type": "integer" },
+              "timelineEvent": {
+                "description": "kind timeline (step 8): the timeline event's id, a ready transition, an approving review, a merge, enabling auto-merge or adding to a merge queue (#126 review).",
+                "type": "integer"
+              },
+              "pull": {
+                "description": "The pull request the decision is about: an opening's, a cumulative change's, or the target of a push's pr.update-draft, whatever outcome the decision has.",
+                "type": "integer"
+              }
+            }
+          },
+          "action": { "type": ["string", "null"] },
+          "kindFrom": {
+            "description": "On a branch.push-draft decision for a push or a creation: where its kind came from. open-pull-requests: the agreed declared kind of the pull requests open on the head when it landed (pull requests that disagree, or one whose declaration wasn't read, make the decision unknown; a malformed one denies). audited-pull-request: no pull request was open then (before the first, or after one closed and before another opened), so the audited pull request's kind stands in, and the decision is conditional on it.",
+            "enum": ["open-pull-requests", "audited-pull-request"]
+          },
+          "actor": {
+            "type": "object",
+            "required": ["role", "entry"],
+            "properties": {
+              "role": { "enum": ["current-agent", "former-agent", "agent-unmatched", "person", "unknown"] },
+              "entry": {
+                "description": "The current grants entry's id, for a current agent.",
+                "type": ["string", "null"]
+              }
+            }
+          },
+          "decision": { "enum": ["allow", "deny", "unknown"] },
+          "reason": { "type": "string" },
+          "withinCurrentGrant": {
+            "description": "true for an allow, false for a deny judged against the current grants, and null for an unknown decision, a deny that isn't the evaluator's judgement of a grant (a malformed kind declaration), or any deny made from grants not read at the default branch's current tip.",
+            "type": ["boolean", "null"]
+          },
+          "authorization": {
+            "description": "The ci-kit.authorization/v1 record (schema/ci-kit.authorization.v1.json) when the evaluator decided; null otherwise, and null for a decision the evaluator allowed but that is unknown because the grants weren't read at the default branch's current tip.",
+            "type": ["object", "null"]
+          }
+        }
+      }
+    }
+  }
+}

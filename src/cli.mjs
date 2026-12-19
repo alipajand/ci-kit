@@ -31,15 +31,14 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { MAX_MANIFEST_BYTES, readCheckoutFile, realPath, samePath } from "./adapters/reader.mjs";
 import { jsonText as encodeJson, plainText } from "./encode.mjs";
 
 export const EXIT = Object.freeze({ ok: 0, findings: 1, usage: 2, config: 3, environment: 4 });
@@ -61,7 +60,9 @@ export const schemaOf = (command) => `ci-kit.${command}.v1.json`;
 
 /**
  * The commands that follow these conventions, in the order the usage line lists them. `writes`
- * marks the ones that take `--dry-run`.
+ * marks the ones that take `--dry-run`: true, or for a command with subcommands the contracts of
+ * the ones that do. A command with more than one `--json` contract lists them in `contracts`, and
+ * the command line each is printed for in `labels`, in the same order.
  */
 export const CONVENTION_COMMANDS = [
   { name: "init", writes: true, summary: "write the starter config and workflow where they're absent" },
@@ -72,8 +73,9 @@ export const CONVENTION_COMMANDS = [
     name: "explain",
     writes: false,
     summary: "say why each planned job runs or is skipped for a change, or for a change to one path",
-    // `explain <path>` prints its own document (#19).
+    // `explain <path>` prints its own document (#19). `labels` name each contract's command line.
     contracts: ["explain", "explain-path"],
+    labels: ["ci-kit explain", "ci-kit explain <path>"],
   },
   { name: "diff", writes: false, summary: "say how the head's config plans a change differently from the base's" },
   { name: "diagnose", writes: false, summary: "say why a run failed, and what to do, from its needs or the jobs API" },
@@ -91,8 +93,21 @@ export const CONVENTION_COMMANDS = [
   },
   {
     name: "agent",
-    writes: false,
-    summary: "authorize: decide whether an agent may take one action, against the trusted grants (R15)",
+    // Only `agent draft` writes (its drafts) and takes `--dry-run`: `writes` names its contract.
+    writes: ["agent-draft"],
+    summary:
+      "authorize: decide whether an agent may take one action; check: audit an agent's pull request (R15); plan: a contribution contract; findings import: tool output as findings (R14); draft: reviewable drafts from a contract; publish: what opening a draft pull request needs, then a refusal (R16)",
+    // `agent check`, `agent plan`, `agent findings import`, `agent draft` and `agent publish` print
+    // their own documents; `labels` name each contract's command line.
+    contracts: ["agent", "agent-check", "agent-plan", "agent-findings", "agent-draft", "agent-publish"],
+    labels: [
+      "ci-kit agent",
+      "ci-kit agent check",
+      "ci-kit agent plan",
+      "ci-kit agent findings import",
+      "ci-kit agent draft",
+      "ci-kit agent publish",
+    ],
   },
 ];
 
@@ -176,7 +191,9 @@ function editScript(a, b) {
   const midB = b.slice(start, endB);
   const middle = [];
   if (midA.length * midB.length > MAX_CELLS || midA.length === 0 || midB.length === 0) {
-    middle.push(...midA.map((line) => ({ op: "-", line })), ...midB.map((line) => ({ op: "+", line })));
+    // One entry at a time: a spread of a large file's lines would pass the engine's argument limit.
+    for (const line of midA) middle.push({ op: "-", line });
+    for (const line of midB) middle.push({ op: "+", line });
   } else {
     // Longest common subsequence, then read back from the start.
     const width = midB.length + 1;
@@ -202,11 +219,11 @@ function editScript(a, b) {
       }
     }
   }
-  return [
-    ...a.slice(0, start).map((line) => ({ op: " ", line })),
-    ...middle,
-    ...a.slice(endA).map((line) => ({ op: " ", line })),
-  ];
+  const script = [];
+  for (let i = 0; i < start; i++) script.push({ op: " ", line: a[i] });
+  for (const entry of middle) script.push(entry);
+  for (let i = endA; i < a.length; i++) script.push({ op: " ", line: a[i] });
+  return script;
 }
 
 /**
@@ -237,7 +254,7 @@ export function unifiedDiff(path, before, after, context = 3) {
     const countA = body.filter((entry) => entry.op !== "+").length;
     const countB = body.filter((entry) => entry.op !== "-").length;
     out.push(`@@ -${countA === 0 ? lineA : lineA + 1},${countA} +${countB === 0 ? lineB : lineB + 1},${countB} @@`);
-    out.push(...body.flatMap(diffLines));
+    for (const entry of body) for (const line of diffLines(entry)) out.push(line);
   }
   return `${out.join("\n")}\n`;
 }
@@ -280,13 +297,21 @@ export function writeTarget(root, path) {
   return join(root, ...segments);
 }
 
-/** The text of `path` under `root`, or null when there is no such file. Other errors throw. */
+/**
+ * The text of `path` under `root`, or null when there is no such file. It reads through the bounded
+ * checkout reader (#106, P3): a symbolic link anywhere on the path, a file that isn't regular (a
+ * FIFO would block the read for good), a file larger than 1 MiB, or one replaced while it is read
+ * throws `EUNSAFE` rather than being read. The writer still re-reads every target through held
+ * directories before it publishes; this bounds what the plan reads.
+ */
 export function readTarget(root, path) {
+  writeTarget(root, path);
   try {
-    return readFileSync(writeTarget(root, path), "utf8");
+    return readCheckoutFile(root, path, { maxBytes: MAX_MANIFEST_BYTES });
   } catch (error) {
+    // A root that isn't there yet (the writer creates it) holds no file.
     if (error.code === "ENOENT") return null;
-    throw error;
+    throw Object.assign(new Error(error.message), { code: error.code ?? "EUNSAFE" });
   }
 }
 
@@ -302,9 +327,13 @@ export function planWrite(root, path, content, { replace = false, expect } = {})
   const current = readTarget(root, path);
   if (expect !== undefined && current !== expect) throw changedError(path);
   if (current === content) return { path, action: "unchanged", diff: "", content, before: current };
+  const action = current === null ? "create" : replace ? "overwrite" : "kept";
+  // Nothing is written that readTarget, and so the next run, would refuse to read (#134 review).
+  if (action !== "kept" && Buffer.byteLength(content, "utf8") > MAX_MANIFEST_BYTES) {
+    throw unsafe(`${printable(path)} would be larger than ${MAX_MANIFEST_BYTES} bytes, which ci-kit won't read back`);
+  }
   const diff = unifiedDiff(path, current, content);
-  if (current === null) return { path, action: "create", diff, content, before: current };
-  return { path, action: replace ? "overwrite" : "kept", diff, content, before: current };
+  return { path, action, diff, content, before: current };
 }
 
 /** The error for a file that changed after it was read: `code` ECHANGED, `path` the file. */
@@ -380,12 +409,12 @@ export function bindsDirectories() {
 function openTree(root, { bound = true, at = () => {} } = {}) {
   let real;
   try {
-    real = realpathSync.native(root);
+    real = realPath(root);
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     // The commands have always created a root that isn't there yet.
     mkdirSync(root, { recursive: true });
-    real = realpathSync.native(root);
+    real = realPath(root);
   }
   const above = [];
   for (let path = real; ; path = dirname(path)) {
@@ -470,7 +499,7 @@ function openTree(root, { bound = true, at = () => {} } = {}) {
     verify();
     let final;
     try {
-      final = realpathSync.native(entry.path);
+      final = realPath(entry.path);
     } catch {
       throw moved(rel);
     }
@@ -486,10 +515,6 @@ function openTree(root, { bound = true, at = () => {} } = {}) {
   };
   return { binds, dir, ref, verify, close };
 }
-
-/** Whether two real paths are the same; Windows and macOS file systems ignore case by default. */
-const samePath = (a, b) =>
-  process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
 
 /** Whether `/proc/self/fd/<fd>` resolves to the directory `fd` holds. */
 function bindsAt(fd) {
@@ -529,7 +554,11 @@ function readIn(tree, path) {
   }
   try {
     if (!sameFile(fstatSync(fd, EXACT), seen)) throw unsafe(`${printable(path)} was replaced while ci-kit read it`);
-    return readFileSync(fd, "utf8");
+    // Bounded as readTarget is, so a file grown since the plan isn't read whole.
+    const bytes = readWhole(fd, MAX_MANIFEST_BYTES + 1);
+    if (bytes.length > MAX_MANIFEST_BYTES)
+      throw unsafe(`${printable(path)} is larger than ${MAX_MANIFEST_BYTES} bytes`);
+    return bytes.toString("utf8");
   } finally {
     closeSync(fd);
   }
@@ -735,6 +764,19 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
     throw Object.assign(error, { published: true });
   }
 }
+
+/**
+ * The top-level usage line `ci-kit` prints for no command or an unknown one (bin/ci-kit.mjs). The
+ * commands without a usage of their own (`lint`, `plan`, `result`, `merge-conflict`, `settings`,
+ * `verify`, `discover`) take the options it lists; docs/CLI-USAGE.md is generated from it and from
+ * each command's own usage (test/cli-reference.mjs).
+ */
+export const CLI_USAGE =
+  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
+  "[--config-source base|workspace] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
+  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
+  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
+  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
 
 /**
  * The usage text of a convention command: its synopsis, then the shared exit codes. Printed to

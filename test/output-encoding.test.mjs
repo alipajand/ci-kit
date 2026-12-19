@@ -139,6 +139,8 @@ const judge = (s, outputs) =>
 /** Characters a terminal, a log viewer or the runner acts on. None may reach a text sink raw. */
 const ACTIVE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /**
  * The workflow commands ci-kit itself writes in these runs (the fixture keeps a disabled key, and
  * without a pull request number the conflict lookup is skipped). Any other command came from data.

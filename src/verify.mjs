@@ -109,6 +109,9 @@ export const POLICY_INPUTS = Object.freeze({
   exactPlan: { handling: "judge" },
   remerge: { handling: "inert" },
   lint: { handling: "inert" },
+  // The agent directories (R14, #27): only `ci-kit agent plan` reads them, never `planJobs`.
+  migrationDirectories: { handling: "inert" },
+  adrDirectory: { handling: "inert" },
   // GHSA-65r6-pc6f-g83v: the plan merges the adapters' component graphs into its own. The
   // verifier can read them through the API (src/verify-graph.mjs), but only with
   // `componentGraph: "reconstruct"`, off by default until that reading is accepted as equal to

@@ -10,7 +10,9 @@
  *   nothing outside the root is ever listed. `createReader` reads only listed files, refuses one
  *   over the size cap and stops at a total byte budget.
  * - Both recheck, just before they touch a directory or file, that no part of its path has become
- *   a symbolic link since the listing (its real path must be the path itself). A file must still
+ *   a symbolic link since the listing: its real path as the operating system resolves it
+ *   (`realPath` in src/adapters/reader.mjs, so a Windows junction or mount point counts as a link)
+ *   must be the path itself, up to case where the file system ignores it. A file must still
  *   be a regular file, not a link, just before it is opened (with `O_NOFOLLOW` where the platform
  *   has it), and the opened file must be that same file (device and inode). Node has no
  *   descriptor-relative directory walk, so a concurrent writer in the tree still has the short
@@ -24,23 +26,17 @@
  * Anything the minimal readers can't be sure of is reported as unknown, never guessed.
  */
 
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  opendirSync,
-  openSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { readSolution } from "./adapters/dotnet.mjs";
+import { realPath, resolvesToItself } from "./adapters/reader.mjs";
 import { readGemspecName } from "./adapters/ruby.mjs";
 import { DEFAULT_CONFIG_PATH, normalizeConfig } from "./config.mjs";
 import { globToRegExp } from "./glob.mjs";
 import { readWorkflow } from "./workflow.mjs";
+
+/** Stats whose file identity (`dev`, `ino`) is exact: bigints, not numbers. */
+const EXACT = { bigint: true };
 
 export const DISCOVERY_VERSION = "ci-kit.discovery/v1";
 
@@ -99,7 +95,7 @@ const inDir = (dir, name) => (dir ? `${dir}/${name}` : name);
  * entries in) and the scan stops there, truncated. A root that can't be listed is an error.
  */
 export function listRepository(root, limits = LIMITS) {
-  const base = realpathSync(root);
+  const base = realPath(root);
   const files = [];
   const scan = { entries: 0, truncated: false, symlinks: 0, dirsSkipped: 0, dirsTooDeep: 0, dirsUnreadable: 0 };
   const queue = [""];
@@ -111,7 +107,7 @@ export function listRepository(root, limits = LIMITS) {
     const entries = [];
     let handle = null;
     try {
-      if (dir && realpathSync(full) !== full) {
+      if (dir && !resolvesToItself(base, full, realPath(full))) {
         // Listed as a directory, but a part of its path is a link now: don't descend.
         scan.symlinks++;
         continue;
@@ -168,7 +164,7 @@ export function listRepository(root, limits = LIMITS) {
  * (Windows), and a FIFO never blocks the open.
  */
 export function createReader(root, files, limits = LIMITS) {
-  const base = realpathSync(root);
+  const base = realPath(root);
   const listed = new Set(files);
   const state = { bytesRead: 0 };
   const read = (path) => {
@@ -185,20 +181,23 @@ export function createReader(root, files, limits = LIMITS) {
     }
     try {
       const stat = fstatSync(fd);
+      // Identity compared as bigints: a file id past 2^53 (Windows, some file systems) loses
+      // precision as a number, and two files could compare equal (#106, P4).
+      const id = fstatSync(fd, EXACT);
       if (!stat.isFile()) {
         return { skipped: "not a regular file" };
       }
       const parent = dirname(full);
       let now;
       try {
-        if (realpathSync(parent) !== parent) {
+        if (!resolvesToItself(base, parent, realPath(parent))) {
           return { skipped: "a parent directory is a symbolic link now" };
         }
-        now = lstatSync(full);
+        now = lstatSync(full, EXACT);
       } catch {
         return { skipped: "replaced while it was opened" };
       }
-      if (now.isSymbolicLink() || now.dev !== stat.dev || now.ino !== stat.ino) {
+      if (now.isSymbolicLink() || now.dev !== id.dev || now.ino !== id.ino) {
         return { skipped: "replaced while it was opened" };
       }
       if (stat.size > limits.maxFileBytes) {
@@ -227,7 +226,7 @@ export function createReader(root, files, limits = LIMITS) {
 
 /** Discovery of the repository at `root`, with the default or the given limits. */
 export function discoverRepository(root, { limits = LIMITS } = {}) {
-  const real = realpathSync(root);
+  const real = realPath(root);
   if (!statSync(real).isDirectory()) {
     throw new Error("ci-kit discover: the root isn't a directory");
   }
@@ -1063,6 +1062,32 @@ const workspace = ({ ecosystem, dir, manifest, tool, toolConfidence, patterns, m
   confidence: "declared",
 });
 
+/** Directory names reported as test directories: the conventional ones, matched exactly. */
+export const TEST_DIRECTORY_NAMES = Object.freeze(["__tests__", "spec", "specs", "test", "tests"]);
+const TEST_NAMES = new Set(TEST_DIRECTORY_NAMES);
+
+/**
+ * The test directories a file listing holds, sorted: each directory named as TEST_DIRECTORY_NAMES
+ * names one (exactly, so `Tests` or `testing` isn't one) that holds a listed file, outermost only
+ * (`test`, not also `test/unit`), and none inside a skipped directory (SKIPPED_DIRS). It is
+ * inferred from names alone: a test file elsewhere (`src/app.test.js`) is in none, and a file in
+ * one isn't proven to be a test. `ci-kit agent plan` resolves the `tests` kind's envelope from it.
+ */
+export function testDirectories(files) {
+  const found = new Set();
+  for (const path of files) {
+    const segments = path.split("/").slice(0, -1);
+    if (segments.some((segment) => SKIP.has(segment))) {
+      continue;
+    }
+    const at = segments.findIndex((segment) => TEST_NAMES.has(segment));
+    if (at !== -1) {
+      found.add(segments.slice(0, at + 1).join("/"));
+    }
+  }
+  return sorted(found);
+}
+
 /**
  * The discovery document for a file listing. `read(path)` returns `{ text }` or `{ skipped }`;
  * it is called only for listed manifest files, shallowest first.
@@ -1708,6 +1733,7 @@ export function discover({ files, read, scan = null, limits = LIMITS }) {
     components: components.sort(byPath),
     workspaces: workspaces.sort(byPath),
     lockfiles: lockfiles.sort((a, b) => compare(a.path, b.path)),
+    testDirectories: testDirectories(listed).map((dir) => ({ dir, confidence: "inferred" })),
     workflows,
     config,
     suggestion,
@@ -1845,4 +1871,26 @@ function readCiKitConfig({ listedSet, textOf, suggestion }) {
     workspaces: config.workspaces,
     workspacesMatchSuggestion: matches,
   };
+}
+
+/**
+ * Whether `path` names a dependency manifest or a lockfile discovery reads (the lists above, and
+ * Terraform's and pip's): R14's path-implied `security-remediation` floor (src/agent/verification.mjs).
+ */
+export function isDependencyFile(path) {
+  const name = baseOf(String(path));
+  return (
+    LOCKFILES.has(name) ||
+    MANIFESTS.has(name) ||
+    GRADLE_BUILD.has(name) ||
+    GEMFILES.includes(name) ||
+    PYTHON_LEGACY.has(name) ||
+    READ_BY_EXTENSION.test(name) ||
+    DOTNET_PROJECT.test(name) ||
+    name === ".terraform.lock.hcl" ||
+    // .NET's central package management: every project's package versions (the adapter's evidence).
+    name === "Directory.Packages.props" ||
+    name === "Pipfile" ||
+    /^requirements[^/]*\.txt$/.test(name)
+  );
 }

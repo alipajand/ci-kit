@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
+import { CLI_USAGE } from "../src/cli.mjs";
 import { parseConfig } from "../src/config.mjs";
 import { lintRepository } from "../src/lint.mjs";
 import { planJobs } from "../src/plan.mjs";
@@ -14,7 +15,7 @@ import { BASH } from "./platform.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const PKG = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const CLI_COMMANDS = /usage: ci-kit ([a-z|-]+)/.exec(readFileSync(join(ROOT, "bin/ci-kit.mjs"), "utf8"))[1].split("|");
+const CLI_COMMANDS = /usage: ci-kit ([a-z|-]+)/.exec(CLI_USAGE)[1].split("|");
 const DOCS = execFileSync("git", ["ls-files", "-z", "--", "*.md"], { cwd: ROOT, encoding: "utf8" })
   .split("\0")
   .filter(Boolean);

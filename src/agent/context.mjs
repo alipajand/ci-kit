@@ -41,7 +41,8 @@ import {
   listPages,
   readFileViaApi,
 } from "../github.mjs";
-import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
+import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "../config.mjs";
+import { changeGraph } from "../explain.mjs";
 import { isCiKit, jobSteps } from "../plan-job.mjs";
 import {
   fieldKeys,
@@ -54,9 +55,10 @@ import {
   unreadableJob,
   unreadableStructure,
 } from "../workflow.mjs";
+import { RESOLVED_SOURCES, resolveEnvelopeSources } from "./envelope.mjs";
 import { encodingOf, ignoreLinesFact, lintKeyFact, workflowEffectsFact } from "./facts.mjs";
 import { gitBlobId } from "./grants.mjs";
-import { pathKey } from "./taxonomy.mjs";
+import { kindOf, pathKey } from "./taxonomy.mjs";
 
 /**
  * The most workflow files, changed objects and blob bytes the command reads, and the most entries
@@ -154,6 +156,32 @@ export function apiContextReader({
     async file(repository, commit, path) {
       const read = await readFileViaApi({ sha: commit, path, repository, token, get });
       return read === null ? null : { bytes: read.bytes, blob: read.blob };
+    },
+    /**
+     * `GET /repos/{owner}/{repo}/commits/{sha}/check-runs?check_name={name}`: every check run of
+     * that name on the commit, with its App, status, conclusion and `external_id`, or null when the
+     * listing isn't complete or its total_count is missing or disagrees (R14, `verification.recomputation`).
+     */
+    async checkRuns(repository, sha, name) {
+      if (!COMMIT.test(sha ?? "")) return null;
+      const listed = await listPages(
+        `/repos/${segments(repository)}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all`,
+        { token, get, key: "check_runs" }
+      );
+      // Complete only with a count that matches what was listed: an answer with no total_count
+      // can't show an empty listing is empty, and an empty one must not read as no verifier run
+      // (#128 review). An explicit total_count of 0 with no runs is complete.
+      if (!listed.complete || listed.total === null || listed.total !== listed.items.length) return null;
+      // A record whose name can't be read isn't a run of another name: the listing is unreadable,
+      // never `not-active` (#128 review).
+      if (listed.items.some((run) => typeof run?.name !== "string")) return null;
+      return listed.items.map((run) => ({
+        name: run?.name,
+        app: { id: run?.app?.id },
+        status: run?.status,
+        conclusion: run?.conclusion,
+        external_id: run?.external_id,
+      }));
     },
   };
 }
@@ -403,6 +431,105 @@ export async function baseOf(reader, repository, commit, requested) {
 }
 
 /**
+ * The kind envelope sources at the trusted commit `commit`, the one the grants and the base's
+ * policy paths were read at (`base`, from `baseOf` at that commit), as `agent plan` resolves them
+ * (src/agent/envelope.mjs). `{ sources, notes }`. Every execution path that decides a mutation of
+ * a kind (`agent plan` and `--check`, `agent authorize`, `agent draft`, `agent publish`, `agent
+ * check` and pre-write revalidation) resolves them here or from the same inputs, so a kind gets
+ * the same envelope wherever it is decided (#27).
+ *
+ * The inputs are the trusted base's, never the head's or the working tree's: the config is
+ * `base.config`, read through the API at `commit` and held to its blob id; the component graph and
+ * the file listing are read from the clone at `commit` itself, never the head or the working tree,
+ * so a branch that edits its config or adds a directory can't widen its own envelope. The listing
+ * goes through `listAtCommit`, with no caller's `GIT_*` variable and no lazy fetch. The graph goes
+ * through src/github.mjs's readers (`--no-replace-objects`, which pass the caller's environment:
+ * #27), and git, not ci-kit, checks the trees it reads against their ids. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
+ * listing the clone can't give at `commit` (a clone that doesn't hold it), and an incomplete graph
+ * make the source `unknown`, which denies that kind's mutations as `context-unknown`.
+ *
+ * The audit and revalidation judge past events against the current grants ("Historical audit
+ * boundaries", docs/design/R15-agent-capability-engine.md): the envelope is part of that current
+ * policy, so it is resolved at the commit the current grants were read at, never at an event's
+ * base or head. The events' changed objects stay the historical facts, read between the commits
+ * each event names.
+ */
+export function envelopeAtBase({ clone, commit, base, kind }) {
+  // A kind that names no source the clone resolves reads nothing, and so notes nothing.
+  if (!(kindOf(kind)?.envelope.sources ?? []).some((name) => RESOLVED_SOURCES.includes(name))) {
+    return { sources: {}, notes: [] };
+  }
+  const notes = [];
+  let config = null;
+  const file = base?.unknown ? null : (base?.config ?? null);
+  if (file && COMMIT.test(file.blob ?? "") && gitBlobId(file.bytes, file.blob.length) === file.blob) {
+    try {
+      // Strict UTF-8, as planning decodes it: bytes that aren't valid UTF-8 leave the config unread.
+      config = parseConfig(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes), base.configPath ?? undefined);
+    } catch (error) {
+      notes.push(`the base's config can't be read: ${error.message}`);
+    }
+  } else if (file) {
+    notes.push("the base's config doesn't match its blob id");
+  }
+  let graph = null;
+  let graphUnknown = [];
+  if (config !== null) {
+    try {
+      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+      ({ graph, unknown: graphUnknown } = changeGraph(clone, config, commit, commit));
+    } catch (error) {
+      notes.push(`the clone can't read the base's graph at ${commit} (${error.message})`);
+      graph = null;
+    }
+  }
+  const envelope = resolveEnvelopeSources({
+    kind,
+    config,
+    graph,
+    graphUnknown,
+    listFiles: () => listAtCommit(clone, commit),
+  });
+  return { sources: envelope.sources, notes: [...notes, ...envelope.notes] };
+}
+
+/**
+ * Every path in the tree of `commit` in the clone, sorted; throws when the clone doesn't hold the
+ * commit or git can't list it. Through `git` below, so no caller's `GIT_*` variable (a `GIT_DIR`
+ * naming another repository, say) chooses what is listed, as for the changed-object reads. Every
+ * path that resolves the `tests` envelope lists through it (`agent plan` too). A missing tree in a
+ * partial clone isn't fetched (`GIT_NO_LAZY_FETCH`): the listing then fails, and the source is
+ * unknown.
+ */
+export function listAtCommit(clone, commit) {
+  if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+  if (git(clone, ["cat-file", "-e", `${commit}^{commit}`]) === null) {
+    throw new Error(`commit ${commit.slice(0, 9)} isn't in the clone`);
+  }
+  const listed = git(clone, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], CONTEXT_LIMITS.blobBytes);
+  if (listed === null) throw new Error(`git couldn't list the root at ${commit.slice(0, 9)}`);
+  const files = listed.toString("utf8").split("\0").filter(Boolean);
+  return files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * `envelopeAtBase` once per kind, for a caller that evaluates several kinds against the same base
+ * (`agent check` and revalidation judge each pull request by its own declared kind). `of(kind)`
+ * gives `{ sources, notes }`; a kind that isn't a string (no kind, as for a merge) has none.
+ */
+export function envelopeResolver({ clone, commit, base }) {
+  const resolved = new Map();
+  const of = (kind) => {
+    const key = typeof kind === "string" ? kind : "";
+    if (!resolved.has(key)) {
+      resolved.set(key, key === "" ? { sources: {}, notes: [] } : envelopeAtBase({ clone, commit, base, kind: key }));
+    }
+    return resolved.get(key);
+  };
+  return { of };
+}
+
+/**
  * Null when no local action the base's workflows use (`locals`, its `uses:` values) could hand
  * ci-kit a config of its own, or the reason one could. Each action's `action.yml` (or
  * `action.yaml`) is read at `commit` and checked against its blob id. One that names ci-kit, gives
@@ -448,8 +575,11 @@ export function resultJobOf(config) {
   }
 }
 
-/** Runs read-only git in `root`, giving its stdout as bytes, or null when it fails. */
-function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined) {
+/**
+ * Runs read-only git in `root`, giving its stdout as bytes, or null when it fails (with `strict`,
+ * the failure is thrown, with git's exit `status`).
+ */
+function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined, { strict = false } = {}) {
   // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
   // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
   // A partial clone never fetches a missing object either: that object is unknown, not read.
@@ -465,7 +595,8 @@ function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined
       input,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
     });
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }
@@ -631,10 +762,7 @@ export function objectsBetween(root, base, head, { configPath, resultJob }) {
   const between = changesBetween(root, base, head);
   if (between.unknown) return between;
   const objects = [];
-  const blobOf = (sha) => {
-    const bytes = git(root, ["cat-file", "blob", sha]);
-    return bytes !== null && gitBlobId(bytes, sha.length) === sha ? new Uint8Array(bytes) : undefined;
-  };
+  const blobOf = (sha) => blobAt(root, sha);
   const configKey = pathKey(configPath);
   const defaultKey = pathKey(".github/ci-kit.json");
   for (const { path, oldMode, newMode, oldId, newId } of between.changes) {
@@ -674,6 +802,57 @@ export function objectsBetween(root, base, head, { configPath, resultJob }) {
     objects.push({ old, new: now, mode, content });
   }
   return { objects };
+}
+
+/** The bytes of blob `sha` in the clone at `root`, checked against its id, or undefined. */
+export function blobAt(root, sha) {
+  const bytes = git(root, ["cat-file", "blob", sha]);
+  return bytes !== null && gitBlobId(bytes, sha.length) === sha ? new Uint8Array(bytes) : undefined;
+}
+
+/** Whether commit `ancestor` is in the history of commit `head` in the clone: true, false or "unknown". */
+export function isAncestorOf(root, ancestor, head) {
+  if (!COMMIT.test(ancestor ?? "") || !COMMIT.test(head ?? "")) return "unknown";
+  // `merge-base --is-ancestor` exits 0 for yes and 1 for no; anything else (a missing object, a
+  // git that fails) is unknown, never no.
+  try {
+    git(root, ["merge-base", "--is-ancestor", ancestor, head], undefined, undefined, { strict: true });
+    return true;
+  } catch (error) {
+    return error?.status === 1 ? false : "unknown";
+  }
+}
+
+/**
+ * The clone's working state, read-only: `{ head, branch, clean, changes }`. `head` is HEAD's full
+ * commit (null when it can't be read), `branch` the branch HEAD is on (null when detached),
+ * `clean` true when nothing is staged, changed or untracked (ignored files don't count), false
+ * otherwise, and "unknown" when git can't say; `changes` counts the entries `git status` listed.
+ * Git takes no optional lock and runs no file-system monitor, so reading writes nothing.
+ */
+export function worktreeOf(root) {
+  const head = commitOf(root, "HEAD");
+  const ref = git(root, ["symbolic-ref", "-q", "HEAD"])?.toString("utf8").trim();
+  const branch = typeof ref === "string" && ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+  const status = git(root, [
+    "-c",
+    "core.fsmonitor=false",
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+  ]);
+  if (status === null) return { head, branch, clean: "unknown", changes: 0 };
+  // With -z a rename or copy carries its old path as one more field, which isn't an entry.
+  const fields = status.toString("utf8").split("\0").filter(Boolean);
+  let changes = 0;
+  for (let i = 0; i < fields.length; i++) {
+    changes++;
+    if (/^[RC]/.test(fields[i])) i++;
+  }
+  return { head, branch, clean: changes === 0, changes };
 }
 
 /**
