@@ -162,7 +162,7 @@ The template is [docs/marketplace/action.template.yml](marketplace/action.templa
 Limits a listing user should know:
 
 - `ci-kit lint` recognizes the plan and result steps by their `uses:` path (`…/plan`, `…/result`). It doesn't see the wrapper, so the wiring rules (`config-source`, `plan-evidence`) don't check a workflow that uses it. The README of the listing repository says so, and points users who want those checks to the per-action paths. Teaching lint the wrapper is a follow-up.
-- The Marketplace's copy-paste snippet uses a tag. RULES.md rule 1 still asks for a commit SHA.
+- The Marketplace's copy-paste snippet uses a tag. ci-kit's lint takes only `alipajand/ci-kit`'s own release tags as pinned (RULES.md rule 1), not the listing repository's, so its README asks for a commit SHA.
 
 [docs/marketplace/README.template.md](marketplace/README.template.md) is the listing repository's README.
 
@@ -182,11 +182,15 @@ For each ci-kit release from v1.4.0:
    ```bash
    tag=v2.0.0
    sha="$(gh api repos/alipajand/ci-kit/commits/$tag --jq .sha)"
-   gh api -H "Accept: application/vnd.github.raw" "repos/alipajand/ci-kit/contents/docs/marketplace/action.template.yml?ref=$sha" \
+   raw() { gh api -H "Accept: application/vnd.github.raw" "repos/alipajand/ci-kit/contents/docs/marketplace/$1?ref=$sha"; }
+   # Drop the template's own header comment, and the README's doctest markers, which are this repository's.
+   raw action.template.yml | awk 'body || !/^#/ { body = 1; print }' \
      | sed -e "s/CI_KIT_SHA/$sha/g" -e "s/CI_KIT_VERSION/$tag/g" > action.yml
+   raw README.template.md | grep -v '^<!-- doctest:' \
+     | sed -e "s/CI_KIT_SHA/$sha/g" -e "s/CI_KIT_VERSION/$tag/g" > README.md
    ```
 
-   Commit `action.yml`, plus `README.md` rendered the same way from `README.template.md`, to the listing repository. Sign the commit.
+   Commit `action.yml` and `README.md` to the listing repository, with the MIT `LICENSE`. Sign the commit.
 
 5. In the listing repository, draft a release with the same tag (`v2.0.0`):
    - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;

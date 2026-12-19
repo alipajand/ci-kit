@@ -1,0 +1,9 @@
+# The zizmor configuration docs/INSTALL.md gives consumers ("Pinning: release tags or SHAs"): a
+# hash pin for every action, except ci-kit's own, which may be pinned to a release tag. CI audits
+# the workflows ci-kit generate writes (test/fixtures/generate/) with it; test/docs.test.mjs keeps
+# its rules identical to the block in INSTALL.md.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "alipajand/ci-kit/*": ref-pin

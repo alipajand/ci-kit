@@ -293,3 +293,18 @@ describe("doctest annotations", () => {
     assert.deepEqual(commandsOf(block.body), ["gh api x    --jq .y"]);
   });
 });
+
+describe("the zizmor configuration for release-tag pins", () => {
+  it("is the one docs/INSTALL.md gives consumers, which CI audits the generated workflows with", () => {
+    const install = readFileSync(new URL("../docs/INSTALL.md", import.meta.url), "utf8");
+    const block = install.match(/\*\*zizmor\.\*\*[\s\S]*?```yaml\n([\s\S]*?)```/)?.[1];
+    assert.ok(block, "docs/INSTALL.md has the zizmor block");
+    const file = readFileSync(new URL("./zizmor-consumer.yml", import.meta.url), "utf8")
+      .split("\n")
+      .filter((line) => !line.startsWith("#"))
+      .join("\n");
+    assert.equal(file, block);
+    // Only ci-kit's own actions may be pinned by ref: every other action keeps the hash policy.
+    assert.deepEqual(block.match(/^\s+"[^"]+": [a-z-]+$/gm), ['        "alipajand/ci-kit/*": ref-pin']);
+  });
+});

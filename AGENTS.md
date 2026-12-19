@@ -16,7 +16,7 @@ node bin/ci-kit.mjs lint      # ci-kit's own workflow rules, on this repository
 npm run pack:check            # the release tarball is reproducible: two packs, the same bytes
 ```
 
-CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`. Run them when you change a workflow or a template.
+CI also runs actionlint and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`, and zizmor again on the generated workflows with the consumers' configuration (`--config test/zizmor-consumer.yml test/fixtures/generate/*.yml`). Run them when you change a workflow, a template or what `ci-kit generate` writes.
 
 ## Layout
 

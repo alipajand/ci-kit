@@ -87,7 +87,14 @@ jobs:
           ACTIONLINT_IMAGE: rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # v1.7.12
 
       - name: zizmor
-        run: pipx run "zizmor==$ZIZMOR_VERSION" --offline --min-severity medium .github/workflows templates/.github/workflows test/fixtures/generate/*.yml
+        run: pipx run "zizmor==$ZIZMOR_VERSION" --offline --min-severity medium .github/workflows templates/.github/workflows
+        env:
+          ZIZMOR_VERSION: "1.31.1"
+
+      # The generated workflows pin ci-kit by release tag, so they're audited with the configuration
+      # docs/INSTALL.md gives consumers: every other action still needs a hash pin.
+      - name: zizmor (generated workflows)
+        run: pipx run "zizmor==$ZIZMOR_VERSION" --offline --min-severity medium --config test/zizmor-consumer.yml test/fixtures/generate/*.yml
         env:
           ZIZMOR_VERSION: "1.31.1"
 

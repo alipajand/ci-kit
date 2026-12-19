@@ -19,7 +19,7 @@ npm run format           # format the code; CI runs npm run format:check
 node bin/ci-kit.mjs lint
 ```
 
-If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`.
+If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows` (CI also audits `test/fixtures/generate/*.yml` with `--config test/zizmor-consumer.yml`).
 
 `npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests, and `npm run release:check` runs it with the other local-readiness checks ([Releasing](#releasing)). After changing `engines`, an `action.yml`, a workflow's Node version or the planner, run `node test/compatibility.mjs --write`: `test/compatibility-matrix.test.mjs` fails while docs/COMPATIBILITY.md is stale.
 
