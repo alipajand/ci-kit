@@ -1,12 +1,13 @@
 name: CodeQL
 
 # Static analysis of the JavaScript and of the workflows themselves (the `actions` language), on
-# every pull request into main, every push to main and weekly, so new queries reach old code.
+# every pull request into main or a next/* release lane (such as next/2.0, the 2.0 line), every
+# push to them, and weekly, so new queries reach old code.
 on:
   push:
-    branches: [main]
+    branches: [main, "next/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "next/**"]
   schedule:
     - cron: "15 5 * * 6"
 
