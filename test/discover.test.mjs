@@ -980,8 +980,12 @@ describe("discovery runs nothing", () => {
 
   it("works under Node's permission model with read access only: no child process, worker or write", () => {
     const flag = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
-    const trees = realpathSync(TREES);
-    const allow = [ROOT, `${ROOT}/*`, trees, `${trees}/*`].map((path) => `--allow-fs-read=${path}`);
+    // The trees are a migrated copy in the temporary directory (#44). Discovery resolves its root as
+    // the operating system does (realpathSync.native), which on Windows expands a short 8.3 name
+    // such as RUNNER~1 that Node.js's own realpathSync keeps: allow both spellings.
+    const reads = [...new Set([ROOT, realpathSync(TREES), realpathSync.native(TREES)])];
+    const allow = reads.flatMap((path) => [`--allow-fs-read=${path}`, `--allow-fs-read=${path}/*`]);
+    const trees = realpathSync.native(TREES);
     const run = (args) => spawnSync(process.execPath, [flag, ...allow, ...args], { encoding: "utf8" });
     // The sandbox does refuse a child process...
     const denied = run(["-e", "require('node:child_process').execFileSync(process.execPath, ['-v'])"]);
