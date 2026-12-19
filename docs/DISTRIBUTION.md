@@ -76,7 +76,7 @@ The docs don't settle whether the first version of a new package can be publishe
 - The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
 - Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
 
-No version is on npm, v1.8.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-18. v1.8.0 was released on GitHub on 2026-12-14 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped (release run 49195200906: "Independent rebuild" and "Release" succeeded), as v1.5.0, v1.6.0 and v1.7.0 were released on GitHub only. Publishing any version to npm waits for the owner's separate decision; preparing or releasing 1.9.0 doesn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; a release's tag runs the workflow once, so that path can start only with a release whose tag is pushed after the trusted publisher and `NPM_PUBLISH` are set. Otherwise the owner publishes one version (v1.8.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
+No version is on npm, v1.9.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-19. v1.9.0 was released on GitHub on 2026-12-19 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped (release run 50477374978: "Independent rebuild" and "Release" succeeded), as v1.5.0 through v1.8.0 were released on GitHub only (v1.8.0 on 2026-12-14, release run 49195200906). Publishing any version to npm waits for the owner's separate decision; releasing 1.9.0 didn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; a release's tag runs the workflow once, so that path can start only with a release whose tag is pushed after the trusted publisher and `NPM_PUBLISH` are set. Otherwise the owner publishes one version (v1.9.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
@@ -96,14 +96,14 @@ Done once, before the first version is published to npm (none is; which one goes
 
 **Path A: npm lets you add it before the package exists.**
 
-Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. Every release tagged before the npm decision (v1.7.0 and v1.8.0 among them) can reach npm only through Path B; Path A starts with the first release tagged after it.
+Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. Every release tagged before the npm decision (v1.7.0 through v1.9.0 among them) can reach npm only through Path B; Path A starts with the first release tagged after it.
 
 4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed tag of the release to publish (one whose tag isn't pushed yet).
 5. Approve the `npm` environment when the release workflow's "Publish to npm" job asks. If the two days pass first, delete the trusted publisher and add it again.
 
 **Path B: it needs the package to exist first.**
 
-4. Leave `NPM_PUBLISH` unset and push the signed tag of the version to publish. The GitHub release is created as before, and the npm job is skipped. For v1.8.0 this step is done: its tag was pushed on 2026-12-14 and the job was skipped (v1.7.0's on 2026-12-05, likewise).
+4. Leave `NPM_PUBLISH` unset and push the signed tag of the version to publish. The GitHub release is created as before, and the npm job is skipped. For v1.9.0 this step is done: its tag was pushed on 2026-12-19 and the job was skipped (v1.8.0's on 2026-12-14 and v1.7.0's on 2026-12-05, likewise).
 5. Download and verify the tarball with the release-tarball commands in [INSTALL.md](INSTALL.md#install-and-verify), with the version you chose in place of the one they name, then publish it from that file with npm 11.5.1 or later, the version the workflow's job requires:
 
    <!-- doctest: skip owner: the manual first publication, path B -->
