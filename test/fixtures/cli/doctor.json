@@ -35,7 +35,7 @@
     {
       "id": "config-source",
       "status": "pass",
-      "detail": "the plan step reads the config from the base"
+      "detail": "the plan step's config-source: base reads the config from the base on every release since 1.4.0; its pin is no release ci-kit knows by its commit, so that release isn't confirmed"
     },
     {
       "id": "codeowners",

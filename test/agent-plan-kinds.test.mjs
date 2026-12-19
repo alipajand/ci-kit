@@ -37,6 +37,7 @@ import { assertGolden } from "./cli-helpers.mjs";
 import { loadSchema, validate } from "./json-schema.mjs";
 
 const CONFIG = {
+  version: 1,
   workflow: ".github/workflows/ci.yml",
   fullBranches: ["release"],
   components: [

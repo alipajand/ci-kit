@@ -380,6 +380,22 @@ function closesQuote(value) {
 }
 
 /**
+ * Whether a value among `keys` (a step's or a mapping's keys, as stepFields and fieldKeys give
+ * them) opens a quote it doesn't close on its own line. Its continuation can put text at the keys'
+ * own indentation, where a line reader takes it for a key, so the caller must treat the mapping
+ * as unreadable (stepFields does, for a step's own keys).
+ */
+export function quoteRunsOn(lines, keys) {
+  for (const entry of keys.values()) {
+    const value = lines[entry.line].slice(lines[entry.line].indexOf(":") + 1).trim();
+    if (/^["']/.test(value) && !closesQuote(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The keys of the step holding lines[index], read only at the step's own key indentation, so
  * text inside a block or multi-line scalar (a `name: |`, say) is never taken for a key. Null when
  * a quoted value runs past its line: its continuation could put text at that indentation, and a

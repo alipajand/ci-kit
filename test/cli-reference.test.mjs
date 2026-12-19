@@ -34,9 +34,9 @@ describe("CLI usage reference", () => {
       const argv = name === "release" ? ["release", "nope"] : [name, "--zz-not-an-option"];
       const result = run(argv);
       assert.equal(result.status, 2, `${name}: ${result.stderr}`);
-      // `release` prints its usage error on stdout, every other command on stderr.
-      const printed = name === "release" ? result.stdout : result.stderr;
-      assert.ok(printed.includes(usage), `${name} prints its usage:\n${printed}`);
+      // Every command prints its usage error on stderr (`release` too, from 2.0), never on stdout.
+      assert.ok(result.stderr.includes(usage), `${name} prints its usage:\n${result.stderr}`);
+      assert.ok(!result.stdout.includes(usage), `${name} prints no usage on stdout`);
     }
     const none = run([]);
     assert.equal(none.status, 2);

@@ -108,7 +108,7 @@ describe("reading the checkout", () => {
     // `./` still names the same file.
     writeFileSync(
       join(root, ".github/ci-kit.json"),
-      '{"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}'
+      '{"version":1,"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}'
     );
     assert.equal(loadConfig(root, "./.github/ci-kit.json").workflow, ".github/workflows/ci.yml");
   });
@@ -117,7 +117,7 @@ describe("reading the checkout", () => {
     // The plan keeps the base's copy, but once the pull request merges, every read of the
     // checkout's copy (config-source workspace, lint) fails: the plan warns about it now.
     const away = outside();
-    const base = '{"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}';
+    const base = '{"version":1,"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}';
     const resolve = (root) =>
       resolveConfig({
         root,
@@ -227,7 +227,7 @@ describe("reading the checkout", () => {
   it("generate refuses a config larger than the plan reads", () => {
     const root = checkout();
     mkdirSync(join(root, ".github"));
-    const text = '{"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}';
+    const text = '{"version":1,"workflow":".github/workflows/ci.yml","jobs":{"a":{"paths":["**"]}}}';
     writeFileSync(join(root, ".github/ci-kit.json"), text + " ".repeat(MAX_CONFIG_BYTES - text.length));
     assert.equal(readConfigFile(root, ".github/ci-kit.json").length, MAX_CONFIG_BYTES);
     writeFileSync(join(root, ".github/ci-kit.json"), text + " ".repeat(MAX_CONFIG_BYTES + 1 - text.length));

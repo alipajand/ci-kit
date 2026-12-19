@@ -48,6 +48,7 @@ import { assertContract, capture, gitRepository } from "./cli-helpers.mjs";
 import { loadSchema, validate } from "./json-schema.mjs";
 
 const CONFIG = JSON.stringify({
+  version: 1,
   workflow: ".github/workflows/ci.yml",
   fullBranches: ["release"],
   jobs: { docs: { paths: ["docs/**"] }, test: { paths: ["src/**"] } },
@@ -597,6 +598,7 @@ describe("ci-kit agent plan: the command", () => {
 // the plan action does, so a component root only the head adds raises its kind's floor.
 describe("ci-kit agent plan --check: the change's own graph", () => {
   const TF_CONFIG = JSON.stringify({
+    version: 1,
     workflow: ".github/workflows/ci.yml",
     fullBranches: ["release"],
     components: [{ adapter: "terraform", include: ["infra/*"] }],
@@ -1049,6 +1051,7 @@ describe("ci-kit agent plan: CodeRabbit's review (#128)", () => {
 
   it("lists an exact path's owning workspace and its dependents by name", async () => {
     const config = JSON.stringify({
+      version: 1,
       workflow: ".github/workflows/ci.yml",
       workspaces: ["apps/*"],
       jobs: { api: { paths: ["apps/api/**"] }, web: { paths: ["apps/web/**"] } },

@@ -1,6 +1,6 @@
-# Upgrading within 1.x, and preparing for 2.0
+# Upgrading within 1.x, and moving to 2.0
 
-Every 1.x release keeps the contracts in [VERSIONING.md](../VERSIONING.md): a config, workflow and set of action inputs that work on one 1.x release work on every later one, and plan the same. Security fixes are the exception: they can make a plan run more jobs, never fewer. 1.3.2 disabled `remerge` ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)), so a re-merge of a head that had passed, which planned no jobs, now runs the jobs its changes select, with no opt-in. What changes your setup is opt-in, a key or input you add when you want it. This guide lists those opt-ins by release, shows how to move a legacy config to `"version": 1`, and says what 2.0 is planned to change.
+Every 1.x release keeps the contracts in [VERSIONING.md](../VERSIONING.md): a config, workflow and set of action inputs that work on one 1.x release work on every later one, and plan the same. Security fixes are the exception: they can make a plan run more jobs, never fewer. 1.3.2 disabled `remerge` ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)), so a re-merge of a head that had passed, which planned no jobs, now runs the jobs its changes select, with no opt-in. What changes your setup is opt-in, a key or input you add when you want it. This guide lists those opt-ins by release, shows how to move a legacy config to `"version": 1`, and points to what 2.0 changes.
 
 Every sample here runs in CI (`test/docs.test.mjs`) with this checkout's `ci-kit`.
 
@@ -27,9 +27,9 @@ The [README](../../README.md#configuration) has each key's default and meaning, 
 
 ## From a legacy config to `"version": 1`
 
-A config with no `version` key is legacy version 1: it is read exactly as 1.x always read it, and `ci-kit validate` says so:
+A config with no `version` key was legacy version 1 in 1.x. 2.0 refuses it, with a message that names the fix:
 
-<!-- doctest: config -->
+<!-- doctest: config fails -->
 ```json
 {
   "workflow": ".github/workflows/ci.yml",
@@ -37,38 +37,14 @@ A config with no `version` key is legacy version 1: it is read exactly as 1.x al
 }
 ```
 
-<!-- doctest: run -->
-```bash
-ci-kit validate
-```
-
-<!-- doctest: output -->
-```text
-validate: .github/ci-kit.json is valid (legacy version 1, no version key).
-validate: This ci-kit config has no "version" key, so it is read as legacy version 1. ci-kit 2.0 is planned to require it (#44): add "version": 1 once ci-kit validate shows no warnings. Nothing else changes in 1.x.
-```
-
-`ci-kit migrate` rewrites a config to a newer config version. Version 1 is the only one so far, so it has nothing to rewrite, and says what to do instead:
-
-<!-- doctest: run -->
-```bash
-ci-kit migrate --dry-run
-```
-
-<!-- doctest: output -->
-```text
-note: .github/ci-kit.json is already version 1: nothing to migrate
-note: .github/ci-kit.json has no version key (legacy version 1): add "version": 1 once ci-kit validate shows no warnings
-```
-
-It refuses a version this ci-kit doesn't read, with the usage exit code:
+`ci-kit migrate` adds `"version": 1`, and changes nothing else in the file. Run it, and merge the change, while CI still runs ci-kit 1.4.0 or later, then upgrade ([MIGRATING-2.0.md](../MIGRATING-2.0.md#the-configs-version)). It refuses a version this ci-kit doesn't read, with the usage exit code:
 
 <!-- doctest: run exit=2 -->
 ```bash
 ci-kit migrate --to 2 --dry-run
 ```
 
-Once `ci-kit validate` shows no warnings, add the key. Nothing else about the plan changes:
+With the key, the config loads:
 
 <!-- doctest: config -->
 ```json
@@ -89,15 +65,8 @@ ci-kit validate
 validate: .github/ci-kit.json is valid (version 1).
 ```
 
-A warning in the legacy reading, such as an unknown key inside `lint` or `release`, is an error with `"version": 1`: fix it before adding the key.
+A warning in 1.x's legacy reading, such as an unknown key inside `lint` or `release`, is an error with `"version": 1`, so `ci-kit migrate` doesn't write a config that leaned on it: fix what `ci-kit validate` reports first.
 
-## Preparing for 2.0
+## Moving to 2.0
 
-2.0 is planned, not released, and its scope may change; [#44](https://github.com/alipajand/ci-kit/issues/44) tracks it and draft PR [#138](https://github.com/alipajand/ci-kit/pull/138) holds the work. As planned:
-
-- the config's `version` key is required, so a legacy config stops loading: add `"version": 1` now, as above;
-- a pull request is planned and judged by the trusted base branch's config by default, as `config-source: base` does in 1.x, with an explicit opt-out for the workspace's own config;
-- a missing or invalid config fails closed;
-- `ci-kit upgrade` refuses a transition the config isn't ready for.
-
-What 1.x does today doesn't change: no 1.x release makes any of these the default. Each 2.0 change will come with a CHANGELOG entry saying what changed in meaning, a release that reads both versions when the config version changes, and a `ci-kit migrate` step ([VERSIONING.md](../VERSIONING.md#migrations)).
+[MIGRATING-2.0.md](../MIGRATING-2.0.md) says what 2.0 changes for a 1.x repository and the order to move in: `version` required, the base's config by default with `config-source: workspace` as an explicit opt-out, a missing or invalid base config failing closed, and `ci-kit upgrade` checking a 1.x → 2.0 move before it writes.

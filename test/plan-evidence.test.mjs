@@ -104,7 +104,8 @@ describe("plan evidence", () => {
     raw.jobs["test-api"] = { paths: ["never/**"] };
     raw.noImpact.push(".github/**");
     const s = scenario({ "apps/api/a.ts": "a\n", ".github/ci-kit.json": JSON.stringify(raw) });
-    const mixed = run("plan", s.root, { payload: s.payload, env: s.env });
+    // The plan step opts out (workspace) while the judge reads the base: lint's config-source.
+    const mixed = run("plan", s.root, { payload: s.payload, env: s.env, args: ["--config-source", "workspace"] });
     assert.equal(JSON.parse(mixed.outputs.jobs)["test-api"], false, "the head's config skips test-api");
     assert.equal(judge(s, needsFor(mixed.outputs)).status, 0, "off: the known limitation");
     const judged = judge(s, needsFor(mixed.outputs), ["--plan-evidence", "verify"]);
@@ -177,13 +178,15 @@ describe("plan evidence", () => {
 
   it("recompute fails closed when the judge's checkout can't replan or isn't the plan's", () => {
     const s = scenario();
-    const plan = run("plan", s.root, { payload: s.payload, env: s.env });
+    // The checkout's config on both steps, so a copy without git history can still read it.
+    const workspace = ["--config-source", "workspace"];
+    const plan = run("plan", s.root, { payload: s.payload, env: s.env, args: workspace });
     const needs = needsFor(plan.outputs);
     const judgeIn = (root) =>
       run("result", root, {
         payload: s.payload,
         env: { ...s.env, NEEDS: JSON.stringify(needs) },
-        args: ["--plan-evidence", "recompute"],
+        args: [...workspace, "--plan-evidence", "recompute"],
       });
     assert.equal(judgeIn(s.root).status, 0);
 

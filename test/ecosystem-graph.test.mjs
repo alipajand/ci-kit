@@ -22,9 +22,10 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
+import { migratedFixture } from "./helpers.mjs";
 
 const ENV = { GITHUB_EVENT_NAME: "pull_request" };
-const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
+const ECOSYSTEMS = migratedFixture("ecosystems");
 
 function planner(ecosystem) {
   const fixture = join(ECOSYSTEMS, ecosystem);

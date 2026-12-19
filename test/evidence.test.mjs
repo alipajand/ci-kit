@@ -163,7 +163,7 @@ describe("evidence", () => {
       /config\.origin is "workspace", not "base".*config\.sha/
     );
     assert.match(
-      problemsOf({ ...good, config: { ...good.config, digest: digestOf('{"jobs":{}}') } }).join("; "),
+      problemsOf({ ...good, config: { ...good.config, digest: digestOf('{"version":1,"jobs":{}}') } }).join("; "),
       /config\.digest/
     );
     assert.match(problemsOf({ ...good, config: { ...good.config, path: "ci-kit.json" } }).join("; "), /config\.path/);

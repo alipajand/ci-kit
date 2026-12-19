@@ -6,12 +6,19 @@
 // the fixture, and every release agreed except where BREAKS says. A difference here is a breaking
 // change to a published 1.x configuration: fix the code, not the fixture, unless the change is a
 // deliberate, documented break listed in BREAKS below.
+//
+// 2.0 refuses a config without `version` (#44, docs/MIGRATING-2.0.md), and no 1.x release before
+// 1.4.0 had the key, so every fixture here is refused as recorded. That break is documented, and
+// the fixtures keep what the releases accepted: each is checked to be refused with the migration's
+// message, then validated and planned as `ci-kit migrate` rewrites it, which must plan as its
+// release did.
 
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { normalizeConfig } from "../src/config.mjs";
+import { MISSING_VERSION, normalizeConfig } from "../src/config.mjs";
+import { withVersion } from "../src/migrate.mjs";
 import { planJobs } from "../src/plan.mjs";
 import { readWorkspaces } from "../src/workspaces.mjs";
 import { FIXTURE } from "./helpers.mjs";
@@ -113,8 +120,16 @@ describe("1.x config compatibility", () => {
         }
       });
 
-      it("still validates, to the same values", () => {
-        const normalized = normalizeConfig(fixture.config);
+      it("is refused as recorded, with the migration's message (2.0, #44)", () => {
+        assert.equal(Object.hasOwn(fixture.config, "version"), false);
+        assert.throws(() => normalizeConfig(fixture.config), { message: `ci-kit config: ${MISSING_VERSION}` });
+      });
+
+      // The config as `ci-kit migrate` writes it: the recorded one with "version": 1.
+      const migrated = withVersion(fixture.config);
+
+      it("validates once migrated, to the same values", () => {
+        const normalized = normalizeConfig(migrated);
         const keys = Object.keys(fixture.config).filter((key) => key !== "$schema");
         assert.deepEqual(Object.keys(fixture.normalized).sort(), keys.sort());
         for (const key of keys) {
@@ -122,7 +137,7 @@ describe("1.x config compatibility", () => {
         }
       });
 
-      const config = normalizeConfig(fixture.config);
+      const config = normalizeConfig(migrated);
       const workspaces = readWorkspaces(FIXTURE, config.workspaces);
       const planned = Object.keys(fixture.config.jobs).sort();
 

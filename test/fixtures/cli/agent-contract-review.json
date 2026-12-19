@@ -6,7 +6,7 @@
   },
   "base": {
     "ref": "main",
-    "sha": "b18e360bbb301e05d63adb74ba95f8f100dead19"
+    "sha": "8bd7dce4de66116549ffeef758ef41820a0d3f44"
   },
   "ciKit": {
     "version": "<ci-kit version>",
@@ -27,7 +27,7 @@
       "kind": "config",
       "path": ".github/ci-kit.json",
       "source": "base",
-      "digest": "sha256:3f4652bff1f02d5024e24912f7f7ba694f97c5f63025113c1e2597a52eb7d811"
+      "digest": "sha256:768735d86ca2f4a85135218e52b99d622386e100d4909e0424b166cb67012d00"
     },
     {
       "kind": "codeowners",
@@ -49,7 +49,7 @@
       "contract": "ci-kit.authorization/v1",
       "action": "comment",
       "decision": "allow",
-      "digest": "sha256:c9f8dabbbb1b98809192dcfbbbb93ec0a9bfb4885603590d481f3a2c4b4c3039"
+      "digest": "sha256:67d7f0f6dd20dcaec7fbc305ffed15357d83619f8d49c9c1f7bd45cc9f36260e"
     }
   ],
   "task": {
@@ -95,5 +95,5 @@
   },
   "findings": [],
   "drafts": [],
-  "digest": "sha256:960225337cfd2f757de485227febdb70258478bb4b86343e467cd78f1408bf70"
+  "digest": "sha256:2e1ec7410d366cb3ef2c340a6c7c22c58a2b9291098e67e70162497067979350"
 }

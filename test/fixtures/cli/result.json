@@ -2,7 +2,7 @@
   "version": "ci-kit.result/v1",
   "ok": true,
   "lines": [
-    "Config: .github/ci-kit.json from the checkout.",
+    "Config: .github/ci-kit.json from the base commit <base> (git).",
     "Plan: impact (affects api).",
     "ok   build: success (required)",
     "ok   test-api: success (required)",

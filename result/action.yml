@@ -11,11 +11,12 @@ inputs:
     default: .github/ci-kit.json
   config-source:
     description: >-
-      Where the config comes from. workspace (the default) reads the checkout. base reads it from
-      a pull request's base commit, so the pull request can't edit the policy that plans and
-      judges it; other events read the checkout. Give plan and result the same value.
+      Where the config comes from. base (the default since 2.0.0) reads it from a pull request's
+      base commit, so the pull request can't edit the policy that plans and judges it; other
+      events read the checkout. workspace reads the checkout on every event, the pull request's
+      own config included: an opt-out that ci-kit lint reports. Give plan and result the same value.
     required: false
-    default: workspace
+    default: base
   token:
     description: >-
       Token for reading the base's config with config-source base (contents: read). A shallow

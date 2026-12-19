@@ -10,7 +10,7 @@ import { TEST_DIRECTORY_NAMES, testDirectories } from "../src/discover.mjs";
 import { RESOLVED_SOURCES, resolveEnvelopeSources } from "../src/agent/envelope.mjs";
 import { ENVELOPE_SOURCES, KINDS } from "../src/agent/taxonomy.mjs";
 
-const config = (extra = {}) => parseConfig(JSON.stringify({ jobs: { test: { paths: ["**"] } }, ...extra }));
+const config = (extra = {}) => parseConfig(JSON.stringify({ version: 1, jobs: { test: { paths: ["**"] } }, ...extra }));
 const never = () => {
   throw new Error("not listed");
 };

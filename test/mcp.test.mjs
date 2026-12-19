@@ -60,6 +60,7 @@ const temp = () => {
 };
 
 const CONFIG = JSON.stringify({
+  version: 1,
   workflow: ".github/workflows/ci.yml",
   workspaces: ["packages/*"],
   jobs: { test: { workspaces: ["*"] }, docs: { paths: ["docs/**"] } },
@@ -1151,6 +1152,7 @@ function agentRepository() {
     "src/app.js": "export {};\n",
     ".github/workflows/ci.yml": WORKFLOW,
     ".github/ci-kit.json": JSON.stringify({
+      version: 1,
       workflow: ".github/workflows/ci.yml",
       fullBranches: ["release"],
       jobs: { docs: { paths: ["docs/**"] }, test: { paths: ["src/**"] } },

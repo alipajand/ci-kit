@@ -11,6 +11,7 @@ Put this in `.github/ci-kit.json`. `test` is a planned job: it runs when a chang
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "jobs": {
@@ -137,8 +138,7 @@ ci-kit validate
 
 <!-- doctest: output -->
 ```text
-validate: .github/ci-kit.json is valid (legacy version 1, no version key).
-validate: This ci-kit config has no "version" key, so it is read as legacy version 1. ci-kit 2.0 is planned to require it (#44): add "version": 1 once ci-kit validate shows no warnings. Nothing else changes in 1.x.
+validate: .github/ci-kit.json is valid (version 1).
 ```
 
 ## 4. What the plan decides

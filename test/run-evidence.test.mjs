@@ -233,7 +233,7 @@ describe("run evidence: CI result --run-evidence write", () => {
     raw.jobs["test-api"] = { paths: ["never/**"] };
     raw.noImpact.push(".github/**");
     const s = scenario({ "apps/api/a.ts": "a\n", ".github/ci-kit.json": JSON.stringify(raw) });
-    const mixed = run("plan", s.root, { payload: s.payload, env: s.env });
+    const mixed = run("plan", s.root, { payload: s.payload, env: s.env, args: ["--config-source", "workspace"] });
     assert.equal(JSON.parse(mixed.outputs.jobs)["test-api"], false);
     // Without run-evidence write (and plan-evidence off) the judge accepts it: the 1.x limitation.
     const plain = run("result", s.root, {

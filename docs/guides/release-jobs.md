@@ -9,6 +9,7 @@ Every sample here runs in CI (`test/docs.test.mjs`): the config is loaded by `sr
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "jobs": { "test": { "paths": ["src/**", "test/**"] } },

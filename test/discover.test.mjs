@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,6 +15,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -26,6 +28,7 @@ import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { readSolution } from "../src/adapters/dotnet.mjs";
 import { readGemspecName } from "../src/adapters/ruby.mjs";
 import { runDiscover } from "../src/commands.mjs";
+import { migratedFixture } from "./helpers.mjs";
 import {
   DISCOVERY_VERSION,
   LIMITS,
@@ -44,7 +47,8 @@ import {
 
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "bin/ci-kit.mjs");
-const TREES = join(import.meta.dirname, "fixtures/discover/trees");
+// The trees as 2.0 reads them: their configs gain the "version" key 2.0 requires (#44).
+const TREES = migratedFixture("discover/trees");
 const EXPECTED = join(import.meta.dirname, "fixtures/discover/expected");
 const FIXTURES = readdirSync(TREES).sort();
 const RUNS = { numRuns: 40, ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}) };
@@ -84,9 +88,18 @@ describe("discovery golden output", () => {
     ]);
   });
 
+  // The goldens describe the fixture trees as written. Discovery reads the migrated copy, whose
+  // config holds the "version" key 2.0 requires (#44): the golden's byte count, with those bytes.
+  const addedBytes = (name) => {
+    const config = (root) => join(root, name, ".github/ci-kit.json");
+    const original = join(import.meta.dirname, "fixtures/discover/trees");
+    return existsSync(config(original)) ? statSync(config(TREES)).size - statSync(config(original)).size : 0;
+  };
+
   for (const name of FIXTURES) {
     it(`${name}: matches expected/${name}.json`, () => {
       const document = discoverRepository(join(TREES, name));
+      document.scan.bytesRead -= addedBytes(name);
       const text = `${JSON.stringify(document, null, 2)}\n`;
       const golden = join(EXPECTED, `${name}.json`);
       if (process.env.UPDATE_GOLDEN) {
@@ -132,7 +145,7 @@ describe("discovery golden output", () => {
     // Regression: discovery read neither ecosystem, so a .NET or Ruby repository came back with no
     // ecosystem, no component and nothing unknown, as if it were empty.
     for (const id of ["dotnet", "ruby"]) {
-      const fixture = join(import.meta.dirname, "fixtures/ecosystems", id);
+      const fixture = join(migratedFixture("ecosystems"), id);
       const document = discoverRepository(fixture);
       assert.deepEqual(
         document.ecosystems.map((item) => [item.id, item.confidence]),
@@ -736,7 +749,7 @@ describe("discovery manifest readers", () => {
 
   it("rejects workspace patterns ci-kit's matcher would read differently", () => {
     const files = {
-      "package.json": JSON.stringify({ workspaces: ["{a,b}/*", "/abs", "../up", "c/**x"] }),
+      "package.json": JSON.stringify({ version: 1, workspaces: ["{a,b}/*", "/abs", "../up", "c/**x"] }),
       "a/x/package.json": '{"name":"x"}',
     };
     const document = discover({ files: Object.keys(files), read: (path) => ({ text: files[path] }) });
@@ -752,7 +765,7 @@ describe("discovery manifest readers", () => {
   it("leaves the suggestion unknown for nested or conflicting workspace roots", () => {
     const run = (files) => discover({ files: Object.keys(files), read: (path) => ({ text: files[path] }) });
     const nested = run({
-      "package.json": '{"workspaces":["apps/*"]}',
+      "package.json": '{"version":1,"workspaces":["apps/*"]}',
       "apps/a/package.json": '{"name":"a","workspaces":["x/*"]}',
     });
     assert.equal(nested.suggestion.workspaces, null);
@@ -762,7 +775,7 @@ describe("discovery manifest readers", () => {
       )
     );
     const conflicting = run({
-      "package.json": '{"workspaces":["apps/*"]}',
+      "package.json": '{"version":1,"workspaces":["apps/*"]}',
       "pnpm-workspace.yaml": "packages:\n  - libs/*\n",
       "apps/a/package.json": '{"name":"a"}',
       "libs/b/package.json": '{"name":"b"}',
@@ -794,7 +807,7 @@ describe("discovery manifest readers", () => {
     const run = (files) => discover({ files: Object.keys(files), read: (path) => ({ text: files[path] }) });
     // The member lists agree, but package.json has a pattern ci-kit can't read.
     const hidden = run({
-      "package.json": '{"workspaces":["apps/*","{libs,tools}/*"]}',
+      "package.json": '{"version":1,"workspaces":["apps/*","{libs,tools}/*"]}',
       "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
       "apps/web/package.json": '{"name":"web"}',
     });
@@ -805,7 +818,7 @@ describe("discovery manifest readers", () => {
     });
     // `a`, `b` and `a<LF>b` are three directories: ["a", "b"] isn't ["a\nb"].
     const lf = run({
-      "package.json": '{"workspaces":["a","b"]}',
+      "package.json": '{"version":1,"workspaces":["a","b"]}',
       "pnpm-workspace.yaml": 'packages:\n  - "a*b"\n',
       "a/package.json": '{"name":"a"}',
       "b/package.json": '{"name":"b"}',
@@ -833,7 +846,7 @@ describe("discovery manifest readers", () => {
 
   it("finds the configured workflow in the listing, even one too big to read", () => {
     const files = {
-      ".github/ci-kit.json": JSON.stringify({ jobs: { test: { paths: ["**"] } } }),
+      ".github/ci-kit.json": JSON.stringify({ version: 1, jobs: { test: { paths: ["**"] } } }),
       ".github/workflows/ci.yml": "",
     };
     const read = (path) => (path.endsWith(".yml") ? { skipped: "larger than 1 bytes" } : { text: files[path] });
@@ -967,7 +980,12 @@ describe("discovery runs nothing", () => {
 
   it("works under Node's permission model with read access only: no child process, worker or write", () => {
     const flag = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
-    const allow = [ROOT, `${ROOT}/*`].map((path) => `--allow-fs-read=${path}`);
+    // The trees are a migrated copy in the temporary directory (#44). Discovery resolves its root as
+    // the operating system does (realpathSync.native), which on Windows expands a short 8.3 name
+    // such as RUNNER~1 that Node.js's own realpathSync keeps: allow both spellings.
+    const reads = [...new Set([ROOT, realpathSync(TREES), realpathSync.native(TREES)])];
+    const allow = reads.flatMap((path) => [`--allow-fs-read=${path}`, `--allow-fs-read=${path}/*`]);
+    const trees = realpathSync.native(TREES);
     const run = (args) => spawnSync(process.execPath, [flag, ...allow, ...args], { encoding: "utf8" });
     // The sandbox does refuse a child process...
     const denied = run(["-e", "require('node:child_process').execFileSync(process.execPath, ['-v'])"]);
@@ -975,7 +993,7 @@ describe("discovery runs nothing", () => {
     assert.match(denied.stderr, /ERR_ACCESS_DENIED/);
     // ...and discovery runs to the end inside it.
     for (const name of FIXTURES) {
-      const result = run([CLI, "discover", "--root", join(TREES, name), "--json"]);
+      const result = run([CLI, "discover", "--root", join(trees, name), "--json"]);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), discoverRepository(join(TREES, name)));
     }

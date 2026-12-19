@@ -1,5 +1,5 @@
 {
-  "contract": "ci-kit.actions/v1",
+  "contract": "ci-kit.actions/v2",
   "action": "plan",
   "outputs": {
     "mode": "impact",
@@ -23,9 +23,9 @@
       },
       "config": {
         "digest": "sha256:<digest>",
-        "origin": "workspace",
+        "origin": "base",
         "path": ".github/ci-kit.json",
-        "sha": ""
+        "sha": "<base>"
       },
       "event": {
         "baseRef": "develop",

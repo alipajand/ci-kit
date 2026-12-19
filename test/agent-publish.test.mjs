@@ -40,6 +40,7 @@ import { assertContract, capture, gitRepository } from "./cli-helpers.mjs";
 const temp = () => mkdtempSync(join(tmpdir(), "ci-kit-publish-"));
 
 const CONFIG = JSON.stringify({
+  version: 1,
   workflow: ".github/workflows/ci.yml",
   jobs: { docs: { paths: ["docs/**"] }, test: { paths: ["src/**"] } },
 });

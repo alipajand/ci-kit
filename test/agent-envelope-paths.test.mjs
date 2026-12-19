@@ -44,6 +44,7 @@ import { added, draft, local, policyOf } from "./agent-fixtures.mjs";
 import { assertContract, capture, gitRepository, temp } from "./cli-helpers.mjs";
 
 const CONFIG = {
+  version: 1,
   jobs: { test: { paths: ["**"] } },
   components: [
     { adapter: "docker", include: ["docker"] },
@@ -552,6 +553,38 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
     assert.deepEqual(sources, { "discovery.test-directories": "unknown" });
     assert.ok(notes.some((note) => /can't be listed/.test(note)));
   });
+
+  // 2.0 refuses a config without version (#44), so a base config that lacks it can't name the
+  // config's directories: those sources are unknown, never an empty or a guessed envelope.
+  it("a base config without version leaves the config's directories unknown (2.0)", () => {
+    const { version, ...legacy } = CONFIG;
+    assert.equal(version, 1);
+    // The base's config as agent authorize reads it: its bytes and their blob id.
+    const baseWith = (text) => {
+      const bytes = new TextEncoder().encode(text);
+      return { configPath: ".github/ci-kit.json", config: { bytes, blob: gitBlobId(bytes) } };
+    };
+    for (const [kind, source, directory] of [
+      ["database-migration", "config.migration-directories", "db/migrations/**"],
+      ["adr", "config.adr-directory", "docs/adr/**"],
+    ]) {
+      const c = clone(KINDS[kind].inside);
+      // Control: the same base config with the key resolves the directory.
+      const versioned = envelopeAtBase({ clone: c.root, commit: c.M0, base: baseWith(CONFIG_TEXT), kind });
+      assert.deepEqual(versioned.sources, { [source]: [directory] }, JSON.stringify(versioned.notes));
+      const { sources, notes } = envelopeAtBase({
+        clone: c.root,
+        commit: c.M0,
+        base: baseWith(`${JSON.stringify(legacy, null, 2)}\n`),
+        kind,
+      });
+      assert.deepEqual(sources, { [source]: "unknown" }, JSON.stringify(notes));
+      assert.ok(
+        notes.some((note) => /the base's config can't be read: .*version is required/.test(note)),
+        JSON.stringify(notes)
+      );
+    }
+  });
 });
 
 describe("the sourced kinds: the actual changed objects are judged on every path (#27)", () => {
@@ -633,7 +666,12 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
     fc.assert(
       fc.property(listing, fc.array(dir, { maxLength: 3 }), fc.option(dir, { nil: null }), (files, migrations, adr) => {
         const config = parseConfig(
-          JSON.stringify({ jobs: { t: { paths: ["**"] } }, migrationDirectories: migrations, adrDirectory: adr })
+          JSON.stringify({
+            version: 1,
+            jobs: { t: { paths: ["**"] } },
+            migrationDirectories: migrations,
+            adrDirectory: adr,
+          })
         );
         for (const kind of SOURCED) {
           const { sources } = resolveEnvelopeSources({ kind, config, graph: [], listFiles: () => files });
@@ -668,7 +706,7 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
         fc.boolean(),
         fc.boolean(),
         (kind, noConfig, incomplete) => {
-          const config = noConfig ? null : parseConfig(JSON.stringify({ jobs: { t: { paths: ["**"] } } }));
+          const config = noConfig ? null : parseConfig(JSON.stringify({ version: 1, jobs: { t: { paths: ["**"] } } }));
           const graphUnknown = incomplete
             ? [
                 { ecosystem: "docker", dir: "d" },
