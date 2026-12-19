@@ -458,6 +458,31 @@ describe("ci-kit agent publish: the base check", () => {
     const result = await publish(r, { path, dir, readers: readersOf(r, { grants }) });
     changedOnly(result, { base: ["fail", /^stale: the grants changed since the contract$/] });
   });
+
+  it("fails a contract based on another branch than the default one: stale (v1.9.0 audit)", async () => {
+    // A feature branch with an unreviewed commit outside the scope, and the agent's branch on it.
+    const r = clone();
+    git(r.root, "switch", "-qc", "feature", r.base);
+    const feature = commit(r.root, { "src/app.js": "unreviewed();\n" }, "unreviewed");
+    git(r.root, "switch", "-qC", BRANCH);
+    const head = commit(r.root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "docs");
+    const onFeature = { ...r, head };
+    const { contract } = await contractFor(onFeature);
+    // Its base names the feature branch's tip, which that branch still has: only the ref is wrong.
+    const { path } = resigned(contract, (value) => {
+      value.base = { ref: "feature", sha: feature };
+    });
+    const dir = await draftOf(onFeature, path);
+    const tips = { main: r.base, feature };
+    const readers = readersOf(onFeature);
+    const grants = readers.grants;
+    readers.grants = new Proxy(grants, {
+      get: (target, key) => (key === "branchTip" ? async (_repo, branch) => tips[branch] : target[key]),
+    });
+    const result = await publish(onFeature, { path, dir, readers });
+    // Read from the feature tip, the change is docs only; the base check is what refuses it.
+    changedOnly(result, { base: ["fail", /^stale: the contract's base isn't the default branch now$/] });
+  });
 });
 
 // With no grants loaded, the change's objects aren't read, so the scope can't be held to them.

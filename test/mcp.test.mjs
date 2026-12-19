@@ -6,7 +6,16 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -17,10 +26,11 @@ import { EXIT } from "../src/cli.mjs";
 import { CI_KIT_VERSION } from "../src/evidence.mjs";
 import { authorizeWithAgent, checkMutation, GateError, repositoryState } from "../src/mcp/gate.mjs";
 import { PathError, plainSegments, realRoot, resolveInRoot } from "../src/mcp/paths.mjs";
-import { ERROR, lineSplitter, readMessage, wireText } from "../src/mcp/protocol.mjs";
+import { ERROR, MAX_BATCH, lineSplitter, readMessage, wireText } from "../src/mcp/protocol.mjs";
 import { createServer, drained, MCP_USAGE, PROTOCOL_VERSIONS, runMcp, serve } from "../src/mcp/server.mjs";
 import { captured, OUTPUT_SCHEMA, RESERVED_MUTATIONS, TOOLS } from "../src/mcp/tools.mjs";
 import { buildRunEvidence, sealEvidence } from "../src/run-evidence.mjs";
+import { MAX_EVIDENCE_FILE, runVerifyEvidence } from "../src/verify-evidence.mjs";
 import {
   BRANCH,
   GRANTS,
@@ -785,7 +795,10 @@ describe("the path resolver", () => {
     // (Only where the file system ignores case: there the root in another case is the same directory.)
     const upper = root.toUpperCase() === root ? root.toLowerCase() : root.toUpperCase();
     if (existsSync(upper)) {
-      assert.throws(() => resolveInRoot(upper, "dir/file.txt", { platform: "linux" }), /leads outside the root/);
+      assert.throws(
+        () => resolveInRoot(upper, "dir/file.txt", { platform: "linux" }),
+        /doesn't resolve to itself below the root/
+      );
     }
     assert.throws(() => realRoot(join(root, "dir/file.txt")), { code: "ENOTDIR" });
   });
@@ -1271,15 +1284,38 @@ describe("ci-kit mcp: protocol versions and named pipes (#136 review)", () => {
     ]);
   });
 
-  it("verify-evidence refuses a named pipe instead of waiting on it", { skip: process.platform === "win32" }, () => {
-    const dir = temp();
-    execFileSync("mkfifo", [join(dir, "evidence.json")]);
-    const result = cli(["verify-evidence", join(dir, "evidence.json"), "--repo", "o/r", "--sha", "a".repeat(40)], {
-      timeout: 20000,
-    });
-    assert.equal(result.status, EXIT.environment, result.stderr);
-    assert.match(result.stdout + result.stderr, /the evidence file can't be read \(EISDIR\)/);
-  });
+  it(
+    "verify-evidence, as the server runs it, refuses a named pipe instead of waiting on it",
+    { skip: process.platform === "win32" },
+    async () => {
+      const dir = temp();
+      execFileSync("mkfifo", [join(dir, "evidence.json")]);
+      const argv = ["evidence.json", "--repo", "o/r", "--sha", "a".repeat(40), "--json"];
+      // Bounded, as tools.mjs runs it: nothing writes to the pipe, and the read still returns.
+      const result = await capture(runVerifyEvidence, { argv, root: dir, maxBytes: MAX_EVIDENCE_FILE });
+      assert.equal(result.code, EXIT.environment, result.err);
+      assert.deepEqual(result.json.problems, [
+        { check: "read", message: "the evidence file can't be read (not a regular file)" },
+      ]);
+    }
+  );
+
+  it(
+    "the verify-evidence command still reads a pipe, as 1.8.0 did (v1.9.0 audit)",
+    { skip: process.platform === "win32" },
+    () => {
+      const result = spawnSync(
+        process.execPath,
+        [CLI, "verify-evidence", "/dev/stdin", "--repo", "o/r", "--sha", "a".repeat(40), "--json"],
+        { input: "{}\n", encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 20000 }
+      );
+      // Read and judged: `{}` isn't evidence, a finding (exit 1), not a read failure (exit 4).
+      assert.equal(result.status, EXIT.findings, result.stderr);
+      const document = JSON.parse(result.stdout);
+      assert.equal(document.ok, false);
+      assert.ok(document.problems.length > 0 && document.problems.every((problem) => problem.check !== "read"));
+    }
+  );
 });
 
 describe("ci-kit mcp: the second review (#136)", () => {
@@ -1513,4 +1549,75 @@ describe("ci-kit mcp: the second review (#136)", () => {
       assert.equal(output.listenerCount("drain"), 0, event);
     }
   });
+});
+
+describe("ci-kit mcp: the v1.9.0 audit", () => {
+  const message = (value) => readMessage(Buffer.from(JSON.stringify(value)));
+  const init = { ...INIT, params: { ...INIT.params, protocolVersion: "2025-03-26" } };
+  const ping = (id) => ({ jsonrpc: "2.0", id, method: "ping" });
+
+  it("takes a batch of at most 64 messages, and answers a longer one with one invalid request", () => {
+    const root = temp();
+    const full = Array.from({ length: MAX_BATCH }, (_, i) => ping(i + 1));
+    const over = Array.from({ length: MAX_BATCH + 1 }, (_, i) => ping(i + 1));
+    const { responses } = transcript(root, [init, full, over, ping(99)]);
+    assert.equal(MAX_BATCH, 64);
+    assert.equal(responses[1].length, MAX_BATCH);
+    // None of the longer batch runs; the server reads on.
+    assert.deepEqual(responses.slice(2), [
+      rpcError(null, ERROR.invalidRequest, "a batch holds at most 64 messages"),
+      { jsonrpc: "2.0", id: 99, result: {} },
+    ]);
+    // Read before any version is agreed, too: the bound is the reader's, not the session's.
+    assert.deepEqual(readMessage(Buffer.from(JSON.stringify(over))), {
+      kind: "error",
+      response: rpcError(null, ERROR.invalidRequest, "a batch holds at most 64 messages"),
+    });
+  });
+
+  it(
+    "refuses a tool call once the root no longer resolves to the directory it started in",
+    { skip: process.platform === "win32" },
+    async () => {
+      const dir = temp();
+      mkdirSync(join(dir, "anc/repo"), { recursive: true });
+      mkdirSync(join(dir, "other/repo"), { recursive: true });
+      const server = createServer({ root: join(dir, "anc/repo") });
+      await server.handle(message(INIT));
+      await server.handle(message(INITIALIZED));
+      const discover = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "discover", arguments: {} } };
+      // Control: before the swap, the call runs.
+      const before = await server.handle(message(discover));
+      assert.notEqual(before.result.structuredContent.exitCode, EXIT.environment);
+      // A directory above the root swapped for a link to another tree.
+      renameSync(join(dir, "anc"), join(dir, "moved"));
+      symlinkSync(join(dir, "other"), join(dir, "anc"));
+      const after = await server.handle(message(discover));
+      assert.deepEqual(after.result.structuredContent, {
+        exitCode: EXIT.environment,
+        document: null,
+        error: "the root no longer resolves to the directory the server started in: restart the server",
+      });
+      assert.equal(after.result.isError, true);
+    }
+  );
+
+  it(
+    "reads the repository's state without running its file-system monitor",
+    { skip: process.platform === "win32" },
+    () => {
+      const root = gitRepository({ "README.md": "# app\n" });
+      const marker = join(temp(), "ran");
+      const hook = join(temp(), "fsmonitor.sh");
+      writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+      execFileSync("git", ["config", "core.fsmonitor", hook], { cwd: root });
+      // Control: a plain git status runs the monitor the repository names.
+      spawnSync("git", ["status", "--porcelain"], { cwd: root });
+      assert.equal(existsSync(marker), true, "git ran the monitor");
+      rmSync(marker);
+      const state = repositoryState(root);
+      assert.match(state.head, /^[0-9a-f]{40}$/);
+      assert.equal(existsSync(marker), false, "the gate's status ran no monitor");
+    }
+  );
 });

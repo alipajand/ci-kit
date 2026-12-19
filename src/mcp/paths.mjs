@@ -59,8 +59,9 @@ export function plainSegments(value, { allowRoot = false } = {}) {
 }
 
 /**
- * The real path of `root`, for `resolveInRoot`: resolved once, at start, so a link in `--root` or
- * above it is followed then and only then. Throws when it isn't a directory.
+ * The real path of `root`, for `resolveInRoot`: resolved at start, so a link in `--root` or above it
+ * is followed then. The commands open that path again, so the server checks before each tool call
+ * that it still resolves to itself (server.mjs). Throws when it isn't a directory.
  */
 export function realRoot(root) {
   const real = realpathSync.native(root);
@@ -106,7 +107,9 @@ export function resolveInRoot(root, value, { kind = "file", allowRoot = false, p
       throw new PathError(`${shown} can't be resolved (${error.code ?? "error"})`, "EIO");
     }
     if (!samePath(real, absolute, platform)) {
-      throw new PathError(`${shown} leads outside the root (a reparse or mount point); the server reads through none`);
+      throw new PathError(
+        `${shown} doesn't resolve to itself below the root (a reparse or mount point, or another spelling of the name); the server reads through none`
+      );
     }
   }
   if (kind === "file") {
