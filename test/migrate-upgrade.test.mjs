@@ -638,6 +638,50 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
     }
   });
 
+  it("notes a step it can't read, a mis-cased input and a mis-cased repository (#138 second review)", () => {
+    const root = configRoot({ version: 1, jobs: { test: JOB } });
+    const workflow = (step) => ["jobs:", "  changes:", "    steps:", ...step, ""].join("\n");
+    const unread =
+      /^\.github\/workflows\/ci\.yml:\d+: ci-kit can't read this plan step's config-source; check it reads base/;
+    for (const [what, step] of [
+      [
+        "a bare dash",
+        [
+          "      -",
+          `        uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+          "        with:",
+          "          config-source: workspace",
+        ],
+      ],
+      [
+        "a name that runs past its line",
+        ['      - name: "the', '          plan"', `        uses: o/ci-kit/plan@${OLD} # v1.7.0`],
+      ],
+    ]) {
+      const { notes } = check(root, "v2.0.0", workflow(step));
+      assert.ok(
+        notes.some((note) => unread.test(note)),
+        `${what}: ${notes.join("\n")}`
+      );
+    }
+    // `Config-Source` is the input: reported as the opt-out it sets, not as an omitted input.
+    const cased = check(
+      root,
+      "v2.0.0",
+      workflow([`      - uses: o/ci-kit/plan@${OLD} # v1.7.0`, "        with:", "          Config-Source: workspace"])
+    ).notes;
+    assert.ok(
+      cased.some((note) => /this plan step sets config-source: workspace/.test(note)),
+      cased.join("\n")
+    );
+    // `o/CI-Kit/plan` is ci-kit's plan action.
+    const repository = check(root, "v2.0.0", workflow([`      - uses: o/CI-Kit/plan@${OLD} # v1.7.0`])).notes;
+    assert.ok(
+      repository.some((note) => /this plan step gives no config-source/.test(note)),
+      repository.join("\n")
+    );
+  });
+
   it("notes a plan or result step whose config input names another file than the one checked (#138 review)", () => {
     // The default path is absent and the workflow reads ci/kit.json, which has no version: without
     // the note the check would pass in silence.
@@ -653,11 +697,28 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
     ].join("\n");
     const { blocking, notes } = check(temp(), "v2.0.0", text);
     assert.equal(blocking, null);
-    assert.equal(notes.length, 1, notes.join("\n"));
+    assert.equal(notes.length, 2, notes.join("\n"));
+    assert.match(notes[0], /^\.github\/ci-kit\.json isn't in this checkout/);
     assert.match(
-      notes[0],
+      notes[1],
       /^\.github\/workflows\/ci\.yml:6: this plan step reads its config from ci\/kit\.json, not \.github\/ci-kit\.json, which is the one checked here: run this again with --config ci\/kit\.json$/
     );
+    // The same file written another way is the same file; a path ci-kit can't read is said so, not
+    // offered back as a --config value (#138 second review).
+    const versioned = configRoot({ version: 1, jobs: { test: JOB } });
+    const withConfig = (value) => text.replace("          config: ci/kit.json", `          config: ${value}`);
+    const dotted = check(versioned, "v2.0.0", withConfig("./.github/ci-kit.json")).notes;
+    assert.ok(!dotted.some((note) => /reads its config from/.test(note)), dotted.join("\n"));
+    const expression = check(versioned, "v2.0.0", withConfig("${{ vars.CONFIG }}")).notes;
+    assert.ok(
+      expression.some((note) =>
+        /^\.github\/workflows\/ci\.yml:6: ci-kit can't read which config this plan step reads \(its config input\), so it may not be \.github\/ci-kit\.json/.test(
+          note
+        )
+      ),
+      expression.join("\n")
+    );
+    assert.ok(!expression.some((note) => note.includes("--config ${{")), expression.join("\n"));
     // Named with --config, the step's config is the one checked: no note, and its missing version blocks.
     const named = majorUpgradeCheck({
       root: upgradeRoot(WORKFLOW, { "ci/kit.json": JSON.stringify({ jobs: { test: JOB } }) }),
@@ -683,8 +744,14 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
   });
 
   it("notes a config it can't read or parse, and blocks only on a missing version", () => {
-    // No config at all: a base without one plans every job (bootstrap), nothing to migrate.
-    assert.ok(check(temp(), "v2.0.0").notes.every((note) => !note.includes("ci-kit.json")));
+    // No config at the path: nothing to migrate there, and a note, since nothing was checked. The
+    // path may be mistyped, or the workflow may read another file (#138 second review).
+    const absent = check(temp(), "v2.0.0");
+    assert.equal(absent.blocking, null);
+    assert.match(
+      absent.notes[0],
+      /^\.github\/ci-kit\.json isn't in this checkout, so its "version" key wasn't checked: name the config the plan reads with --config$/
+    );
     const unreadable = temp();
     mkdirSync(join(unreadable, ".github/ci-kit.json"), { recursive: true });
     assert.match(check(unreadable, "v2.0.0").notes[0], /can't be read \(\w+\): 2\.0 needs its "version" key/);
@@ -692,7 +759,9 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
     const result = check(broken, "v2.0.0");
     assert.equal(result.blocking, null);
     assert.match(result.notes[0], /is not valid JSON: ci-kit validate says where/);
-    assert.equal(check(configRoot("[]"), "v2.0.0").blocking, null);
+    const list = check(configRoot("[]"), "v2.0.0");
+    assert.equal(list.blocking, null);
+    assert.match(list.notes[0], /^\.github\/ci-kit\.json is not a JSON object, which v2\.0\.0 refuses/);
   });
 });
 

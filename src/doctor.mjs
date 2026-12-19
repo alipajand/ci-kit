@@ -137,17 +137,22 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
       : source.uncertain
         ? warn(
             source.why === "pin"
-              ? "the plan step gives no config-source and its pin names no release, so its default isn't known (1.x reads " +
-                  "the pull request's own config): set config-source: base (docs/guides/trusted-config.md)"
-              : "ci-kit can't read the plan step's config-source with certainty: write it as a plain `config-source: base`"
+              ? "the plan step gives no config-source and its pin names no one release, so its default isn't known (1.x " +
+                  "reads the pull request's own config): set config-source: base (docs/guides/trusted-config.md)"
+              : source.why === "step"
+                ? "ci-kit can't read the plan step, so it can't tell which config it reads: write the step as plain block YAML"
+                : "ci-kit can't read the plan step's config-source with certainty: write it as a plain `config-source: base`"
           )
         : source.source === "base"
           ? pass("the plan step reads the config from the base")
           : warn(
-              source.why === "pin"
-                ? "the plan step gives no config-source and is pinned to a 1.x release, which reads the pull request's own " +
+              source.why === "old"
+                ? "the plan step is pinned to a release before 1.4.0, which has no config-source input and reads the pull " +
+                    "request's own config: move the pin to 1.4.0 or later (docs/guides/trusted-config.md)"
+                : source.why === "pin"
+                  ? "the plan step gives no config-source and is pinned to a 1.x release, which reads the pull request's own " +
                     "config: set config-source: base (docs/guides/trusted-config.md)"
-                : "the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)"
+                  : "the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)"
             );
 
   const owners = CODEOWNERS_PATHS.find(present);

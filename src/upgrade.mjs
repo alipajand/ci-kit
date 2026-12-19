@@ -80,12 +80,23 @@ export function majorUpgradeCheck({ root, tag, pins, texts, configPath = DEFAULT
   } catch (problem) {
     notes.push(`${configPath} can't be read (${problem.code ?? "error"}): 2.0 needs its "version" key, so check it`);
   }
+  if (text === null && notes.length === 0) {
+    // Nothing to check isn't a pass: the path may be mistyped, or the workflow may read another file.
+    notes.push(
+      `${configPath} isn't in this checkout, so its "version" key wasn't checked: name the config the plan reads with --config`
+    );
+  }
   if (text !== null) {
     let raw;
+    let parsed = true;
     try {
       raw = JSON.parse(text);
     } catch {
+      parsed = false;
       notes.push(`${configPath} is not valid JSON: ci-kit validate says where`);
+    }
+    if (parsed && (raw === null || typeof raw !== "object" || Array.isArray(raw))) {
+      notes.push(`${configPath} is not a JSON object, which ${tag} refuses: ci-kit validate says where`);
     }
     if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
       if (!Object.hasOwn(raw, "version")) {
@@ -103,10 +114,16 @@ export function majorUpgradeCheck({ root, tag, pins, texts, configPath = DEFAULT
   }
   for (const [path, workflow] of texts) {
     for (const step of configSourceSteps(workflow)) {
-      if (step.config !== null && step.config !== configPath) {
+      const named = step.config === null ? null : step.config.replace(/^(?:\.\/)+/, "");
+      if (step.configUnread) {
         notes.push(
-          `${path}:${step.configLine}: this ${step.name} step reads its config from ${step.config}, not ${configPath}, ` +
-            `which is the one checked here: run this again with --config ${step.config}`
+          `${path}:${step.configLine}: ci-kit can't read which config this ${step.name} step reads (its config input), ` +
+            `so it may not be ${configPath}, the one checked here: check that file has "version" too`
+        );
+      } else if (named !== null && named !== configPath.replace(/^(?:\.\/)+/, "")) {
+        notes.push(
+          `${path}:${step.configLine}: this ${step.name} step reads its config from ${named}, not ${configPath}, ` +
+            `which is the one checked here: run this again with --config ${named}`
         );
       }
       if (step.uncertain) {

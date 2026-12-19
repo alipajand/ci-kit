@@ -78,6 +78,21 @@ export const majorOf = (text) => {
   return match ? Number(match[1]) : null;
 };
 
+/**
+ * The one release `text` names (`# v1.9.0` gives `{ major: 1, minor: 9, patch: 0 }`), or null when
+ * it names none or more than one: `# moved off v2.0.0, runs v1.9.0` doesn't say which one runs.
+ */
+export const releaseOf = (text) => {
+  const found = [...(text ?? "").matchAll(/(?:^|[^\w.])v(\d+)\.(\d+)\.(\d+)(?![\w.])/g)].map((match) =>
+    match.slice(1, 4).map(Number)
+  );
+  if (new Set(found.map((version) => version.join("."))).size !== 1) {
+    return null;
+  }
+  const [major, minor, patch] = found[0];
+  return { major, minor, patch };
+};
+
 /** Whether an `<owner>/<name>` is ci-kit, under any owner (a fork included). */
 export const isCiKitRepository = (_owner, name) => name.toLowerCase() === "ci-kit";
 

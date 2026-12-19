@@ -26,18 +26,27 @@ import { fieldKeys, listOf, readableMapping, scalarOf, stepFields, valueOf } fro
 
 /**
  * Whether `ref` is ci-kit's `name` action (`plan`, `result`): `<owner>/ci-kit/<name>@<ref>`, or
- * `$/<name>` and `./<name>` in ci-kit's own repository. A local `./tools/plan` isn't.
+ * `$/<name>` and `./<name>` in ci-kit's own repository. A local `./tools/plan` isn't. GitHub reads
+ * an owner and a repository name whatever their case, so `<owner>/CI-Kit/<name>@<ref>` is one too;
+ * the action's path is a file path, read as written.
  */
-export const isCiKit = (ref, name) => new RegExp(`^(?:[\\w.-]+/ci-kit/${name}@[\\w./-]+|[$.]/${name})$`).test(ref);
+export const isCiKit = (ref, name) => {
+  const remote = /^[\w.-]+\/([\w.-]+)\/([\w-]+)@[\w./-]+$/.exec(ref ?? "");
+  return remote
+    ? remote[1].toLowerCase() === "ci-kit" && remote[2] === name
+    : ref === `$/${name}` || ref === `./${name}`;
+};
 
 /**
  * Which ci-kit a `uses:` reference runs: `{ repository, ref }` for `<owner>/ci-kit/<name>@<ref>`,
  * `{ local: true }` for `$/<name>` or `./<name>`, null for anything else.
  */
 export function ciKitOrigin(ref) {
-  const remote = /^([\w.-]+\/ci-kit)\/[\w-]+@([\w./-]+)$/.exec(ref ?? "");
-  if (remote) {
-    return { repository: remote[1], ref: remote[2], local: false };
+  // The repository as the workflow writes it: a caller that compares it with the runner's own
+  // name for the action does so exactly, and a difference in case fails that comparison closed.
+  const remote = /^([\w.-]+\/([\w.-]+))\/[\w-]+@([\w./-]+)$/.exec(ref ?? "");
+  if (remote && remote[2].toLowerCase() === "ci-kit") {
+    return { repository: remote[1], ref: remote[3], local: false };
   }
   return /^[$.]\/[\w-]+$/.test(ref ?? "") ? { repository: "", ref: "", local: true } : null;
 }

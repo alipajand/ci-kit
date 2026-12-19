@@ -452,7 +452,11 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
         : workspace.length > 0
           ? fail(
               `the ${workspace.map((step) => step.name).join(" and ")} step${workspace.length === 1 ? " reads" : "s read"} ` +
-                "the pull request's own config: set config-source: base on both (docs/guides/trusted-config.md)"
+                "the pull request's own config: " +
+                (workspace.some((step) => step.found.why === "old")
+                  ? "a release before 1.4.0 has no config-source input, so move both pins to 1.4.0 or later and set " +
+                    "config-source: base (docs/guides/trusted-config.md)"
+                  : "set config-source: base on both (docs/guides/trusted-config.md)")
             )
           : uncertain.length > 0
             ? unknown(

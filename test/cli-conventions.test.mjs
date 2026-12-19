@@ -850,7 +850,27 @@ describe("ci-kit doctor", () => {
     assert.equal(omitted("# v1.9.0").status, "warn");
     assert.match(omitted("# v1.9.0").detail, /pinned to a 1\.x release, which reads the pull request's own config/);
     assert.equal(omitted("# a release").status, "warn");
-    assert.match(omitted("# a release").detail, /its pin names no release, so its default isn't known/);
+    assert.match(omitted("# a release").detail, /its pin names no one release, so its default isn't known/);
+    // The input's name whatever its case, and a release that has no such input (#138 second review).
+    const written = (to, comment) =>
+      at(
+        diagnose({
+          root: gitRepository({
+            ...STARTER,
+            ".github/workflows/ci.yml": workflow
+              .replaceAll("config-source: base", to)
+              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+          }),
+        })
+      )["config-source"];
+    assert.equal(written("Config-Source: workspace", "# v2.0.0").status, "warn");
+    assert.match(written("Config-Source: workspace", "# v2.0.0").detail, /reads the pull request's own config/);
+    assert.equal(written("config-source: base", "# v1.3.2").status, "warn");
+    assert.match(
+      written("config-source: base", "# v1.3.2").detail,
+      /a release before 1\.4\.0, which has no config-source input/
+    );
+    assert.equal(written("config-source: base", "# v1.4.0").status, "pass");
     // An input ci-kit can't read with certainty is never a pass: a spaced key, an expression.
     for (const written of ["config-source : base", "config-source: ${{ vars.SOURCE }}"]) {
       const unread = at(

@@ -13,14 +13,15 @@ import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutReader, MAX_MANIFEST_BYTES } from "./adapters/reader.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
-import { DEFAULT_CONFIG_SOURCE } from "./config-source.mjs";
+import { CONFIG_SOURCES, DEFAULT_CONFIG_SOURCE } from "./config-source.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
-import { majorOf } from "./pins.mjs";
+import { releaseOf } from "./pins.mjs";
 import { isCiKit, planJobProblems } from "./plan-job.mjs";
 import {
   fieldKeys,
   needsList,
+  quoteRunsOn,
   readableMapping,
   readWorkflow,
   scalarOf,
@@ -419,20 +420,24 @@ export function lintWorkflow(file, text, config = null) {
             add(
               "workspace-config",
               step.line,
-              `ci-kit can't tell which config this ${which} step reads: its \`config-source\` isn't one it reads with ` +
-                "certainty, or it gives none and its pin names no release. It could be the pull request's own. " +
-                "Write `config-source: base` on it as plain block YAML."
+              `ci-kit can't tell which config this ${which} step reads: it can't read the step or its \`config-source\` ` +
+                "with certainty, or the step gives none and its pin names no one release. It could be the pull " +
+                "request's own. Write the step as plain block YAML, with `config-source: base`."
             );
           }
         } else if (step.source === "workspace") {
           add(
             "workspace-config",
             step.inputLine,
-            step.why === "pin"
-              ? `This ${which} step gives no \`config-source\` and is pinned to a 1.x release, whose default is ` +
+            step.why === "old"
+              ? `This ${which} step is pinned to a release before 1.4.0, which has no \`config-source\` input: whatever ` +
+                  "the input says, the pull request's own config plans and judges it, and can narrow its own jobs. " +
+                  "Move the pin to 1.4.0 or later (ci-kit upgrade)."
+              : step.why === "pin"
+                ? `This ${which} step gives no \`config-source\` and is pinned to a 1.x release, whose default is ` +
                   "`workspace`: on a pull request the pull request's own config plans and judges it, and can narrow its " +
                   "own jobs. Set `config-source: base` on it, or move the pin to 2.0 or later (ci-kit upgrade)."
-              : `This ${which} step sets \`config-source: workspace\`, so on a pull request the pull request's own config ` +
+                : `This ${which} step sets \`config-source: workspace\`, so on a pull request the pull request's own config ` +
                   "plans and judges it, and can narrow its own jobs. Remove the input to read the base's config (the default), " +
                   "or keep it with `# ci-kit-ignore: workspace-config <reason>` on this line."
           );
@@ -658,10 +663,14 @@ function lintPlanWiring(file, wf, config) {
         "config-source",
         step.line,
         step.why === "pin"
-          ? `This ${which} step gives no \`config-source\`, and its pin names no release (a \`# vX.Y.Z\` comment), so ` +
-              "ci-kit can't tell which default it runs with: a 1.x release reads the pull request's own config, " +
+          ? `This ${which} step gives no \`config-source\`, and its pin names no one release (a \`# vX.Y.Z\` comment), ` +
+              "so ci-kit can't tell which default it runs with: a 1.x release reads the pull request's own config, " +
               "2.0 the base's. Set `config-source: base` on it."
-          : `ci-kit can't read the ${which} step's \`config-source\` with certainty, so it can't tell which config it ` +
+          : step.why === "step"
+            ? `ci-kit can't read this ${which} step (its \`uses:\` isn't a plain key on the step's own \`- \` line, or a ` +
+              "quoted value in it runs past its line), so it can't tell which config it reads. Write the step as " +
+              "plain block YAML."
+            : `ci-kit can't read the ${which} step's \`config-source\` with certainty, so it can't tell which config it ` +
               `reads. ${simpler("config-source")}`
       );
     }
@@ -715,33 +724,37 @@ function lintPlanWiring(file, wf, config) {
 }
 
 /**
- * The release major the ci-kit step `step` runs: `{ own: true }` for ci-kit's own `$/<name>` or
- * `./<name>` (this ci-kit), else `{ major }` from its ref when that is a version tag (`@v2`,
- * `@v1.9.0`) or from the first `vX.Y.Z` of the line's comment (`# v1.9.0`), null when neither names
- * one. The comment is the workflow's word, as `ci-kit upgrade` reads it: a pin that names no
- * release may be 1.x.
+ * The release the ci-kit step `step` is pinned to: `{ own: true }` for ci-kit's own `$/<name>` or
+ * `./<name>` (this ci-kit), else `{ major, minor }` from its ref when that is a version tag (`@v2`,
+ * `@v1.9.0`; `minor` is null for `@v1`, the newest 1.x) or from the one `vX.Y.Z` its line's comment
+ * names (`# v1.9.0`), and `{ major: null }` when neither names one release. The ref decides when
+ * both do. The comment is the workflow's word, as `ci-kit upgrade` reads it: a pin that names no
+ * release, or two, may be 1.x.
  */
-function pinMajor(wf, step) {
+function pinRelease(wf, step) {
   const at = step.ref.indexOf("@");
   if (at === -1) {
-    return { own: true, major: null };
+    return { own: true, major: null, minor: null };
   }
-  const tag = /^v(\d+)(?:\.\d+){0,2}$/.exec(step.ref.slice(at + 1));
+  const tag = /^v(\d+)(?:\.(\d+))?(?:\.\d+)?$/.exec(step.ref.slice(at + 1));
   if (tag) {
-    return { own: false, major: Number(tag[1]) };
+    return { own: false, major: Number(tag[1]), minor: tag[2] === undefined ? null : Number(tag[2]) };
   }
-  const comment = /[ \t]#(.*)$/.exec(wf.lines[step.line])?.[1] ?? "";
-  return { own: false, major: majorOf(comment) };
+  const named = releaseOf(/[ \t]#(.*)$/.exec(wf.lines[step.line])?.[1] ?? "");
+  return { own: false, major: named?.major ?? null, minor: named?.minor ?? null };
 }
 
 /**
  * The config a ci-kit plan or result step reads, from its `config-source` input as `stepInput`
  * found it: `{ source, uncertain, why }`.
  *
- * - A literal value is the source. An expression is `uncertain`: the runner decides what it gives.
+ * - A literal `base` or `workspace` is the source, on a release that has the input: one before
+ *   1.4.0 ignores it and reads the pull request's own config (`workspace`, `why: "old"`).
+ * - An expression, or any other value, is `uncertain`: the runner decides what an expression
+ *   gives, and the action refuses a value it doesn't know.
  * - An omitted input is the default of the release the step is pinned to, never this ci-kit's own
  *   default for another release's action: `base` from 2.0.0 and for ci-kit's own `$/<name>`,
- *   `workspace` for a 1.x pin (`why: "pin"`), and `uncertain` for a pin that names no release
+ *   `workspace` for a 1.x pin (`why: "pin"`), and `uncertain` for a pin that names no one release
  *   (`why: "pin"`). A checker that read every omitted input as `base` would pass a 1.x workflow
  *   that reads the pull request's own config.
  */
@@ -749,28 +762,48 @@ function sourceOf(wf, step, found) {
   if (found.uncertain) {
     return { source: found.value ?? DEFAULT_CONFIG_SOURCE, uncertain: true, why: "input" };
   }
+  const pin = pinRelease(wf, step);
   if (found.value !== null) {
-    return { source: found.value, uncertain: found.value.includes("${{"), why: "input" };
+    if (!CONFIG_SOURCES.includes(found.value)) {
+      return { source: found.value, uncertain: true, why: "input" };
+    }
+    // `config-source` came with 1.4.0: an older release has no such input and reads the checkout.
+    return pin.major === 1 && pin.minor !== null && pin.minor < 4
+      ? { source: "workspace", uncertain: false, why: "old" }
+      : { source: found.value, uncertain: false, why: "input" };
   }
-  const pin = pinMajor(wf, step);
   if (pin.own || (pin.major !== null && pin.major >= 2)) {
     return { source: DEFAULT_CONFIG_SOURCE, uncertain: false, why: "default" };
   }
   return pin.major === null
     ? { source: DEFAULT_CONFIG_SOURCE, uncertain: true, why: "pin" }
-    : { source: "workspace", uncertain: false, why: "pin" };
+    : {
+        source: "workspace",
+        uncertain: false,
+        why: pin.minor !== null && pin.minor < 4 && pin.major === 1 ? "old" : "pin",
+      };
 }
 
 /**
  * The `config-source` of every ci-kit `name` step (`plan`, `result`) in `job`, in order, each
  * with its line and the input's (`inputLine`, the step's when it omits it):
- * [{ line, inputLine, source, uncertain, why }] (`sourceOf`).
+ * [{ line, inputLine, source, uncertain, why }] (`sourceOf`). A `uses:` that names the action in a
+ * step ci-kit can't read (`unreadCiKitSteps`) is there too, `uncertain` with `why: "step"`: its
+ * input may say anything.
  */
 function configSourcesOf(wf, job, name) {
-  return ciKitSteps(wf, job, name).map((step) => {
+  const read = ciKitSteps(wf, job, name).map((step) => {
     const found = stepInput(wf, step, "config-source");
     return { line: found.line, inputLine: found.inputLine, ...sourceOf(wf, step, found) };
   });
+  const unread = unreadCiKitSteps(wf, job, name).map((line) => ({
+    line,
+    inputLine: line,
+    source: DEFAULT_CONFIG_SOURCE,
+    uncertain: true,
+    why: "step",
+  }));
+  return [...read, ...unread].sort((a, b) => a.line - b.line);
 }
 
 /**
@@ -799,9 +832,17 @@ function inputOf(wf, job, name, key) {
   return step && stepInput(wf, step, key);
 }
 
-/** inputOf for one ci-kit `step` ({ line, fields }), with the input's own line (`inputLine`). */
+/**
+ * inputOf for one ci-kit `step` ({ line, fields }), with the input's own line (`inputLine`).
+ *
+ * GitHub reads an input's name whatever its case (`Config-Source` sets `config-source`), so the
+ * key is matched that way; two keys that name it are `uncertain`. A YAML null (`~`, `null`) gives
+ * the action no value, as an empty one does: the input is omitted.
+ */
 function stepInput(wf, step, key) {
-  const entry = fieldKeys(wf.lines, step.fields.get("with")).get(key);
+  const inputs = fieldKeys(wf.lines, step.fields.get("with"));
+  const named = [...inputs].filter(([name]) => name.toLowerCase() === key).map(([, entry]) => entry);
+  const entry = named[0];
   const decoded = entry ? scalarValue(wf.lines, entry) : "";
   const inputLine = entry ? entry.line : step.line;
   if (decoded === null) {
@@ -809,12 +850,21 @@ function stepInput(wf, step, key) {
     // (`off`), so a check that depends on it runs, and a rule that compares it says so.
     return { line: step.line, inputLine, value: valueOf(entry), uncertain: true };
   }
+  if (named.length > 1 || quoteRunsOn(wf.lines, inputs)) {
+    // Two keys name the input, or a quoted value runs past its line, where its text can stand at
+    // the keys' indentation and read as a key: what the action gets isn't what this reader sees.
+    return { line: step.line, inputLine, value: decoded.trim() || null, uncertain: true };
+  }
   if (!entry && !(stepKeysReadable(wf.lines, step.line) && readableMapping(wf.lines, step.fields.get("with")))) {
     // Not found isn't absent: a flow mapping (`with: { config-source: workspace }`), a key like
     // `config-source : workspace` or `with :` holds inputs this reader doesn't see.
     return { line: step.line, inputLine, value: null, uncertain: true };
   }
-  return { line: step.line, inputLine, value: decoded.trim() || null, uncertain: false };
+  const plain = entry
+    ? wf.lines[entry.line].slice(wf.lines[entry.line].indexOf(":") + 1).replace(/[ \t]+#.*$/, "")
+    : "";
+  const value = /^[ \t]*(?:~|null|Null|NULL)[ \t]*$/.test(plain) ? "" : decoded.trim();
+  return { line: step.line, inputLine, value: value || null, uncertain: false };
 }
 
 /** Every ci-kit `name` step (`plan`, `result`) in `job`, in order, as [{ line, ref, fields }]. */
@@ -838,6 +888,29 @@ function ciKitSteps(wf, job, name) {
 const ciKitStep = (wf, job, name) => ciKitSteps(wf, job, name)[0] ?? null;
 
 /**
+ * The lines in `job` whose `uses:` names ci-kit's `name` action in a step `ciKitSteps` doesn't
+ * read: a `-` alone on the line above, a quoted value that runs past its line (stepFields gives
+ * no keys), or a flow mapping (`- { uses: … }`, matched by the action's path in the line). The
+ * step runs all the same, with inputs this reader can't see.
+ */
+function unreadCiKitSteps(wf, job, name) {
+  if (!job) {
+    return [];
+  }
+  const read = new Set(ciKitSteps(wf, job, name).map((step) => step.line));
+  const mention = new RegExp(`/ci-kit/${name}(?![\\w-])`, "i");
+  return usesLines(wf.lines)
+    .filter(
+      ({ line, ref }) =>
+        line > job.start &&
+        line < job.end &&
+        !read.has(line) &&
+        (isCiKit(ref, name) || (ref === "" && mention.test(wf.lines[line])))
+    )
+    .map(({ line }) => line);
+}
+
+/**
  * The `config-source` the ci-kit `name` steps (`plan`, `result`) of job `jobId` read, as
  * `{ source, uncertain, why }` (sourceOf: `uncertain` when ci-kit can't read the input with certainty, or
  * can't tell which release's default an omitted one takes; `why: "pin"` when the pin decided it), or null
@@ -857,28 +930,44 @@ export function stepConfigSource(text, jobId, name) {
 /**
  * Every ci-kit plan and result step in workflow `text`, in any job, with the `config-source` it
  * gives: [{ job, name, line (1-based), given (the value, or null when it omits the input),
- * uncertain (an input ci-kit can't read with certainty, an expression included), config (its
- * `config` input, the config's path, or null when it gives none ci-kit reads), configLine (that
- * input's line, 1-based) }]. `ci-kit upgrade` reads it to say what 2.0's default changes (#44).
+ * uncertain (a step or an input ci-kit can't read with certainty, an expression or an unknown
+ * value included), config (its `config` input, the config's path, or null when it gives none
+ * ci-kit reads), configUnread (a `config` input ci-kit can't read, an expression included),
+ * configLine (that input's line, 1-based) }]. `ci-kit upgrade` reads it to say what 2.0's default
+ * changes (#44).
  */
 export function configSourceSteps(text) {
   const wf = readWorkflow(text);
   return wf.jobs.flatMap((job) =>
     ["plan", "result"].flatMap((name) =>
-      ciKitSteps(wf, job, name).map((step) => {
-        const found = stepInput(wf, step, "config-source");
-        const uncertain = found.uncertain || (found.value ?? "").includes("${{");
-        const config = stepInput(wf, step, "config");
-        return {
+      [
+        ...ciKitSteps(wf, job, name).map((step) => {
+          const found = stepInput(wf, step, "config-source");
+          const uncertain = found.uncertain || (found.value !== null && !CONFIG_SOURCES.includes(found.value));
+          const config = stepInput(wf, step, "config");
+          return {
+            job: job.id,
+            name,
+            line: found.inputLine + 1,
+            given: found.value,
+            uncertain,
+            config: config.uncertain ? null : config.value,
+            configUnread: config.uncertain || (config.value ?? "").includes("${{"),
+            configLine: config.inputLine + 1,
+          };
+        }),
+        // A step ci-kit can't read: its inputs may say anything.
+        ...unreadCiKitSteps(wf, job, name).map((line) => ({
           job: job.id,
           name,
-          line: found.inputLine + 1,
-          given: found.value,
-          uncertain,
-          config: config.uncertain ? null : config.value,
-          configLine: config.inputLine + 1,
-        };
-      })
+          line: line + 1,
+          given: null,
+          uncertain: true,
+          config: null,
+          configUnread: true,
+          configLine: line + 1,
+        })),
+      ].sort((a, b) => a.line - b.line)
     )
   );
 }

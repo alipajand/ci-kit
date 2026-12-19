@@ -945,6 +945,17 @@ describe("policy check: the checks", () => {
     assert.match(detailOf(workspace.json, "config-source"), /the result step reads the pull request's own config/);
     const uncertain = await second("          config-source: *anchor\n");
     assert.equal(statusOf(uncertain.json)["config-source"], "unknown");
+    // The input's name whatever its case, as GitHub reads it; an input a release before 1.4.0
+    // doesn't have; a YAML null, which is no value (#138 second review).
+    const cased = await second("          Config-Source: workspace\n", "v2.0.0");
+    assert.equal(statusOf(cased.json)["config-source"], "fail", detailOf(cased.json, "config-source"));
+    const old = await second("          config-source: base\n", "v1.3.2");
+    assert.equal(statusOf(old.json)["config-source"], "fail", detailOf(old.json, "config-source"));
+    assert.match(detailOf(old.json, "config-source"), /a release before 1\.4\.0 has no config-source input/);
+    const nothing = await second("          config-source: ~\n", "v1.9.0");
+    assert.equal(statusOf(nothing.json)["config-source"], "fail", detailOf(nothing.json, "config-source"));
+    const unknownValue = await second("          config-source: Workspace\n", "v2.0.0");
+    assert.equal(statusOf(unknownValue.json)["config-source"], "unknown", detailOf(unknownValue.json, "config-source"));
   });
 
   it("fails a required plan job: rule 15 requires CI result alone", async () => {
