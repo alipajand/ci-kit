@@ -69,6 +69,15 @@ export function findPins(text, matches) {
   return pins;
 }
 
+/**
+ * The major version of the first release tag `text` names (`v2.0.0`, or `# v1.9.0` in a pin's
+ * comment, gives 2 and 1), or null when it names none.
+ */
+export const majorOf = (text) => {
+  const match = /(?:^|[^\w.])v(\d+)\.\d+\.\d+(?![\w.])/.exec(text ?? "");
+  return match ? Number(match[1]) : null;
+};
+
 /** Whether an `<owner>/<name>` is ci-kit, under any owner (a fork included). */
 export const isCiKitRepository = (_owner, name) => name.toLowerCase() === "ci-kit";
 

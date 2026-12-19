@@ -832,6 +832,38 @@ describe("ci-kit doctor", () => {
       })
     );
     assert.equal(workspaceSource["config-source"].status, "warn");
+    // An omitted input is the pinned release's default, not this ci-kit's: base from 2.0, the pull
+    // request's own config in 1.x, and unknown when the pin names no release (#138 review).
+    const omitted = (comment) =>
+      at(
+        diagnose({
+          root: gitRepository({
+            ...STARTER,
+            ".github/workflows/ci.yml": workflow
+              .replace(/^ +config-source: base\n/gm, "")
+              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+          }),
+        })
+      )["config-source"];
+    assert.equal(omitted("# v2.0.0").status, "pass");
+    assert.equal(omitted("# v2.0.0").detail, "the plan step reads the config from the base");
+    assert.equal(omitted("# v1.9.0").status, "warn");
+    assert.match(omitted("# v1.9.0").detail, /pinned to a 1\.x release, which reads the pull request's own config/);
+    assert.equal(omitted("# a release").status, "warn");
+    assert.match(omitted("# a release").detail, /its pin names no release, so its default isn't known/);
+    // An input ci-kit can't read with certainty is never a pass: a spaced key, an expression.
+    for (const written of ["config-source : base", "config-source: ${{ vars.SOURCE }}"]) {
+      const unread = at(
+        diagnose({
+          root: gitRepository({
+            ...STARTER,
+            ".github/workflows/ci.yml": workflow.replaceAll("config-source: base", written),
+          }),
+        })
+      )["config-source"];
+      assert.equal(unread.status, "warn", written);
+      assert.match(unread.detail, /can't read the plan step's config-source with certainty/, written);
+    }
   });
 
   it("exits 0, 1, 2 or 4 (no root)", () => {

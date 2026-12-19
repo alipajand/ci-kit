@@ -7,7 +7,7 @@ What ci-kit intends to do, and not do, through the 1.x line. Plans can change; w
 These hold for every item, in every phase:
 
 - **The planner stays deterministic and the judge stays fail-closed.** A broken config, a failed plan or an unknown answer runs more, never less. No option lets a job the plan or the fallback requires be missing or fail and still pass CI result. A failed or missing plan job doesn't fail CI result by itself: it makes every planned job required, and only `exactPlan` makes it fail CI result.
-- **1.x stays compatible.** Action paths, inputs, outputs, the configuration format and the CLI keep working. A new behavior that changes an outcome is opt-in until 2.0, with upgrade notes in [CHANGELOG.md](CHANGELOG.md).
+- **1.x stays compatible.** Action paths, inputs, outputs, the configuration format and the CLI keep working. A new behavior that changes an outcome is opt-in until 2.0, with upgrade notes in [CHANGELOG.md](CHANGELOG.md). 2.0.0, unreleased and developed on the `next/2.0` branch, is the first release that changes a default ([#44](https://github.com/alipajand/ci-kit/issues/44), [docs/MIGRATING-2.0.md](docs/MIGRATING-2.0.md)).
 - **No runtime dependencies in the core,** and no LLM in normal CI operation. AI features are optional extensions on top of deterministic contracts.
 - **The policy comes from outside the change.** A pull request can't edit the config, workflow or rules that judge it without a code owner's review.
 - **Agents propose, people decide.** An AI agent never merges, approves its own change, publishes a release, deploys, changes repository protection, grants permissions, suppresses a required check or creates a security exception.
@@ -81,10 +81,10 @@ The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner
 
 Recorded here so later work doesn't reopen them:
 
-- **1.x configuration stays compatible.** Every 1.x config keeps loading and planning the same way. New keys are optional.
-- **Config versioning.** The config gets an explicit `version` (#16). A config without one is read as legacy v1, indefinitely.
+- **1.x configuration stays compatible.** Through the 1.x line every 1.x config keeps loading and planning the same way, and new keys are optional. 2.0 reads the same contract version 1, and requires the config to say so (below).
+- **Config versioning.** The config gets an explicit `version` (#16). Every 1.x release reads a config without one as legacy v1. 2.0 refuses it: `ci-kit migrate` adds `"version": 1`, to be merged while CI still runs 1.4.0 or later (#44). This replaces the earlier decision to read a versionless config as legacy v1 indefinitely.
 - **Published JSON Schemas,** one per config version, at a stable versioned path, tested against the validator (#16).
-- **2.0 makes trusted config the default.** `config-source: base` becomes the default, with an upgrade note. Generated and template workflows set it already in 1.x.
+- **2.0 makes trusted config the default.** `config-source: base` becomes the default, with an upgrade note. Generated and template workflows set it already in 1.x. Implemented on `next/2.0` and unreleased (#44): `workspace` stays as an explicit opt-out that lint reports, and `ci-kit upgrade` checks a 1.x repository before it moves the pins.
 - **Distribution.** Prepare an npm package for the CLI and a Marketplace listing for the actions (#33), prepared in 1.4.0 and not yet published. The package is `@alipajand/ci-kit` and installs the `ci-kit` command; the action paths don't change. The release workflow publishes it with npm trusted publishing (OIDC), with no long-lived npm token. The Marketplace listing is a separate, thin listing repository (branding `check-circle`, `green`). Publishing stays with the owner ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
 - **Dependencies.** The core stays dependency-free. An optional package (an MCP server, an ecosystem adapter that needs a parser) may take audited, pinned dependencies, isolated from the actions.
 - **AI contributions are draft-first.** Agent changes arrive as draft pull requests.

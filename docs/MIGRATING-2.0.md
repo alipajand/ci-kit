@@ -7,10 +7,12 @@ ci-kit 2.0.0 is unreleased. This page says what it changes for a repository that
 | | 1.x | 2.0 |
 | --- | --- | --- |
 | `config-source` on `ci-kit/plan` and `ci-kit/result`, and `--config-source` in the CLI, when it is omitted | `workspace`: a pull request is planned and judged by its own `.github/ci-kit.json` | `base`: a pull request is planned and judged by its base commit's config, so a change to the config applies once it's merged |
-| `config-source: workspace`, written out | the default | an explicit opt-out that `ci-kit lint` reports (`workspace-config`) |
+| `config-source: workspace`, written out | the default | an explicit opt-out that `ci-kit lint` reports (`workspace-config`), on any plan or result step of any workflow |
+| A plan or result step that omits `config-source`, to `ci-kit lint`, `doctor` and `policy check` | read as `workspace` | read by the pin's `# vX.Y.Z` comment: `base` on 2.0.0 or later, `workspace` on a 1.x release (lint reports it, `workspace-config`), and not known when the comment names no release (lint asks for the input, `config-source`) |
+| A `merge_group` run, when `config-source` is omitted and the base's config sets `mergeQueue: { "plan": "impact" }` | every job runs: 1.x's default reads the checkout, which never scopes a merge group | planned by impact, from the base's config, as with `config-source: base` in 1.x |
 | A config without `version` | read as legacy version 1, leniently in a few places; from 1.8.0 `plan` and `validate` note that 2.0 will require the key | refused: the plan fails, so every job runs, and CI result fails |
 | `ci-kit migrate` on a config without `version` | writes nothing, and notes that the key is missing | adds `"version": 1` |
-| A `ci-kit release` usage error (an unknown subcommand or option, a malformed value, `verify` without a repository or tag) | its message and the synopsis on stdout | the same text on stderr, and nothing on stdout, as the onboarding commands print theirs; the exit code is still 2 |
+| A `ci-kit release` usage error (an unknown subcommand or option, an option without its value, a malformed value, `verify` without a repository or tag) | its message and the synopsis on stdout | the same text on stderr, and nothing on stdout, as the onboarding commands print theirs; the exit code is still 2 |
 | The actions contract | `ci-kit.actions/v1` | `ci-kit.actions/v2`: the same inputs and outputs, with `config-source` defaulting to `base` ([schema](../schema/ci-kit.actions.v2.json)) |
 
 A script that reads `ci-kit release`'s usage error from stdout reads stderr instead (`2>&1` keeps both on one stream); one that checks the exit code needs no change. A table, a `--json` document and the job summary stay on stdout as before.
@@ -19,11 +21,11 @@ Nothing else about the config changes: it is still contract version 1, held to [
 
 ## Move in this order
 
-The order matters because 2.0 reads the base's config. The pull request that moves the pins to 2.0 is planned and judged by the config on its base branch, so that config must already have `version`. If it doesn't, 2.0 refuses it, the plan fails and CI result fails for every pull request, the upgrade included, until an administrator merges past it.
+The order matters because 2.0 reads the base's config. The pull request that moves the pins to 2.0 is planned and judged by the config on its base branch, so that config must already have `version`. If it doesn't, 2.0 refuses it, the plan fails and CI result fails for every pull request, the upgrade included: the error names the base commit's copy. A pull request that adds `version` doesn't pass on its own, since its base still has none. The way out without an administrator is one pull request that adds `version` and moves the pins back to the 1.x release: a pull request runs its own copy of the workflow, so 1.x plans it. Merge it, then upgrade again.
 
-1. **Add `version`, on 1.x.** Any release from 1.4.0 reads `"version": 1`. Run `ci-kit validate`, fix what it reports, then `ci-kit migrate`, which adds the key and changes nothing else in the file. Merge that pull request while CI still runs 1.x.
-2. **Decide where the config comes from.** If the plan and result steps already set `config-source: base`, as the template has since 1.4.0, nothing changes. If they omit it, 2.0 reads the base's config: a pull request that edits the config is planned and judged by the base's copy, and the change applies once it's merged. To keep the 1.x behaviour, set `config-source: workspace` on both steps with an ignore comment for the lint finding.
-3. **Upgrade.** `ci-kit upgrade --to v2.0.0` checks the repository before it reads anything from GitHub. It stops (exit 3, nothing written) while the config has no `version`, and it notes each plan or result step whose meaning changes: one that omits `config-source`, and one that sets `workspace`. Then it verifies the release and moves the pins as for any upgrade. Move `ci-kit/plan` and `ci-kit/result` together.
+1. **Add `version`, on 1.x.** Any release from 1.4.0 reads `"version": 1`. Run `ci-kit validate`, fix what it reports, then `ci-kit migrate`, which adds the key and keeps every other key and value (it adds one line at the file's own indentation; a config written on one line is rewritten as two-space JSON). Merge that pull request while CI still runs 1.x.
+2. **Decide where the config comes from.** If the plan and result steps already set `config-source: base`, as the template has since 1.4.0, nothing changes. If they omit it, 2.0 reads the base's config: a pull request that edits the config is planned and judged by the base's copy, and the change applies once it's merged; the pull request that first adds the config runs every job, as an adoption; and a merge queue whose base config opts in to `mergeQueue` is planned by impact where 1.x ran every job. To keep the 1.x behaviour, set `config-source: workspace` on both steps with an ignore comment for the lint finding.
+3. **Upgrade.** `ci-kit upgrade --to v2.0.0` checks the repository before it reads anything from GitHub. It stops (exit 3, nothing written) while the config in the checkout has no `version`, and it notes each plan or result step whose meaning changes: one that omits `config-source`, one that sets `workspace`, and one whose input it can't read. It reads the checkout only, so it can't see whether step 1 is merged: run it on a branch cut from the base branch after that merge. It says so in a note, and it notes a step whose `config` input names a file other than the one it checked (`--config <path>` checks that one). Then it verifies the release and moves the pins as for any upgrade. Move `ci-kit/plan` and `ci-kit/result` together.
 
 ## The config's version
 
@@ -71,7 +73,7 @@ ci-kit validate
 ::error file=.github/ci-kit.json,title=ci-kit validate::version is required: ci-kit 2.0 no longer reads a config without it as legacy version 1. Add "version": 1 (ci-kit migrate adds it; docs/MIGRATING-2.0.md)
 ```
 
-`ci-kit migrate` adds the key after `$schema`, and changes nothing else in the file:
+`ci-kit migrate` adds the key after `$schema`, and keeps every other key and value:
 
 <!-- doctest: run -->
 ```bash
@@ -95,7 +97,7 @@ note: .github/ci-kit.json has no version key (legacy version 1, which ci-kit 2.0
 validate: .github/ci-kit.json is valid (version 1).
 ```
 
-On a pull request, a base config without `version` fails closed like any base config that can't be read: the plan fails, so every job runs, and CI result fails. A base with no config at all is the adoption pull request, as in 1.x with `config-source: base`: every job runs and every job in `needs` must succeed ([Trusted config](../README.md#trusted-config)).
+On a pull request, a base config without `version` fails closed like any base config that can't be read: the plan fails, so every job runs, and CI result fails. The error ends by naming the copy it read (`.github/ci-kit.json at the base commit …, the base branch's copy`), since the pull request's own copy may already have the key. A base with no config at all is the adoption pull request, as in 1.x with `config-source: base`: every job runs and every job in `needs` must succeed ([Trusted config](../README.md#trusted-config)).
 
 The `ci-kit agent` commands read the base's config the same way. Without `version`, the config's directories (`migrationDirectories`, `adrDirectory`) are unknown, so a `database-migration` or `adr` change is never inside its kind's envelope (`context-unknown`), and `agent plan` requires every job.
 
@@ -119,3 +121,5 @@ The configs that released 1.x versions documented without `version` are kept as 
 ```
 
 `"lint": { "ignore": { "workspace-config": [".github/workflows/ci.yml"] } }` in the config turns the rule off for a workflow instead. The plan and result steps must still read the same source (`config-source`).
+
+Lint reads the release from each pin's `# vX.Y.Z` comment, since the commit SHA alone doesn't say which default a step runs with. Keep the comment `ci-kit upgrade` writes. A step that omits `config-source` on a 1.x pin is reported like one that sets `workspace`, and one whose pin names no release is asked to write the input.

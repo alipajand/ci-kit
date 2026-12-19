@@ -214,9 +214,18 @@ describe("config source", () => {
     for (const given of [args, { ...args, source: undefined }]) {
       await assert.rejects(
         resolveConfig({ ...given, readAt: async () => ({ text: JSON.stringify(legacy), via: "git" }) }),
-        { message: `ci-kit config: ${MISSING_VERSION}` }
+        {
+          // The message names the base's copy: the pull request's own may already have the key (#138 review).
+          message:
+            `ci-kit config: ${MISSING_VERSION}. This is .github/ci-kit.json at the base commit aaaaaaaaa, ` +
+            "the base branch's copy, which config-source base reads: a fix in the pull request's own copy applies once it is merged",
+        }
       );
     }
+    // The checkout's copy is read as before, with no such suffix.
+    await assert.rejects(resolveConfig({ ...args, source: "workspace", root: checkout(JSON.stringify(legacy)) }), {
+      message: `ci-kit config: ${MISSING_VERSION}`,
+    });
   });
 
   it("lists the sources it accepts", () => {

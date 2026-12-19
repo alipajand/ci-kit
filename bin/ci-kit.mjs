@@ -206,6 +206,10 @@ async function main(argv) {
     // Before the shared options below: the MCP server parses its own, strictly (src/cli.mjs).
     case "mcp":
       return runMcp({ argv: args, root: process.cwd() });
+    // And so does release, whose usage errors go to stderr with exit 2 (2.0): parsed below, a
+    // valueless --root would be an ::error on stdout with exit 1 before release saw it.
+    case "release":
+      return runRelease({ argv: args, root: process.cwd() });
   }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
@@ -244,8 +248,6 @@ async function main(argv) {
         token,
         json: args.includes("--json"),
       });
-    case "release":
-      return runRelease({ argv: args, root: process.cwd() });
     case "discover":
       return runDiscover({ root, json: args.includes("--json") });
     case "verify":

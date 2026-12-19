@@ -1113,6 +1113,22 @@ describe("ci-kit release check in a git repository", () => {
     assert.match(run.stderr, /^ci-kit release: /);
     assert.match(run.stderr, /usage: ci-kit release check/);
   });
+
+  it("reports an option the other commands share the same way: a valueless --root is its own usage error (#138 review)", () => {
+    // The CLI used to read --root, --config and --config-source for every command before it
+    // dispatched, so `release check --root` was an ::error on stdout with exit 1.
+    const repo = make();
+    const valueless = cli(repo.root, ["--root"]);
+    assert.equal(valueless.status, 2);
+    assert.equal(valueless.stdout, "");
+    assert.match(valueless.stderr, /^ci-kit release: --root needs a value\nusage: ci-kit release check/);
+    for (const option of ["--config", "--config-source"]) {
+      const unknown = cli(repo.root, [option]);
+      assert.equal(unknown.status, 2, option);
+      assert.equal(unknown.stdout, "", option);
+      assert.match(unknown.stderr, /^ci-kit release: unknown argument\n/, option);
+    }
+  });
 });
 
 /** The release workflow's "Check the tag" step before it called ci-kit, verbatim. */

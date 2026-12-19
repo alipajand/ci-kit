@@ -86,7 +86,7 @@ export async function resolveConfig({
   if (found === null) {
     return { origin: "bootstrap", config: null, path, sha, via: "", changed: true, digest: "" };
   }
-  const config = parseConfig(found.text, `${path} at the base commit ${sha.slice(0, 9)}`);
+  const config = parseBaseConfig(found.text, `${path} at the base commit ${sha.slice(0, 9)}`);
   return {
     origin: "base",
     config,
@@ -96,6 +96,26 @@ export async function resolveConfig({
     ...changedFromBase(root, path, found.text),
     digest: digestOf(found.text),
   };
+}
+
+/**
+ * The base commit's config, parsed. An error says which copy it is about: on a pull request the
+ * checkout's config can be valid while the base's isn't (a pull request that adds `version` to a
+ * base that has none), and the message alone would send its author to the file they just fixed.
+ */
+function parseBaseConfig(text, where) {
+  try {
+    return parseConfig(text, where);
+  } catch (error) {
+    if (error.message.includes(where)) {
+      throw error;
+    }
+    throw new Error(
+      `${error.message}. This is ${where}, the base branch's copy, which config-source base reads: ` +
+        "a fix in the pull request's own copy applies once it is merged",
+      { cause: error }
+    );
+  }
 }
 
 /**

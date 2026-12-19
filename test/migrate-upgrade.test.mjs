@@ -598,16 +598,76 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
     const root = configRoot({ version: 1, jobs: { test: JOB } });
     const { blocking, notes } = check(root, "v2.0.0");
     assert.equal(blocking, null);
-    assert.equal(notes.length, 3, notes.join("\n"));
+    assert.equal(notes.length, 4, notes.join("\n"));
+    // The check reads the checkout, so it says which copy counts: the base branch's (#138 review).
     assert.match(
       notes[0],
-      /^\.github\/workflows\/ci\.yml:9: this result step gives no config-source, which reads the checkout in 1\.x and the pull request's base commit from 2\.0\.0/
+      /^\.github\/ci-kit\.json has "version" in this checkout\. v2\.0\.0 plans and judges the pull request that moves the pins with the base branch's copy: if "version" was added on this branch, merge that change first/
     );
     assert.match(
       notes[1],
+      /^\.github\/workflows\/ci\.yml:9: this result step gives no config-source, which reads the checkout in 1\.x and the pull request's base commit from 2\.0\.0/
+    );
+    assert.match(
+      notes[2],
       /^\.github\/workflows\/ci\.yml:14: this result step sets config-source: workspace, which 2\.0's ci-kit lint reports \(workspace-config\)/
     );
-    assert.match(notes[2], /^\.github\/workflows\/ci\.yml:17: ci-kit can't read this result step's config-source/);
+    assert.match(notes[3], /^\.github\/workflows\/ci\.yml:17: ci-kit can't read this result step's config-source/);
+  });
+
+  it("can't read an expression, a flow mapping or a spaced key as a config-source: a note, never silence (#138 review)", () => {
+    const root = configRoot({ version: 1, jobs: { test: JOB } });
+    for (const [what, input] of [
+      ["an expression", ["        with:", "          config-source: ${{ vars.SOURCE }}"]],
+      ["a flow mapping", ["        with: { config-source: workspace }"]],
+      ["a spaced key", ["        with:", "          config-source : workspace"]],
+    ]) {
+      const text = [
+        "jobs:",
+        "  changes:",
+        "    steps:",
+        `      - uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+        ...input,
+        "",
+      ].join("\n");
+      const { notes } = check(root, "v2.0.0", text);
+      assert.ok(
+        notes.some((note) => /ci-kit can't read this plan step's config-source; check it reads base/.test(note)),
+        `${what}: ${notes.join("\n")}`
+      );
+    }
+  });
+
+  it("notes a plan or result step whose config input names another file than the one checked (#138 review)", () => {
+    // The default path is absent and the workflow reads ci/kit.json, which has no version: without
+    // the note the check would pass in silence.
+    const text = [
+      "jobs:",
+      "  changes:",
+      "    steps:",
+      `      - uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+      "        with:",
+      "          config: ci/kit.json",
+      "          config-source: base",
+      "",
+    ].join("\n");
+    const { blocking, notes } = check(temp(), "v2.0.0", text);
+    assert.equal(blocking, null);
+    assert.equal(notes.length, 1, notes.join("\n"));
+    assert.match(
+      notes[0],
+      /^\.github\/workflows\/ci\.yml:6: this plan step reads its config from ci\/kit\.json, not \.github\/ci-kit\.json, which is the one checked here: run this again with --config ci\/kit\.json$/
+    );
+    // Named with --config, the step's config is the one checked: no note, and its missing version blocks.
+    const named = majorUpgradeCheck({
+      root: upgradeRoot(WORKFLOW, { "ci/kit.json": JSON.stringify({ jobs: { test: JOB } }) }),
+      tag: "v2.0.0",
+      pins: findPins(text, isCiKitRepository),
+      texts: new Map([[PATH, text]]),
+      configPath: "ci/kit.json",
+    });
+    assert.match(named.blocking, /^ci\/kit\.json has no "version" key/);
+    assert.deepEqual(named.notes, []);
   });
 
   it("checks only a move from 1.x (or an unnamed release) to 2.0 or later", () => {

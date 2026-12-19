@@ -133,7 +133,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 ```
 
-The fix is to drop `config-source: workspace` from the result step, or to set `config-source: base` on it as [adopting](adopting.md) does. With a 1.x release, set `base` on both steps, since 1.x reads the checkout by default, and pin both actions to a release from 1.4.0, the first with `config-source`: an older release ignores the setting and reads the pull request's config. A repository that wants the pull request's own config anyway sets `workspace` on both steps and keeps the `workspace-config` finding with `# ci-kit-ignore: workspace-config <reason>` on each input's line ([MIGRATING-2.0.md](../MIGRATING-2.0.md#keeping-the-pull-requests-own-config)).
+The fix is to drop `config-source: workspace` from the result step, or to set `config-source: base` on it as [adopting](adopting.md) does. With a 1.x release, set `base` on both steps, since 1.x reads the checkout by default (lint reports a 1.x pin that omits the input, and asks for the input when the pin's comment names no release), and pin both actions to a release from 1.4.0, the first with `config-source`: an older release ignores the setting and reads the pull request's config. A repository that wants the pull request's own config anyway sets `workspace` on both steps and keeps the `workspace-config` finding with `# ci-kit-ignore: workspace-config <reason>` on each input's line ([MIGRATING-2.0.md](../MIGRATING-2.0.md#keeping-the-pull-requests-own-config)).
 
 ## The pull request that adopts ci-kit
 

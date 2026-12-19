@@ -914,21 +914,32 @@ describe("policy check: the checks", () => {
 
   it("fails config-source when any plan or result step in the job reads the workspace", async () => {
     const ci = fixture("compliant").files[".github/workflows/ci.yml"];
-    const second = (input) =>
+    const second = (input, tag = "vX.Y.Z") =>
       check("compliant", {
         argv: ["--json"],
         files: {
           ".github/workflows/ci.yml":
             `${ci.trimEnd()}\n\n      - name: Judge again\n` +
-            "        uses: alipajand/ci-kit/result@e409b01d51f12dffef9aa2fa42e2e31ddd6211bd # vX.Y.Z\n" +
+            `        uses: alipajand/ci-kit/result@e409b01d51f12dffef9aa2fa42e2e31ddd6211bd # ${tag}\n` +
             `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`,
         },
       });
     const base = await second("          config-source: base\n");
     assert.equal(statusOf(base.json)["config-source"], "pass", detailOf(base.json, "config-source"));
-    // An omitted input reads the base, the default since 2.0.0 (#44).
-    const omitted = await second("");
+    // An omitted input takes the default of the release the step is pinned to (#44): the base
+    // from 2.0.0, the pull request's own config in 1.x, and unknown when the pin names no release.
+    // A checker that read every omitted input as `base` would pass a 1.x workflow.
+    const omitted = await second("", "v2.0.0");
     assert.equal(statusOf(omitted.json)["config-source"], "pass", detailOf(omitted.json, "config-source"));
+    const onOne = await second("", "v1.9.0");
+    assert.equal(statusOf(onOne.json)["config-source"], "fail", detailOf(onOne.json, "config-source"));
+    assert.match(detailOf(onOne.json, "config-source"), /the result step reads the pull request's own config/);
+    const unnamed = await second("");
+    assert.equal(statusOf(unnamed.json)["config-source"], "unknown", detailOf(unnamed.json, "config-source"));
+    const flow = await second("          config-source : workspace\n", "v2.0.0");
+    assert.equal(statusOf(flow.json)["config-source"], "unknown", detailOf(flow.json, "config-source"));
+    const expression = await second("          config-source: ${{ vars.SOURCE }}\n", "v2.0.0");
+    assert.equal(statusOf(expression.json)["config-source"], "unknown", detailOf(expression.json, "config-source"));
     const workspace = await second("          config-source: workspace\n");
     assert.equal(statusOf(workspace.json)["config-source"], "fail");
     assert.match(detailOf(workspace.json, "config-source"), /the result step reads the pull request's own config/);

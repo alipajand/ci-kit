@@ -43,7 +43,7 @@ import {
   readTarget,
   usageText,
 } from "./cli.mjs";
-import { ZERO_SHA, findPins, isCiKitRepository, repin, workflowFiles } from "./pins.mjs";
+import { ZERO_SHA, findPins, isCiKitRepository, majorOf, repin, workflowFiles } from "./pins.mjs";
 import { SIGNERS_PATH, isReleaseTag, loadSigners, renderReport, verdictOf } from "./release.mjs";
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 
@@ -55,12 +55,6 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
-/** The major version of release tag `tag` (`v2.0.0` → 2), or null when `text` names none. */
-const majorOf = (text) => {
-  const match = /(?:^|[^\w.])v(\d+)\.\d+\.\d+(?![\w.])/.exec(text ?? "");
-  return match ? Number(match[1]) : null;
-};
-
 /**
  * What 2.0 changes for a repository upgrading from 1.x (#44): `{ blocking, notes }`. Only when
  * `tag` is 2.0 or later and some pin's `# vX.Y.Z` comment is a 1.x release or names none (a pin
@@ -69,7 +63,9 @@ const majorOf = (text) => {
  * that moves the pins is planned and judged by the base's copy of the config, so the migration
  * must be merged first, while CI still runs 1.x. `notes` names each plan or result step whose
  * meaning changes: one that omits `config-source` (2.0 reads the base's config) and one that sets
- * `workspace` (2.0's lint reports it, `workspace-config`). Reads files only.
+ * `workspace` (2.0's lint reports it, `workspace-config`). It reads the checkout's files only, so it
+ * can't see whether the migration is merged: a config that has `version` here gets a note saying the
+ * base branch's copy is what counts, and a step whose `config` input names another file is noted too.
  */
 export function majorUpgradeCheck({ root, tag, pins, texts, configPath = DEFAULT_CONFIG_PATH }) {
   const major = majorOf(tag);
@@ -91,14 +87,28 @@ export function majorUpgradeCheck({ root, tag, pins, texts, configPath = DEFAULT
     } catch {
       notes.push(`${configPath} is not valid JSON: ci-kit validate says where`);
     }
-    if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && !Object.hasOwn(raw, "version")) {
-      blocking =
-        `${configPath} has no "version" key, which ${tag} refuses, failing every pull request's plan and CI result. ` +
-        `Run ci-kit migrate, merge that change while CI still runs 1.x, then upgrade (docs/MIGRATING-2.0.md)`;
+    if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+      if (!Object.hasOwn(raw, "version")) {
+        blocking =
+          `${configPath} has no "version" key, which ${tag} refuses, failing every pull request's plan and CI result. ` +
+          `Run ci-kit migrate, merge that change while CI still runs 1.x, then upgrade (docs/MIGRATING-2.0.md)`;
+      } else {
+        // This reads the checkout. What plans the upgrade's own pull request is the base branch's copy.
+        notes.push(
+          `${configPath} has "version" in this checkout. ${tag} plans and judges the pull request that moves the pins ` +
+            `with the base branch's copy: if "version" was added on this branch, merge that change first, while CI still runs 1.x`
+        );
+      }
     }
   }
   for (const [path, workflow] of texts) {
     for (const step of configSourceSteps(workflow)) {
+      if (step.config !== null && step.config !== configPath) {
+        notes.push(
+          `${path}:${step.configLine}: this ${step.name} step reads its config from ${step.config}, not ${configPath}, ` +
+            `which is the one checked here: run this again with --config ${step.config}`
+        );
+      }
       if (step.uncertain) {
         notes.push(
           `${path}:${step.line}: ci-kit can't read this ${step.name} step's config-source; check it reads base`

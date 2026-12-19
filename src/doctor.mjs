@@ -17,7 +17,7 @@ import { MAX_MANIFEST_BYTES, readCheckoutFile } from "./adapters/reader.mjs";
 import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
 import { revParse } from "./github.mjs";
-import { lintRepository, planConfigSource } from "./lint.mjs";
+import { lintRepository, stepConfigSource } from "./lint.mjs";
 import { ZERO_SHA, findPins, isCiKitRepository, workflowFiles } from "./pins.mjs";
 import { CODEOWNERS_PATHS, ownersFor } from "./settings.mjs";
 
@@ -129,14 +129,26 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
 
   // The plan step's own input, read as lint reads it: text in a run block or a comment isn't it.
   const planned = config && texts.get(config.workflow);
-  const source = planned ? planConfigSource(planned, config.planJob) : null;
+  const source = planned ? stepConfigSource(planned, config.planJob, "plan") : null;
   results["config-source"] = !planned
     ? warn("no planned workflow to read")
     : source === null
       ? warn(`job ${printable(config.planJob)} has no ci-kit plan step to read config-source from`)
-      : source === "base"
-        ? pass("the plan step reads the config from the base")
-        : warn("the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)");
+      : source.uncertain
+        ? warn(
+            source.why === "pin"
+              ? "the plan step gives no config-source and its pin names no release, so its default isn't known (1.x reads " +
+                  "the pull request's own config): set config-source: base (docs/guides/trusted-config.md)"
+              : "ci-kit can't read the plan step's config-source with certainty: write it as a plain `config-source: base`"
+          )
+        : source.source === "base"
+          ? pass("the plan step reads the config from the base")
+          : warn(
+              source.why === "pin"
+                ? "the plan step gives no config-source and is pinned to a 1.x release, which reads the pull request's own " +
+                    "config: set config-source: base (docs/guides/trusted-config.md)"
+                : "the plan reads the pull request's own config: set config-source: base (docs/guides/trusted-config.md)"
+            );
 
   const owners = CODEOWNERS_PATHS.find(present);
   if (!owners) {
