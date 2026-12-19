@@ -48,9 +48,7 @@ import { lstatSync } from "node:fs";
 import { join, parse, resolve, sep } from "node:path";
 import { EXIT, applyWrites, contractOf, jsonText, planWrite, printable, unifiedDiff, writeTarget } from "../cli.mjs";
 import { codeBlock, plainText, postedText } from "../encode.mjs";
-import { parseConfig } from "../config.mjs";
-import { changeGraph } from "../explain.mjs";
-import { isPlainBranch, pathAtCommit } from "../github.mjs";
+import { isPlainBranch } from "../github.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { loadSchema, validate } from "../json-schema.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
@@ -60,6 +58,7 @@ import {
   blobAt,
   changesBetween,
   commitOf,
+  envelopeAtBase,
   isAncestorOf,
   objectsBetween,
   outsideWorktree,
@@ -69,8 +68,7 @@ import {
 import { CONTRIBUTION_CONTRACT, digestOf, planProblems } from "./contribution.mjs";
 import { encodingOf } from "./facts.mjs";
 import { raisedBy } from "./findings/index.mjs";
-import { gitBlobId, sha256 } from "./grants.mjs";
-import { resolveEnvelopeSources } from "./envelope.mjs";
+import { sha256 } from "./grants.mjs";
 import { capabilityDigest } from "./plan-command.mjs";
 import { allows, parseScope } from "./scope.mjs";
 import { isKnownKind } from "./taxonomy.mjs";
@@ -569,47 +567,6 @@ function placeDrafts(dir, files, from) {
   const stat = lstatSync(dir);
   if (!stat.isDirectory()) throw Object.assign(new Error(`${printable(dir)} isn't a directory`), { code: "ENOTDIR" });
   for (const file of files) writeTarget(dir, file.path);
-}
-
-const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const utf8 = new TextDecoder();
-
-/**
- * The kind envelope sources at the base the grants were read at (`commit`), as `agent plan`
- * resolves them (src/agent/envelope.mjs): the base's config, read through the API and checked
- * against its blob id (`base` from `baseOf`), and the clone's graph and file listing at that
- * commit. `{ sources, notes }`. Fail closed: what can't be read adds no path, so a sourced kind's
- * paths stay outside its envelope (#137 review).
- */
-export function envelopeAtBase({ clone, commit, base, kind }) {
-  const notes = [];
-  let config = null;
-  const file = base.unknown ? null : (base.config ?? null);
-  if (file && COMMIT.test(file.blob ?? "") && gitBlobId(file.bytes, file.blob.length) === file.blob) {
-    try {
-      config = parseConfig(utf8.decode(file.bytes), base.configPath ?? undefined);
-    } catch (error) {
-      notes.push(`the base's config can't be read: ${error.message}`);
-    }
-  }
-  let graph = null;
-  if (config !== null) {
-    try {
-      graph = changeGraph(clone, config, commit, commit).graph;
-    } catch (error) {
-      notes.push(`the clone can't read the base's graph at ${commit} (${error.message})`);
-    }
-  }
-  const envelope = resolveEnvelopeSources({
-    kind,
-    config,
-    graph,
-    listFiles: () => {
-      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
-      return pathAtCommit(clone, commit, "").files;
-    },
-  });
-  return { sources: envelope.sources, notes: [...notes, ...envelope.notes] };
 }
 
 /**

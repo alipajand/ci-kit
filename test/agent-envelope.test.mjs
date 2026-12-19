@@ -1,6 +1,6 @@
 // The kind envelope sources `ci-kit agent plan` resolves at the base (#27, src/agent/envelope.mjs),
 // and what they are read from: discovery's test directories and the adapters' component roots.
-// Fail closed: a source that can't be read, or resolves to nothing, adds no entry.
+// Fail closed: a source that resolves to nothing adds no entry; one that can't be read is unknown.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -101,15 +101,12 @@ describe("resolveEnvelopeSources", () => {
     }
   });
 
-  it("fails closed: an unread or empty source adds no entry and says why", () => {
+  it("fails closed: a source read as empty adds no entry and says why", () => {
     const empty = (kind, inputs) =>
       resolveEnvelopeSources({ kind, config: null, graph: null, listFiles: never, ...inputs });
     const cases = [
-      ["tests", {}, /discovery\.test-directories resolves to no path \(the base's files can't be listed: not listed\)/],
       ["tests", { listFiles: () => ["src/a.test.js"] }, /no test directory at the base/],
-      ["infrastructure", {}, /adapter-roots\.docker resolves to no path \(the base's component graph wasn't read\)/],
       ["infrastructure", { graph: [{ ecosystem: "docker", dir: "" }] }, /selects no docker component outside the root/],
-      ["database-migration", {}, /the base's config wasn't read/],
       ["database-migration", { config: config() }, /sets no migrationDirectories/],
       ["adr", { config: config() }, /sets no adrDirectory/],
     ];
@@ -117,12 +114,47 @@ describe("resolveEnvelopeSources", () => {
       const { sources, notes } = empty(kind, inputs);
       assert.equal(sources["discovery.test-directories"], undefined);
       assert.equal(sources["adapter-roots.docker"], undefined);
-      assert.ok(!Object.values(sources).some((entries) => entries.length === 0), kind);
+      assert.ok(!Object.values(sources).some((entries) => entries.length === 0 || entries === "unknown"), kind);
       assert.ok(
         notes.some((line) => note.test(line)),
         `${kind}: ${notes.join("; ")}`
       );
     }
+  });
+
+  it("fails closed: a source that wasn't read, or was read incompletely, is unknown and says why", () => {
+    const unread = (kind, inputs) =>
+      resolveEnvelopeSources({ kind, config: null, graph: null, listFiles: never, ...inputs });
+    const cases = [
+      ["tests", {}, "discovery.test-directories", /is unknown \(the base's files can't be listed: not listed\)/],
+      ["tests", { listFiles: () => "test/a.js" }, "discovery.test-directories", /isn't a list of paths/],
+      ["infrastructure", {}, "adapter-roots.docker", /the base's component graph wasn't read/],
+      [
+        "infrastructure",
+        { graph: [{ ecosystem: "docker", dir: "deploy" }], graphUnknown: [{ ecosystem: "docker", dir: "broken" }] },
+        "adapter-roots.docker",
+        /the docker adapter couldn't read every component at the base: broken/,
+      ],
+      ["database-migration", {}, "config.migration-directories", /the base's config wasn't read/],
+      ["adr", {}, "config.adr-directory", /the base's config wasn't read/],
+    ];
+    for (const [kind, inputs, name, note] of cases) {
+      const { sources, notes } = unread(kind, inputs);
+      assert.equal(sources[name], "unknown", `${kind}: ${JSON.stringify(sources)}`);
+      assert.ok(
+        notes.some((line) => note.test(line)),
+        `${kind}: ${notes.join("; ")}`
+      );
+    }
+    // An unknown component of another ecosystem leaves this one's resolved.
+    const { sources } = unread("infrastructure", {
+      graph: [
+        { ecosystem: "docker", dir: "deploy" },
+        { ecosystem: "terraform", dir: "infra" },
+      ],
+      graphUnknown: [{ ecosystem: "terraform", dir: "broken" }],
+    });
+    assert.deepEqual(sources, { "adapter-roots.docker": ["deploy/**"], "adapter-roots.terraform": "unknown" });
   });
 
   it("drops a directory the scope language rejects, and notes it", () => {

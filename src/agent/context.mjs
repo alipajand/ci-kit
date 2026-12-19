@@ -39,9 +39,11 @@ import {
   isPlainBranch,
   isPlainPath,
   listPages,
+  pathAtCommit,
   readFileViaApi,
 } from "../github.mjs";
-import { DEFAULT_CONFIG_PATH, repositoryPath } from "../config.mjs";
+import { DEFAULT_CONFIG_PATH, parseConfig, repositoryPath } from "../config.mjs";
+import { changeGraph } from "../explain.mjs";
 import { isCiKit, jobSteps } from "../plan-job.mjs";
 import {
   fieldKeys,
@@ -54,9 +56,10 @@ import {
   unreadableJob,
   unreadableStructure,
 } from "../workflow.mjs";
+import { RESOLVED_SOURCES, resolveEnvelopeSources } from "./envelope.mjs";
 import { encodingOf, ignoreLinesFact, lintKeyFact, workflowEffectsFact } from "./facts.mjs";
 import { gitBlobId } from "./grants.mjs";
-import { pathKey } from "./taxonomy.mjs";
+import { kindOf, pathKey } from "./taxonomy.mjs";
 
 /**
  * The most workflow files, changed objects and blob bytes the command reads, and the most entries
@@ -426,6 +429,87 @@ export async function baseOf(reader, repository, commit, requested) {
   } catch (error) {
     return unknownBecause(failure(error));
   }
+}
+
+/**
+ * The kind envelope sources at the trusted commit `commit`, the one the grants and the base's
+ * policy paths were read at (`base`, from `baseOf` at that commit), as `agent plan` resolves them
+ * (src/agent/envelope.mjs). `{ sources, notes }`. Every execution path that decides a mutation of
+ * a kind (`agent plan` and `--check`, `agent authorize`, `agent draft`, `agent publish`, `agent
+ * check` and pre-write revalidation) resolves them here or from the same inputs, so a kind gets
+ * the same envelope wherever it is decided (#27).
+ *
+ * The inputs are the trusted base's, never the head's or the working tree's: the config is
+ * `base.config`, read through the API at `commit` and held to its blob id; the component graph and
+ * the file listing are read from the clone at `commit` itself (git with `--no-replace-objects`,
+ * objects checked by id), so a branch that edits its config or adds a directory can't widen its own
+ * envelope. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
+ * listing the clone can't give at `commit` (a clone that doesn't hold it), and an incomplete graph
+ * make the source `unknown`, which denies that kind's mutations as `context-unknown`.
+ *
+ * The audit and revalidation judge past events against the current grants ("Historical audit
+ * boundaries", docs/design/R15-agent-capability-engine.md): the envelope is part of that current
+ * policy, so it is resolved at the commit the current grants were read at, never at an event's
+ * base or head. The events' changed objects stay the historical facts, read between the commits
+ * each event names.
+ */
+export function envelopeAtBase({ clone, commit, base, kind }) {
+  // A kind that names no source the clone resolves reads nothing, and so notes nothing.
+  if (!(kindOf(kind)?.envelope.sources ?? []).some((name) => RESOLVED_SOURCES.includes(name))) {
+    return { sources: {}, notes: [] };
+  }
+  const notes = [];
+  let config = null;
+  const file = base?.unknown ? null : (base?.config ?? null);
+  if (file && COMMIT.test(file.blob ?? "") && gitBlobId(file.bytes, file.blob.length) === file.blob) {
+    try {
+      // Strict UTF-8, as planning decodes it: bytes that aren't valid UTF-8 leave the config unread.
+      config = parseConfig(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes), base.configPath ?? undefined);
+    } catch (error) {
+      notes.push(`the base's config can't be read: ${error.message}`);
+    }
+  } else if (file) {
+    notes.push("the base's config doesn't match its blob id");
+  }
+  let graph = null;
+  let graphUnknown = [];
+  if (config !== null) {
+    try {
+      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+      ({ graph, unknown: graphUnknown } = changeGraph(clone, config, commit, commit));
+    } catch (error) {
+      notes.push(`the clone can't read the base's graph at ${commit} (${error.message})`);
+      graph = null;
+    }
+  }
+  const envelope = resolveEnvelopeSources({
+    kind,
+    config,
+    graph,
+    graphUnknown,
+    listFiles: () => {
+      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
+      return pathAtCommit(clone, commit, "").files;
+    },
+  });
+  return { sources: envelope.sources, notes: [...notes, ...envelope.notes] };
+}
+
+/**
+ * `envelopeAtBase` once per kind, for a caller that evaluates several kinds against the same base
+ * (`agent check` and revalidation judge each pull request by its own declared kind). `of(kind)`
+ * gives `{ sources, notes }`; a kind that isn't a string (no kind, as for a merge) has none.
+ */
+export function envelopeResolver({ clone, commit, base }) {
+  const resolved = new Map();
+  const of = (kind) => {
+    const key = typeof kind === "string" ? kind : "";
+    if (!resolved.has(key)) {
+      resolved.set(key, key === "" ? { sources: {}, notes: [] } : envelopeAtBase({ clone, commit, base, kind: key }));
+    }
+    return resolved.get(key);
+  };
+  return { of };
 }
 
 /**
