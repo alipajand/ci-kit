@@ -49,7 +49,7 @@ import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import { attributionOf, classifyIdentity, classifyPullRequest } from "./classify.mjs";
 import { isPlainBranch } from "../github.mjs";
-import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
+import { appMappingOf, baseOf, envelopeResolver, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import {
   UNESTABLISHED,
@@ -618,6 +618,16 @@ export async function agentCheck({
   const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
   const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
   const objectsFor = objectReader(root, { configPath, resultJob });
+  // Each kind's envelope sources at the same current base, as agent plan and authorize resolve
+  // them (#27): part of the current policy every event is judged against, never the event's own
+  // base or head (src/agent/context.mjs, envelopeAtBase).
+  const envelopes = envelopeResolver({ clone: root, commit: governed?.commit, base });
+  // A kind's envelope sources, with their notes added to the document's once each.
+  const envelopeOf = (kindName) => {
+    const resolved = envelopes.of(kindName);
+    for (const text of resolved.notes) if (!notes.includes(text)) notes.push(text);
+    return resolved.sources;
+  };
 
   // Step 4: the declared kind.
   const kind = declaredKind(pull);
@@ -673,7 +683,13 @@ export async function agentCheck({
   const evaluate = (action, actor, target, objects, declared = kind) =>
     authorize(
       policy,
-      { repository: { id: repo.id }, actor: actor ?? undefined, target, configPath },
+      {
+        repository: { id: repo.id },
+        actor: actor ?? undefined,
+        target,
+        configPath,
+        envelopeSources: envelopeOf(declared.kind),
+      },
       { action, kind: declared.kind ?? undefined, objects },
       { implementation }
     );

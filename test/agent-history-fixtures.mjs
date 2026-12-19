@@ -70,16 +70,19 @@ after(() => {
   for (const root of clones) rmSync(root, { recursive: true, force: true });
 });
 
-export function scenario({ second = { "docs/guide.md": "# Guide\n\nTwo.\n" }, advance = null, executable = [] } = {}) {
-  const root = gitRepository({
-    "README.md": "# app\n",
-    "docs/guide.md": "# Guide\n",
-    ".github/workflows/ci.yml": WORKFLOW,
-  });
+// `initial` replaces main's first tree and `first` what C1 writes (test/agent-envelope-paths.test.mjs).
+export function scenario({
+  initial = { "README.md": "# app\n", "docs/guide.md": "# Guide\n", ".github/workflows/ci.yml": WORKFLOW },
+  first = { "docs/guide.md": "# Guide\n\nOne.\n" },
+  second = { "docs/guide.md": "# Guide\n\nTwo.\n" },
+  advance = null,
+  executable = [],
+} = {}) {
+  const root = gitRepository(initial);
   clones.push(root);
   const M0 = git(root, "rev-parse", "HEAD");
   git(root, "switch", "-qc", BRANCH);
-  const C1 = commit(root, { "docs/guide.md": "# Guide\n\nOne.\n" }, "one");
+  const C1 = commit(root, first, "one");
   const C2 = commit(root, second, "two", executable);
   let M1 = null;
   if (advance) {

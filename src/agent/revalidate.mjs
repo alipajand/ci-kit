@@ -35,7 +35,7 @@ import { verifierImplementation } from "../implementation.mjs";
 import { authorize, policyFromLoad } from "./authorize.mjs";
 import { declaredKind, evaluatorActor } from "./check.mjs";
 import { classifyIdentity } from "./classify.mjs";
-import { appMappingOf, baseOf, protectionOf, resultJobOf } from "./context.mjs";
+import { appMappingOf, baseOf, envelopeResolver, protectionOf, resultJobOf } from "./context.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import {
   creationBaselineOf,
@@ -259,7 +259,7 @@ function overall(checks, blocks) {
  * The shared part of `revalidate` and `confirm`: steps 1 to 5. Returns either `{ done }`, a final
  * answer, or the state the write's own checks need.
  */
-async function assess({ repository, branch, expectedHead, readers, env, assumptions, loadGrants }) {
+async function assess({ repository, branch, expectedHead, root, readers, env, assumptions, loadGrants }) {
   const answer = (decision, reason, { retry = false, permanent = false } = {}) => ({
     done: { decision, retry, permanent, reasons: [reason], blocks: [], checks: [] },
   });
@@ -374,10 +374,19 @@ async function assess({ repository, branch, expectedHead, readers, env, assumpti
   const resultJob = base.unknown || base.configPath === null ? null : resultJobOf(base.config);
   const policy = policyFromLoad(loaded, base.unknown ? "unknown" : { workflows: base.workflows });
   const implementation = verifierImplementation(env);
+  // Each kind's envelope sources at the commit the current grants were read at, as agent plan,
+  // authorize and check resolve them (#27): the write path and the audit decide a kind alike.
+  const envelopes = envelopeResolver({ clone: root, commit: governed?.commit, base });
   const evaluate = (action, actor, target, objects, kind) =>
     authorize(
       policy,
-      { repository: { id: repo.id }, actor: actor ?? undefined, target, configPath },
+      {
+        repository: { id: repo.id },
+        actor: actor ?? undefined,
+        target,
+        configPath,
+        envelopeSources: envelopes.of(kind).sources,
+      },
       { action, kind, objects },
       { implementation }
     );
@@ -636,6 +645,7 @@ export async function revalidate({
     repository,
     branch: write.branch,
     expectedHead,
+    root,
     readers,
     env,
     assumptions,
@@ -791,7 +801,7 @@ export async function confirm({
       checks: [],
     };
   }
-  const state = await assess({ repository, branch, expectedHead: head, readers, env, assumptions, loadGrants });
+  const state = await assess({ repository, branch, expectedHead: head, root, readers, env, assumptions, loadGrants });
   if (state.done) return state.done;
   const replay = await replayBlocks(state, { readers, repository, branch, root, kind, assumptions });
   if (replay.status !== "complete") {
