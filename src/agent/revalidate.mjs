@@ -377,19 +377,28 @@ async function assess({ repository, branch, expectedHead, root, readers, env, as
   // Each kind's envelope sources at the commit the current grants were read at, as agent plan,
   // authorize and check resolve them (#27): the write path and the audit decide a kind alike.
   const envelopes = envelopeResolver({ clone: root, commit: governed?.commit, base });
-  const evaluate = (action, actor, target, objects, kind) =>
-    authorize(
+  const evaluate = (action, actor, target, objects, kind) => {
+    const envelope = envelopes.of(kind);
+    const record = authorize(
       policy,
       {
         repository: { id: repo.id },
         actor: actor ?? undefined,
         target,
         configPath,
-        envelopeSources: envelopes.of(kind).sources,
+        envelopeSources: envelope.sources,
       },
       { action, kind, objects },
       { implementation }
     );
+    // A deny on an envelope source keeps the resolver's note on why that source is unknown (#27).
+    if (ENVELOPE_FACT.test(record.fact ?? "")) {
+      const source = record.fact.slice("envelopeSources.".length);
+      const why = envelope.notes.filter((note) => note.includes(`envelope source ${source} `));
+      if (why.length > 0) envelopeNotes.set(record, why);
+    }
+    return record;
+  };
   return {
     repo,
     current,
@@ -605,10 +614,29 @@ export function authorOf(item, opener, current, app = item?.app) {
   return "unknown";
 }
 
-/** A check's form: the evaluator's record as a decision, with what it judged. */
+// The envelope resolver's notes for a record denied on an envelope source, kept beside the record
+// rather than in it: the authorization record is a published, digested contract.
+const ENVELOPE_FACT = /^envelopeSources\./;
+const envelopeNotes = new WeakMap();
+
+/**
+ * A check's form: the evaluator's record as a decision, with what it judged. A deny on an envelope
+ * source also carries `notes`, why that source couldn't be resolved.
+ */
 function checkOf(name, action, record) {
-  return { check: name, action, ...decisionOf(record), reason: record.reason ?? "allowed", authorization: record };
+  const check = {
+    check: name,
+    action,
+    ...decisionOf(record),
+    reason: record.reason ?? "allowed",
+    authorization: record,
+  };
+  const notes = envelopeNotes.get(record);
+  return notes === undefined ? check : { ...check, notes: [...notes] };
 }
+
+/** A failing check as one line of the answer's `reasons`, with its notes. */
+const reasonOf = (c) => `${c.check}: ${c.reason}${c.notes?.length ? ` (${c.notes.join("; ")})` : ""}`;
 
 /**
  * Before a write: may `actor` (the evaluator's actor, authenticated by the caller) make `write`?
@@ -764,7 +792,7 @@ export async function revalidate({
     permanent,
     reasons: [
       ...replay.blocks.filter((b) => b.clearance.status !== "cleared").map((b) => `${b.action}: ${b.reason}`),
-      ...checks.filter((c) => c.decision !== "allow").map((c) => `${c.check}: ${c.reason}`),
+      ...checks.filter((c) => c.decision !== "allow").map(reasonOf),
     ],
     blocks: replay.blocks,
     checks,
@@ -901,7 +929,7 @@ export async function confirm({
     permanent: replay.blocks.some((b) => b.clearance.permanent === true),
     reasons: [
       ...replay.blocks.filter((b) => b.clearance.status !== "cleared").map((b) => `${b.action}: ${b.reason}`),
-      ...checks.filter((c) => c.decision !== "allow").map((c) => `${c.check}: ${c.reason}`),
+      ...checks.filter((c) => c.decision !== "allow").map(reasonOf),
     ],
     blocks: replay.blocks,
     checks,

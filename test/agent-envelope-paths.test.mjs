@@ -10,6 +10,7 @@
 // incomplete denies as `context-unknown`, which the audit reports `unknown`, never `deny`.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -40,7 +41,7 @@ import {
   scenario,
 } from "./agent-history-fixtures.mjs";
 import { added, draft, local, policyOf } from "./agent-fixtures.mjs";
-import { assertContract, capture, gitRepository } from "./cli-helpers.mjs";
+import { assertContract, capture, gitRepository, temp } from "./cli-helpers.mjs";
 
 const CONFIG = {
   jobs: { test: { paths: ["**"] } },
@@ -154,8 +155,12 @@ const steady = (pull) => ({
   pullRequestOf: (n) => (n === pull.number ? { status: "complete", pull } : undefined),
 });
 
-/** Every path's decision for `kind` over clone `c`, the grants read at `trusted`. */
-async function decide(c, kind, { trusted = c.M0, scope, config } = {}) {
+/**
+ * Every path's decision for `kind` over clone `c`, the grants read at `trusted`. `root` is the clone
+ * the paths read (default `c.root`); the GitHub readers always answer from `c.root`, as the API sees
+ * the whole repository whatever the checkout holds.
+ */
+async function decide(c, kind, { trusted = c.M0, scope, config, root = c.root } = {}) {
   const grants = grantFor(kind);
   const readers = () => ({
     grants: grantsReader({ base: trusted, grants }),
@@ -165,7 +170,7 @@ async function decide(c, kind, { trusted = c.M0, scope, config } = {}) {
   const planned = await planContribution({
     repository: REPO,
     task: { issue: 27, kind, scope, branch: BRANCH },
-    root: c.root,
+    root,
     env: {},
     readers: readers(),
     loadGrants,
@@ -186,7 +191,7 @@ async function decide(c, kind, { trusted = c.M0, scope, config } = {}) {
       "--json",
     ],
     env: { GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: "t" },
-    root: c.root,
+    root,
     reader: readers().context,
     grantsReader: readers().grants,
   });
@@ -194,7 +199,7 @@ async function decide(c, kind, { trusted = c.M0, scope, config } = {}) {
   const audited = await agentCheck({
     repository: REPO,
     number: 7,
-    root: c.root,
+    root,
     readers: readers(),
     env: {},
     assumptions: ASSUMED,
@@ -205,7 +210,7 @@ async function decide(c, kind, { trusted = c.M0, scope, config } = {}) {
     repository: REPO,
     actor: { type: "user", id: USER_ID, authenticatedBy: "user-token" },
     write: { type: "push", branch: BRANCH, expectedHead: c.C2, head: c.C3, kind },
-    root: c.root,
+    root,
     readers: readers(),
     assumptions: ASSUMED,
     loadGrants,
@@ -370,16 +375,126 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
     assert.ok(got.revalidateReasons.includes("context-unknown"), JSON.stringify(got.revalidateReasons));
   });
 
-  it("tests: grants read at a commit the clone doesn't hold make check unknown and revalidation deny", async () => {
-    const c = clone(KINDS.tests.inside);
-    const got = reasonsOf(
-      await decide(c, "tests", { trusted: "f".repeat(40), scope: Object.keys(KINDS.tests.inside) })
+  it("tests: a trusted commit only the clone lacks makes the envelope source, and nothing else, unknown", async () => {
+    // A shallow CI checkout: main has moved on to M1, which GitHub holds and serves, but the clone the
+    // paths read was fetched without it. Every API read at M1 succeeds (grants, workflows, config),
+    // so the one thing that can fail is the envelope listing, which reads the clone at M1. M1 adds a
+    // test inside the test directory, so the branch being behind main changes nothing else.
+    const c = clone(KINDS.tests.inside, { advance: { "test/other.test.js": "// main moved on\n" } });
+    const partial = temp();
+    git(partial, "clone", "-q", "--no-local", "--single-branch", "--branch", BRANCH, c.root, ".");
+    assert.ok(!git(partial, "rev-list", "--all").includes(c.M1), "the clone must not hold M1");
+    const scope = Object.keys(KINDS.tests.inside);
+
+    // Positive control: the same change, grants and API reads, with a clone that holds M1, is allowed
+    // on every path. Without it the denial below could come from anything else this setup breaks.
+    const control = await decide(c, "tests", { trusted: c.M1, scope });
+    assert.deepEqual(
+      {
+        authorize: reasonsOf(control).authorize,
+        check: reasonsOf(control).check,
+        revalidate: reasonsOf(control).revalidate,
+      },
+      { authorize: "allow", check: "allow", revalidate: "allow" },
+      JSON.stringify(reasonsOf(control), null, 2)
     );
+
+    assert.ok(
+      control.revalidated.checks.every((x) => x.notes === undefined),
+      "notes appear only on a deny on an envelope source"
+    );
+
+    const at = await decide(c, "tests", { trusted: c.M1, scope, root: partial });
+    const got = reasonsOf(at);
+    // authorize: denied on the envelope source itself, not on the config path or the policy paths.
+    const record = at.authorized.json.authorization;
+    assert.equal(record.decision, "deny");
+    assert.equal(record.reason, "context-unknown");
+    assert.equal(record.fact, "envelopeSources.discovery.test-directories");
+    assert.ok(
+      at.authorized.json.notes.some((note) => /can't be listed/.test(note)),
+      JSON.stringify(at.authorized.json.notes)
+    );
+    assert.ok(!at.authorized.json.notes.some((note) => /policy paths are unknown/.test(note)));
+    // check: unknown, never a deny that claims the change was outside the grant or the envelope.
+    assert.equal(got.check, "unknown", JSON.stringify(got));
+    assert.ok(!got.checkReasons.includes("outside-kind-envelope"), JSON.stringify(got.checkReasons));
+    assert.ok(at.audited.document.notes.some((note) => /can't be listed/.test(note)));
+    const unknowns = at.audited.document.decisions.filter((d) => d.decision === "unknown");
+    assert.ok(unknowns.length > 0, JSON.stringify(at.audited.document.decisions));
+    assert.ok(
+      unknowns.some((d) => d.authorization?.fact === "envelopeSources.discovery.test-directories"),
+      JSON.stringify(unknowns.map((d) => ({ reason: d.reason, fact: d.authorization?.fact ?? null })))
+    );
+    assert.ok(!at.audited.document.notes.some((note) => /policy paths are unknown/.test(note)));
+    // revalidation: denied on the same fact, and the check says why the source is unknown.
+    assert.equal(got.revalidate, "deny", JSON.stringify(got));
+    const push = at.revalidated.checks.find((x) => x.check === "push");
+    assert.equal(push.reason, "context-unknown");
+    assert.equal(push.authorization.fact, "envelopeSources.discovery.test-directories");
+    assert.ok(
+      push.notes.some((note) => /can't be listed/.test(note)),
+      JSON.stringify(push)
+    );
+    // Only the denied source's note, never the kind's other notes (the graph's, say).
+    assert.ok(
+      push.notes.every((note) => note.includes("envelope source discovery.test-directories ")),
+      JSON.stringify(push.notes)
+    );
+    assert.ok(
+      at.revalidated.reasons.some((r) => /^push: context-unknown \(.*can't be listed/.test(r)),
+      JSON.stringify(at.revalidated.reasons)
+    );
+  });
+
+  it("tests: grants read at a commit neither GitHub nor the clone holds still fail closed (not the envelope)", async () => {
+    // A general fail-closed result, kept apart from the case above: here the base reads fail first,
+    // so the deny names a base fact, never the envelope source.
+    const c = clone(KINDS.tests.inside);
+    const at = await decide(c, "tests", { trusted: "f".repeat(40), scope: Object.keys(KINDS.tests.inside) });
+    const got = reasonsOf(at);
     assert.equal(got.authorize, "context-unknown", JSON.stringify(got));
+    assert.doesNotMatch(at.authorized.json.authorization.fact, /^envelopeSources\./);
     assert.equal(got.check, "unknown", JSON.stringify(got));
     assert.ok(!got.checkReasons.includes("outside-kind-envelope"), JSON.stringify(got.checkReasons));
     assert.equal(got.revalidate, "deny", JSON.stringify(got));
     assert.ok(got.revalidateReasons.includes("context-unknown"), JSON.stringify(got.revalidateReasons));
+  });
+
+  it("tests: the envelope listing ignores the caller's GIT_DIR on every path (#148 review)", async () => {
+    // A GIT_DIR naming another repository, one without the trusted commit, must not choose what is
+    // listed: the listing still reads the clone at the trusted commit, as the changed-object reads do.
+    const c = clone(KINDS.tests.inside);
+    const other = gitRepository({ "README.md": "# other\n" });
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(other, ".git");
+    try {
+      // Control: the variable is set and does move a plain git call to the other repository.
+      const seen = execFileSync("git", ["rev-list", "--all"], { cwd: c.root, encoding: "utf8" });
+      assert.ok(!seen.includes(c.M0), "GIT_DIR must point git elsewhere");
+      const { sources, notes } = envelopeAtBase({ clone: c.root, commit: c.M0, base: {}, kind: "tests" });
+      assert.deepEqual(sources, { "discovery.test-directories": ["test/**"] }, JSON.stringify(notes));
+      // agent plan lists the same way, so it accepts the change too.
+      const planned = await planContribution({
+        repository: REPO,
+        task: { issue: 27, kind: "tests", scope: Object.keys(KINDS.tests.inside), branch: BRANCH },
+        root: c.root,
+        env: {},
+        readers: {
+          grants: grantsReader({ base: c.M0, grants: grantFor("tests") }),
+          context: contextOf(c),
+          activity: activityReader(c, steady(pullFor(c, "tests"))),
+        },
+        loadGrants,
+      });
+      assert.ok(
+        !planned.document.problems.some((p) => /envelopeSources\./.test(p)),
+        planned.document.problems.join("\n")
+      );
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
   });
 
   it("tests: a trusted commit the clone doesn't hold can't be listed, so the source is unknown", () => {
