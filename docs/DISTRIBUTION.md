@@ -110,7 +110,7 @@ Path A must be chosen before the release's signed tag is pushed. The release wor
    ```bash
    npm --version   # 11.5.1 or later; upgrade npm first if it's older
    npm login --registry=https://registry.npmjs.org/
-   VERSION=1.8.0   # the version you chose to publish first, as in the INSTALL.md commands
+   VERSION=1.9.0   # the version you chose to publish first, as in the INSTALL.md commands
    npm publish "alipajand-ci-kit-$VERSION.tgz" --access public --provenance=false --ignore-scripts
    npm logout --registry=https://registry.npmjs.org/
    ```
