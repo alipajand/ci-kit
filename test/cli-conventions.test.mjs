@@ -787,6 +787,10 @@ describe("ci-kit doctor", () => {
       { ...source(at(V190, "v1.9.0")) },
       { id: "config-source", status: "pass", detail: "the plan step reads the config from the base" }
     );
+    // A local `./plan` wrapper that omits the input may run any release (#138 final review).
+    const wrapper = source(omitted.replace(/alipajand\/ci-kit\/plan@[0-9a-f]{40}[^\n]*/, "./plan"));
+    assert.equal(wrapper.status, "warn", wrapper.detail);
+    assert.match(wrapper.detail, /may wrap any release/);
     const unconfirmed = source(at("a".repeat(40), "v2.0.0"));
     assert.equal(unconfirmed.status, "pass");
     assert.match(unconfirmed.detail, /isn't confirmed/);

@@ -36,9 +36,10 @@ const pinned = (text, tag) => {
   assert.ok(text.includes(PLACEHOLDER));
   return text.replaceAll(PLACEHOLDER, `# ${tag}`);
 };
-// That comment is a claim, not evidence (#138): only a known release's commit, or ci-kit's own
-// `$/<name>`, says which release runs. `own` writes the template's ci-kit pins as `$/<name>`, this
-// ci-kit, whose default is `base`. V190 and V130 are the commits v1.9.0's and v1.3.0's signed tags
+// That comment is a claim, not evidence (#138): only a known release's commit says which release
+// runs. `own` writes the template's ci-kit pins as `$/<name>`, this repository's own action, which
+// is ci-kit only in ci-kit's own repository: elsewhere a wrapper of that name may run any release,
+// so it is no evidence either (#138 final review). V190 and V130 are the commits v1.9.0's and v1.3.0's signed tags
 // name: v1.9.0's default is `workspace`, and v1.3.0 has no `config-source` input.
 const own = (text) => {
   assert.ok(text.includes(PLACEHOLDER));
@@ -855,12 +856,17 @@ describe("plan wiring", () => {
       lintWorkflow("t.yml", pinned(TEMPLATE, tag).replace(from, to), TEMPLATE_CONFIG).map(
         (f) => `${f.rule}: ${f.message}`
       );
-    // ci-kit's own action omits it and reads the base. A `# v2.0.0` comment on a commit that is no
-    // release ci-kit knows doesn't say so: unknown, a finding.
+    // A `# v2.0.0` comment on a commit that is no release ci-kit knows doesn't say the step reads the
+    // base, and neither does a local `$/<name>`, which may wrap any release: unknown, a finding.
     const ownAt = (from, to) =>
       lintWorkflow("t.yml", own(TEMPLATE).replace(from, to), TEMPLATE_CONFIG).map((f) => `${f.rule}: ${f.message}`);
-    assert.deepEqual(ownAt(RESULT_SOURCE, "          needs:"), []);
-    assert.deepEqual(ownAt(PLAN_SOURCE, ""), []);
+    for (const local of [ownAt(RESULT_SOURCE, "          needs:"), ownAt(PLAN_SOURCE, "")]) {
+      assert.equal(local.length, 1, local.join("\n"));
+      assert.match(
+        local[0],
+        /^config-source: This (plan|result) step gives no `config-source`, and its pin is no release/
+      );
+    }
     for (const [tag, from, to] of [
       ["v2.0.0", RESULT_SOURCE, "          needs:"],
       ["v2.1.3", PLAN_SOURCE, ""],
@@ -912,12 +918,13 @@ describe("plan wiring", () => {
     );
     assert.deepEqual(quoted, []);
     // A `config-source:` line inside another input's value isn't the input: the step omits it,
-    // so ci-kit's own action reads the base.
+    // so it reads its release's default, which a local action doesn't say.
     const hidden = ownAt(
       "          config-source: base\n          needs:",
       "          note: |\n            config-source: workspace\n          needs:"
     );
-    assert.deepEqual(hidden, []);
+    assert.equal(hidden.length, 1, hidden.join("\n"));
+    assert.match(hidden[0], /^config-source: This result step gives no `config-source`, and its pin is no release/);
     // The runner trims an input, so a padded value reads as the same source.
     const padded = broken(
       "          config-source: base\n          needs:",
@@ -939,7 +946,8 @@ describe("plan wiring", () => {
           `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`
       ).filter((f) => f.startsWith("config-source:"));
     assert.deepEqual(second("          config-source: base\n"), []);
-    assert.deepEqual(second("", null, "$/result"), [], "an omitted input on ci-kit's own action reads the base");
+    assert.match(second("", null, "$/result").join(), UNKNOWN_PIN, "a local action may wrap any release");
+    assert.deepEqual(second("          config-source: base\n", null, "$/result"), [], "its input written out is read");
     assert.match(second("", "v2.0.0").join(), UNKNOWN_PIN, "a # v2.0.0 comment is no evidence of 2.0");
     assert.match(second("").join(), UNKNOWN_PIN);
     assert.match(
@@ -1044,7 +1052,10 @@ describe("plan wiring", () => {
     for (const f of escaped) assert.match(f, /^workspace-config: This (plan|result) step sets/);
     // Controls: the same reader passes the template, and reads an empty `with: {}` as no inputs.
     assert.deepEqual(all(TEMPLATE), []);
-    assert.deepEqual(all(own(TEMPLATE).replace(PLAN_WITH, "        with: {}\n").replace(INPUT, "")), []);
+    const empty = all(TEMPLATE.replace(PLAN_WITH, "        with: {}\n").replace(INPUT, ""));
+    assert.equal(empty.length, 2, empty.join("\n"));
+    for (const f of empty)
+      assert.match(f, /^config-source: This (plan|result) step gives no `config-source`, and its pin is no release/);
   });
 
   it("takes an omitted config-source from the pin's release, not from this ci-kit's default (#138 review)", () => {
@@ -1057,7 +1068,13 @@ describe("plan wiring", () => {
       assert.match(f.message, /gives no `config-source` and is pinned to a 1\.x release, whose default is `workspace`/);
       assert.match(f.message, /Set `config-source: base` on it, or move the pin to 2\.0 or later/);
     }
-    assert.deepEqual(lintWorkflow("t.yml", own(omitted), TEMPLATE_CONFIG), [], "ci-kit's own action reads the base");
+    // A local `$/<name>` is this repository's own action, which may wrap any release: unknown.
+    const local = lintWorkflow("t.yml", own(omitted), TEMPLATE_CONFIG);
+    assert.deepEqual(
+      local.map((f) => f.rule),
+      ["config-source", "config-source"],
+      JSON.stringify(local)
+    );
     // A comment that names 2.0 is a claim, not evidence: unknown, a finding, never a pass.
     const claimed = lintWorkflow("t.yml", pinned(omitted, "v2.0.0"), TEMPLATE_CONFIG);
     assert.deepEqual(
@@ -1137,7 +1154,7 @@ describe("plan wiring", () => {
       const one = found(step(`${RESULT} # v1.9.0`, `          config-source: ${written}\n`));
       assert.equal(one.length, 1, written);
       assert.match(one[0], /gives no `config-source` and is pinned to a 1\.x release/, written);
-      assert.deepEqual(found(step("$/result", `          config-source: ${written}\n`)), [], written);
+      assert.match(found(step("$/result", `          config-source: ${written}\n`))[0], unsure, written);
       assert.match(found(step(`${RESULT} # v2.0.0`, `          config-source: ${written}\n`))[0], unsure, written);
     }
     // A value the action doesn't know isn't `base`: the action refuses it, and lint says it can't tell.
@@ -1188,7 +1205,8 @@ describe("plan wiring", () => {
     assert.match(flowStep[0], unsure);
     // Controls: the plain forms of the same steps.
     assert.match(found(step(`${RESULT} # v1.9.0`, "          config-source: workspace\n"))[0], sets);
-    assert.deepEqual(found(step("$/result", "")), []);
+    assert.match(found(step("$/result", ""))[0], unsure);
+    assert.deepEqual(found(step("$/result", "          config-source: base\n")), []);
     assert.match(found(step(`${RESULT} # v2.0.0`, ""))[0], unsure);
     assert.deepEqual(found(`      - { uses: "actions/checkout@${SHA}" }\n`), []);
   });
@@ -1275,9 +1293,15 @@ describe("plan wiring", () => {
         /pinned to a 1\.x release/
       );
       assert.deepEqual(opted(other(`alipajand/ci-kit/${name}@${SHA}`, "          config-source: base\n"), null), []);
-      // ci-kit's own action, by path: this ci-kit, whose default is `base`.
-      assert.deepEqual(opted(other(`./${name}`, ""), null), []);
-      assert.deepEqual(opted(other(`$/${name}`, ""), null), []);
+      // ci-kit's own action by path, `./<name>` or `$/<name>`, is this repository's own action: a
+      // wrapper of that name may run any release, so an omitted input is unknown (#138 final review).
+      for (const local of [`./${name}`, `$/${name}`]) {
+        assert.match(
+          opted(other(local, ""), null)[0].message,
+          /ci-kit can't tell which config this (plan|result) step reads/
+        );
+        assert.deepEqual(opted(other(local, "          config-source: base\n"), null), []);
+      }
       // A local action that only ends in the name isn't ci-kit's.
       assert.deepEqual(opted(other(`./tools/${name}`, "          config-source: workspace\n"), null), []);
     }
@@ -1807,14 +1831,19 @@ describe("merge-queue rule", () => {
       /doesn't trigger on `merge_group`/
     );
     assert.deepEqual(findings(untriggered, TEMPLATE_CONFIG), [], "without the key, no trigger is needed");
-    // An omitted input on ci-kit's own action reads the base: nothing to report. On a pin that is
-    // no release ci-kit knows by its commit its default isn't known, whatever its comment claims,
-    // and on a 1.x pin it is the checkout.
+    // On a pin that is no release ci-kit knows by its commit, a local action included, an omitted
+    // input's default isn't known, whatever its comment claims, and on a 1.x pin it is the checkout.
     const omitted = TEMPLATE.replace(
       "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
       ""
     );
-    assert.deepEqual(findings(own(omitted), queue), []);
+    assert.match(
+      findings(own(omitted), queue)
+        .map((f) => f.message)
+        .join(),
+      /its pin is no release ci-kit knows by its commit/
+    );
+    assert.deepEqual(findings(TEMPLATE, queue), [], "the input written out: nothing to report");
     assert.match(
       findings(pinned(omitted, "v2.0.0"), queue)
         .map((f) => f.message)

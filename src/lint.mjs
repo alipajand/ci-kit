@@ -423,7 +423,7 @@ export function lintWorkflow(file, text, config = null) {
               step.line,
               `ci-kit can't tell which config this ${which} step reads: it can't read the step or its \`config-source\` ` +
                 "with certainty, or the step gives none and its pin is no release ci-kit knows by its commit (a comment or a " +
-                "tag only claims one). It could be the pull " +
+                "tag only claims one, and a local action may wrap any release). It could be the pull " +
                 "request's own. Write the step as plain block YAML, with `config-source: base`."
             );
           }
@@ -658,7 +658,7 @@ function lintPlanWiring(file, wf, config) {
         planned.line,
         planned.why === "pin"
           ? "The plan step gives no `config-source`, and its pin is no release ci-kit knows by its commit (a comment or " +
-              "a tag only claims one), so ci-kit can't tell whether the merge group's base config plans it: set " +
+              "a tag only claims one, and a local action may wrap any release), so ci-kit can't tell whether the merge group's base config plans it: set " +
               "`config-source: base` on the plan and result steps."
           : "ci-kit can't read the plan step's `config-source` with certainty, so it can't tell whether the merge group's " +
               `base config plans it. ${simpler("merge-queue")}`
@@ -682,7 +682,7 @@ function lintPlanWiring(file, wf, config) {
         step.line,
         step.why === "pin"
           ? `This ${which} step gives no \`config-source\`, and its pin is no release ci-kit knows by its commit ` +
-              "(a `# vX.Y.Z` comment or a tag only claims one), so ci-kit can't tell which default it runs with: a 1.x " +
+              "(a `# vX.Y.Z` comment or a tag only claims one, and a local action may wrap any release), so ci-kit can't tell which default it runs with: a 1.x " +
               "release reads the pull request's own config, 2.0 the base's. Set `config-source: base` on it."
           : step.why === "step"
             ? `ci-kit can't read this ${which} step (its \`uses:\` isn't a plain key on the step's own \`- \` line, or a ` +
@@ -742,21 +742,19 @@ function lintPlanWiring(file, wf, config) {
 }
 
 /**
- * What the pin of ci-kit step `step` says about the release it runs: `{ own, known, claimsOld,
- * claims1x }`. `own` is ci-kit's own `$/<name>` or `./<name>` (this ci-kit). `known` is the release
- * whose commit the ref is (`knownRelease`), the only evidence of a release: a version tag in the
- * ref (`@v2`, `@v1.9.0`) and the one `vX.Y.Z` its line's comment names (`# v1.9.0`) are claims, which
- * anyone can write on any commit, and a tag can be moved. A claim may only make the verdict
- * stricter: `claimsOld` when one names a release before 1.4.0 (which has no `config-source`
- * input), `claims1x` when one names a 1.x release (whose default is `workspace`). No claim makes a
- * step read `base`.
+ * What the pin of ci-kit step `step` says about the release it runs: `{ known, claimsOld, claims1x }`.
+ * `known` is the release whose commit the ref is (`knownRelease`), the only evidence of a release:
+ * a version tag in the ref (`@v2`, `@v1.9.0`) and the one `vX.Y.Z` its line's comment names
+ * (`# v1.9.0`) are claims, which anyone can write on any commit, and a tag can be moved. A local
+ * `$/<name>` or `./<name>` is this repository's own action, which is ci-kit only in ci-kit's own
+ * repository: in another, a wrapper of the same name may run any release, so it is known to be no
+ * release either. A claim may only make the verdict stricter: `claimsOld` when one names a release
+ * before 1.4.0 (which has no `config-source` input), `claims1x` when one names a 1.x release (whose
+ * default is `workspace`). No claim makes a step read `base`.
  */
 function pinRelease(wf, step) {
   const at = step.ref.indexOf("@");
-  if (at === -1) {
-    return { own: true, known: null, claimsOld: false, claims1x: false };
-  }
-  const ref = step.ref.slice(at + 1);
+  const ref = at === -1 ? "" : step.ref.slice(at + 1);
   const claims = [];
   const tag = /^v(\d+)(?:\.(\d+))?(?:\.\d+)?$/.exec(ref);
   if (tag) {
@@ -767,8 +765,7 @@ function pinRelease(wf, step) {
     claims.push(named);
   }
   return {
-    own: false,
-    known: knownRelease(ref),
+    known: at === -1 ? null : knownRelease(ref),
     claimsOld: claims.some(beforeConfigSource),
     claims1x: claims.some((claim) => claim.major < 2),
   };
@@ -780,7 +777,7 @@ const beforeConfigSource = ({ major, minor }) => major < 1 || (major === 1 && mi
 /**
  * The config a ci-kit plan or result step reads, from its `config-source` input as `stepInput`
  * found it: `{ source, uncertain, why, verified }`. `verified` is whether the pin's release is
- * known (ci-kit's own action, or a release's commit), not only claimed.
+ * known (a release's commit), not only claimed.
  *
  * - A literal `base` or `workspace` is the source, on a release that has the input: one before
  *   1.4.0 ignores it and reads the pull request's own config (`workspace`, `why: "old"`). A known
@@ -789,17 +786,18 @@ const beforeConfigSource = ({ major, minor }) => major < 1 || (major === 1 && mi
  * - An expression, or any other value, is `uncertain`: the runner decides what an expression
  *   gives, and the action refuses a value it doesn't know.
  * - An omitted input is the default of the release the step runs, never this ci-kit's own default
- *   for another release's action: `base` for ci-kit's own `$/<name>` and a known 2.x release,
+ *   for another release's action: `base` for a known 2.x release,
  *   `workspace` for a known 1.x release or a pin that claims one (`why: "pin"`), and `uncertain`
  *   otherwise (`why: "pin"`): a comment or a tag that names 2.0.0 is no evidence the commit is
- *   2.0, and a 1.x commit with that comment reads the pull request's own config.
+ *   2.0, a 1.x commit with that comment reads the pull request's own config, and a local
+ *   `./<name>` may be a wrapper that runs any release.
  */
 function sourceOf(wf, step, found) {
   if (found.uncertain) {
     return { source: found.value ?? DEFAULT_CONFIG_SOURCE, uncertain: true, why: "input", verified: false };
   }
   const pin = pinRelease(wf, step);
-  const verified = pin.own || pin.known !== null;
+  const verified = pin.known !== null;
   const old = pin.known ? beforeConfigSource(pin.known) : pin.claimsOld;
   if (found.value !== null) {
     if (!CONFIG_SOURCES.includes(found.value)) {
@@ -810,7 +808,7 @@ function sourceOf(wf, step, found) {
       ? { source: "workspace", uncertain: false, why: "old", verified }
       : { source: found.value, uncertain: false, why: "input", verified };
   }
-  if (pin.own || pin.known?.major >= 2) {
+  if (pin.known?.major >= 2) {
     return { source: DEFAULT_CONFIG_SOURCE, uncertain: false, why: "default", verified };
   }
   if (pin.known || pin.claims1x) {

@@ -138,7 +138,7 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
         ? warn(
             source.why === "pin"
               ? "the plan step gives no config-source and its pin is no release ci-kit knows by its commit (a comment or a " +
-                  "tag only claims one), so its default isn't known (1.x " +
+                  "tag only claims one, and a local action may wrap any release), so its default isn't known (1.x " +
                   "reads the pull request's own config): set config-source: base (docs/guides/trusted-config.md)"
               : source.why === "step"
                 ? "ci-kit can't read the plan step, so it can't tell which config it reads: write the step as plain block YAML"

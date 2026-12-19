@@ -964,6 +964,17 @@ describe("policy check: the checks", () => {
       "the plan and result steps read the config from the base",
       "every pin is a release ci-kit knows: confirmed"
     );
+    // A local `./plan` and `./result` that omit the input: in another repository these are its own
+    // wrappers, which may run v1.9.0 and read the pull request's config. Unknown, never a pass.
+    const wrapped = await check("compliant", {
+      argv: ["--json"],
+      files: {
+        ".github/workflows/ci.yml": ci
+          .replace(/alipajand\/ci-kit\/(plan|result)@[0-9a-f]{40}[^\n]*/g, "./$1")
+          .replace(/^ +config-source: base\n/gm, ""),
+      },
+    });
+    assert.equal(statusOf(wrapped.json)["config-source"], "unknown", detailOf(wrapped.json, "config-source"));
     const onOne = await second("", "v1.9.0");
     assert.equal(statusOf(onOne.json)["config-source"], "fail", detailOf(onOne.json, "config-source"));
     assert.match(detailOf(onOne.json, "config-source"), /the result step reads the pull request's own config/);
