@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -15,6 +15,7 @@ import {
   codeBlock,
   downloadAsset,
   ghAttestationVerify,
+  isolatedGitEnv,
   isTransient,
   meteredApi,
   readBlobAtCommit,
@@ -285,6 +286,42 @@ describe("github", () => {
     assert.throws(() => readBlobAtCommit(root, sha, "app/package.json"), link);
     assert.equal(readBlobAtCommit(root, sha, "package.json"), "{}");
     assert.equal(readBlobAtCommit(root, sha, "missing.json"), null);
+  });
+
+  // #27: git checks a tree or commit it parses against its id, but returns a blob's bytes unchecked.
+  it("refuses a blob whose bytes don't match its id in both git readers, and reads non-ASCII text as before", async () => {
+    const { root } = repository({ "package.json": '{"name":"a"}', "raw.txt": "caf\u00e9" });
+    const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const sha = git("rev-parse", "HEAD");
+    // Control: the committed bytes read back, through both readers.
+    assert.equal(readBlobAtCommit(root, sha, "package.json"), '{"name":"a"}');
+    assert.equal((await readFileAtCommit({ root, sha, path: "package.json" })).text, '{"name":"a"}');
+    assert.equal(readBlobAtCommit(root, sha, "raw.txt"), "caf\u00e9");
+    const oid = git("rev-parse", `${sha}:package.json`);
+    const forged = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: root,
+      input: '{"name":"b"}',
+      encoding: "utf8",
+    }).trim();
+    const object = (id) => join(root, ".git", "objects", id.slice(0, 2), id.slice(2));
+    chmodSync(object(oid), 0o644);
+    copyFileSync(object(forged), object(oid));
+    // git itself returns the forged bytes under the committed id.
+    assert.equal(git("cat-file", "blob", oid), '{"name":"b"}');
+    const mismatch = /doesn't match its blob id/;
+    assert.throws(() => readBlobAtCommit(root, sha, "package.json"), mismatch);
+    await assert.rejects(readFileAtCommit({ root, sha, path: "package.json" }), mismatch);
+  });
+
+  it("isolatedGitEnv drops every GIT_* variable, whatever its case, and turns off lazy fetch and prompts", () => {
+    const env = isolatedGitEnv({
+      PATH: "/bin",
+      GIT_DIR: "/x",
+      git_object_directory: "/y",
+      GIT_CONFIG_COUNT: "1",
+      HOME: "/h",
+    });
+    assert.deepEqual(env, { PATH: "/bin", HOME: "/h", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" });
   });
 
   // CodeRabbit on #133: the mode lookup reads the path literally, as cat-file does.

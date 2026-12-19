@@ -213,7 +213,7 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
   let graphUnknown = null;
   if (config) {
     try {
-      ({ graph, unknown } = changeGraph(root, config, commit, commit));
+      ({ graph, unknown } = changeGraph(root, config, commit, commit, { isolated: true }));
     } catch (error) {
       graphUnknown = `the clone can't read the base's graph at ${commit} (${error.message})`;
       notes.push(graphUnknown);
@@ -694,7 +694,7 @@ export async function checkContribution({
         // does: a component root or an unreadable manifest only the head adds counts (#128 review).
         let changed;
         try {
-          changed = changeGraph(root, context.config, context.commit, head);
+          changed = changeGraph(root, context.config, context.commit, head, { isolated: true });
         } catch (error) {
           changed = { error: error.message };
           problems.push(`the change's graph can't be read at --head (${error.message})`);

@@ -149,9 +149,10 @@ export const readComponentsInCheckout = (root, selection) => readComponents(chec
 
 /**
  * The graph of commit `sha`, read with git: on a pull request, the base's. Throws when the clone
- * doesn't hold the commit, which fails the plan.
+ * doesn't hold the commit, which fails the plan. `options.isolated` as for `commitReader`.
  */
-export const readComponentsAtCommit = (root, sha, selection) => readComponents(commitReader(root, sha), selection);
+export const readComponentsAtCommit = (root, sha, selection, options = {}) =>
+  readComponents(commitReader(root, sha, options), selection);
 
 /**
  * The pull request's graph: the base's (`base`, read at the comparison base) and the checkout's

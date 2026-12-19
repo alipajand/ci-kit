@@ -87,12 +87,13 @@ export function workspacesOf(reader, patterns) {
 
 /**
  * The workspaces of commit `sha`, read from git: on a pull request, the base's graph. Throws
- * when the clone doesn't hold the commit or a manifest can't be read.
+ * when the clone doesn't hold the commit or a manifest can't be read. With `isolated`, every git
+ * read runs in `isolatedGitEnv()` (src/github.mjs).
  */
-export function readWorkspacesAtCommit(root, sha, patterns) {
+export function readWorkspacesAtCommit(root, sha, patterns, { isolated = false } = {}) {
   return scanWorkspaces(patterns, {
-    listDirs: (parent) => listTreeDirs(root, sha, parent),
-    readManifest: (dir) => readBlobAtCommit(root, sha, `${dir}/package.json`),
+    listDirs: (parent) => listTreeDirs(root, sha, parent, { isolated }),
+    readManifest: (dir) => readBlobAtCommit(root, sha, `${dir}/package.json`, { isolated }),
   });
 }
 
