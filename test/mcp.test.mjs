@@ -1304,11 +1304,13 @@ describe("ci-kit mcp: protocol versions and named pipes (#136 review)", () => {
     "the verify-evidence command still reads a pipe, as 1.8.0 did (v1.9.0 audit)",
     { skip: process.platform === "win32" },
     () => {
-      const result = spawnSync(
-        process.execPath,
-        [CLI, "verify-evidence", "/dev/stdin", "--repo", "o/r", "--sha", "a".repeat(40), "--json"],
-        { input: "{}\n", encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 20000 }
-      );
+      // Through a shell's pipe, a real one: Node gives a child's stdin as a socket on Linux.
+      const command = `printf '{}\\n' | "$NODE" "$CLI" verify-evidence /dev/stdin --repo o/r --sha ${"a".repeat(40)} --json`;
+      const result = spawnSync("sh", ["-c", command], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, NODE: process.execPath, CLI },
+        timeout: 20000,
+      });
       // Read and judged: `{}` isn't evidence, a finding (exit 1), not a read failure (exit 4).
       assert.equal(result.status, EXIT.findings, result.stderr);
       const document = JSON.parse(result.stdout);
