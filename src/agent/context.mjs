@@ -463,7 +463,8 @@ export function envelopeAtBase({ clone, commit, base, kind }) {
   const file = base?.unknown ? null : (base?.config ?? null);
   if (file && COMMIT.test(file.blob ?? "") && gitBlobId(file.bytes, file.blob.length) === file.blob) {
     try {
-      config = parseConfig(new TextDecoder("utf-8").decode(file.bytes), base.configPath ?? undefined);
+      // Strict UTF-8, as planning decodes it: bytes that aren't valid UTF-8 leave the config unread.
+      config = parseConfig(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes), base.configPath ?? undefined);
     } catch (error) {
       notes.push(`the base's config can't be read: ${error.message}`);
     }

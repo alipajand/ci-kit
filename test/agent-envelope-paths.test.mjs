@@ -340,6 +340,36 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
     });
   }
 
+  it("adr: a base config that isn't valid UTF-8 is unread on every path, never decoded leniently", async () => {
+    // The same config with a `$schema` string, valid and then with one byte that isn't UTF-8. Planning
+    // decodes the config strictly; authorize, check and revalidation must too, so a lenient decode
+    // can't let them allow what the plan rejects.
+    const withSchema = (bytes) => {
+      const text = `${JSON.stringify({ $schema: "x#", ...CONFIG }, null, 2)}\n`;
+      const data = new TextEncoder().encode(text);
+      if (bytes !== undefined) data[data.indexOf(0x23)] = bytes;
+      return { bytes: data, blob: gitBlobId(data) };
+    };
+    const c = clone(KINDS.adr.inside);
+    const scope = Object.keys(KINDS.adr.inside);
+    // Control: the valid bytes are allowed on every path.
+    const control = reasonsOf(await decide(c, "adr", { scope, config: withSchema() }));
+    assert.deepEqual(
+      { plan: control.plan, authorize: control.authorize, check: control.check, revalidate: control.revalidate },
+      { plan: "allow", authorize: "allow", check: "allow", revalidate: "allow" },
+      JSON.stringify(control, null, 2)
+    );
+    const at = await decide(c, "adr", { scope, config: withSchema(0xff) });
+    const got = reasonsOf(at);
+    assert.notEqual(got.plan, "allow", JSON.stringify(got));
+    assert.equal(at.authorized.json.authorization.reason, "context-unknown");
+    assert.equal(at.authorized.json.authorization.fact, "envelopeSources.config.adr-directory");
+    assert.equal(got.check, "unknown", JSON.stringify(got));
+    assert.ok(!got.checkReasons.includes("outside-kind-envelope"), JSON.stringify(got.checkReasons));
+    assert.equal(got.revalidate, "deny", JSON.stringify(got));
+    assert.ok(got.revalidateReasons.includes("context-unknown"), JSON.stringify(got.revalidateReasons));
+  });
+
   it("tests: grants read at a commit the clone doesn't hold make check unknown and revalidation deny", async () => {
     const c = clone(KINDS.tests.inside);
     const got = reasonsOf(
