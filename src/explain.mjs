@@ -115,21 +115,22 @@ export function explainPlan(config, { plan, changedFiles, causes }) {
 /**
  * The workspace and component graph a change from `baseSha` to `headSha` is planned with: the
  * base's and the head's together, as the plan action reads them (`{ graph, unknown }`). Throws
- * when git can't read a manifest at either commit.
+ * when git can't read a manifest at either commit. `options.isolated` runs every git read in
+ * `isolatedGitEnv()` (src/github.mjs), as the agent commands read the trusted base (#27).
  */
-export function changeGraph(root, config, baseSha, headSha) {
+export function changeGraph(root, config, baseSha, headSha, options = {}) {
   const workspaces =
     config.workspaces.length > 0
       ? mergeWorkspaces(
-          readWorkspacesAtCommit(root, baseSha, config.workspaces),
-          readWorkspacesAtCommit(root, headSha, config.workspaces)
+          readWorkspacesAtCommit(root, baseSha, config.workspaces, options),
+          readWorkspacesAtCommit(root, headSha, config.workspaces, options)
         )
       : [];
   const components =
     config.components.length > 0
       ? mergeComponentGraphs(
-          readComponentsAtCommit(root, baseSha, config.components),
-          readComponentsAtCommit(root, headSha, config.components)
+          readComponentsAtCommit(root, baseSha, config.components, options),
+          readComponentsAtCommit(root, headSha, config.components, options)
         )
       : { components: [], unknown: [] };
   return { graph: [...workspaces, ...components.components], unknown: components.unknown };

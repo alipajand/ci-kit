@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import fc from "fast-check";
@@ -22,7 +22,7 @@ import { envelopeAtBase, envelopeResolver } from "../src/agent/context.mjs";
 import { RESOLVED_SOURCES, resolveEnvelopeSources } from "../src/agent/envelope.mjs";
 import { gitBlobId, loadGrants } from "../src/agent/grants.mjs";
 import { planContribution } from "../src/agent/plan-command.mjs";
-import { revalidate } from "../src/agent/revalidate.mjs";
+import { confirm, revalidate } from "../src/agent/revalidate.mjs";
 import { inScope, parseScope } from "../src/agent/scope.mjs";
 import { kindOf } from "../src/agent/taxonomy.mjs";
 import { parseConfig } from "../src/config.mjs";
@@ -447,6 +447,49 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
     );
   });
 
+  it("tests: confirm keeps the denied source's note on the check it denies (#150 review)", async () => {
+    // confirm, after a write, judges the cumulative change with the same evaluator as revalidate:
+    // a deny on an envelope source carries that source's note, and a control allows.
+    const c = clone(KINDS.tests.inside, { advance: { "test/other.test.js": "// main moved on\n" } });
+    const partial = temp();
+    git(partial, "clone", "-q", "--no-local", "--single-branch", "--branch", BRANCH, c.root, ".");
+    const confirmed = (root) =>
+      confirm({
+        repository: REPO,
+        actor: { type: "user", id: USER_ID, authenticatedBy: "user-token" },
+        branch: BRANCH,
+        head: c.C2,
+        kind: "tests",
+        root,
+        readers: {
+          grants: grantsReader({ base: c.M1, grants: grantFor("tests") }),
+          context: contextOf(c),
+          activity: activityReader(c, steady(pullFor(c, "tests"))),
+        },
+        assumptions: ASSUMED,
+        loadGrants,
+      });
+    const control = await confirmed(c.root);
+    assert.equal(control.decision, "allow", JSON.stringify(control.reasons));
+    assert.ok(
+      control.checks.every((x) => x.notes === undefined),
+      JSON.stringify(control.checks)
+    );
+    const at = await confirmed(partial);
+    assert.equal(at.decision, "deny", JSON.stringify(at.reasons));
+    const cumulative = at.checks.find((x) => x.check === "cumulative");
+    assert.equal(cumulative.reason, "context-unknown", JSON.stringify(cumulative));
+    assert.equal(cumulative.authorization.fact, "envelopeSources.discovery.test-directories");
+    assert.ok(
+      cumulative.notes.some((note) => /can't be listed/.test(note)),
+      JSON.stringify(cumulative)
+    );
+    assert.ok(
+      cumulative.notes.every((note) => note.includes("envelope source discovery.test-directories ")),
+      JSON.stringify(cumulative.notes)
+    );
+  });
+
   it("tests: grants read at a commit neither GitHub nor the clone holds still fail closed (not the envelope)", async () => {
     // A general fail-closed result, kept apart from the case above: here the base reads fail first,
     // so the deny names a base fact, never the envelope source.
@@ -695,6 +738,69 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
         const under = Array.isArray(entries) && entries.some((entry) => probe.startsWith(entry.slice(0, -2)));
         assert.equal(held, under, `${probe} in ${JSON.stringify(entries)}`);
       })
+    );
+  });
+});
+
+describe("the sourced kinds: the graph is read in isolation (#27)", () => {
+  const baseOf = () => {
+    const data = new TextEncoder().encode(CONFIG_TEXT);
+    return { configPath: ".github/ci-kit.json", config: { bytes: data, blob: gitBlobId(data) } };
+  };
+  const both = { "adapter-roots.docker": ["docker/**"], "adapter-roots.terraform": ["infra/**"] };
+
+  it("infrastructure: the graph ignores the caller's GIT_DIR, as the listing does", () => {
+    const c = clone(KINDS.infrastructure.inside);
+    const other = gitRepository({ "README.md": "# other\n" });
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(other, ".git");
+    try {
+      // Control: the variable does move a plain git call to the other repository, so a reader that
+      // passed it on would find no trusted commit and leave both sources unknown.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+      const seen = execFileSync("git", ["rev-list", "--all"], {
+        cwd: c.root,
+        encoding: "utf8",
+        env: { ...env, GIT_DIR: process.env.GIT_DIR },
+      });
+      assert.ok(!seen.includes(c.M0), "GIT_DIR must point git elsewhere");
+      const { sources, notes } = envelopeAtBase({
+        clone: c.root,
+        commit: c.M0,
+        base: baseOf(),
+        kind: "infrastructure",
+      });
+      assert.deepEqual(sources, both, JSON.stringify(notes));
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
+  });
+
+  it("infrastructure: a manifest whose bytes don't match its blob id leaves its ecosystem unknown", () => {
+    const c = clone(KINDS.infrastructure.inside);
+    // Control: the clone as committed resolves both sources.
+    assert.deepEqual(
+      envelopeAtBase({ clone: c.root, commit: c.M0, base: baseOf(), kind: "infrastructure" }).sources,
+      both
+    );
+    // Forge the Dockerfile's loose object: other bytes stored under its id. git hands a blob back
+    // unchecked, so without ci-kit's check this would be read as the committed file.
+    const oid = git(c.root, "rev-parse", `${c.M0}:docker/Dockerfile`).trim();
+    const forged = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: c.root,
+      input: "FROM scratch\nCOPY . /elsewhere\n",
+      encoding: "utf8",
+    }).trim();
+    const object = (id) => join(c.root, ".git", "objects", id.slice(0, 2), id.slice(2));
+    chmodSync(object(oid), 0o644);
+    copyFileSync(object(forged), object(oid));
+    const { sources, notes } = envelopeAtBase({ clone: c.root, commit: c.M0, base: baseOf(), kind: "infrastructure" });
+    assert.equal(sources["adapter-roots.docker"], "unknown", JSON.stringify(notes));
+    assert.deepEqual(sources["adapter-roots.terraform"], ["infra/**"], JSON.stringify(notes));
+    assert.ok(
+      notes.some((note) => /adapter-roots\.docker is unknown/.test(note)),
+      JSON.stringify(notes)
     );
   });
 });
