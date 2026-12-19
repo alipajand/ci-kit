@@ -1,14 +1,22 @@
 /**
  * JSON-RPC 2.0 for the MCP server (R17, #30): one message per line on stdin and stdout, as MCP's
  * stdio transport frames them. A line is read as bytes up to a bound, so a client can't make the
- * server hold an unbounded line; a longer one is answered once and skipped to its end. Batches
- * (a JSON array) aren't accepted: MCP since 2025-06-18 has none.
+ * server hold an unbounded line; a longer one is answered once and skipped to its end. A batch
+ * (a JSON array) is read here, at most MAX_BATCH messages, and taken only in a 2025-03-26 session
+ * (server.mjs): MCP since 2025-06-18 has none.
  */
 
 import { printable } from "../cli.mjs";
 import { jsonText } from "../encode.mjs";
 
 export const JSONRPC = "2.0";
+
+/**
+ * The most messages one batch may hold. The server answers a batch's messages in order and sends
+ * the answers as one line, so a batch must be bounded as the queue is (#136 review): 64, the
+ * number of messages that may wait before the server stops reading (server.mjs MAX_PENDING).
+ */
+export const MAX_BATCH = 64;
 
 /** The JSON-RPC error codes the server answers with. */
 export const ERROR = Object.freeze({
@@ -66,6 +74,10 @@ export function readMessage(bytes) {
     // whether the session takes one. An empty batch is invalid in JSON-RPC 2.0.
     if (message.length === 0) {
       return { kind: "error", response: errorOf(null, ERROR.invalidRequest, "a batch must not be empty") };
+    }
+    if (message.length > MAX_BATCH) {
+      const why = `a batch holds at most ${MAX_BATCH} messages`;
+      return { kind: "error", response: errorOf(null, ERROR.invalidRequest, why) };
     }
     return { kind: "batch", items: message.map(readParsed) };
   }

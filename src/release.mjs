@@ -402,7 +402,8 @@ export function readOnlyGit(root, { run = spawnSync } = {}) {
     if (!READ_ONLY_GIT.includes(args[0]) || (args[0] === "config" && (args[1] !== "--get" || args.length !== 3))) {
       throw new Error(`release check doesn't run git ${printable(String(args[0]))}`);
     }
-    const result = run("git", [...GIT, ...args], {
+    // No file-system monitor: a repository's core.fsmonitor names a program git would run.
+    const result = run("git", [...GIT, "-c", "core.fsmonitor=false", ...args], {
       cwd: root,
       encoding: "utf8",
       // No lazy fetch: in a partial clone, `status` would otherwise fetch a missing object over the

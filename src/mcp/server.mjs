@@ -15,6 +15,7 @@
  * before a later version's first mutation tool, and nothing outside the tests sets it.
  */
 
+import { realpathSync, statSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { CI_KIT_VERSION } from "../evidence.mjs";
 import { EXIT, STDIO, parseArgs, printable, usageText } from "../cli.mjs";
@@ -105,6 +106,20 @@ export function createServer({
   state,
 } = {}) {
   const top = realRoot(root);
+  // The directory itself, by device and inode (NTFS's file id on Windows): a root renamed away and
+  // another directory made at its path resolves to the same path but isn't the same directory.
+  const identity = (path) => {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  };
+  const started = identity(top);
+  const sameRoot = () => {
+    try {
+      return realpathSync.native(top) === top && identity(top) === started;
+    } catch {
+      return false;
+    }
+  };
   const toolEnv = Object.fromEntries(TOOL_ENV.filter((name) => typeof env[name] === "string").map((n) => [n, env[n]]));
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const listed = () => tools.filter((tool) => tool.effect === "read" || allowMutation === true);
@@ -150,6 +165,12 @@ export function createServer({
 
   /** Validates and runs `tool`; invalid input throws an RpcError marked `input`. */
   async function callTool(tool, args) {
+    // Each command opens the root by its path again, so a directory above it swapped for a link
+    // since start would move every read: the root must still resolve to where it did (v1.9.0 audit).
+    if (!sameRoot()) {
+      const error = "the root no longer resolves to the directory the server started in: restart the server";
+      return toolResult({ exitCode: EXIT.environment, document: null, error });
+    }
     const problems = validate(args, tool.inputSchema);
     if (problems.length > 0) {
       throw inputError(`the arguments don't match ${tool.name}'s input schema`, { problems: problemsOf(problems) });

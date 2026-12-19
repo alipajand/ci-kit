@@ -224,7 +224,11 @@ describe("ci-kit release can't write", { skip: POSIX_ONLY }, () => {
   const assertReadOnly = (programs) => {
     for (const [program, ...args] of programs) {
       if (program === "git") {
-        const sub = args.filter((a) => a !== "--no-replace-objects")[0];
+        // Global options first: --no-replace-objects, and -c core.fsmonitor=false where it is set.
+        assert.equal(args[0], "--no-replace-objects", `git ${args.join(" ")}`);
+        const global = args[1] === "-c" ? 3 : 1;
+        if (global === 3) assert.equal(args[2], "core.fsmonitor=false", `git ${args.join(" ")}`);
+        const sub = args[global];
         assert.ok(READ_ONLY_GIT.includes(sub), `git ${args.join(" ")}`);
         if (sub === "config") assert.equal(args.at(-2), "--get", `git ${args.join(" ")}`);
       } else if (program === "npm") {
