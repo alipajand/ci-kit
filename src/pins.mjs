@@ -4,7 +4,7 @@
  * everything else on the line, indentation, quotes and line ending included.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 export const ZERO_SHA = "0".repeat(40);
@@ -36,6 +36,7 @@ export function workflowFiles(root) {
 /**
  * The `uses:` lines of `text`, outside block scalars, that name an action of a repository `matches` accepts (given
  * `owner`, `name`): [{ line (1-based), repository, path, ref, sha (a full SHA, or null), comment }].
+ * `sha` is the ref when it is a full SHA; a tag pin's release, if any, is `pinnedRelease`'s to say.
  */
 export function findPins(text, matches) {
   const pins = [];
@@ -133,15 +134,75 @@ export const knownRelease = (sha) => {
   return { tag, ...releaseOf(tag) };
 };
 
+/** The repository whose release tags ci-kit trusts: the one its releases are published from. */
+export const CI_KIT_REPOSITORY = "alipajand/ci-kit";
+
+/** This ci-kit's own version and the tag of its release (`v2.1.0`), from its package.json. */
+export const OWN_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+export const OWN_TAG = `v${OWN_VERSION}`;
+
+// An exact release tag: `v` and three numbers without leading zeros. `v2`, `v2.1`, `v2.1.0-rc.1`,
+// `V2.1.0` and `v02.1.0` aren't one.
+const RELEASE_TAG = /^v(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
+
+// `<owner>/<name>`: ASCII only, no `.` or `..` segment, as GitHub names a repository. `toLowerCase`
+// folds some non-ASCII letters to ASCII (the Kelvin sign to `k`), so the shape is checked first.
+const REPOSITORY = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
+
+/** Whether `repository` is `alipajand/ci-kit` itself, in any ASCII case GitHub accepts. */
+export const isCanonicalRepository = (repository) =>
+  typeof repository === "string" && REPOSITORY.test(repository) && repository.toLowerCase() === CI_KIT_REPOSITORY;
+
+/** Whether `ref` has the form of an exact release tag (`v2.1.0`), known or not. */
+export const isReleaseTag = (ref) => typeof ref === "string" && RELEASE_TAG.test(ref);
+
+/**
+ * The ci-kit release an exact tag names (`{ tag, major, minor, patch, sha }`, `sha` null when this
+ * ci-kit doesn't know the tag's commit), or null when the tag is no evidence of a release:
+ *
+ * - The repository must be `alipajand/ci-kit` itself (GitHub matches names in any case). A fork's
+ *   tags are its owner's to create and move.
+ * - The tag must be exact. `v2` and `v2.1` are aliases a maintainer moves, and a branch can't be
+ *   told from a tag by its name alone, so neither is a release.
+ * - The release must be one this ci-kit knows: a tag in the release table, or this ci-kit's own
+ *   (`OWN_TAG`). A later tag is a release whose behaviour this ci-kit can't know.
+ *
+ * What makes such a tag stand for one commit is the repository's protection, which no workflow
+ * file shows: every release is an immutable GitHub release, and a ruleset with no bypass blocks
+ * moving or deleting a `v*` tag. `ci-kit release verify` checks that a release is immutable, and docs/TRUST_MODEL.md
+ * says what a tag pin trusts that a SHA pin doesn't.
+ */
+export const releaseTagOf = (repository, ref) => {
+  if (!isCanonicalRepository(repository) || !isReleaseTag(ref)) {
+    return null;
+  }
+  const sha = Object.keys(RELEASE_COMMITS).find((commit) => RELEASE_COMMITS[commit] === ref) ?? null;
+  if (sha === null && ref !== OWN_TAG) {
+    return null;
+  }
+  return { tag: ref, ...releaseOf(ref), sha };
+};
+
+/**
+ * The release a pin of `repository` at `ref` runs, by evidence only: its commit (`knownRelease`)
+ * or an exact, known release tag of ci-kit's own repository (`releaseTagOf`). Null otherwise.
+ */
+export const pinnedRelease = (repository, ref) => {
+  const byCommit = knownRelease(ref);
+  return byCommit ? { ...byCommit, sha: ref } : releaseTagOf(repository, ref);
+};
+
 /** Whether an `<owner>/<name>` is ci-kit, under any owner (a fork included). */
 export const isCiKitRepository = (_owner, name) => name.toLowerCase() === "ci-kit";
 
 /**
- * `text` with the pins at `lines` (1-based) moved to `sha`, each comment set to `# <tag>`: a
- * leading version (`# v1.2.3`, `# vX.Y.Z: replace with a release commit SHA`) is replaced, any
- * other comment kept after the tag. Every other byte stays.
+ * `text` with the pins at `lines` (1-based) moved to release `tag` at commit `sha`. A pin of
+ * `alipajand/ci-kit` written as an exact release tag keeps that form (`@v2.1.0`, its comment kept
+ * without a leading version), unless `sha` style is asked for (`shaOnly`); every other pin moves to
+ * `@<sha> # <tag>`: a leading version in its comment (`# v1.2.3`, `# vX.Y.Z: replace with a
+ * release commit SHA`) is replaced, any other comment kept after the tag. Every other byte stays.
  */
-export function repin(text, lines, { sha, tag }) {
+export function repin(text, lines, { sha, tag, shaOnly = false }) {
   const wanted = new Set(lines);
   return text
     .split("\n")
@@ -156,8 +217,19 @@ export function repin(text, lines, { sha, tag }) {
         .replace(/^#\s*/, "")
         .replace(/^v?(?:\d+\.\d+\.\d+[\w.+-]*|X\.Y\.Z)(?::\s*replace with a release commit SHA)?\s*/, "")
         .trim();
-      const comment = `# ${tag}${rest ? ` ${rest}` : ""}`;
-      return `${uses[1]}${uses[2]}${action[1]}/${action[2]}${action[3]}@${sha}${uses[4]}${uses[5] || " "}${comment}${cr}`;
+      // A tag stays a tag only when the target is one this ci-kit takes as pinned: a prerelease, or
+      // a release later than this ci-kit, would be written as a tag its own lint rejects.
+      const byTag =
+        !shaOnly &&
+        isReleaseTag(action[4]) &&
+        isCanonicalRepository(`${action[1]}/${action[2]}`) &&
+        releaseTagOf(CI_KIT_REPOSITORY, tag) !== null;
+      const ref = byTag ? tag : sha;
+      // On a tag, a leftover commit SHA in the comment would name another release's commit.
+      const kept = byTag ? rest.replace(/^[0-9a-f]{40}(?![0-9a-f])\s*/, "") : rest;
+      const comment = byTag ? (kept ? `# ${kept}` : "") : `# ${tag}${rest ? ` ${rest}` : ""}`;
+      const tail = comment ? `${uses[5] || " "}${comment}` : "";
+      return `${uses[1]}${uses[2]}${action[1]}/${action[2]}${action[3]}@${ref}${uses[4]}${tail}${cr}`;
     })
     .join("\n");
 }

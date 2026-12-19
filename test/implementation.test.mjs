@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { OWN_TAG } from "../src/pins.mjs";
 import {
   implementationOf,
   implementationSkew,
@@ -12,7 +13,12 @@ import {
 // Version skew (#26): the reconstruction stands in for "every job" only when the verifier and the
 // run's planner are pinned to the same commit of the same repository.
 
-const WORKFLOW = readFileSync(join(import.meta.dirname, "fixtures/generate/ecosystems-mixed.yml"), "utf8");
+// generate pins ci-kit by its release tag; the verifier's version-skew check compares commits, so
+// these tests pin the plan step to the placeholder commit, as the verifier's own template does.
+const WORKFLOW = readFileSync(join(import.meta.dirname, "fixtures/generate/ecosystems-mixed.yml"), "utf8").replace(
+  `alipajand/ci-kit/plan@${OWN_TAG}`,
+  `alipajand/ci-kit/plan@${"0".repeat(40)}`
+);
 const PLACEHOLDER = "alipajand/ci-kit/plan@0000000000000000000000000000000000000000";
 const A = "a".repeat(40);
 const B = "b".repeat(40);

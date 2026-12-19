@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
 import { RULES, lintRepository, lintWorkflow, stepConfigSource } from "../src/lint.mjs";
+import { OWN_TAG } from "../src/pins.mjs";
 import {
   blockScalar,
   flowList,
@@ -706,6 +707,80 @@ describe("lint rules", () => {
     assert.deepEqual(rules(GOOD.replace(/alpine@sha256:\w+/, "alpine:3")), ["pinned-uses"]);
   });
 
+  it("takes an exact ci-kit release tag it knows as pinned, and nothing like one", () => {
+    const step = `      - uses: actions/checkout@${SHA} # v6\n`;
+    const pinnedAt = (uses) => {
+      const found = lintWorkflow("x.yml", GOOD.replace(step, `${step}      - uses: ${uses}\n`)).filter(
+        (f) => f.rule === "pinned-uses"
+      );
+      return found.map((f) => f.message);
+    };
+    // Positive controls: ci-kit's own repository, an exact tag it knows (the release table's or
+    // its own), any action path, the repository's name in any case GitHub accepts.
+    for (const uses of [
+      "alipajand/ci-kit/plan@v1.9.0",
+      "alipajand/ci-kit/result@v1.0.0",
+      `alipajand/ci-kit/lint@${OWN_TAG}`,
+      `Alipajand/CI-Kit/plan@${OWN_TAG}`,
+      `alipajand/ci-kit/plan@${OWN_TAG} # ${OWN_TAG}`,
+    ]) {
+      assert.deepEqual(pinnedAt(uses), [], uses);
+    }
+    // Negative controls: aliases, a later or malformed tag, a branch, a fork's or a look-alike
+    // repository's tag, a tag a comment vouches for, and another publisher's tag.
+    for (const uses of [
+      "alipajand/ci-kit/plan@v2",
+      "alipajand/ci-kit/plan@v2.0",
+      "alipajand/ci-kit/plan@v99.0.0",
+      "alipajand/ci-kit/plan@v2.0.0-rc.1",
+      "alipajand/ci-kit/plan@V1.9.0",
+      "alipajand/ci-kit/plan@v01.9.0",
+      "alipajand/ci-kit/plan@main",
+      "alipajand/ci-kit/plan@refs/tags/v1.9.0",
+      "fork/ci-kit/plan@v1.9.0",
+      "alipajand/ci-kit-action@v1.9.0",
+      "alipajand/ci-kit.evil/plan@v1.9.0",
+      // A letter that lower-cases to ASCII (the Kelvin sign), and a path that leaves the repository.
+      "alipajand/ci-\u212Ait/plan@v1.9.0",
+      "alipajand/ci-kit/../../x/y@v1.9.0",
+      "alipajand/ci-kit/./plan@v1.9.0",
+      "alipajand/ci-kit/plan@v99.0.0 # 997561f9956683ba732f400d56f2048efc3fd2e3",
+      "actions/checkout@v6.0.0",
+    ]) {
+      assert.equal(pinnedAt(uses).length, 1, uses);
+    }
+    assert.match(pinnedAt("alipajand/ci-kit/plan@v99.0.0")[0], /names no ci-kit release this ci-kit knows/);
+    assert.match(pinnedAt("fork/ci-kit/plan@v1.9.0")[0], /isn't pinned to a full commit SHA/);
+  });
+
+  it("takes no release tag when the config requires SHAs (lint.requireSha)", () => {
+    const step = `      - uses: actions/checkout@${SHA} # v6\n`;
+    const text = GOOD.replace(step, `${step}      - uses: alipajand/ci-kit/plan@v1.9.0\n`);
+    assert.deepEqual(
+      lintWorkflow("x.yml", text).filter((f) => f.rule === "pinned-uses"),
+      []
+    );
+    const strict = lintWorkflow("x.yml", text, null, { requireSha: true }).filter((f) => f.rule === "pinned-uses");
+    assert.equal(strict.length, 1);
+    assert.match(strict[0].message, /requires full commit SHAs \(lint\.requireSha\)/);
+    // A SHA pin still passes, and so does every rule but this one.
+    assert.deepEqual(lintWorkflow("x.yml", GOOD, null, { requireSha: true }), []);
+    const root = mkdtempSync(join(tmpdir(), "ci-kit-require-sha-"));
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(join(root, ".github/workflows/x.yml"), text);
+    writeFileSync(
+      join(root, ".github/ci-kit.json"),
+      JSON.stringify({
+        version: 1,
+        workflow: ".github/workflows/none.yml",
+        jobs: { test: { paths: ["**"] } },
+        lint: { requireSha: true },
+      })
+    );
+    const found = lintRepository(root).filter((f) => f.rule === "pinned-uses");
+    assert.equal(found.length, 1, JSON.stringify(found));
+  });
+
   it("requires persist-credentials: false on every checkout", () => {
     assert.deepEqual(rules(GOOD.replace("persist-credentials: false", "fetch-depth: 0")), ["checkout-credentials"]);
     assert.deepEqual(rules(GOOD.replace("persist-credentials: false", "persist-credentials: true")), [
@@ -1087,17 +1162,25 @@ describe("plan wiring", () => {
     const misled = opted(atCommit(omitted, V190, "v2.0.0"));
     assert.equal(misled.length, 2, JSON.stringify(misled));
     for (const f of misled) assert.match(f.message, /pinned to a 1\.x release, whose default is `workspace`/);
-    // A version tag as the ref is a claim too, and a tag can be moved: one that names 1.x is
-    // reported, and one that names 2 is unknown, not `base`.
+    // An exact release tag of alipajand/ci-kit that ci-kit knows is evidence: its tags are
+    // immutable. v1.9.0's reads the pull request's own config, and this ci-kit's own tag runs its
+    // own default, the base. An alias (`v2`), a later release, a fork's tag or an upper-case `V` is
+    // a claim: one that names 1.x is reported, and one that names 2 is unknown, not `base`.
     const SHA = "@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA";
+    const configSource = (text) =>
+      lintWorkflow("t.yml", text, TEMPLATE_CONFIG).filter((f) => f.rule === "config-source");
     assert.equal(opted(omitted.replaceAll(SHA, "@v1")).length, 2);
     assert.equal(opted(omitted.replaceAll(SHA, "@v1.9.0")).length, 2);
     assert.deepEqual(opted(omitted.replaceAll(SHA, "@v2")), []);
-    const tagged = lintWorkflow("t.yml", omitted.replaceAll(SHA, "@v2.0.0"), TEMPLATE_CONFIG).filter(
-      (f) => f.rule === "config-source"
-    );
-    assert.equal(tagged.length, 2, JSON.stringify(tagged));
-    for (const f of tagged) assert.match(f.message, UNKNOWN_PIN);
+    assert.deepEqual(configSource(omitted.replaceAll(SHA, `@${OWN_TAG}`)), []);
+    for (const claim of ["@v2", "@v99.0.0", "@V2.0.0", "@v2.0.0-rc.1"]) {
+      const unknown = configSource(omitted.replaceAll(SHA, claim));
+      assert.equal(unknown.length, 2, `${claim}: ${JSON.stringify(unknown)}`);
+      for (const f of unknown) assert.match(f.message, UNKNOWN_PIN);
+    }
+    const forked = configSource(omitted.replaceAll(SHA, `@${OWN_TAG}`).replaceAll("alipajand/ci-kit/", "fork/ci-kit/"));
+    assert.equal(forked.length, 2, JSON.stringify(forked));
+    for (const f of forked) assert.match(f.message, UNKNOWN_PIN);
     const unnamed = lintWorkflow("t.yml", omitted, TEMPLATE_CONFIG).map((f) => f.rule);
     assert.deepEqual(unnamed, ["config-source", "config-source"], "no release named: unknown, a finding, never a pass");
     // The input written out decides on a release that has it: `base` on a 1.x pin reads the base,

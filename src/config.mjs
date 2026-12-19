@@ -373,9 +373,12 @@ export function normalizeConfigShape(raw) {
   }
 
   if (!isObject(config.lint)) {
-    fail("lint must be { ignore: { rule: [workflow globs] } }");
+    fail("lint must be { ignore: { rule: [workflow globs] }, requireSha: boolean }");
   }
-  onlyKeys(config.lint, ["ignore"], "lint");
+  onlyKeys(config.lint, ["ignore", "requireSha"], "lint");
+  if (Object.hasOwn(config.lint, "requireSha") && typeof config.lint.requireSha !== "boolean") {
+    fail("lint.requireSha must be a boolean");
+  }
   const ignore = optionalObject(config.lint, "ignore");
   if (!isObject(ignore)) {
     fail("lint.ignore must be an object of rule → workflow globs");
@@ -383,7 +386,8 @@ export function normalizeConfigShape(raw) {
   for (const [rule, patterns] of Object.entries(ignore)) {
     globList(patterns, `lint.ignore.${rule}`);
   }
-  config.lint = { ignore };
+  // `requireSha` is kept only when set, so a config without it normalizes as it did before 2.1.
+  config.lint = config.lint.requireSha === true ? { ignore, requireSha: true } : { ignore };
 
   // New with R14's kinds (#27), so held to the schema whether or not the config has a version: the
   // directories the database-migration and adr kinds may change. Unset, those kinds have no paths.

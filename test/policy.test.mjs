@@ -1055,6 +1055,41 @@ describe("policy check: the checks", () => {
     assert.match(detailOf(json, "pinned-actions"), /^4 ci-kit actions pinned to the all-zero placeholder/);
   });
 
+  it("takes a known ci-kit release tag as pinned, unless the policy file or the config requires SHAs", async () => {
+    const world = fixture("compliant");
+    const tagged = world.files[".github/workflows/ci.yml"].replaceAll(
+      "e409b01d51f12dffef9aa2fa42e2e31ddd6211bd # vX.Y.Z: replace with a release commit SHA",
+      "v1.9.0"
+    );
+    assert.match(tagged, /ci-kit\/plan@v1\.9\.0\n/);
+    const files = { ".github/workflows/ci.yml": tagged };
+    const plain = await check("compliant", { argv: ["--json"], files });
+    assert.equal(statusOf(plain.json)["pinned-actions"], "pass", detailOf(plain.json, "pinned-actions"));
+    // A later tag isn't a release this ci-kit knows.
+    const later = await check("compliant", {
+      argv: ["--json"],
+      files: { ".github/workflows/ci.yml": tagged.replaceAll("@v1.9.0", "@v99.0.0") },
+    });
+    assert.equal(statusOf(later.json)["pinned-actions"], "fail");
+    // The organization's policy file can require SHAs: the tags then fail.
+    const strictPolicy = await check("compliant", {
+      argv: ["--json", "--policy", ".github/ci-kit-policy.json"],
+      files: { ...files, ".github/ci-kit-policy.json": JSON.stringify({ version: 1, requireSha: true }) },
+    });
+    assert.equal(statusOf(strictPolicy.json)["pinned-actions"], "fail");
+    assert.match(detailOf(strictPolicy.json, "pinned-actions"), /SHAs required/);
+    // So can the branch's own config; neither can make the check looser.
+    const config = JSON.parse(world.files[".github/ci-kit.json"]);
+    config.lint = { ...(config.lint ?? {}), requireSha: true };
+    const strictConfig = await check("compliant", {
+      argv: ["--json"],
+      files: { ...files, ".github/ci-kit.json": JSON.stringify(config) },
+    });
+    assert.equal(statusOf(strictConfig.json)["pinned-actions"], "fail");
+    assert.throws(() => parsePolicyFile(JSON.stringify({ version: 1, requireSha: "yes" })), /requireSha/);
+    assert.equal(parsePolicyFile(JSON.stringify({ version: 1 })).requireSha, false);
+  });
+
   it("asks CODEOWNERS to cover agent instruction files a pull request could add", () => {
     const paths = agentPaths();
     for (const path of ["AGENTS.md", "<dir>/AGENTS.md", ".claude/<new>", ".github/copilot-instructions.md"]) {

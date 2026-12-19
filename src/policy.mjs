@@ -16,7 +16,9 @@
  *   judges those, and a job the plan skips reports a skipped check, which satisfies a rule that
  *   requires it.
  * - config-source: the plan and result steps read the config from the base (`config-source: base`).
- * - pinned-actions: every action in every workflow is pinned to a full commit SHA (lint's
+ * - pinned-actions: every action in every workflow is pinned to a full commit SHA, or a ci-kit
+ *   action to an exact release tag ci-kit knows unless the policy file's `requireSha` or the
+ *   config's `lint.requireSha` asks for SHAs (lint's
  *   `pinned-uses`, with an inline `# ci-kit-ignore` honoured and the config's `lint.ignore` not),
  *   and no ci-kit action to the all-zero placeholder.
  * - fork-secrets: a workflow a fork's pull request can start with the base's secrets
@@ -62,7 +64,7 @@ export const POLICY_CHECKS = [
 export const DEFAULT_POLICY_PATH = ".github/ci-kit-policy.json";
 export const POLICY_FILE_SCHEMA = "ci-kit.policy-file.v1.json";
 
-/** The reviewer's config the template's `agents` job reads from the base (README, "Agent checks"). */
+/** The reviewer's config the template's `agents` job reads from the base (docs/guides/adopting.md, "Agent checks"). */
 export const REVIEWER_CONFIGS = ["agent-pr-reviewer-lite.config.json"];
 
 /** The triggers that let a fork's pull request start a workflow that holds the base's secrets. */
@@ -113,6 +115,7 @@ export function parsePolicyFile(text) {
     codeownersPaths: raw.codeownersPaths ?? [],
     forkSecrets: raw.forkSecrets ?? {},
     recommended: raw.recommended ?? [],
+    requireSha: raw.requireSha === true,
   };
 }
 
@@ -123,7 +126,7 @@ export function parsePolicyFile(text) {
  */
 export const RECOMMENDABLE = ["no-planned-required", "pinned-actions", "fork-secrets"];
 
-export const EMPTY_POLICY = Object.freeze({ codeownersPaths: [], forkSecrets: {}, recommended: [] });
+export const EMPTY_POLICY = Object.freeze({ codeownersPaths: [], forkSecrets: {}, recommended: [], requireSha: false });
 
 /**
  * Every secret a workflow's text reads: [{ line (1-based), name }]. `name` is the secret's name in
@@ -483,8 +486,11 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
     results["pinned-actions"] = unknown(why);
     results["fork-secrets"] = unknown(why);
   } else {
+    // A release tag of ci-kit counts as pinned as lint takes it, unless the policy file or the
+    // branch's config asks for SHAs: either can only make the check stricter.
+    const requireSha = policy.requireSha === true || config?.lint.requireSha === true;
     const unpinned = workflows.flatMap(({ path, text }) =>
-      lintWorkflow(path, text)
+      lintWorkflow(path, text, null, { requireSha })
         .filter((finding) => finding.rule === "pinned-uses")
         .map((finding) => `${path}:${finding.line}`)
     );
@@ -496,7 +502,9 @@ export function assessPolicy({ settings, inputs, policy = EMPTY_POLICY, expect }
     results["pinned-actions"] =
       unpinned.length > 0
         ? fail(
-            `${plural(unpinned.length, "action")} not pinned to a full commit SHA or image digest (${some(unpinned)})`
+            `${plural(unpinned.length, "action")} not pinned to a full commit SHA` +
+              `${requireSha ? " or image digest (SHAs required)" : ", an image digest or a ci-kit release tag this ci-kit knows"}` +
+              ` (${some(unpinned)})`
           )
         : placeholders.length > 0
           ? fail(

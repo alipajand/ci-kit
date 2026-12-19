@@ -35,7 +35,7 @@ import { GIT_READ_BYTES } from "./github.mjs";
 /**
  * The most the verifier reads to reconstruct the component graphs of one verification, the base's
  * and the head's together. The request budget and the time are the acceptance decision's
- * provisional limits (docs/VERIFIER.md, "API cost"), not an accepted production budget.
+ * provisional limits (docs/evidence/graph-trial/README.md, "Cost"), not an accepted production budget.
  */
 export const GRAPH_LIMITS = Object.freeze({
   /**

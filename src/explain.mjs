@@ -460,7 +460,7 @@ export function runExplain({ argv = [], root: cwd = process.cwd(), out = STDIO.o
     out(`unplaced ${printable(path)}: no workspace, input or job path`);
   for (const job of jobs) out(`job ${printable(job.id)}: ${job.runs ? "runs" : "skipped"} (${printable(job.reason)})`);
   for (const id of config.alwaysRun)
-    out(printable(`always-run ${id}: not selected by the plan (the README's Modes says when it runs)`));
+    out(printable(`always-run ${id}: not selected by the plan (docs/CONFIGURATION.md, Modes, says when it runs)`));
   return EXIT.ok;
 }
 
@@ -560,6 +560,6 @@ function explainPathCommand({ options, path, ref, labels, root, config, configPa
   for (const job of explained.jobs)
     out(`job ${printable(job.id)}: ${job.runs ? "runs" : "skipped"} (${printable(job.reason)})`);
   for (const id of config.alwaysRun)
-    out(printable(`always-run ${id}: not selected by the plan (the README's Modes says when it runs)`));
+    out(printable(`always-run ${id}: not selected by the plan (docs/CONFIGURATION.md, Modes, says when it runs)`));
   return EXIT.ok;
 }

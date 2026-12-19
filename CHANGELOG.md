@@ -1,6 +1,17 @@
 # Changelog
 
-Versions follow semantic versioning. Consumers pin a release commit SHA, with the tag as a comment.
+Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.0.0`) or a release commit SHA with the tag as a comment.
+
+## Unreleased
+
+Additive, for a minor release: ci-kit can be installed by its release tag, without looking up a commit SHA. Nothing that 2.0.0 accepts is refused, and every SHA pin keeps working.
+
+- **Release-tag pins.** `ci-kit lint` (`pinned-uses`), `doctor` and `policy check` (`pinned-actions`) take an exact, known release tag of ci-kit's own repository as pinned: `uses: alipajand/ci-kit/plan@v2.0.0`. Only `alipajand/ci-kit` itself counts (in any case), only an exact `vMAJOR.MINOR.PATCH`, and only a release this ci-kit knows (its release table, or its own version). An alias (`@v2`, `@v2.0`), a prerelease, a later release, a branch, a fork's tag or a look-alike repository stays unpinned, and a `# vX.Y.Z` comment is still no evidence. What makes such a tag stand for one commit is the repository's protection: every release is an immutable GitHub release, and a ruleset with no bypass blocks moving or deleting a `v*` tag. A SHA pin also holds against a compromise of the maintainer's account; [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) says what each pin trusts. Every other action still needs a full commit SHA, and a Docker image a digest.
+- **The release a tag runs.** A known tag is evidence of its release, as its commit is: lint's `config-source` rules, doctor, policy check and `upgrade`'s 2.0 check read it. A step on `@v2.0.0` that omits `config-source` reads the base, as 2.0.0's default; one on `@v1.9.0` reads the pull request's own config.
+- **Strict SHA pins.** `"lint": { "requireSha": true }` in the config makes lint, doctor and policy check require a full commit SHA for ci-kit's actions too, and `ci-kit upgrade` then writes SHAs. An organization's policy file can set `"requireSha": true`, which `policy check` applies. Either can only make a check stricter.
+- **Onboarding by tag.** `ci-kit init` pins the starter workflow's ci-kit actions to its own release tag instead of the all-zero placeholder, and `ci-kit generate` does the same (`src/action-pins.json` now holds only third-party pins). The template file keeps its placeholder; the protected verifier's template keeps a SHA placeholder, since its version-skew check needs a commit.
+- **`ci-kit upgrade` keeps a tag a tag.** A pin written as a ci-kit release tag moves to the new tag after the same release verification, and a known tag pin vouches for its release as its commit would. Other pins move to `@<sha> # <tag>`, as before.
+- **`release check`.** The `doc-refs` check takes `alipajand/ci-kit/<action>@v<version>`, the public form, and still checks SHA pins against the tag's commit.
 
 ## 2.0.0 (2026-12-19)
 

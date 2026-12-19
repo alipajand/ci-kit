@@ -320,8 +320,18 @@ export function checkDocRefs({ repository, version, files, tagCommit }) {
         count++;
         const [, pin, comment] = match;
         const where = `${printable(path)}:${index + 1}`;
+        if (/^v\d+\.\d+\.\d+$/.test(pin)) {
+          // A release tag (`@v2.1.0`), the public form: it must be this release's, and a comment
+          // may only repeat it.
+          if (pin !== `v${version}`) problems.push(`${where} pins ${printable(pin)}, not v${version}`);
+          else if (comment !== undefined && comment !== pin)
+            problems.push(`${where} names ${printable(comment)} on ${pin}`);
+          continue;
+        }
         if (comment === undefined) {
-          const placeholder = pin === "<sha>" || (pin === "CI_KIT_SHA" && path.startsWith("docs/marketplace/"));
+          const placeholder =
+            pin === "<sha>" ||
+            ((pin === "CI_KIT_SHA" || pin === "CI_KIT_VERSION") && path.startsWith("docs/marketplace/"));
           if (!placeholder) problems.push(`${where} has no "# vX.Y.Z" comment`);
         } else if (comment === "vX.Y.Z") {
           if (!path.startsWith("templates/")) problems.push(`${where} has the "vX.Y.Z" placeholder outside templates/`);

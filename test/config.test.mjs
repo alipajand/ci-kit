@@ -63,11 +63,18 @@ describe("config", () => {
       [{ ...base, manual: { event: "" } }, /manual.event must be an event name/],
       [{ ...base, lint: null }, /lint must be/],
       [{ ...base, lint: { ignore: {}, typo: 1 } }, /lint has unknown key "typo"/],
+      [{ ...base, lint: { requireSha: "yes" } }, /lint.requireSha must be a boolean/],
       [{ ...base, jobs: { test: { paths: null, workspaces: ["a"] } } }, /jobs.test.paths must be a list/],
       [{ ...base, remerge: { workflow: "ci.yml", typo: 1 } }, /remerge has unknown key "typo"/],
     ]) {
       assert.throws(() => normalizeConfig(raw), message, JSON.stringify(raw));
     }
+  });
+
+  it("keeps lint.requireSha only when set, so a config without it reads as before", () => {
+    assert.deepEqual(normalizeConfig(base).lint, { ignore: {} });
+    assert.deepEqual(normalizeConfig({ ...base, lint: { requireSha: false } }).lint, { ignore: {} });
+    assert.deepEqual(normalizeConfig({ ...base, lint: { requireSha: true } }).lint, { ignore: {}, requireSha: true });
   });
 
   it("refuses a __proto__ job instead of dropping it", () => {

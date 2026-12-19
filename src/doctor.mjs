@@ -5,8 +5,9 @@
  *
  * - environment: the Node.js version, and the root is a git repository with a commit.
  * - wiring: the config loads, its workflow exists, and `ci-kit lint` finds nothing.
- * - pins: every ci-kit action is pinned to one full commit SHA, and none to the all-zero
- *   placeholder the templates carry.
+ * - pins: every ci-kit action is pinned to one release, by its full commit SHA or an exact release
+ *   tag of alipajand/ci-kit this ci-kit knows (a SHA only, with the config's `lint.requireSha`),
+ *   and none to the all-zero placeholder.
  * - governance hints (warnings only): the config comes from the base (`config-source: base`),
  *   CODEOWNERS gives the config and the workflows an owner, and a protected verifier is wired.
  */
@@ -18,7 +19,7 @@ import { EXIT, STDIO, contractOf, jsonText, parseArgs, printable, usageText } fr
 import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
 import { revParse } from "./github.mjs";
 import { lintRepository, stepConfigSource } from "./lint.mjs";
-import { ZERO_SHA, findPins, isCiKitRepository, workflowFiles } from "./pins.mjs";
+import { ZERO_SHA, findPins, isCiKitRepository, releaseTagOf, workflowFiles } from "./pins.mjs";
 import { CODEOWNERS_PATHS, ownersFor } from "./settings.mjs";
 
 export const DOCTOR_USAGE = usageText("ci-kit doctor [--root <dir>] [--config <path>] [--json]");
@@ -105,9 +106,15 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
     }
   }
   const pins = [...texts].flatMap(([path, text]) => findPins(text, isCiKitRepository).map((pin) => ({ ...pin, path })));
-  const unpinned = pins.filter((pin) => pin.sha === null);
+  // An exact release tag ci-kit knows, of alipajand/ci-kit itself, is pinned as lint takes it,
+  // unless the config asks for SHAs. It names the same release as its commit, when that is known.
+  const requireSha = config?.lint.requireSha === true;
+  const tagged = (pin) => (pin.sha === null && !requireSha ? releaseTagOf(pin.repository, pin.ref) : null);
+  const unpinned = pins.filter((pin) => pin.sha === null && tagged(pin) === null);
   const zero = pins.filter((pin) => pin.sha === ZERO_SHA);
-  const commits = new Set(pins.filter((pin) => pin.sha && pin.sha !== ZERO_SHA).map((pin) => pin.sha));
+  const identity = (pin) => pin.sha ?? tagged(pin)?.sha ?? tagged(pin)?.tag;
+  const commits = new Set(pins.filter((pin) => pin.sha !== ZERO_SHA).map(identity));
+  const tags = pins.filter((pin) => tagged(pin) !== null);
   if (unreadable.length > 0) {
     results.pins = fail(`can't read ${printable(unreadable[0])}, so its ci-kit pins can't be checked`);
   } else if (pins.length === 0) {
@@ -115,14 +122,17 @@ export function diagnose({ root, configPath = DEFAULT_CONFIG_PATH, nodeVersion =
   } else if (unpinned.length > 0) {
     const first = unpinned[0];
     results.pins = fail(
-      `${plural(unpinned.length, "ci-kit action")} not pinned to a full commit SHA (${first.path}:${first.line})`
+      `${plural(unpinned.length, "ci-kit action")} not pinned to a full commit SHA` +
+        `${requireSha ? " (lint.requireSha)" : " or a ci-kit release tag this ci-kit knows"} (${first.path}:${first.line})`
     );
   } else if (zero.length > 0) {
     results.pins = fail(
       `${plural(zero.length, "ci-kit action")} pinned to the all-zero placeholder: ci-kit upgrade --to vX.Y.Z --signers <file>`
     );
   } else if (commits.size > 1) {
-    results.pins = warn(`ci-kit actions pinned at ${commits.size} different commits: pin them all to one release`);
+    results.pins = warn(`ci-kit actions pinned at ${commits.size} different releases: pin them all to one release`);
+  } else if (tags.length > 0) {
+    results.pins = pass(`${plural(pins.length, "ci-kit action")} pinned to release ${tagged(tags[0]).tag}`);
   } else {
     results.pins = pass(`${plural(pins.length, "ci-kit action")} pinned to ${[...commits][0].slice(0, 12)}`);
   }

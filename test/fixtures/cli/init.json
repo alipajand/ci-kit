@@ -18,6 +18,6 @@
   ],
   "notes": [
     "workspaces: from the template (discovery has no suggestion)",
-    "the ci-kit actions are pinned to the all-zero placeholder: run ci-kit upgrade --to vX.Y.Z --signers <file>"
+    "the ci-kit actions are pinned to release tag v2.0.0, which is immutable; to pin commit SHAs instead, set \"lint\": { \"requireSha\": true } in the config and run ci-kit upgrade --to v2.0.0 --signers <file>"
   ]
 }
