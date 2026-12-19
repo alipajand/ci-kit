@@ -30,6 +30,7 @@ import {
   apiContextReader,
   baseOf,
   commitOf,
+  envelopeAtBase,
   isPlainBranch,
   objectsBetween,
   outsideWorktree,
@@ -627,6 +628,11 @@ export async function runAgent({
       objects = [...objects, ...diff.objects];
     }
   }
+  // The kind's envelope sources, at the commit the grants and the base's policy paths were read
+  // at, as agent plan, draft and publish resolve them (#27): without them a sourced kind (tests,
+  // adr, infrastructure, database-migration) has an empty envelope here and nowhere else.
+  const envelope = envelopeAtBase({ clone, commit: governed?.commit, base, kind: options.kind });
+  for (const text of envelope.notes) note(text);
   const context = {
     repository: { id: governed?.repository?.id },
     actor: identity.actor ?? undefined,
@@ -637,6 +643,7 @@ export async function runAgent({
       grants: loaded.status === "loaded" ? loaded.policy : null,
     }),
     configPath,
+    envelopeSources: envelope.sources,
   };
   // The ci-kit that decided, when it runs as a pinned action: recorded, never read for the decision.
   const implementation = verifierImplementation(env);

@@ -36,13 +36,14 @@ import {
   actorOf,
   baseOf,
   changesBetween,
+  envelopeAtBase,
   isAncestorOf,
   objectsBetween,
   protectionOf,
   resultJobOf,
   worktreeOf,
 } from "./context.mjs";
-import { DRAFT_FILES, contractProblems, envelopeAtBase, linkOnTheWay } from "./draft.mjs";
+import { DRAFT_FILES, contractProblems, linkOnTheWay } from "./draft.mjs";
 import { capabilityDigest } from "./plan-command.mjs";
 import { allows, parseScope } from "./scope.mjs";
 import { templateOf } from "./templates.mjs";

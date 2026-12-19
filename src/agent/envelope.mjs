@@ -12,12 +12,21 @@
  * | `config.migration-directories` | the base config's `migrationDirectories`                   |
  * | `config.adr-directory`         | the base config's `adrDirectory`                           |
  *
- * Each directory becomes a subtree entry (`<dir>/**`). Fail closed: a source that can't be read
- * (no config, no graph, a listing that fails), resolves to no directory, or gives a directory the
- * scope language rejects contributes nothing, never an empty or catch-all entry, so the kind's
- * paths stay `outside-kind-envelope`. A source is never handed over as `unknown` either: the
- * evaluator would then deny every mutation, of every kind, as a missing fact. The other sources
- * the taxonomy names aren't resolved here, so they add nothing.
+ * Each directory becomes a subtree entry (`<dir>/**`). Fail closed, in two ways, so that no
+ * decision rests on an envelope that wasn't read:
+ *
+ * - A source that was read and resolves to no directory (no test directory at the base, no
+ *   `adrDirectory` set, a component only at the root), or only to directories the scope language
+ *   rejects, adds nothing: never an empty or catch-all entry. The kind's paths stay
+ *   `outside-kind-envelope`, a deny that says the path is outside the envelope.
+ * - A source that couldn't be read, or was read incompletely (no config, a config or graph that
+ *   failed, a listing that failed, a component of the source's ecosystem the adapters couldn't
+ *   read), is `"unknown"`. The evaluator then denies the mutation as `context-unknown` on that
+ *   source (`envelopeSources.<name>`), and the audit reports `unknown`, never a claim that the
+ *   path is outside the grant. Only the sources the asked kind names are resolved, so an unknown
+ *   source stops that kind alone, never another kind's decision.
+ *
+ * The other sources the taxonomy names aren't resolved here, so they add nothing.
  *
  * Pure: the base's config, graph and file listing come in, and nothing is read here.
  */
@@ -38,17 +47,24 @@ export const RESOLVED_SOURCES = Object.freeze([
 
 /**
  * `{ sources, notes }`: for each source the kind `kind` names and this module resolves, its
- * entries, when it has at least one; and a note for each such source that resolves to nothing.
- * `config`: the base's normalized config, or null when it wasn't read. `graph`: the base's
- * component graph (`changeGraph`'s `graph`), or null when it wasn't read. `listFiles()`: every
- * path at the base, called only when the kind needs it; it may throw.
+ * entries when it has at least one, or `"unknown"` when it couldn't be read completely; and a note
+ * for each such source that resolves to nothing or is unknown. `config`: the base's normalized
+ * config, or null when it wasn't read. `graph`: the base's component graph (`changeGraph`'s
+ * `graph`), or null when it wasn't read. `graphUnknown`: the components the adapters couldn't read
+ * at the base (`changeGraph`'s `unknown`, each with its `ecosystem`). `listFiles()`: every path at
+ * the base, called only when the kind needs it; it may throw.
  */
-export function resolveEnvelopeSources({ kind, config, graph, listFiles }) {
+export function resolveEnvelopeSources({ kind, config, graph, graphUnknown = [], listFiles }) {
   const sources = {};
   const notes = [];
   const wanted = (kindOf(kind)?.envelope.sources ?? []).filter((name) => RESOLVED_SOURCES.includes(name));
   for (const name of wanted) {
-    const { dirs, why } = directoriesOf(name, { config, graph, listFiles });
+    const { dirs, why, unknown } = directoriesOf(name, { config, graph, graphUnknown, listFiles });
+    if (unknown !== undefined) {
+      sources[name] = "unknown";
+      notes.push(`the envelope source ${name} is unknown (${unknown}), so the kind ${kind} can't be decided`);
+      continue;
+    }
     const entries = [];
     const refused = [];
     for (const dir of dirs ?? []) {
@@ -67,25 +83,35 @@ export function resolveEnvelopeSources({ kind, config, graph, listFiles }) {
   return { sources, notes };
 }
 
-/** One source's directories, `{ dirs }`, or `{ why }` when it has none. */
-function directoriesOf(name, { config, graph, listFiles }) {
+/** One source's directories, `{ dirs }`; `{ why }` when it was read and has none; `{ unknown }` when it wasn't read completely. */
+function directoriesOf(name, { config, graph, graphUnknown, listFiles }) {
   if (name === "discovery.test-directories") {
     let files;
     try {
       files = listFiles();
     } catch (error) {
-      return { why: `the base's files can't be listed: ${error.message}` };
+      return { unknown: `the base's files can't be listed: ${error.message}` };
+    }
+    if (!Array.isArray(files) || !files.every((file) => typeof file === "string")) {
+      return { unknown: "the base's file listing isn't a list of paths" };
     }
     const dirs = testDirectories(files);
     return dirs.length > 0 ? { dirs } : { why: "no test directory at the base" };
   }
   if (name === "adapter-roots.docker" || name === "adapter-roots.terraform") {
-    if (graph === null) return { why: "the base's component graph wasn't read" };
     const ecosystem = name.slice("adapter-roots.".length);
+    if (graph === null || graph === undefined) return { unknown: "the base's component graph wasn't read" };
+    const unread = (Array.isArray(graphUnknown) ? graphUnknown : [{}]).filter(
+      (item) => item?.ecosystem === undefined || item.ecosystem === ecosystem
+    );
+    if (unread.length > 0) {
+      const where = unread.map((item) => item?.dir ?? item?.manifest ?? "?").join(", ");
+      return { unknown: `the ${ecosystem} adapter couldn't read every component at the base: ${where}` };
+    }
     const dirs = adapterRoots(graph, ecosystem);
     return dirs.length > 0 ? { dirs } : { why: `the base's config selects no ${ecosystem} component outside the root` };
   }
-  if (config === null) return { why: "the base's config wasn't read" };
+  if (config === null || config === undefined) return { unknown: "the base's config wasn't read" };
   if (name === "config.migration-directories") {
     const dirs = config.migrationDirectories ?? [];
     return dirs.length > 0 ? { dirs } : { why: "the base's config sets no migrationDirectories" };
