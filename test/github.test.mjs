@@ -289,7 +289,7 @@ describe("github", () => {
   });
 
   // #27: git checks a tree or commit it parses against its id, but returns a blob's bytes unchecked.
-  it("refuses a blob whose bytes don't match its id in both git readers, and reads non-UTF-8 bytes as before", async () => {
+  it("refuses a blob whose bytes don't match its id in both git readers, and reads non-ASCII text as before", async () => {
     const { root } = repository({ "package.json": '{"name":"a"}', "raw.txt": "caf\u00e9" });
     const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
     const sha = git("rev-parse", "HEAD");
