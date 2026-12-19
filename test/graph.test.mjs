@@ -34,8 +34,9 @@ import {
 } from "../src/graph.mjs";
 import { planJobs, selectJobs } from "../src/plan.mjs";
 import { pr, pullRequestCheckout, run } from "./cli.mjs";
+import { migratedFixture } from "./helpers.mjs";
 
-const ECOSYSTEMS = join(import.meta.dirname, "fixtures/ecosystems");
+const ECOSYSTEMS = migratedFixture("ecosystems");
 const MIXED = join(ECOSYSTEMS, "mixed");
 const GOLDEN = JSON.parse(readFileSync(join(ECOSYSTEMS, "mixed.graph.json"), "utf8"));
 const CONFIG = loadConfig(MIXED);
@@ -87,7 +88,10 @@ describe("the cross-language graph", () => {
       "apps/web/package.json": '{\n  "name": "web",\n  "dependencies": {\n    "ui": "*"\n  }\n}\n',
       "apps/ui/package.json": '{ "name": "ui" }\n',
     });
-    const graph = readGraph(reader, normalizeConfig({ workspaces: ["apps/*"], jobs: { a: { workspaces: ["*"] } } }));
+    const graph = readGraph(
+      reader,
+      normalizeConfig({ version: 1, workspaces: ["apps/*"], jobs: { a: { workspaces: ["*"] } } })
+    );
     assert.deepEqual(graph.nodes, [
       { name: "ui", components: [{ ecosystem: "workspaces", dir: "apps/ui", manifest: "apps/ui/package.json" }] },
       { name: "web", components: [{ ecosystem: "workspaces", dir: "apps/web", manifest: "apps/web/package.json" }] },
@@ -114,13 +118,17 @@ describe("the cross-language graph", () => {
       ]
     );
     const broken = memoryReader({ "go.mod": "module example.com/x\nrequire (\n" });
-    const unknown = readGraph(broken, normalizeConfig({ components: ["go"], jobs: { a: { workspaces: ["*"] } } }));
+    const unknown = readGraph(
+      broken,
+      normalizeConfig({ version: 1, components: ["go"], jobs: { a: { workspaces: ["*"] } } })
+    );
     assert.equal(unknown.unknown.length, 1);
     assert.equal(unknown.unknown[0].ecosystem, "go");
   });
 
   it("lists a name only the config gives as a node, so every edge's ends are nodes", () => {
     const config = normalizeConfig({
+      version: 1,
       workspaceInputs: { spec: ["spec/**"] },
       workspaceDependencies: { client: ["spec"] },
       jobs: { a: { workspaces: ["*"] } },
@@ -179,6 +187,7 @@ describe("the cross-language graph", () => {
 describe("declared and derived edges", () => {
   it("declares an edge for each entry, `declared` unless it names its kind", () => {
     const config = normalizeConfig({
+      version: 1,
       jobs: { a: { workspaces: ["*"] } },
       workspaceDependencies: { web: ["api", { on: "spec", kind: "generated" }] },
     });
@@ -187,7 +196,7 @@ describe("declared and derived edges", () => {
       { from: "web", to: "spec", kind: "generated", provenance: { file: ".github/ci-kit.json" } },
     ]);
     const proto = normalizeConfig(
-      JSON.parse('{"jobs":{"a":{"workspaces":["*"]}},"workspaceDependencies":{"__proto__":["x"]}}')
+      JSON.parse('{"version":1,"jobs":{"a":{"workspaces":["*"]}},"workspaceDependencies":{"__proto__":["x"]}}')
     );
     assert.deepEqual(
       declaredEdges(proto).map((edge) => [edge.from, edge.to]),
@@ -217,6 +226,7 @@ describe("declared and derived edges", () => {
 
   it("resolves a declared edge only to a name of the base's graph or of workspaceInputs", () => {
     const config = normalizeConfig({
+      version: 1,
       jobs: { a: { workspaces: ["*"] } },
       workspaceInputs: { db: ["db/**"] },
       workspaceDependencies: { web: ["api", "head-only", "db", "ghost", "virtual"], virtual: ["api"] },
@@ -248,7 +258,7 @@ describe("declared and derived edges", () => {
       ws("svc", "svc", ["lib"], { ecosystem: "go" }),
       ws("lib", "lib", [], { ecosystem: "go" }),
     ];
-    const raw = { jobs: { image: { workspaces: ["img"] }, go: { workspaces: ["svc", "lib"] } } };
+    const raw = { version: 1, jobs: { image: { workspaces: ["img"] }, go: { workspaces: ["svc", "lib"] } } };
     const lib = ["lib/lib.go"];
     assert.deepEqual(selectJobs(normalizeConfig(raw), lib, components).jobs, { image: false, go: true });
     const on = selectJobs(normalizeConfig({ ...raw, crossEcosystemEdges: true }), lib, components);
@@ -334,7 +344,7 @@ describe("planning the mixed fixture", () => {
     const chain = Array.from({ length: MAX_DEPTH + 2 }, (_, index) =>
       ws(`n${index}`, `n${index}`, index === 0 ? [] : [`n${index - 1}`])
     );
-    const config = normalizeConfig({ jobs: { a: { workspaces: ["*"] } } });
+    const config = normalizeConfig({ version: 1, jobs: { a: { workspaces: ["*"] } } });
     const long = planJobs(config, { event: "pull_request", baseRef: "x", changedFiles: ["n0/a"], workspaces: chain });
     assert.equal(long.mode, "full");
     assert.equal(long.reason, `a chain of dependents longer than ${MAX_DEPTH} edges`);
@@ -347,6 +357,7 @@ describe("planning the mixed fixture", () => {
 
   it("prints an uncertain name without control characters", () => {
     const config = normalizeConfig({
+      version: 1,
       jobs: { a: { workspaces: ["*"] } },
       // `a/b` is mapped, so the plan is impact and its reason reaches the uncertainty.
       workspaceInputs: { a: ["a/**"], "w\r\n::error::x": ["a/**"] },

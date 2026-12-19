@@ -773,7 +773,7 @@ function publish(tree, plan, before, entry, { remove, at, temporaryOf }) {
  */
 export const CLI_USAGE =
   "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
-  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
+  "[--config-source base|workspace] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
   "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
   "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
   "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";

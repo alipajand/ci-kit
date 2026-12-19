@@ -23,7 +23,8 @@ import {
   writeTarget,
 } from "../src/cli.mjs";
 import { DOCTOR_CHECKS, diagnose, runDoctor } from "../src/doctor.mjs";
-import { normalizeConfig } from "../src/config.mjs";
+import { MISSING_VERSION, normalizeConfig } from "../src/config.mjs";
+import { withVersion } from "../src/migrate.mjs";
 import { affectedCauses, explainPlan, runExplain } from "../src/explain.mjs";
 import { INIT_FILES, runInit, starterConfig, templateText } from "../src/init.mjs";
 import { MODES, planJobs } from "../src/plan.mjs";
@@ -33,6 +34,7 @@ import { pr, pullRequestCheckout } from "./cli.mjs";
 import { loadSchema, unknownKeywords, validate } from "./json-schema.mjs";
 
 import { assertContract, assertGolden, capture, cli, gitRepository, temp } from "./cli-helpers.mjs";
+import { migratedFixture } from "./helpers.mjs";
 
 const STARTER = Object.fromEntries(INIT_FILES.map((path) => [path, templateText(path)]));
 
@@ -348,7 +350,9 @@ describe("the commands that came before keep their arguments and behaviour", () 
     assert.equal(JSON.parse(discovered.stdout).version, "ci-kit.discovery/v1");
     const release = cli(["release", "nope"]);
     assert.equal(release.status, 2);
-    assert.match(release.stdout, /^ci-kit release: the release commands are check, verify and verify-upgrade$/m);
+    // 2.0 moves release's usage error to stderr, as the onboarding commands print theirs.
+    assert.match(release.stderr, /^ci-kit release: the release commands are check, verify and verify-upgrade$/m);
+    assert.equal(release.stdout, "");
   });
 });
 
@@ -474,12 +478,12 @@ describe("ci-kit init", () => {
 });
 
 describe("ci-kit validate", () => {
-  it("golden: valid, legacy, invalid, warned and unparsable configs", async () => {
+  it("golden: valid, legacy (refused since 2.0), invalid and unparsable configs", async () => {
     const cases = {
       valid: STARTER[".github/ci-kit.json"],
       legacy: JSON.stringify({ jobs: { test: { paths: ["src/**"] } } }),
       invalid: JSON.stringify({ version: 1, jobs: { test: { paths: ["src/**"] } }, extra: true }),
-      "cross-field": JSON.stringify({ jobs: { test: { paths: ["a/**"] } }, alwaysRun: ["test"] }),
+      "cross-field": JSON.stringify({ version: 1, jobs: { test: { paths: ["a/**"] } }, alwaysRun: ["test"] }),
       "legacy-warning": JSON.stringify({ $schema: 5, jobs: { test: { paths: ["a/**"], workspaces: null } } }),
       "versioned-nested": JSON.stringify({ version: 1, jobs: { test: { paths: ["a/**"], bogus: 1 } } }),
       "not-json": "{",
@@ -511,20 +515,22 @@ describe("ci-kit validate", () => {
     const missing = cli(["validate", "--root", root, "--config", "nope.json"]);
     assert.equal(missing.status, EXIT.config);
     assert.match(missing.stdout, /^::error file=nope\.json,title=ci-kit validate::there is no config here/m);
-    writeFileSync(join(root, "warned.json"), JSON.stringify({ $schema: 5, jobs: { test: { paths: ["a/**"] } } }));
-    const warned = cli(["validate", "--root", root, "--config", "warned.json"]);
-    assert.equal(warned.status, EXIT.ok);
-    assert.match(warned.stdout, /^::warning file=warned\.json,title=ci-kit validate::\/\$schema: must be string$/m);
+    // A config without version, which 2.0 refuses (#44): every schema problem is an error too.
+    writeFileSync(join(root, "legacy.json"), JSON.stringify({ $schema: 5, jobs: { test: { paths: ["a/**"] } } }));
+    const legacy = cli(["validate", "--root", root, "--config", "legacy.json"]);
+    assert.equal(legacy.status, EXIT.config);
+    assert.match(legacy.stdout, /^::error file=legacy\.json,title=ci-kit validate::\/\$schema: must be string$/m);
     assert.match(
-      warned.stdout,
-      /is valid \(legacy version 1, no version key; 1 schema warning\(s\), which "version": 1/
+      legacy.stdout,
+      /^::error file=legacy\.json,title=ci-kit validate::version is required: .*ci-kit migrate/m
     );
+    assert.doesNotMatch(legacy.stdout, /::warning/);
     writeFileSync(join(root, "nested.json"), JSON.stringify({ version: 1, jobs: { test: { paths: ["a/**"], x: 1 } } }));
     assert.match(
       cli(["validate", "--root", root, "--config", "nested.json"]).stdout,
       /^::error file=nested\.json,title=ci-kit validate::\/jobs\/test\/x: unknown key "x"$/m
     );
-    writeFileSync(join(root, "bad.json"), '{"jobs":{}}');
+    writeFileSync(join(root, "bad.json"), '{"version":1,"jobs":{}}');
     const bad = cli(["validate", "--root", root, "--config", "bad.json"]);
     assert.equal(bad.status, EXIT.config);
     assert.match(bad.stdout, /jobs must name at least one planned job/);
@@ -574,26 +580,28 @@ describe("ci-kit validate: JSON pointers (#16)", () => {
   const job = { paths: ["a/**"] };
   const cases = [
     [{ version: 1, jobs: { test: job }, extra: true }, ["/extra"]],
-    [{ jobs: { test: job }, alwaysRun: ["test"] }, ["/alwaysRun/0"]],
+    [{ version: 1, jobs: { test: job }, alwaysRun: ["test"] }, ["/alwaysRun/0"]],
     // A name listed twice in one group: the second one is the one that failed.
-    [{ jobs: { test: job }, alwaysRun: ["build", "build"] }, ["/alwaysRun/1"]],
-    [{ jobs: { test: job }, release: { jobs: ["build", "build"] } }, ["/release/jobs/1"]],
-    [{ jobs: { test: job }, alwaysRun: ["build"], release: { jobs: ["build"] } }, ["/release/jobs/0"]],
+    [{ version: 1, jobs: { test: job }, alwaysRun: ["build", "build"] }, ["/alwaysRun/1"]],
+    [{ version: 1, jobs: { test: job }, release: { jobs: ["build", "build"] } }, ["/release/jobs/1"]],
+    [{ version: 1, jobs: { test: job }, alwaysRun: ["build"], release: { jobs: ["build"] } }, ["/release/jobs/0"]],
     // A key that holds a dot is one token, and an array's length is no value in it.
     [
-      { jobs: { test: job }, workspaceInputs: { a: ["src/**"], "a.length": false } },
+      { version: 1, jobs: { test: job }, workspaceInputs: { a: ["src/**"], "a.length": false } },
       ["/workspaceInputs/a.length", "/workspaceInputs/a.length"],
     ],
-    [{ jobs: { test: job }, release: { jobs: ["test"] } }, ["/release/jobs/0"]],
-    [{ jobs: { test: job }, planJob: "test" }, ["/planJob"]],
-    [{ jobs: { test: job }, resultJob: "test" }, ["/resultJob"]],
-    [{ jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] } } }, ["/jobs"]],
-    [{ jobs: { a: job }, release: { jobs: ["r"] }, manual: { jobs: ["q"] } }, ["/manual/jobs/0"]],
-    [{ jobs: { a: job }, components: ["node", "node"] }, ["/components/1"]],
-    [{ jobs: { a: { ...job, bogus: 1 } } }, ["/jobs/a/bogus", "/jobs/a/bogus"]],
+    [{ version: 1, jobs: { test: job }, release: { jobs: ["test"] } }, ["/release/jobs/0"]],
+    [{ version: 1, jobs: { test: job }, planJob: "test" }, ["/planJob"]],
+    [{ version: 1, jobs: { test: job }, resultJob: "test" }, ["/resultJob"]],
+    [{ version: 1, jobs: { a: { workspaces: ["*"] }, b: { workspaces: ["*"] } } }, ["/jobs"]],
+    [{ version: 1, jobs: { a: job }, release: { jobs: ["r"] }, manual: { jobs: ["q"] } }, ["/manual/jobs/0"]],
+    [{ version: 1, jobs: { a: job }, components: ["node", "node"] }, ["/components/1"]],
+    [{ version: 1, jobs: { a: { ...job, bogus: 1 } } }, ["/jobs/a/bogus", "/jobs/a/bogus"]],
     [{ version: 2, jobs: { a: job } }, ["/version", "/version"]],
-    [{ jobs: { a: job }, fullBranches: null }, ["/fullBranches", "/fullBranches"]],
-    [{ jobs: { "a/b~c": job } }, ["/jobs/a~1b~0c", ""]],
+    [{ version: 1, jobs: { a: job }, fullBranches: null }, ["/fullBranches", "/fullBranches"]],
+    [{ version: 1, jobs: { "a/b~c": job } }, ["/jobs/a~1b~0c", ""]],
+    // No version, which 2.0 refuses (#44): the whole document, by the schema and the validator.
+    [{ jobs: { a: job } }, ["", ""]],
     [[], ["", ""]],
   ];
   for (const [config, pointers] of cases) {
@@ -617,8 +625,11 @@ describe("ci-kit validate: JSON pointers (#16)", () => {
   });
 
   it("points into the one anyOf branch a value's shape allows", () => {
-    const legacy = validateConfigText(JSON.stringify({ jobs: { a: job }, manual: { pinnedSha: "yes" } }));
-    assert.deepEqual(legacy.warnings, [{ pointer: "/manual/pinnedSha", message: "must be boolean", source: "schema" }]);
+    const branch = validateConfigText(JSON.stringify({ version: 1, jobs: { a: job }, manual: { pinnedSha: "yes" } }));
+    assert.deepEqual(
+      branch.errors.filter((problem) => problem.source === "schema"),
+      [{ pointer: "/manual/pinnedSha", message: "must be boolean", source: "schema" }]
+    );
     // A value of a type no branch takes: no branch is the one it meant.
     const neither = validateConfigText(JSON.stringify({ version: 1, jobs: { a: job }, manual: 5 }));
     assert.deepEqual(
@@ -630,22 +641,31 @@ describe("ci-kit validate: JSON pointers (#16)", () => {
 
   it("checks a deep value and a long list without running out of stack", () => {
     const depth = 100000;
-    const deep = `{"jobs":{"a":{"paths":["a/**"]}},"manual":${'{"x":'.repeat(depth)}1${"}".repeat(depth)}}`;
+    const deep = `{"version":1,"jobs":{"a":{"paths":["a/**"]}},"manual":${'{"x":'.repeat(depth)}1${"}".repeat(depth)}}`;
     const verdict = validateConfigText(deep);
-    assert.equal(verdict.ok, true);
-    assert.deepEqual(verdict.warnings, [{ pointer: "/manual/x", message: 'unknown key "x"', source: "schema" }]);
-    const long = validateConfigText(JSON.stringify({ jobs: { a: job }, fullBranches: Array(200000).fill(1) }));
+    assert.equal(verdict.ok, false);
+    assert.deepEqual(
+      verdict.errors.filter((problem) => problem.source === "schema"),
+      [{ pointer: "/manual/x", message: 'unknown key "x"', source: "schema" }]
+    );
+    const long = validateConfigText(
+      JSON.stringify({ version: 1, jobs: { a: job }, fullBranches: Array(200000).fill(1) })
+    );
     assert.equal(long.ok, false);
     assert.equal(long.errors.filter((problem) => problem.source === "schema").length, 200000);
   });
 
-  it("a legacy config's schema errors are warnings; a versioned config's are errors", () => {
+  it("refuses a config without version, with every schema problem an error and no warning (2.0, #44)", () => {
     const legacy = validateConfigText(JSON.stringify({ $schema: 5, jobs: { a: job } }));
     assert.deepEqual(legacy, {
-      ok: true,
+      ok: false,
       declaredVersion: null,
-      errors: [],
-      warnings: [{ pointer: "/$schema", message: "must be string", source: "schema" }],
+      errors: [
+        { pointer: "", message: "must have version", source: "schema" },
+        { pointer: "/$schema", message: "must be string", source: "schema" },
+        { pointer: "", message: MISSING_VERSION, source: "validator" },
+      ],
+      warnings: [],
     });
     // A schema stricter than the validator: the versioned config fails on it alone.
     const schema = { type: "object", properties: { planJob: { const: "plan" } } };
@@ -660,13 +680,16 @@ describe("ci-kit validate: JSON pointers (#16)", () => {
     });
   });
 
-  it("every fixture config validates with no error and no warning", () => {
+  it("every released config validates once migrated, with no error and no warning", () => {
     for (const file of readdirSync(join(import.meta.dirname, "fixtures/compat")).filter((f) => f.endsWith(".json"))) {
       const text = readFileSync(join(import.meta.dirname, "fixtures/compat", file), "utf8");
       const raw = JSON.parse(text);
       if (!raw.config) continue;
-      const verdict = validateConfigText(JSON.stringify(raw.config));
+      const verdict = validateConfigText(JSON.stringify(withVersion(raw.config)));
       assert.deepEqual([verdict.errors, verdict.warnings], [[], []], file);
+      if (!Object.hasOwn(raw.config, "version")) {
+        assert.equal(validateConfigText(JSON.stringify(raw.config)).ok, false, `${file} is refused unmigrated`);
+      }
     }
   });
 });
@@ -730,6 +753,47 @@ describe("ci-kit doctor", () => {
     const checks = Object.fromEntries(diagnose({ root, nodeVersion: "24.1.0" }).map((check) => [check.id, check]));
     for (const check of Object.values(checks)) assert.equal(check.status, "pass", `${check.id}: ${check.detail}`);
     assert.match(checks.pins.detail, /^6 ci-kit actions pinned to aaaaaaaaaaaa$/);
+  });
+
+  it("takes no pin comment as evidence of the plan step's release (#138)", () => {
+    const workflow = STARTER[".github/workflows/ci.yml"];
+    const PLACEHOLDER = `@${"0".repeat(40)} # vX.Y.Z: replace with a release commit SHA`;
+    const PLAN_INPUT =
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n";
+    assert.ok(workflow.includes(PLACEHOLDER) && workflow.includes(PLAN_INPUT));
+    const source = (text) =>
+      diagnose({
+        root: gitRepository({ ...STARTER, ".github/workflows/ci.yml": text, ".github/CODEOWNERS": "* @owner\n" }),
+        nodeVersion: "24.1.0",
+      }).find((check) => check.id === "config-source");
+    const at = (sha, comment, text = workflow) => text.replaceAll(PLACEHOLDER, `@${sha} # ${comment}`);
+    const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
+    const omitted = workflow.replace(PLAN_INPUT, "");
+    // v1.9.0's commit commented as 2.0 runs v1.9.0, whose default is the pull request's own config.
+    const misled = source(at(V190, "v2.0.0", omitted));
+    assert.equal(misled.status, "warn", misled.detail);
+    assert.match(misled.detail, /pinned to a 1\.x release/);
+    // A commit ci-kit doesn't know, commented as 2.0: not known, never a pass.
+    const claimed = source(at("a".repeat(40), "v2.0.0", omitted));
+    assert.equal(claimed.status, "warn", claimed.detail);
+    assert.match(claimed.detail, /its pin is no release ci-kit knows by its commit/);
+    // v1.3.0's commit has no config-source input, whatever the step and the comment say.
+    const old = source(at("6522385e29306252a8c6cf22b91a38eadf976a70", "v1.9.0"));
+    assert.equal(old.status, "warn", old.detail);
+    assert.match(old.detail, /before 1\.4\.0/);
+    // Controls: `base` written out on v1.9.0's commit is confirmed; on an unknown commit it passes
+    // and says the release isn't confirmed.
+    assert.deepEqual(
+      { ...source(at(V190, "v1.9.0")) },
+      { id: "config-source", status: "pass", detail: "the plan step reads the config from the base" }
+    );
+    // A local `./plan` wrapper that omits the input may run any release (#138 final review).
+    const wrapper = source(omitted.replace(/alipajand\/ci-kit\/plan@[0-9a-f]{40}[^\n]*/, "./plan"));
+    assert.equal(wrapper.status, "warn", wrapper.detail);
+    assert.match(wrapper.detail, /may wrap any release/);
+    const unconfirmed = source(at("a".repeat(40), "v2.0.0"));
+    assert.equal(unconfirmed.status, "pass");
+    assert.match(unconfirmed.detail, /isn't confirmed/);
   });
 
   it("fails an old Node.js, a broken config, unpinned and mixed pins; warns on governance gaps", () => {
@@ -809,6 +873,62 @@ describe("ci-kit doctor", () => {
       })
     );
     assert.equal(workspaceSource["config-source"].status, "warn");
+    // An omitted input is the pinned release's default, not this ci-kit's: base on a known 2.x commit, the pull
+    // request's own config in 1.x, and unknown when the pin names no release (#138 review).
+    const omitted = (comment) =>
+      at(
+        diagnose({
+          root: gitRepository({
+            ...STARTER,
+            ".github/workflows/ci.yml": workflow
+              .replace(/^ +config-source: base\n/gm, "")
+              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+          }),
+        })
+      )["config-source"];
+    // A `# v2.0.0` comment on a commit ci-kit doesn't know is a claim, not evidence (#138).
+    assert.equal(omitted("# v2.0.0").status, "warn");
+    assert.match(omitted("# v2.0.0").detail, /its pin is no release ci-kit knows by its commit/);
+    assert.equal(omitted("# v1.9.0").status, "warn");
+    assert.match(omitted("# v1.9.0").detail, /pinned to a 1\.x release, which reads the pull request's own config/);
+    assert.equal(omitted("# a release").status, "warn");
+    assert.match(
+      omitted("# a release").detail,
+      /its pin is no release ci-kit knows by its commit .*so its default isn't known/
+    );
+    // The input's name whatever its case, and a release that has no such input (#138 second review).
+    const written = (to, comment) =>
+      at(
+        diagnose({
+          root: gitRepository({
+            ...STARTER,
+            ".github/workflows/ci.yml": workflow
+              .replaceAll("config-source: base", to)
+              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+          }),
+        })
+      )["config-source"];
+    assert.equal(written("Config-Source: workspace", "# v2.0.0").status, "warn");
+    assert.match(written("Config-Source: workspace", "# v2.0.0").detail, /reads the pull request's own config/);
+    assert.equal(written("config-source: base", "# v1.3.2").status, "warn");
+    assert.match(
+      written("config-source: base", "# v1.3.2").detail,
+      /a release before 1\.4\.0, which has no config-source input/
+    );
+    assert.equal(written("config-source: base", "# v1.4.0").status, "pass");
+    // An input ci-kit can't read with certainty is never a pass: a spaced key, an expression.
+    for (const written of ["config-source : base", "config-source: ${{ vars.SOURCE }}"]) {
+      const unread = at(
+        diagnose({
+          root: gitRepository({
+            ...STARTER,
+            ".github/workflows/ci.yml": workflow.replaceAll("config-source: base", written),
+          }),
+        })
+      )["config-source"];
+      assert.equal(unread.status, "warn", written);
+      assert.match(unread.detail, /can't read the plan step's config-source with certainty/, written);
+    }
   });
 
   it("exits 0, 1, 2 or 4 (no root)", () => {
@@ -894,7 +1014,7 @@ describe("ci-kit explain", () => {
   });
 
   describe("across ecosystems (#19)", () => {
-    const MIXED = join(import.meta.dirname, "fixtures/ecosystems/mixed");
+    const MIXED = join(migratedFixture("ecosystems"), "mixed");
     const mixedConfig = JSON.parse(readFileSync(join(MIXED, ".github/ci-kit.json"), "utf8"));
     const explainMixed = async (changes, options) => {
       const { root, base, head } = pullRequestCheckout(changes, { fixture: MIXED, ...options });
@@ -939,7 +1059,7 @@ describe("ci-kit explain", () => {
         { name: "lib", ecosystem: "go", dir: "lib", deps: [] },
       ];
       const config = (extra) =>
-        normalizeConfig({ components: ["go", "docker"], jobs: { all: { workspaces: ["*"] } }, ...extra });
+        normalizeConfig({ version: 1, components: ["go", "docker"], jobs: { all: { workspaces: ["*"] } }, ...extra });
       const derived = affectedCauses(config({ crossEcosystemEdges: true }), ["lib/a.go"], graph);
       assert.deepEqual(Object.fromEntries(derived), {
         lib: { via: "file", file: "lib/a.go" },
@@ -958,6 +1078,7 @@ describe("ci-kit explain", () => {
         { name: "client", ecosystem: "node", dir: "web", deps: [] },
       ];
       const config = normalizeConfig({
+        version: 1,
         components: ["docker", "node"],
         workspaceDependencies: { client: [{ on: "api", kind: "runtime" }] },
         jobs: { "test-client": { workspaces: ["client"] }, compose: { paths: ["compose.yaml"] } },
@@ -1023,6 +1144,8 @@ describe("ci-kit explain", () => {
 // do: a symbolic link on the path, a file that isn't regular or one over the cap isn't read.
 describe("the CLI commands' checkout reads (#106, P3)", () => {
   const LEGACY = JSON.stringify({ jobs: { test: { paths: ["src/**"] } } });
+  // 2.0 refuses a config without version, so the control that loads names it.
+  const VERSIONED = JSON.stringify({ version: 1, jobs: { test: { paths: ["src/**"] } } });
 
   it("validate refuses a config that is a symbolic link, or over the cap, as an I/O error, never reading it", () => {
     const outside = temp();
@@ -1034,7 +1157,7 @@ describe("the CLI commands' checkout reads (#106, P3)", () => {
     assert.match(JSON.parse(linked.stdout).errors[0].message, /symbolic link/);
     writeFileSync(join(root, "big.json"), `${LEGACY}${" ".repeat(1024 * 1024)}`);
     assert.equal(cli(["validate", "--root", root, "--config", "big.json"]).status, EXIT.environment);
-    writeFileSync(join(root, "plain.json"), LEGACY);
+    writeFileSync(join(root, "plain.json"), VERSIONED);
     assert.equal(cli(["validate", "--root", root, "--config", "plain.json"]).status, EXIT.ok);
     assert.equal(cli(["validate", "--root", root, "--config", "none.json"]).status, EXIT.config);
   });

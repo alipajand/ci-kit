@@ -1,0 +1,221 @@
+{
+  "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.actions.v2.json",
+  "contract": "ci-kit.actions/v2",
+  "title": "ci-kit action inputs and outputs, version 2",
+  "description": "Every input and output of the ci-kit actions. Action inputs and outputs are strings; each schema describes the string. An output with contentMediaType application/json holds JSON text, and its contentSchema describes the parsed value. Additive changes (a new input with a default, a new output, a new enum value for an input) stay in version 2; a removal or a change of meaning needs version 3. Version 2 (ci-kit 2.0.0) differs from version 1 in one default: plan and result read config-source base when the input is omitted, where version 1 read workspace.",
+  "actions": {
+    "plan": {
+      "inputs": {
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "config-source": {
+          "required": false,
+          "default": "base",
+          "schema": { "enum": ["workspace", "base"] }
+        },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        }
+      },
+      "outputs": {
+        "mode": { "schema": { "enum": ["draft", "conflict", "remerge", "markdown", "full", "impact"] } },
+        "reason": { "schema": { "type": "string", "minLength": 1 } },
+        "jobs": {
+          "schema": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": { "$ref": "ci-kit.plan-jobs.v1.json" }
+          }
+        },
+        "evidence": {
+          "schema": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": {
+              "type": "object",
+              "required": ["ciKit", "run", "event", "config", "jobs"],
+              "properties": {
+                "producer": {
+                  "description": "Since 1.7.0, additive and optional: who wrote the evidence (GITHUB_JOB, GITHUB_RUN_ATTEMPT, GITHUB_ACTION, GITHUB_ACTION_REPOSITORY, GITHUB_ACTION_REF). A plan from an earlier release has none. CI result checks it when present, and requires it only with plan-authenticity api.",
+                  "type": "object",
+                  "required": ["job", "attempt", "step", "action", "actionRef"],
+                  "properties": {
+                    "job": { "type": "string" },
+                    "attempt": { "type": "string" },
+                    "step": { "type": "string" },
+                    "action": { "type": "string" },
+                    "actionRef": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "evidence-digest": { "schema": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" } }
+      }
+    },
+    "result": {
+      "inputs": {
+        "needs": { "required": true, "schema": { "type": "string", "contentMediaType": "application/json" } },
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "config-source": {
+          "required": false,
+          "default": "base",
+          "schema": { "enum": ["workspace", "base"] }
+        },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        },
+        "plan-evidence": {
+          "required": false,
+          "default": "off",
+          "schema": { "enum": ["off", "verify", "recompute"] }
+        },
+        "plan-authenticity": {
+          "required": false,
+          "default": "off",
+          "schema": { "enum": ["off", "api"] }
+        },
+        "bootstrap": {
+          "required": false,
+          "default": "allow",
+          "schema": { "enum": ["allow", "require-inventory"] }
+        },
+        "sha": { "required": false, "default": "", "schema": { "type": "string" } },
+        "run-evidence": { "required": false, "default": "off", "schema": { "enum": ["off", "write"] } },
+        "run-evidence-path": { "required": false, "default": "", "schema": { "type": "string" } }
+      },
+      "outputs": {
+        "run-evidence": {
+          "schema": {
+            "description": "Since 1.7.0, with run-evidence write: the run evidence's canonical JSON. Empty otherwise.",
+            "anyOf": [
+              { "const": "" },
+              {
+                "type": "string",
+                "contentMediaType": "application/json",
+                "contentSchema": { "$ref": "ci-kit.evidence.v1.json" }
+              }
+            ]
+          }
+        },
+        "run-evidence-digest": {
+          "schema": { "anyOf": [{ "const": "" }, { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }] }
+        },
+        "run-evidence-path": { "schema": { "type": "string" } }
+      }
+    },
+    "merge-conflict": {
+      "inputs": {
+        "fail": { "required": false, "default": "true", "schema": { "enum": ["true", "false"] } },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        }
+      },
+      "outputs": {
+        "conflict": { "schema": { "enum": ["true", "false"] } }
+      }
+    },
+    "lint": {
+      "inputs": {
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        }
+      },
+      "outputs": {}
+    },
+    "verify": {
+      "inputs": {
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "check-name": {
+          "required": false,
+          "default": "ci-kit verify",
+          "schema": { "type": "string", "pattern": "^[A-Za-z0-9 _.:()/-]{1,100}$" }
+        },
+        "app-id": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[1-9][0-9]{0,15})$" }
+        },
+        "approve-policy": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[1-9][0-9]{0,15})$" }
+        },
+        "head-sha": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[0-9a-f]{40,64})$" }
+        },
+        "token": {
+          "required": false,
+          "default": "${{ github.token }}",
+          "secret": true,
+          "schema": { "type": "string" }
+        }
+      },
+      "outputs": {}
+    },
+    "policy": {
+      "inputs": {
+        "repository": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$" }
+        },
+        "branch": { "required": false, "default": "", "schema": { "type": "string" } },
+        "config": {
+          "required": false,
+          "default": ".github/ci-kit.json",
+          "schema": { "type": "string", "minLength": 1 }
+        },
+        "check": { "required": false, "default": "", "schema": { "type": "string" } },
+        "policy": { "required": false, "default": "", "schema": { "type": "string" } },
+        "policy-repository": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$" }
+        },
+        "policy-ref": {
+          "required": false,
+          "default": "",
+          "schema": { "type": "string", "pattern": "^(|[0-9a-f]{40,64})$" }
+        },
+        "details": { "required": false, "default": "full", "schema": { "enum": ["full", "verdict"] } },
+        "token": { "required": false, "default": "${{ github.token }}", "secret": true, "schema": { "type": "string" } }
+      },
+      "outputs": {
+        "ok": { "schema": { "enum": ["true", "false"] } },
+        "report": {
+          "schema": {
+            "type": "string",
+            "contentMediaType": "application/json",
+            "contentSchema": { "$ref": "ci-kit.policy.v1.json" }
+          }
+        }
+      }
+    }
+  }
+}

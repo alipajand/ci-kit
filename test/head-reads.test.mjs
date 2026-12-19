@@ -173,7 +173,7 @@ describe("the actions read the head's graph from its commit (#106, P1)", () => {
 
   it("reads the ecosystem adapters' components from the commit too", async () => {
     const config = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/monorepo/.github/ci-kit.json"), "utf8"));
-    const withComponents = JSON.stringify({ ...config, workspaces: [], components: ["node"] });
+    const withComponents = JSON.stringify({ version: 1, ...config, workspaces: [], components: ["node"] });
     const checkout = apiChange({
       onBase: {
         ".github/ci-kit.json": withComponents,
@@ -203,7 +203,7 @@ describe("the actions read the head's graph from its commit (#106, P1)", () => {
     mkdirSync(join(root, "apps/a"), { recursive: true });
     writeFileSync(
       join(root, ".github/ci-kit.json"),
-      JSON.stringify({ workspaces: ["apps/*"], jobs: { a: { workspaces: ["a"] } } })
+      JSON.stringify({ version: 1, workspaces: ["apps/*"], jobs: { a: { workspaces: ["a"] } } })
     );
     writeFileSync(join(root, "apps/a/package.json"), '{"name":"a"}');
     const args = {

@@ -19,8 +19,9 @@ import { MAX_DEPTH } from "../src/graph.mjs";
 import { planJobs } from "../src/plan.mjs";
 import { assertContract, capture, cli } from "./cli-helpers.mjs";
 import { loadSchema, unknownKeywords } from "./json-schema.mjs";
+import { migratedFixture } from "./helpers.mjs";
 
-const MIXED = join(import.meta.dirname, "fixtures/ecosystems/mixed");
+const MIXED = join(migratedFixture("ecosystems"), "mixed");
 const GOLDEN = join(import.meta.dirname, "fixtures/explain-path");
 const MIXED_CONFIG = JSON.parse(readFileSync(join(MIXED, ".github/ci-kit.json"), "utf8"));
 
@@ -277,7 +278,8 @@ describe("ci-kit explain <path>", () => {
   });
 
   describe("explainPath, over a graph", () => {
-    const configOf = (raw) => normalizeConfig({ jobs: { all: { workspaces: ["*"] } }, noImpact: ["**/*.txt"], ...raw });
+    const configOf = (raw) =>
+      normalizeConfig({ version: 1, jobs: { all: { workspaces: ["*"] } }, noImpact: ["**/*.txt"], ...raw });
 
     it("follows a derived edge, with its provenance, only with crossEcosystemEdges", () => {
       const graph = [
@@ -338,7 +340,10 @@ describe("ci-kit explain <path>", () => {
         dir: `n${i}`,
         deps: i === 0 ? [] : [`n${i - 1}`],
       }));
-      const config = normalizeConfig({ jobs: { first: { workspaces: ["n0"] }, other: { paths: ["elsewhere/**"] } } });
+      const config = normalizeConfig({
+        version: 1,
+        jobs: { first: { workspaces: ["n0"] }, other: { paths: ["elsewhere/**"] } },
+      });
       const explained = explainPath(config, { changedFiles: ["n0/x"], graph });
       assert.equal(explained.truncated, true);
       assert.equal(explained.plan.mode, "full");
@@ -350,6 +355,7 @@ describe("ci-kit explain <path>", () => {
 
     it('names the glob that selects a job, and a selection through "*"', () => {
       const config = normalizeConfig({
+        version: 1,
         jobs: { named: { workspaces: ["a"] }, rest: { workspaces: ["*"] }, docs: { paths: ["a/**/*.md", "b/**"] } },
       });
       const graph = [
@@ -379,7 +385,12 @@ describe("ci-kit explain <path>", () => {
     });
 
     it("takes its mode and jobs from planJobs", () => {
-      const config = normalizeConfig({ fullLabels: ["ci:full"], markdownOnly: true, jobs: { a: { paths: ["a/**"] } } });
+      const config = normalizeConfig({
+        version: 1,
+        fullLabels: ["ci:full"],
+        markdownOnly: true,
+        jobs: { a: { paths: ["a/**"] } },
+      });
       for (const [labels, changedFiles] of [
         [[], ["a/x"]],
         [["ci:full"], ["a/x"]],

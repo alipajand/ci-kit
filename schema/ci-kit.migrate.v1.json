@@ -40,7 +40,7 @@
       }
     },
     "files": {
-      "description": "The config, when a step changed it; empty otherwise.",
+      "description": "The config, when a step changed it or, since 2.0.0, when migrate added the version key a legacy config lacked; empty otherwise.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/file"

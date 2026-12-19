@@ -11,6 +11,7 @@ Without `mergeQueue`, nothing in the config is specific to merge queues:
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "jobs": { "test": { "paths": ["src/**", "test/**", "package.json", "package-lock.json"] } },
@@ -60,7 +61,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: base
 
@@ -96,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
@@ -171,6 +172,7 @@ With `mergeQueue: { "plan": "impact" }`, a merge group is planned like a ready p
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": [],
   "jobs": { "test": { "paths": ["src/**", "test/**", "package.json", "package-lock.json"] } },

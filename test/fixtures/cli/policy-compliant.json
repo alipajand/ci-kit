@@ -49,7 +49,7 @@
       "id": "config-source",
       "level": "required",
       "status": "pass",
-      "detail": "the plan and result steps read the config from the base"
+      "detail": "the plan and result steps set config-source: base, which every release since 1.4.0 reads; the plan and result steps' pins are no release ci-kit knows by its commit, so the release that runs isn't confirmed"
     },
     {
       "id": "pinned-actions",

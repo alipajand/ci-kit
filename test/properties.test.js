@@ -43,6 +43,7 @@ const path = fc.array(segment, { minLength: 1, maxLength: 5 }).map((parts) => pa
 const markdownName = segment.map((name) => `${name}.md`);
 
 const RAW = {
+  version: 1,
   fullBranches: ["main"],
   jobs: {
     api: { paths: ["api/**"] },
@@ -238,6 +239,7 @@ describe("properties", () => {
     );
     const configOf = (dependencies, cross) =>
       normalizeConfig({
+        version: 1,
         jobs: {
           one: { workspaces: ["a", "b"] },
           two: { workspaces: ["c"] },
@@ -572,6 +574,7 @@ describe("properties", () => {
 
   describe("trusted config", () => {
     const BASE_TEXT = JSON.stringify({
+      version: 1,
       fullBranches: ["main"],
       jobs: { api: { paths: ["api/**"] } },
       alwaysRun: ["lint"],
@@ -594,7 +597,7 @@ describe("properties", () => {
         .map((raw) => JSON.stringify(raw))
     );
 
-    it("with config-source base, the head's config never changes the config that is used", async () => {
+    it("with config-source base, the default since 2.0.0, the head's config never changes the config that is used", async () => {
       const expected = (
         await resolveConfig({
           root,
@@ -608,15 +611,18 @@ describe("properties", () => {
       await fc.assert(
         fc.asyncProperty(headText, async (text) => {
           writeFileSync(join(root, ".github/ci-kit.json"), text);
-          const source = await resolveConfig({
-            root,
-            configPath: ".github/ci-kit.json",
-            source: "base",
-            event: "pull_request",
-            payload: { pull_request: { base: { sha: "d".repeat(40) } } },
-            readAt: async () => ({ text: BASE_TEXT, via: "git" }),
-          });
-          assert.deepEqual(source.config, expected);
+          // Given, and omitted (#44).
+          for (const given of [{ source: "base" }, {}]) {
+            const source = await resolveConfig({
+              root,
+              configPath: ".github/ci-kit.json",
+              ...given,
+              event: "pull_request",
+              payload: { pull_request: { base: { sha: "d".repeat(40) } } },
+              readAt: async () => ({ text: BASE_TEXT, via: "git" }),
+            });
+            assert.deepEqual(source.config, expected);
+          }
         }),
         RUNS
       );

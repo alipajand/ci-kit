@@ -10,7 +10,7 @@ What each `ci-kit` command prints on a usage error, which is the synopsis it acc
 
 <!-- doctest: skip synopsis: generated from src/cli.mjs CLI_USAGE -->
 ```text
-usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] [--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] [--bootstrap allow|require-inventory] [--sha <sha>] [--fail] [--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]
+usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] [--config-source base|workspace] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] [--bootstrap allow|require-inventory] [--sha <sha>] [--fail] [--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] [--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]
 ```
 
 ## `init`
@@ -100,7 +100,7 @@ Move the ci-kit pins to a release, after verifying it. Details: [CLI reference](
 
 <!-- doctest: skip synopsis: generated from the command's usage constant -->
 ```text
-usage: ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--root <dir>] [--dry-run] [--json]
+usage: ci-kit upgrade --to <vX.Y.Z> [--repository <owner/name>] [--branch <name>] [--signers <file>] [--config <path>] [--root <dir>] [--dry-run] [--json]
 exit codes: 0 ok; 1 findings, or a check failed; 2 usage error; 3 configuration error; 4 environment or I/O error, or a check that couldn't run
 ```
 

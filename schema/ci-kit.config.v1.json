@@ -2,17 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.config.v1.json",
   "title": "ci-kit configuration, version 1",
-  "description": "The contract for .github/ci-kit.json, version 1. A config without \"version\" is legacy version 1. ci-kit's own validator (src/config.mjs) also checks what a schema can't: job ids are unique across jobs, alwaysRun, release.jobs, planJob and resultJob; at most one job claims the \"*\" workspace; manual.jobs are all in release.jobs; draft.jobs are planned jobs, each listed once; no adapter is listed twice in components; and each components include pattern is one ci-kit can read (<dir>, segments with *, an optional final **, an optional leading !).",
+  "description": "The contract for .github/ci-kit.json, version 1. Since ci-kit 2.0.0 \"version\" is required: 1.x also read a config without it, as legacy version 1. ci-kit's own validator (src/config.mjs) also checks what a schema can't: job ids are unique across jobs, alwaysRun, release.jobs, planJob and resultJob; at most one job claims the \"*\" workspace; manual.jobs are all in release.jobs; draft.jobs are planned jobs, each listed once; no adapter is listed twice in components; and each components include pattern is one ci-kit can read (<dir>, segments with *, an optional final **, an optional leading !).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["jobs"],
+  "required": ["version", "jobs"],
   "properties": {
     "$schema": {
       "description": "This schema's URL or path, for editors.",
       "type": "string"
     },
     "version": {
-      "description": "The configuration contract version. Omit it for legacy version 1. A version this ci-kit doesn't read fails the plan, so every job runs.",
+      "description": "The configuration contract version, required since ci-kit 2.0.0 (ci-kit migrate adds it). A config without it, or with a version this ci-kit doesn't read, fails the plan, so every job runs.",
       "const": 1
     },
     "workflow": {

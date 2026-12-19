@@ -8,9 +8,10 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
-import { MIGRATIONS, migrateConfig, runMigrate } from "../src/migrate.mjs";
+import { MISSING_VERSION, parseConfig } from "../src/config.mjs";
+import { MIGRATIONS, migrateConfig, runMigrate, versionedText, withVersion } from "../src/migrate.mjs";
 import { findPins, isCiKitRepository, repin } from "../src/pins.mjs";
-import { runUpgrade } from "../src/upgrade.mjs";
+import { majorUpgradeCheck, runUpgrade } from "../src/upgrade.mjs";
 import { assertContract, assertGolden, capture, cli, temp } from "./cli-helpers.mjs";
 import { COMMIT, OLD, OWNER, TAG, TAG_OBJECT, status, world } from "./release-world.mjs";
 
@@ -35,7 +36,7 @@ describe("ci-kit migrate", () => {
     assert.deepEqual(Object.keys(MIGRATIONS), []);
   });
 
-  it("golden: a legacy and a versioned config are already at version 1", async () => {
+  it('golden: a legacy config gains "version": 1 (2.0, #44); a versioned config is already at version 1', async () => {
     const documents = {};
     for (const [name, config] of [
       ["legacy", { jobs: { test: JOB } }],
@@ -46,22 +47,97 @@ describe("ci-kit migrate", () => {
       const { code, json } = await capture(runMigrate, { argv: ["--json"], root });
       assert.equal(code, EXIT.ok, name);
       assertContract("migrate", json);
-      assert.deepEqual([json.from, json.to, json.steps, json.files], [1, 1, [], []]);
-      assert.equal(configText(root), before, "nothing written");
+      assert.deepEqual([json.from, json.to, json.steps], [1, 1, []]);
+      if (name === "legacy") {
+        assert.equal(json.legacy, true);
+        assert.deepEqual(
+          json.files.map((file) => [file.path, file.action, file.written]),
+          [[".github/ci-kit.json", "overwrite", true]]
+        );
+        assert.equal(
+          configText(root),
+          '{\n  "version": 1,\n  "jobs": {\n    "test": {\n      "paths": [\n        "src/**"\n      ]\n    }\n  }\n}\n'
+        );
+        assert.equal(parseConfig(configText(root)).version, 1);
+      } else {
+        assert.deepEqual(json.files, []);
+        assert.equal(configText(root), before, "nothing written");
+      }
       documents[name] = json;
     }
     assertGolden("migrate", documents);
   });
 
+  it("adds the key and changes nothing else in the file: after $schema, in the file's indent and line endings", () => {
+    const cases = [
+      [
+        '{\n  "jobs": { "t": { "paths": ["**"] } }\n}\n',
+        '{\n  "version": 1,\n  "jobs": { "t": { "paths": ["**"] } }\n}\n',
+      ],
+      [
+        '{\r\n\t"$schema": "https://x/\\"s\\".json",\r\n\t"jobs": {}\r\n}',
+        '{\r\n\t"$schema": "https://x/\\"s\\".json",\r\n\t"version": 1,\r\n\t"jobs": {}\r\n}',
+      ],
+      [
+        '\uFEFF{\n    "noImpact": [],\n    "jobs": {}\n}\n',
+        '\uFEFF{\n    "version": 1,\n    "noImpact": [],\n    "jobs": {}\n}\n',
+      ],
+      // $schema not first: the key goes first, as withVersion places it.
+      ['{\n  "jobs": {},\n  "$schema": "x"\n}', '{\n  "version": 1,\n  "jobs": {},\n  "$schema": "x"\n}'],
+    ];
+    for (const [text, expected] of cases) {
+      assert.equal(versionedText(text, JSON.parse(text.replace(/^\uFEFF/, ""))), expected, JSON.stringify(text));
+    }
+    // A layout it can't extend in place (one line, another key on $schema's line): written whole.
+    for (const text of ['{"jobs":{}}', '{\n  "$schema": "x", "jobs": {}\n}']) {
+      const raw = JSON.parse(text);
+      const written = versionedText(text, raw);
+      assert.equal(written, `${JSON.stringify(withVersion(raw), null, 2)}\n`, text);
+      assert.deepEqual(JSON.parse(written), withVersion(raw));
+    }
+    assert.deepEqual(Object.keys(withVersion({ jobs: {}, $schema: "x" })), ["version", "jobs", "$schema"]);
+    assert.deepEqual(Object.keys(withVersion({ $schema: "x", jobs: {} })), ["$schema", "version", "jobs"]);
+  });
+
+  it("dry run shows the added key and writes nothing; a legacy config that leaned on the lenient reading isn't migrated", async () => {
+    const root = configRoot({ jobs: { test: JOB } });
+    const before = configText(root);
+    const dry = await capture(runMigrate, { argv: ["--dry-run", "--json"], root });
+    assert.equal(dry.code, EXIT.ok);
+    assert.equal(dry.json.files[0].written, false);
+    assert.match(dry.json.files[0].diff, /^\+  "version": 1,$/m);
+    assert.match(
+      dry.json.notes.join("\n"),
+      /would add "version": 1\. Merge it while CI still runs ci-kit 1\.4\.0 or later/
+    );
+    assert.equal(configText(root), before);
+    // As 2.0 reads a config without the key: refused, with the migration's message.
+    assert.throws(() => parseConfig(before), { message: `ci-kit config: ${MISSING_VERSION}` });
+
+    const lenient = configRoot({ jobs: { test: JOB }, release: { jobs: [], note: "1.x ignored this key" } });
+    const text = configText(lenient);
+    const refused = await capture(runMigrate, { argv: ["--json"], root: lenient });
+    assert.equal(refused.code, EXIT.config);
+    assertContract("migrate", refused.json);
+    assert.match(
+      refused.json.error,
+      /has no version key and doesn't load as "version": 1, so it isn't migrated: .*note/
+    );
+    assert.equal(configText(lenient), text, "nothing written");
+  });
+
   it("exits 2 on a usage error, 3 on a config it can't migrate, 0 otherwise", async () => {
     const root = configRoot({ jobs: { test: JOB } });
-    assert.equal(cli(["migrate", "--root", root]).status, EXIT.ok);
+    const first = cli(["migrate", "--root", root]);
+    assert.equal(first.status, EXIT.ok);
+    assert.match(first.stdout, /^note: .*no version key .*added "version": 1/m);
     assert.match(cli(["migrate", "--root", root]).stdout, /^note: .* already version 1/m);
     for (const argv of [["--to", "2"], ["--to", "abc"], ["--to", "0"], ["--bogus"], ["--config", "../x.json"]]) {
       assert.equal((await capture(runMigrate, { argv, root })).code, EXIT.usage, argv.join(" "));
     }
     for (const [config, pattern] of [
-      [{ jobs: {} }, /doesn't load, so it isn't migrated/],
+      [{ version: 1, jobs: {} }, /doesn't load, so it isn't migrated/],
+      [{ jobs: {} }, /has no version key and doesn't load as "version": 1, so it isn't migrated/],
       [{ version: 2, jobs: { test: JOB } }, /version 2, newer than this ci-kit reads/],
       [{ version: "1", jobs: { test: JOB } }, /isn't a positive integer/],
       ["{", /not valid JSON/],
@@ -474,6 +550,234 @@ describe("ci-kit upgrade", () => {
     const { code } = await capture(runUpgrade, { argv: ["--to", TAG], root, deps: world().deps, env: {} });
     chmodSync(join(root, ".github/workflows/ci.yml"), 0o644);
     assert.equal(code, process.getuid?.() === 0 ? EXIT.usage : EXIT.environment);
+  });
+});
+
+describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
+  const STEPS = [
+    "jobs:",
+    "  changes:",
+    "    steps:",
+    `      - uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+    "        with:",
+    "          config-source: base",
+    "  ci-result:",
+    "    steps:",
+    `      - uses: o/ci-kit/result@${OLD} # v1.7.0`,
+    "        with:",
+    "          needs: x",
+    `      - uses: o/ci-kit/result@${OLD} # v1.7.0`,
+    "        with:",
+    "          config-source: workspace",
+    `      - uses: o/ci-kit/result@${OLD} # v1.7.0`,
+    "        with:",
+    "          config-source: *anchor",
+    "",
+  ].join("\n");
+  const check = (root, tag, text = STEPS) =>
+    majorUpgradeCheck({ root, tag, pins: findPins(text, isCiKitRepository), texts: new Map([[PATH, text]]) });
+
+  it("stops before any request, and writes nothing, while the config has no version", async () => {
+    const root = upgradeRoot(WORKFLOW, { ".github/ci-kit.json": JSON.stringify({ jobs: { test: JOB } }) });
+    const result = await upgrade(root, ["--to", "v2.0.0", "--json"]);
+    assert.equal(result.code, EXIT.config, result.out);
+    assertContract("upgrade", result.json);
+    assert.match(result.json.error, /\.github\/ci-kit\.json has no "version" key, which v2\.0\.0 refuses/);
+    assert.match(result.json.error, /Run ci-kit migrate, merge that change while CI still runs 1\.x/);
+    assert.deepEqual(Object.values(result.calls).flat(), [], "nothing read from GitHub");
+    assert.equal(workflowText(root), WORKFLOW, "nothing written");
+    // --config names another config; a bad path is a usage error.
+    const elsewhere = upgradeRoot(WORKFLOW, { "ci/kit.json": JSON.stringify({ jobs: { test: JOB } }) });
+    const named = await upgrade(elsewhere, ["--to", "v2.0.0", "--config", "ci/kit.json", "--json"]);
+    assert.equal(named.code, EXIT.config);
+    assert.match(named.json.error, /^ci\/kit\.json has no "version" key/);
+    assert.equal((await upgrade(elsewhere, ["--to", "v2.0.0", "--config", "../x.json"])).code, EXIT.usage);
+  });
+
+  it("names each plan or result step whose meaning changes", () => {
+    const root = configRoot({ version: 1, jobs: { test: JOB } });
+    const { blocking, notes } = check(root, "v2.0.0");
+    assert.equal(blocking, null);
+    assert.equal(notes.length, 4, notes.join("\n"));
+    // The check reads the checkout, so it says which copy counts: the base branch's (#138 review).
+    assert.match(
+      notes[0],
+      /^\.github\/ci-kit\.json has "version" in this checkout\. v2\.0\.0 plans and judges the pull request that moves the pins with the base branch's copy: if "version" was added on this branch, merge that change first/
+    );
+    assert.match(
+      notes[1],
+      /^\.github\/workflows\/ci\.yml:9: this result step gives no config-source, which reads the checkout in 1\.x and the pull request's base commit from 2\.0\.0/
+    );
+    assert.match(
+      notes[2],
+      /^\.github\/workflows\/ci\.yml:14: this result step sets config-source: workspace, which 2\.0's ci-kit lint reports \(workspace-config\)/
+    );
+    assert.match(notes[3], /^\.github\/workflows\/ci\.yml:17: ci-kit can't read this result step's config-source/);
+  });
+
+  it("can't read an expression, a flow mapping or a spaced key as a config-source: a note, never silence (#138 review)", () => {
+    const root = configRoot({ version: 1, jobs: { test: JOB } });
+    for (const [what, input] of [
+      ["an expression", ["        with:", "          config-source: ${{ vars.SOURCE }}"]],
+      ["a flow mapping", ["        with: { config-source: workspace }"]],
+      ["a spaced key", ["        with:", "          config-source : workspace"]],
+    ]) {
+      const text = [
+        "jobs:",
+        "  changes:",
+        "    steps:",
+        `      - uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+        ...input,
+        "",
+      ].join("\n");
+      const { notes } = check(root, "v2.0.0", text);
+      assert.ok(
+        notes.some((note) => /ci-kit can't read this plan step's config-source; check it reads base/.test(note)),
+        `${what}: ${notes.join("\n")}`
+      );
+    }
+  });
+
+  it("notes a step it can't read, a mis-cased input and a mis-cased repository (#138 second review)", () => {
+    const root = configRoot({ version: 1, jobs: { test: JOB } });
+    const workflow = (step) => ["jobs:", "  changes:", "    steps:", ...step, ""].join("\n");
+    const unread =
+      /^\.github\/workflows\/ci\.yml:\d+: ci-kit can't read this plan step's config-source; check it reads base/;
+    for (const [what, step] of [
+      [
+        "a bare dash",
+        [
+          "      -",
+          `        uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+          "        with:",
+          "          config-source: workspace",
+        ],
+      ],
+      [
+        "a name that runs past its line",
+        ['      - name: "the', '          plan"', `        uses: o/ci-kit/plan@${OLD} # v1.7.0`],
+      ],
+    ]) {
+      const { notes } = check(root, "v2.0.0", workflow(step));
+      assert.ok(
+        notes.some((note) => unread.test(note)),
+        `${what}: ${notes.join("\n")}`
+      );
+    }
+    // `Config-Source` is the input: reported as the opt-out it sets, not as an omitted input.
+    const cased = check(
+      root,
+      "v2.0.0",
+      workflow([`      - uses: o/ci-kit/plan@${OLD} # v1.7.0`, "        with:", "          Config-Source: workspace"])
+    ).notes;
+    assert.ok(
+      cased.some((note) => /this plan step sets config-source: workspace/.test(note)),
+      cased.join("\n")
+    );
+    // `o/CI-Kit/plan` is ci-kit's plan action.
+    const repository = check(root, "v2.0.0", workflow([`      - uses: o/CI-Kit/plan@${OLD} # v1.7.0`])).notes;
+    assert.ok(
+      repository.some((note) => /this plan step gives no config-source/.test(note)),
+      repository.join("\n")
+    );
+  });
+
+  it("notes a plan or result step whose config input names another file than the one checked (#138 review)", () => {
+    // The default path is absent and the workflow reads ci/kit.json, which has no version: without
+    // the note the check would pass in silence.
+    const text = [
+      "jobs:",
+      "  changes:",
+      "    steps:",
+      `      - uses: o/ci-kit/plan@${OLD} # v1.7.0`,
+      "        with:",
+      "          config: ci/kit.json",
+      "          config-source: base",
+      "",
+    ].join("\n");
+    const { blocking, notes } = check(temp(), "v2.0.0", text);
+    assert.equal(blocking, null);
+    assert.equal(notes.length, 2, notes.join("\n"));
+    assert.match(notes[0], /^\.github\/ci-kit\.json isn't in this checkout/);
+    assert.match(
+      notes[1],
+      /^\.github\/workflows\/ci\.yml:6: this plan step reads its config from ci\/kit\.json, not \.github\/ci-kit\.json, which is the one checked here: run this again with --config ci\/kit\.json$/
+    );
+    // The same file written another way is the same file; a path ci-kit can't read is said so, not
+    // offered back as a --config value (#138 second review).
+    const versioned = configRoot({ version: 1, jobs: { test: JOB } });
+    const withConfig = (value) => text.replace("          config: ci/kit.json", `          config: ${value}`);
+    const dotted = check(versioned, "v2.0.0", withConfig("./.github/ci-kit.json")).notes;
+    assert.ok(!dotted.some((note) => /reads its config from/.test(note)), dotted.join("\n"));
+    const expression = check(versioned, "v2.0.0", withConfig("${{ vars.CONFIG }}")).notes;
+    assert.ok(
+      expression.some((note) =>
+        /^\.github\/workflows\/ci\.yml:6: ci-kit can't read which config this plan step reads \(its config input\), so it may not be \.github\/ci-kit\.json/.test(
+          note
+        )
+      ),
+      expression.join("\n")
+    );
+    assert.ok(!expression.some((note) => note.includes("--config ${{")), expression.join("\n"));
+    // Named with --config, the step's config is the one checked: no note, and its missing version blocks.
+    const named = majorUpgradeCheck({
+      root: upgradeRoot(WORKFLOW, { "ci/kit.json": JSON.stringify({ jobs: { test: JOB } }) }),
+      tag: "v2.0.0",
+      pins: findPins(text, isCiKitRepository),
+      texts: new Map([[PATH, text]]),
+      configPath: "ci/kit.json",
+    });
+    assert.match(named.blocking, /^ci\/kit\.json has no "version" key/);
+    assert.deepEqual(named.notes, []);
+  });
+
+  it("checks only a move from 1.x (or an unnamed release) to 2.0 or later", () => {
+    const root = configRoot({ jobs: { test: JOB } });
+    assert.deepEqual(check(root, "v1.8.0"), { blocking: null, notes: [] });
+    // A pin's comment is no evidence of its release (#138): a commit commented `# v2.0.0` may be
+    // 1.x (v1.9.0's own commit, here), so the check runs. Only a 2.x release's commit skips it.
+    const moved = STEPS.replaceAll("# v1.7.0", "# v2.0.0");
+    assert.ok(check(root, "v2.1.0", moved).blocking, "a # v2.0.0 comment on a commit ci-kit doesn't know may be 1.x");
+    const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
+    const misled = moved.replaceAll(OLD, V190);
+    assert.ok(check(root, "v2.1.0", misled).blocking, "v1.9.0's commit commented # v2.0.0 runs 1.9.0");
+    const fromTwo = (text, release) =>
+      majorUpgradeCheck({
+        root,
+        tag: "v2.1.0",
+        pins: findPins(text, isCiKitRepository),
+        texts: new Map([[PATH, text]]),
+        release,
+      });
+    const twoZero = (sha) => (sha === OLD ? { tag: "v2.0.0", major: 2, minor: 0, patch: 0 } : null);
+    assert.deepEqual(fromTwo(STEPS, twoZero), { blocking: null, notes: [] }, "a known 2.x release's commit skips it");
+    assert.ok(fromTwo(misled, twoZero).blocking, "and a commit that isn't one doesn't, whatever its comment");
+    assert.ok(
+      check(root, "v2.1.0", STEPS.replaceAll(" # v1.7.0", "")).blocking,
+      "a pin without a version comment may be 1.x"
+    );
+    assert.ok(check(root, "v3.0.0").blocking);
+  });
+
+  it("notes a config it can't read or parse, and blocks only on a missing version", () => {
+    // No config at the path: nothing to migrate there, and a note, since nothing was checked. The
+    // path may be mistyped, or the workflow may read another file (#138 second review).
+    const absent = check(temp(), "v2.0.0");
+    assert.equal(absent.blocking, null);
+    assert.match(
+      absent.notes[0],
+      /^\.github\/ci-kit\.json isn't in this checkout, so its "version" key wasn't checked: name the config the plan reads with --config$/
+    );
+    const unreadable = temp();
+    mkdirSync(join(unreadable, ".github/ci-kit.json"), { recursive: true });
+    assert.match(check(unreadable, "v2.0.0").notes[0], /can't be read \(\w+\): 2\.0 needs its "version" key/);
+    const broken = configRoot("{");
+    const result = check(broken, "v2.0.0");
+    assert.equal(result.blocking, null);
+    assert.match(result.notes[0], /is not valid JSON: ci-kit validate says where/);
+    const list = check(configRoot("[]"), "v2.0.0");
+    assert.equal(list.blocking, null);
+    assert.match(list.notes[0], /^\.github\/ci-kit\.json is not a JSON object, which v2\.0\.0 refuses/);
   });
 });
 

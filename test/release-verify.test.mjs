@@ -653,6 +653,7 @@ describe("ci-kit release verify and verify-upgrade", () => {
     { root = mkdtempSync(join(tmpdir(), "ci-kit-verify-cli-")), env = {}, input, writeSummary = () => {} } = {}
   ) => {
     const out = [];
+    const err = [];
     const { deps } = world(input);
     try {
       const code = await runRelease({
@@ -660,10 +661,11 @@ describe("ci-kit release verify and verify-upgrade", () => {
         root,
         env,
         out: (line) => out.push(line),
+        err: (line) => err.push(line),
         writeSummary,
         remote: deps,
       });
-      return { code, text: out.join("\n") };
+      return { code, text: out.join("\n"), errText: err.join("\n") };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -760,11 +762,13 @@ describe("ci-kit release verify and verify-upgrade", () => {
   it("exits 2 without a repository or a release tag", async () => {
     const none = await run(["verify", "--tag", TAG], { env: { GITHUB_REPOSITORY: "not a repo" } });
     assert.equal(none.code, 2);
-    assert.match(none.text, /no repository/);
-    assert.ok(!none.text.includes("not a repo"));
+    // 2.0: a usage error goes to stderr, and nothing to stdout.
+    assert.equal(none.text, "");
+    assert.match(none.errText, /no repository/);
+    assert.ok(!none.errText.includes("not a repo"));
     const noTag = await run(["verify", "--repository", REPO]);
     assert.equal(noTag.code, 2);
-    assert.match(noTag.text, /no release tag/);
+    assert.match(noTag.errText, /no release tag/);
   });
 });
 

@@ -18,7 +18,7 @@ import { describe, it } from "node:test";
 import { resolveConfig } from "../../src/config-source.mjs";
 import { normalizeConfig } from "../../src/config.mjs";
 import { lintWorkflow } from "../../src/lint.mjs";
-import { CONFIG } from "../helpers.mjs";
+import { CONFIG, FIXTURE } from "../helpers.mjs";
 import { PR, fixtureRepository, judge, needsFor, plan } from "./attack.mjs";
 
 const ROOT = join(import.meta.dirname, "../..");
@@ -95,7 +95,7 @@ describe("adversarial: plan outputs", () => {
   });
 
   it("a draft profile never makes a draft pass, honest or forged (#23)", () => {
-    const raw = JSON.parse(readFileSync(join(ROOT, "test/fixtures/monorepo/.github/ci-kit.json"), "utf8"));
+    const raw = JSON.parse(readFileSync(join(FIXTURE, ".github/ci-kit.json"), "utf8"));
     const profiled = normalizeConfig({ ...raw, draft: { jobs: ["test-web"] } });
     const DRAFT = { ...PR, draft: true };
     // Every job ran and succeeded, under the honest draft plan or one that claims to be full.

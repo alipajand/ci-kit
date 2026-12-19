@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { normalizeConfig } from "../src/config.mjs";
-import { RULES, lintRepository, lintWorkflow } from "../src/lint.mjs";
+import { RULES, lintRepository, lintWorkflow, stepConfigSource } from "../src/lint.mjs";
 import {
   blockScalar,
   flowList,
@@ -27,6 +27,28 @@ const TEMPLATE = readFileSync(join(ROOT, "templates/.github/workflows/ci.yml"), 
 const TEMPLATE_CONFIG = normalizeConfig(JSON.parse(readFileSync(join(ROOT, "templates/.github/ci-kit.json"), "utf8")));
 
 const rules = (text, config = null) => lintWorkflow(".github/workflows/x.yml", text, config).map((f) => f.rule);
+
+// The template's pins name no release (`# vX.Y.Z: replace with a release commit SHA`). `pinned`
+// gives each ci-kit pin a release comment, as `ci-kit upgrade` writes it: an omitted
+// `config-source` takes that release's default (`workspace` in 1.x, `base` from 2.0.0).
+const PLACEHOLDER = "# vX.Y.Z: replace with a release commit SHA";
+const pinned = (text, tag) => {
+  assert.ok(text.includes(PLACEHOLDER));
+  return text.replaceAll(PLACEHOLDER, `# ${tag}`);
+};
+// That comment is a claim, not evidence (#138): only a known release's commit says which release
+// runs. `own` writes the template's ci-kit pins as `$/<name>`, this repository's own action, which
+// is ci-kit only in ci-kit's own repository: elsewhere a wrapper of that name may run any release,
+// so it is no evidence either (#138 final review). V190 and V130 are the commits v1.9.0's and v1.3.0's signed tags
+// name: v1.9.0's default is `workspace`, and v1.3.0 has no `config-source` input.
+const own = (text) => {
+  assert.ok(text.includes(PLACEHOLDER));
+  return text.replace(/alipajand\/ci-kit\/([a-z-]+)@0{40} # vX\.Y\.Z: replace with a release commit SHA/g, "$/$1");
+};
+const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
+const V130 = "6522385e29306252a8c6cf22b91a38eadf976a70";
+const atCommit = (text, sha, comment) => text.replaceAll(`@${"0".repeat(40)} ${PLACEHOLDER}`, `@${sha} # ${comment}`);
+const UNKNOWN_PIN = /its pin is no release ci-kit knows by its commit/;
 
 const GOOD = `name: x
 on:
@@ -824,9 +846,53 @@ describe("plan wiring", () => {
   });
 
   it("requires the plan and result steps to read the config from the same source", () => {
+    // An omitted input takes the default of the release the step is pinned to (#44): `base` from
+    // 2.0.0, the same source as `base` written out; `workspace` on a 1.x pin; and unknown on a
+    // pin that names no release, which is a finding, never a pass.
+    const RESULT_SOURCE = "          config-source: base\n          needs:";
+    const PLAN_SOURCE =
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n";
+    const at = (tag, from, to) =>
+      lintWorkflow("t.yml", pinned(TEMPLATE, tag).replace(from, to), TEMPLATE_CONFIG).map(
+        (f) => `${f.rule}: ${f.message}`
+      );
+    // A `# v2.0.0` comment on a commit that is no release ci-kit knows doesn't say the step reads the
+    // base, and neither does a local `$/<name>`, which may wrap any release: unknown, a finding.
+    const ownAt = (from, to) =>
+      lintWorkflow("t.yml", own(TEMPLATE).replace(from, to), TEMPLATE_CONFIG).map((f) => `${f.rule}: ${f.message}`);
+    for (const local of [ownAt(RESULT_SOURCE, "          needs:"), ownAt(PLAN_SOURCE, "")]) {
+      assert.equal(local.length, 1, local.join("\n"));
+      assert.match(
+        local[0],
+        /^config-source: This (plan|result) step gives no `config-source`, and its pin is no release/
+      );
+    }
+    for (const [tag, from, to] of [
+      ["v2.0.0", RESULT_SOURCE, "          needs:"],
+      ["v2.1.3", PLAN_SOURCE, ""],
+    ]) {
+      const claimed = at(tag, from, to);
+      assert.equal(claimed.length, 1, claimed.join("\n"));
+      assert.match(
+        claimed[0],
+        /^config-source: This (plan|result) step gives no `config-source`, and its pin is no release/
+      );
+    }
+    const onOne = at("v1.9.0", RESULT_SOURCE, "          needs:");
+    assert.equal(onOne.length, 2, onOne.join("\n"));
     assert.match(
-      broken("          config-source: base\n          needs:", "          needs:").join(),
+      onOne.join(),
+      /workspace-config: This result step gives no `config-source` and is pinned to a 1\.x release/
+    );
+    assert.match(
+      onOne.join(),
       /config-source: The plan step reads the config from `base` and the result step from `workspace`/
+    );
+    const unnamed = broken(RESULT_SOURCE, "          needs:");
+    assert.equal(unnamed.length, 1, unnamed.join("\n"));
+    assert.match(
+      unnamed[0],
+      /^config-source: This result step gives no `config-source`, and its pin is no release ci-kit knows/
     );
     assert.match(
       broken(
@@ -836,9 +902,13 @@ describe("plan wiring", () => {
       /config-source: .*from `base` and the result step from `workspace`/
     );
     assert.match(
+      broken(PLAN_SOURCE, "").join(),
+      /^config-source: This plan step gives no `config-source`, and its pin is no release ci-kit knows/
+    );
+    assert.match(
       broken(
         "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
-        ""
+        "          config-source: workspace\n"
       ).join(),
       /config-source: The plan step reads the config from `workspace` and the result step from `base`/
     );
@@ -847,15 +917,14 @@ describe("plan wiring", () => {
       '          config-source: "base" # quoted\n          needs:'
     );
     assert.deepEqual(quoted, []);
-    // A `config-source:` line inside another input's value isn't the input.
-    const hidden = broken(
+    // A `config-source:` line inside another input's value isn't the input: the step omits it,
+    // so it reads its release's default, which a local action doesn't say.
+    const hidden = ownAt(
       "          config-source: base\n          needs:",
-      "          note: |\n            config-source: base\n          needs:"
+      "          note: |\n            config-source: workspace\n          needs:"
     );
-    assert.match(
-      hidden.join(),
-      /config-source: The plan step reads the config from `base` and the result step from `workspace`/
-    );
+    assert.equal(hidden.length, 1, hidden.join("\n"));
+    assert.match(hidden[0], /^config-source: This result step gives no `config-source`, and its pin is no release/);
     // The runner trims an input, so a padded value reads as the same source.
     const padded = broken(
       "          config-source: base\n          needs:",
@@ -865,15 +934,33 @@ describe("plan wiring", () => {
   });
 
   it("reads config-source from every ci-kit result step in the job, not the first alone", () => {
-    const second = (input) =>
+    const second = (
+      input,
+      tag = "vX.Y.Z",
+      uses = `alipajand/ci-kit/result@0000000000000000000000000000000000000000 # ${tag}`
+    ) =>
       broken(
         "          plan-evidence: recompute\n",
         "          plan-evidence: recompute\n\n      - name: Judge again\n" +
-          "        uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z\n" +
+          `        uses: ${uses}\n` +
           `        with:\n${input}          needs: \${{ toJSON(needs) }}\n`
       ).filter((f) => f.startsWith("config-source:"));
     assert.deepEqual(second("          config-source: base\n"), []);
-    const workspace = second("");
+    assert.match(second("", null, "$/result").join(), UNKNOWN_PIN, "a local action may wrap any release");
+    assert.deepEqual(second("          config-source: base\n", null, "$/result"), [], "its input written out is read");
+    assert.match(second("", "v2.0.0").join(), UNKNOWN_PIN, "a # v2.0.0 comment is no evidence of 2.0");
+    assert.match(second("").join(), UNKNOWN_PIN);
+    assert.match(
+      second("", null, `alipajand/ci-kit/result@${V190} # v2.0.0`).join(),
+      /This result step reads the config from `workspace`, and the job's first result step/,
+      "v1.9.0's commit runs v1.9.0, whose default is the workspace, whatever its comment says"
+    );
+    assert.match(
+      second("", "v1.9.0").join(),
+      /This result step reads the config from `workspace`, and the job's first result step/,
+      "an omitted input on a 1.x pin reads the workspace, 1.x's default"
+    );
+    const workspace = second("          config-source: workspace\n");
     assert.equal(workspace.length, 2, workspace.join("\n"));
     assert.match(workspace.join(), /The plan step reads the config from `base` and the result step from `workspace`/);
     assert.match(
@@ -881,6 +968,351 @@ describe("plan wiring", () => {
       /This result step reads the config from `workspace`, and the job's first result step/
     );
     assert.match(second("          config-source: *anchor\n").join(), /can't read the result step's `config-source`/);
+  });
+
+  it("reports config-source: workspace on a plan or result step, on the input's line (workspace-config, #44)", () => {
+    const opted = (text) => lintWorkflow("t.yml", text, TEMPLATE_CONFIG).filter((f) => f.rule === "workspace-config");
+    assert.deepEqual(opted(TEMPLATE), []);
+    const both = TEMPLATE.replaceAll("          config-source: base\n", "          config-source: workspace\n");
+    const found = opted(both);
+    assert.equal(found.length, 2, JSON.stringify(found));
+    const lines = both.split("\n");
+    for (const f of found) {
+      assert.match(lines[f.line - 1], /^\s+config-source: workspace$/);
+      assert.match(f.message, /This (plan|result) step sets `config-source: workspace`/);
+      assert.match(f.message, /# ci-kit-ignore: workspace-config <reason>/);
+    }
+    assert.deepEqual(
+      found.map((f) => f.message.split(" ")[1]),
+      ["plan", "result"]
+    );
+    // Both read the same source, so the comparison has nothing to say.
+    assert.deepEqual(
+      lintWorkflow("t.yml", both, TEMPLATE_CONFIG).filter((f) => f.rule === "config-source"),
+      []
+    );
+    // An ignore comment on the input's line keeps a deliberate opt-out, and only that rule.
+    const kept = both.replaceAll(
+      "          config-source: workspace\n",
+      "          config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow\n"
+    );
+    assert.deepEqual(lintWorkflow("t.yml", kept, TEMPLATE_CONFIG), []);
+    const mixed = TEMPLATE.replace(
+      "          config-source: base\n          needs:",
+      "          config-source: workspace # ci-kit-ignore: workspace-config reviewed\n          needs:"
+    );
+    assert.deepEqual(
+      lintWorkflow("t.yml", mixed, TEMPLATE_CONFIG).map((f) => f.rule),
+      ["config-source"],
+      "the ignore keeps the opt-out, not the mismatch"
+    );
+    // A quoted or block-scalar workspace is the same input; one ci-kit can't read isn't reported here.
+    assert.equal(opted(TEMPLATE.replace("config-source: base", 'config-source: "workspace"')).length, 1);
+    assert.equal(opted(TEMPLATE.replace("config-source: base", "config-source: >-\n            workspace")).length, 1);
+    assert.deepEqual(opted(TEMPLATE.replace("config-source: base", "config-source: *source")), []);
+    assert.ok(RULES["workspace-config"].includes("config-source: workspace"));
+  });
+
+  it("never reads a config-source it can't see as the default: unread is a finding (#138 review)", () => {
+    // Each is YAML the runner reads as `config-source: workspace` (or decides at run time), in a
+    // form this reader doesn't decode. Read as absent, it would take the default, `base`, and pass.
+    const all = (text) => lintWorkflow("t.yml", text, TEMPLATE_CONFIG).map((f) => `${f.rule}: ${f.message}`);
+    const INPUT = "          config-source: base\n";
+    const unread = /^config-source: ci-kit can't read the (plan|result) step's `config-source` with certainty/;
+    for (const [what, to] of [
+      ["a space before the colon", "          config-source : workspace\n"],
+      ["an expression", "          config-source: ${{ vars.CONFIG_SOURCE }}\n"],
+      [
+        "an expression that picks workspace",
+        "          config-source: ${{ github.event_name == 'pull_request' && 'workspace' || 'base' }}\n",
+      ],
+    ]) {
+      const found = all(TEMPLATE.replaceAll(INPUT, to));
+      assert.equal(found.length, 2, `${what}: ${found.join("\n")}`);
+      for (const f of found) assert.match(f, unread, what);
+    }
+    // A flow mapping for the whole `with:`, on the plan step alone: the result step still says
+    // `base`, and the plan step is unread, not taken for `base` too.
+    const PLAN_WITH =
+      "        with:\n          # Read .github/ci-kit.json from the pull request's base commit, so a pull request can't\n" +
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n";
+    assert.ok(TEMPLATE.includes(PLAN_WITH));
+    const flow = all(TEMPLATE.replace(PLAN_WITH, "        with: { config-source: workspace }\n"));
+    assert.equal(flow.length, 1, flow.join("\n"));
+    assert.match(flow[0], /^config-source: ci-kit can't read the plan step's `config-source` with certainty/);
+    // `with :` hides every input of the step the same way.
+    const spaced = all(TEMPLATE.replace(PLAN_WITH, "        with :\n          config-source: workspace\n"));
+    assert.ok(
+      spaced.some((f) => /^config-source: ci-kit can't read the plan step's `config-source`/.test(f)),
+      spaced.join("\n")
+    );
+    // A quoted key with an escape is one the reader decodes: the input, reported as the opt-out.
+    const escaped = all(TEMPLATE.replaceAll(INPUT, '          "config-\\x73ource": workspace\n'));
+    assert.equal(escaped.length, 2, escaped.join("\n"));
+    for (const f of escaped) assert.match(f, /^workspace-config: This (plan|result) step sets/);
+    // Controls: the same reader passes the template, and reads an empty `with: {}` as no inputs.
+    assert.deepEqual(all(TEMPLATE), []);
+    const empty = all(TEMPLATE.replace(PLAN_WITH, "        with: {}\n").replace(INPUT, ""));
+    assert.equal(empty.length, 2, empty.join("\n"));
+    for (const f of empty)
+      assert.match(f, /^config-source: This (plan|result) step gives no `config-source`, and its pin is no release/);
+  });
+
+  it("takes an omitted config-source from the pin's release, not from this ci-kit's default (#138 review)", () => {
+    const opted = (text) => lintWorkflow("t.yml", text, TEMPLATE_CONFIG).filter((f) => f.rule === "workspace-config");
+    const omitted = TEMPLATE.replaceAll("          config-source: base\n", "");
+    // A 1.x action's default is `workspace`: the 2.0 lint must not report that workflow as reading the base.
+    const one = opted(pinned(omitted, "v1.9.0"));
+    assert.equal(one.length, 2, JSON.stringify(one));
+    for (const f of one) {
+      assert.match(f.message, /gives no `config-source` and is pinned to a 1\.x release, whose default is `workspace`/);
+      assert.match(f.message, /Set `config-source: base` on it, or move the pin to 2\.0 or later/);
+    }
+    // A local `$/<name>` is this repository's own action, which may wrap any release: unknown.
+    const local = lintWorkflow("t.yml", own(omitted), TEMPLATE_CONFIG);
+    assert.deepEqual(
+      local.map((f) => f.rule),
+      ["config-source", "config-source"],
+      JSON.stringify(local)
+    );
+    // A comment that names 2.0 is a claim, not evidence: unknown, a finding, never a pass.
+    const claimed = lintWorkflow("t.yml", pinned(omitted, "v2.0.0"), TEMPLATE_CONFIG);
+    assert.deepEqual(
+      claimed.map((f) => f.rule),
+      ["config-source", "config-source"],
+      JSON.stringify(claimed)
+    );
+    for (const f of claimed) assert.match(f.message, UNKNOWN_PIN);
+    // v1.9.0's own commit with a v2.0.0 comment runs v1.9.0: the pull request's own config.
+    const misled = opted(atCommit(omitted, V190, "v2.0.0"));
+    assert.equal(misled.length, 2, JSON.stringify(misled));
+    for (const f of misled) assert.match(f.message, /pinned to a 1\.x release, whose default is `workspace`/);
+    // A version tag as the ref is a claim too, and a tag can be moved: one that names 1.x is
+    // reported, and one that names 2 is unknown, not `base`.
+    const SHA = "@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA";
+    assert.equal(opted(omitted.replaceAll(SHA, "@v1")).length, 2);
+    assert.equal(opted(omitted.replaceAll(SHA, "@v1.9.0")).length, 2);
+    assert.deepEqual(opted(omitted.replaceAll(SHA, "@v2")), []);
+    const tagged = lintWorkflow("t.yml", omitted.replaceAll(SHA, "@v2.0.0"), TEMPLATE_CONFIG).filter(
+      (f) => f.rule === "config-source"
+    );
+    assert.equal(tagged.length, 2, JSON.stringify(tagged));
+    for (const f of tagged) assert.match(f.message, UNKNOWN_PIN);
+    const unnamed = lintWorkflow("t.yml", omitted, TEMPLATE_CONFIG).map((f) => f.rule);
+    assert.deepEqual(unnamed, ["config-source", "config-source"], "no release named: unknown, a finding, never a pass");
+    // The input written out decides on a release that has it: `base` on a 1.x pin reads the base,
+    // on v1.9.0's commit as on a commit ci-kit doesn't know.
+    assert.deepEqual(lintWorkflow("t.yml", pinned(TEMPLATE, "v1.9.0"), TEMPLATE_CONFIG), []);
+    assert.deepEqual(lintWorkflow("t.yml", atCommit(TEMPLATE, V190, "v1.9.0"), TEMPLATE_CONFIG), []);
+    assert.deepEqual(lintWorkflow("t.yml", pinned(TEMPLATE, "v2.0.0"), TEMPLATE_CONFIG), []);
+    // v1.3.0 has no such input, so `base` on its commit reads the pull request's own config, even
+    // under a comment that names a later release. No comment clears a known release.
+    for (const comment of ["v1.9.0", "v2.0.0", "v1.3.0"]) {
+      const old = opted(atCommit(TEMPLATE, V130, comment));
+      assert.equal(old.length, 2, `${comment}: ${JSON.stringify(old)}`);
+      for (const f of old) assert.match(f.message, /pinned to a release before 1\.4\.0/, comment);
+    }
+    // A known release decides over a comment that claims an older one: v1.9.0's commit has the input.
+    assert.deepEqual(lintWorkflow("t.yml", atCommit(TEMPLATE, V190, "v1.3.0"), TEMPLATE_CONFIG), []);
+    // Upper-case hex is no commit's own SHA, so it's no evidence: the claim of 1.3.0 stands.
+    assert.equal(opted(atCommit(TEMPLATE, V190.toUpperCase(), "v1.3.0")).length, 2);
+  });
+
+  it("reads a step as the runner does: name case, YAML null, an old pin, a step it can't read (#138 second review)", () => {
+    const SHA = "0000000000000000000000000000000000000000";
+    const found = (step) =>
+      lintWorkflow(
+        "other.yml",
+        `${GOOD}\n  replan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n${step}`,
+        null
+      )
+        .filter((f) => f.rule === "workspace-config")
+        .map((f) => f.message);
+    const step = (uses, inputs) => `      - uses: ${uses}\n        with:\n${inputs}          token: x\n`;
+    const sets = /^This result step sets `config-source: workspace`/;
+    const unsure = /^ci-kit can't tell which config this result step reads/;
+    const RESULT = `alipajand/ci-kit/result@${SHA}`;
+
+    // GitHub reads an input's name whatever its case: `Config-Source` is the input.
+    for (const name of ["Config-Source", "CONFIG-SOURCE", "config-Source"]) {
+      const cased = found(step(`${RESULT} # v2.0.0`, `          ${name}: workspace\n`));
+      assert.equal(cased.length, 1, name);
+      assert.match(cased[0], sets, name);
+    }
+    // Two keys that name it: which one the action gets isn't this reader's to say.
+    const twice = found(
+      step(`${RESULT} # v2.0.0`, "          config-source: base\n          Config-Source: workspace\n")
+    );
+    assert.match(twice[0], unsure);
+    // And a repository's name whatever its case: `alipajand/CI-Kit/result` is ci-kit's action.
+    const repository = found(step(`alipajand/CI-Kit/result@${SHA} # v2.0.0`, "          config-source: workspace\n"));
+    assert.match(repository[0], sets);
+    assert.match(found(step(`AliPajand/Ci-Kit/result@${SHA} # v1.9.0`, ""))[0], /pinned to a 1\.x release/);
+
+    // A YAML null gives the action no value, so the release's default applies.
+    for (const written of ["~", "null", "Null", "NULL", "~ # nothing", ""]) {
+      const one = found(step(`${RESULT} # v1.9.0`, `          config-source: ${written}\n`));
+      assert.equal(one.length, 1, written);
+      assert.match(one[0], /gives no `config-source` and is pinned to a 1\.x release/, written);
+      assert.match(found(step("$/result", `          config-source: ${written}\n`))[0], unsure, written);
+      assert.match(found(step(`${RESULT} # v2.0.0`, `          config-source: ${written}\n`))[0], unsure, written);
+    }
+    // A value the action doesn't know isn't `base`: the action refuses it, and lint says it can't tell.
+    for (const written of ["Workspace", "BASE", "head", "'null'"]) {
+      assert.match(found(step(`${RESULT} # v2.0.0`, `          config-source: ${written}\n`))[0], unsure, written);
+    }
+
+    // `config-source` came with 1.4.0. An older release ignores it and reads the pull request's config.
+    for (const tag of ["v1.3.2", "v1.0.0"]) {
+      for (const inputs of ["          config-source: base\n", ""]) {
+        const old = found(step(`${RESULT} # ${tag}`, inputs));
+        assert.equal(old.length, 1, tag);
+        assert.match(old[0], /pinned to a release before 1\.4\.0, which has no `config-source` input/, tag);
+      }
+    }
+    assert.match(found(step("alipajand/ci-kit/result@v1.3", "          config-source: base\n"))[0], /before 1\.4\.0/);
+    assert.deepEqual(found(step(`${RESULT} # v1.4.0`, "          config-source: base\n")), []);
+    assert.deepEqual(found(step("alipajand/ci-kit/result@v1", "          config-source: base\n")), []);
+
+    // A comment that names two releases doesn't say which one runs.
+    for (const comment of ["# pinned before v2.0.0: v1.9.0", "# ci-kit-ignore: pinned-uses off v2.0.0, runs v1.9.0"]) {
+      assert.match(found(step(`${RESULT} ${comment}`, ""))[0], unsure, comment);
+    }
+    assert.match(found(step(`${RESULT} # v1.9.0 (was v1.9.0)`, ""))[0], /pinned to a 1\.x release/);
+
+    // A quoted value that runs past its line puts text where a key would stand.
+    const runOn = found(
+      step(
+        `${RESULT} # v2.0.0`,
+        '          config-source: workspace\n          needs: "a\n          config-source: base\n          "\n'
+      )
+    );
+    assert.match(runOn[0], unsure);
+
+    // A step this reader can't attribute its `uses:` to still runs: never silence.
+    const bareDash = found(
+      `      -\n        uses: ${RESULT} # v1.9.0\n        with:\n          config-source: workspace\n`
+    );
+    assert.equal(bareDash.length, 1, JSON.stringify(bareDash));
+    assert.match(bareDash[0], unsure);
+    const longName = found(
+      `      - name: "CI\n          result"\n        uses: ${RESULT} # v1.9.0\n        with:\n          config-source: workspace\n`
+    );
+    assert.equal(longName.length, 1, JSON.stringify(longName));
+    assert.match(longName[0], unsure);
+    const flowStep = found(`      - { uses: "${RESULT}", with: { config-source: workspace } }\n`);
+    assert.equal(flowStep.length, 1, JSON.stringify(flowStep));
+    assert.match(flowStep[0], unsure);
+    // Controls: the plain forms of the same steps.
+    assert.match(found(step(`${RESULT} # v1.9.0`, "          config-source: workspace\n"))[0], sets);
+    assert.match(found(step("$/result", ""))[0], unsure);
+    assert.deepEqual(found(step("$/result", "          config-source: base\n")), []);
+    assert.match(found(step(`${RESULT} # v2.0.0`, ""))[0], unsure);
+    assert.deepEqual(found(`      - { uses: "actions/checkout@${SHA}" }\n`), []);
+  });
+
+  it("never reads config-source through a composite action or a called reusable workflow (#138)", () => {
+    const all = (text) => lintWorkflow("t.yml", text, TEMPLATE_CONFIG);
+    // The judge in a local composite action: lint can't see its step, its pin or its input.
+    const composite = TEMPLATE.replace(/uses: alipajand\/ci-kit\/result@[^\n]*/, "uses: ./.github/actions/judge");
+    assert.notEqual(composite, TEMPLATE);
+    const hidden = all(composite);
+    assert.deepEqual(
+      hidden.map((f) => f.rule),
+      ["result-job"],
+      JSON.stringify(hidden)
+    );
+    assert.match(hidden[0].message, /has no ci-kit result step of its own/);
+    assert.equal(stepConfigSource(composite, "result", "result"), null);
+    // The judge in a called reusable workflow, as the whole result job.
+    const called = TEMPLATE.replace(
+      /\n  result:\n[\s\S]*$/,
+      "\n  result:\n    if: always()\n    needs: [changes, build, agents, test-api, test-web, migrations]\n" +
+        `    uses: alipajand/ci-kit/.github/workflows/judge.yml@${V190} # v2.0.0\n`
+    );
+    assert.ok(all(called).some((f) => f.rule === "result-job" && /no ci-kit result step of its own/.test(f.message)));
+    // The plan job as a called reusable workflow: its plan step isn't seen, and nothing reads as `base`.
+    const plan = /\n  changes:\n[\s\S]*?\n(?=  build:\n)/.exec(TEMPLATE)[0];
+    const reusable = TEMPLATE.replace(plan, `\n  changes:\n    uses: ./.github/workflows/plan.yml\n`);
+    assert.ok(all(reusable).some((f) => f.rule === "plan-isolation"));
+    assert.ok(all(reusable).some((f) => f.rule === "plan-job"));
+    assert.equal(stepConfigSource(reusable, "changes", "plan"), null);
+    // Control: the template's own result step.
+    assert.deepEqual(all(TEMPLATE), []);
+  });
+
+  it("reports a plan or result step it can't read in the configured jobs too (#138 second review)", () => {
+    const all = (text) => lintWorkflow("t.yml", text, TEMPLATE_CONFIG).map((f) => `${f.rule}: ${f.message}`);
+    const USES = "        uses: alipajand/ci-kit/result@";
+    assert.ok(TEMPLATE.includes(`      - name: Check every job against the plan\n${USES}`));
+    const bare = all(TEMPLATE.replace(`      - name: Check every job against the plan\n${USES}`, `      -\n${USES}`));
+    assert.ok(
+      bare.some((f) => /^config-source: ci-kit can't read this result step \(its `uses:` isn't a plain key/.test(f)),
+      bare.join("\n")
+    );
+    const cased = all(TEMPLATE.replaceAll("          config-source: base\n", "          Config-Source: workspace\n"));
+    assert.equal(
+      cased.filter((f) => /^workspace-config: This (plan|result) step sets/.test(f)).length,
+      2,
+      cased.join("\n")
+    );
+    const old = all(pinned(TEMPLATE, "v1.3.2"));
+    assert.equal(old.filter((f) => /^workspace-config: .*before 1\.4\.0/.test(f)).length, 2, old.join("\n"));
+  });
+
+  it("reports the opt-out on any ci-kit plan or result step, in any job of any workflow (#138 review)", () => {
+    const opted = (text, config) =>
+      lintWorkflow("other.yml", text, config).filter((f) => f.rule === "workspace-config");
+    const other = (uses, input) =>
+      `${GOOD}\n  replan:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n` +
+      `      - uses: ${uses}\n        with:\n${input}          token: x\n`;
+    const SHA = "0000000000000000000000000000000000000000";
+    for (const name of ["plan", "result"]) {
+      // A workflow the config doesn't name, with no config at all.
+      const set = opted(
+        other(`alipajand/ci-kit/${name}@${SHA} # v2.0.0`, "          config-source: workspace\n"),
+        null
+      );
+      assert.equal(set.length, 1, JSON.stringify(set));
+      assert.match(set[0].message, new RegExp(`This ${name} step sets \`config-source: workspace\``));
+      const one = opted(other(`alipajand/ci-kit/${name}@${SHA} # v1.9.0`, ""), null);
+      assert.match(one[0].message, /pinned to a 1\.x release/);
+      const unread = opted(
+        other(`alipajand/ci-kit/${name}@${SHA} # v2.0.0`, "          config-source: ${{ vars.X }}\n"),
+        null
+      );
+      assert.match(unread[0].message, /ci-kit can't tell which config this (plan|result) step reads/);
+      const unnamed = opted(other(`alipajand/ci-kit/${name}@${SHA}`, ""), null);
+      assert.match(unnamed[0].message, /ci-kit can't tell which config this (plan|result) step reads/);
+      assert.match(
+        opted(other(`alipajand/ci-kit/${name}@${SHA} # v2.0.0`, ""), null)[0].message,
+        /ci-kit can't tell which config this (plan|result) step reads.*its pin is no release ci-kit knows/
+      );
+      assert.match(
+        opted(other(`alipajand/ci-kit/${name}@${V190} # v2.0.0`, ""), null)[0].message,
+        /pinned to a 1\.x release/
+      );
+      assert.deepEqual(opted(other(`alipajand/ci-kit/${name}@${SHA}`, "          config-source: base\n"), null), []);
+      // ci-kit's own action by path, `./<name>` or `$/<name>`, is this repository's own action: a
+      // wrapper of that name may run any release, so an omitted input is unknown (#138 final review).
+      for (const local of [`./${name}`, `$/${name}`]) {
+        assert.match(
+          opted(other(local, ""), null)[0].message,
+          /ci-kit can't tell which config this (plan|result) step reads/
+        );
+        assert.deepEqual(opted(other(local, "          config-source: base\n"), null), []);
+      }
+      // A local action that only ends in the name isn't ci-kit's.
+      assert.deepEqual(opted(other(`./tools/${name}`, "          config-source: workspace\n"), null), []);
+    }
+    // Another job of the planned workflow: reported there too, once.
+    const extra = TEMPLATE.replace(
+      "\njobs:\n",
+      `\njobs:\n  replan:\n    name: Replan\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n` +
+        `      - uses: alipajand/ci-kit/plan@${SHA} # v2.0.0\n        with:\n          config-source: workspace\n`
+    );
+    assert.notEqual(extra, TEMPLATE);
+    assert.equal(opted(extra, TEMPLATE_CONFIG).length, 1);
   });
 
   it("reads config-source from ci-kit's plan step, not a local action whose path ends in plan", () => {
@@ -1314,6 +1746,18 @@ describe("repositories", () => {
       join(dir, ".github/ci-kit.json"),
       JSON.stringify({ jobs: { t: { paths: ["x"] } }, lint: { ignore: { timeout: [".github/workflows/a.yml"] } } })
     );
+    // 2.0 refuses a config without a version (#44): lint reports it as a config that doesn't load.
+    const legacy = lintRepository(dir);
+    assert.deepEqual(legacy.map((f) => f.rule).sort(), ["config", "timeout"]);
+    assert.match(legacy.find((f) => f.rule === "config").message, /version is required: .*ci-kit migrate/);
+    writeFileSync(
+      join(dir, ".github/ci-kit.json"),
+      JSON.stringify({
+        version: 1,
+        jobs: { t: { paths: ["x"] } },
+        lint: { ignore: { timeout: [".github/workflows/a.yml"] } },
+      })
+    );
     const found = lintRepository(dir);
     assert.deepEqual(
       found.map((f) => f.rule),
@@ -1387,9 +1831,40 @@ describe("merge-queue rule", () => {
       /doesn't trigger on `merge_group`/
     );
     assert.deepEqual(findings(untriggered, TEMPLATE_CONFIG), [], "without the key, no trigger is needed");
-    const fromCheckout = TEMPLATE.replace(
+    // On a pin that is no release ci-kit knows by its commit, a local action included, an omitted
+    // input's default isn't known, whatever its comment claims, and on a 1.x pin it is the checkout.
+    const omitted = TEMPLATE.replace(
       "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
       ""
+    );
+    assert.match(
+      findings(own(omitted), queue)
+        .map((f) => f.message)
+        .join(),
+      /its pin is no release ci-kit knows by its commit/
+    );
+    assert.deepEqual(findings(TEMPLATE, queue), [], "the input written out: nothing to report");
+    assert.match(
+      findings(pinned(omitted, "v2.0.0"), queue)
+        .map((f) => f.message)
+        .join(),
+      /its pin is no release ci-kit knows by its commit .* set `config-source: base` on the plan and result steps/
+    );
+    assert.match(
+      findings(omitted, queue)
+        .map((f) => f.message)
+        .join(),
+      /its pin is no release ci-kit knows by its commit/
+    );
+    assert.match(
+      findings(pinned(omitted, "v1.9.0"), queue)
+        .map((f) => f.message)
+        .join(),
+      /set `config-source: base` on the plan and result steps/
+    );
+    const fromCheckout = TEMPLATE.replace(
+      "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n",
+      "          config-source: workspace\n"
     );
     const found = findings(fromCheckout, queue);
     assert.equal(found.length, 1);

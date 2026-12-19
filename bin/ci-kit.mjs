@@ -4,9 +4,9 @@
  * prefer a pinned checkout of ci-kit over `uses:`.
  *
  *   ci-kit lint   [--root <dir>] [--config <path>] [--json]
- *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source workspace|base]
+ *   ci-kit plan   [--root <dir>] [--config <path>] [--config-source base|workspace]
  *                                                           (reads the Actions environment)
- *   ci-kit result [--root <dir>] [--config <path>] [--config-source workspace|base] [--sha <sha>]
+ *   ci-kit result [--root <dir>] [--config <path>] [--config-source base|workspace] [--sha <sha>]
  *                 [--plan-evidence off|verify|recompute] [--plan-authenticity off|api]
  *                 [--bootstrap allow|require-inventory] [--run-evidence off|write] [--run-evidence-path <file>] [--json]
  *                                                           (NEEDS='${{ toJSON(needs) }}')
@@ -70,6 +70,7 @@ import {
   runVerify,
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
+import { DEFAULT_CONFIG_SOURCE } from "../src/config-source.mjs";
 import { CLI_USAGE, EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDiff } from "../src/diff.mjs";
 import { runDiagnose } from "../src/diagnose.mjs";
@@ -205,10 +206,14 @@ async function main(argv) {
     // Before the shared options below: the MCP server parses its own, strictly (src/cli.mjs).
     case "mcp":
       return runMcp({ argv: args, root: process.cwd() });
+    // And so does release, whose usage errors go to stderr with exit 2 (2.0): parsed below, a
+    // valueless --root would be an ::error on stdout with exit 1 before release saw it.
+    case "release":
+      return runRelease({ argv: args, root: process.cwd() });
   }
   const root = resolve(arg(args, "root", process.cwd()));
   const configPath = arg(args, "config", DEFAULT_CONFIG_PATH);
-  const configSource = arg(args, "config-source", "workspace");
+  const configSource = arg(args, "config-source", DEFAULT_CONFIG_SOURCE);
   const token = process.env.GITHUB_TOKEN ?? "";
   switch (command) {
     case "lint":
@@ -243,8 +248,6 @@ async function main(argv) {
         token,
         json: args.includes("--json"),
       });
-    case "release":
-      return runRelease({ argv: args, root: process.cwd() });
     case "discover":
       return runDiscover({ root, json: args.includes("--json") });
     case "verify":

@@ -3,13 +3,14 @@
 import { resolve } from "node:path";
 import { runLint, runMergeConflict, runPlan, runPolicyStep, runResult, runVerify } from "./commands.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
+import { DEFAULT_CONFIG_SOURCE } from "./config-source.mjs";
 import { errorText, escapeData, eventPayload, input, presentInput } from "./github.mjs";
 
 export function runAction(command) {
   const root = resolve(process.env.GITHUB_WORKSPACE || process.cwd());
   const configPath = input("config", DEFAULT_CONFIG_PATH);
   const token = input("token", process.env.GITHUB_TOKEN ?? "");
-  const configSource = input("config-source", "workspace");
+  const configSource = input("config-source", DEFAULT_CONFIG_SOURCE);
   const run = async () => {
     switch (command) {
       case "plan":

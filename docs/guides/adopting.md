@@ -11,6 +11,7 @@ Put this in `.github/ci-kit.json`. `test` is a planned job: it runs when a chang
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "jobs": {
@@ -62,7 +63,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: base
 
@@ -75,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
       - run: npm ci && npm run build
 
   test:
@@ -99,7 +100,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
@@ -137,8 +138,7 @@ ci-kit validate
 
 <!-- doctest: output -->
 ```text
-validate: .github/ci-kit.json is valid (legacy version 1, no version key).
-validate: This ci-kit config has no "version" key, so it is read as legacy version 1. ci-kit 2.0 is planned to require it (#44): add "version": 1 once ci-kit validate shows no warnings. Nothing else changes in 1.x.
+validate: .github/ci-kit.json is valid (version 1).
 ```
 
 ## 4. What the plan decides

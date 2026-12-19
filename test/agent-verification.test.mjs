@@ -282,6 +282,7 @@ describe("agent verification: CodeRabbit's review (#128)", () => {
     // A root Go module, noImpact matching only dot files, and no job mapping docs/**: a real
     // docs/a.txt is placed by nothing (ownersOf gives a root component no file), so the plan is full.
     const config = normalizeConfig({
+      version: 1,
       workflow: ".github/workflows/ci.yml",
       noImpact: [".*"],
       jobs: { test: { paths: ["src/**"] } },
@@ -308,6 +309,7 @@ describe("agent verification: CodeRabbit's review (#128)", () => {
       deps: i === 0 ? [] : [`p${i - 1}`],
     }));
     const config = normalizeConfig({
+      version: 1,
       workflow: ".github/workflows/ci.yml",
       jobs: { test: { paths: ["packages/**"] } },
     });
@@ -344,6 +346,7 @@ describe("agent verification: CodeRabbit's review (#128)", () => {
   it("raises a central .NET package manifest to the security-remediation floor, mapped or not", () => {
     // A job maps the file, so no unplaced-file fallback can make the plan full on its own.
     const config = normalizeConfig({
+      version: 1,
       workflow: ".github/workflows/ci.yml",
       jobs: { dotnet: { paths: ["Directory.Packages.props", "src/**"] } },
     });

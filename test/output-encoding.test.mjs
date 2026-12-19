@@ -17,7 +17,6 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { LEGACY_CONFIG_NOTICE } from "../src/config.mjs";
 import { changesOf, parseEvidence } from "../src/evidence.mjs";
 import { run } from "./cli.mjs";
 import { outputFileText, plainText } from "../src/encode.mjs";
@@ -148,16 +147,6 @@ const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 const OWN_COMMANDS = [
   { name: "warning", data: /^"remerge" is disabled since ci-kit / },
-  // The fixture's config has no version key: the 1.x deprecation notice (#44), word for word,
-  // with the sentence config-source base adds, for these runs' config path.
-  {
-    name: "notice",
-    data: new RegExp(
-      `^${escape(LEGACY_CONFIG_NOTICE)}(${escape(
-        ` The plan reads the base's copy of .github/ci-kit.json, so "version" added by this change applies once it's merged.`
-      )})?$`
-    ),
-  },
   {
     name: "warning",
     data: /^Couldn't tell whether the pull request conflicts \(not a pull request\); planning as usual\.$/,

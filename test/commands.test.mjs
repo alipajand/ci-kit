@@ -50,13 +50,25 @@ describe("commands", () => {
       env: { GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: "develop" },
     });
     assert.equal(push.outputs.mode, "full");
-    writeFileSync(join(root, ".github/ci-kit.json"), "{}");
-    const broken = run("plan", root, { payload: pr(base, head), env: { GITHUB_EVENT_NAME: "pull_request" } });
+    writeFileSync(join(root, ".github/ci-kit.json"), '{"version":1}');
+    const broken = run("plan", root, {
+      payload: pr(base, head),
+      env: { GITHUB_EVENT_NAME: "pull_request" },
+      args: ["--config-source", "workspace"],
+    });
     assert.equal(broken.status, 1);
     assert.match(broken.stdout, /::error::ci-kit config: jobs must be an object/);
+    // A config without version, which 2.0 refuses (#44): the plan fails, so every job runs.
+    writeFileSync(join(root, ".github/ci-kit.json"), '{"jobs":{"t":{"paths":["**"]}}}');
+    const legacy = run("plan", root, {
+      payload: { before: base, after: head },
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_REF_NAME: "develop" },
+    });
+    assert.equal(legacy.status, 1);
+    assert.match(legacy.stdout, /::error::ci-kit config: version is required: .*ci-kit migrate adds it/);
   });
 
-  it("plans and judges from the base's config with --config-source base (#14)", () => {
+  it("plans and judges from the base's config by default, and with --config-source base (#14, #44)", () => {
     // The bypass: the pull request changes apps/api, narrows test-api away and marks its own
     // config as having no impact, all in .github/ci-kit.json.
     const raw = JSON.parse(readFileSync(join(FIXTURE, ".github/ci-kit.json"), "utf8"));
@@ -68,18 +80,28 @@ describe("commands", () => {
     });
     const payload = pr(base, head);
     const env = { GITHUB_EVENT_NAME: "pull_request" };
-    const base_ = ["--config-source", "base"];
+    const workspace = ["--config-source", "workspace"];
 
-    // With the checkout's config, the pull request plans test-api away and CI result passes.
-    const own = run("plan", root, { payload, env });
+    // With the checkout's config (the workspace opt-out), the pull request plans test-api away and
+    // CI result passes.
+    const own = run("plan", root, { payload, env, args: workspace });
     assert.equal(own.outputs.mode, "impact");
     assert.equal(JSON.parse(own.outputs.jobs)["test-api"], false);
     assert.equal(
-      run("result", root, { payload, env: { ...env, NEEDS: JSON.stringify(needsFor(own.outputs)) } }).status,
+      run("result", root, {
+        payload,
+        env: { ...env, NEEDS: JSON.stringify(needsFor(own.outputs)) },
+        args: workspace,
+      }).status,
       0
     );
 
-    // With the base's config, test-api is planned, and CI result fails until it has run.
+    // With the base's config, the default since 2.0.0, test-api is planned, and CI result fails
+    // until it has run. --config-source base reads the same.
+    const explicit = run("plan", root, { payload, env, args: ["--config-source", "base"] });
+    assert.equal(explicit.status, 0, explicit.stdout);
+    assert.equal(JSON.parse(explicit.outputs.jobs)["test-api"], true);
+    const base_ = [];
     const trusted = run("plan", root, { payload, env, args: base_ });
     assert.equal(trusted.status, 0, trusted.stdout);
     assert.match(
@@ -102,6 +124,40 @@ describe("commands", () => {
     });
     assert.equal(ran.status, 0, ran.stdout);
     assert.match(ran.stdout, /^Config: \.github\/ci-kit\.json from the base commit/m);
+  });
+
+  it("with no config-source, fails closed on a base without a config or with one it can't read (#44)", () => {
+    const config = readFileSync(join(FIXTURE, ".github/ci-kit.json"), "utf8");
+    const env = { GITHUB_EVENT_NAME: "pull_request" };
+    // No config on the base: the adoption pull request plans every job, whatever its own config says.
+    const adopting = pullRequestCheckout(
+      { "docs/guide.md": "# Guide\n", ".github/ci-kit.json": config },
+      { notOnBase: [".github/ci-kit.json"] }
+    );
+    const bootstrap = run("plan", adopting.root, { payload: pr(adopting.base, adopting.head), env });
+    assert.equal(bootstrap.status, 0, bootstrap.stdout);
+    assert.equal(bootstrap.outputs.mode, "full");
+    assert.ok(Object.values(JSON.parse(bootstrap.outputs.jobs)).every(Boolean));
+    // A base config that doesn't load (not JSON, or 1.x's without version) fails the plan, so
+    // every job runs, and CI result fails: the pull request's own valid config changes nothing.
+    const { version, ...legacy } = JSON.parse(config);
+    assert.equal(version, 1);
+    for (const [text, message] of [
+      ["{", /is not valid JSON/],
+      [JSON.stringify(legacy), /version is required: .*ci-kit migrate adds it/],
+    ]) {
+      const checkout = pullRequestCheckout(
+        { "docs/guide.md": "# Guide\n", ".github/ci-kit.json": config },
+        { onBase: { ".github/ci-kit.json": text } }
+      );
+      const payload = pr(checkout.base, checkout.head);
+      const plan = run("plan", checkout.root, { payload, env });
+      assert.equal(plan.status, 1, plan.stdout);
+      assert.match(plan.stdout, message);
+      assert.equal(plan.outputs.jobs, undefined, "no plan: every job runs");
+      const judged = run("result", checkout.root, { payload, env: { ...env, NEEDS: JSON.stringify({}) } });
+      assert.equal(judged.status, 1, judged.stdout);
+    }
   });
 
   it("bootstraps with --config-source base when the base has no config: every job runs and must succeed", () => {
@@ -176,14 +232,21 @@ describe("commands", () => {
     };
     const payload = { pull_request: { number: 7, draft: false, base: { ref: "develop" } } };
     const env = { GITHUB_EVENT_NAME: "pull_request", NEEDS: JSON.stringify(needs) };
-    assert.equal(run("result", FIXTURE, { payload, env }).status, 0);
+    // The fixture is a checkout, not a pull request's clone: the workspace opt-out reads its config.
+    const args = ["--config-source", "workspace"];
+    assert.equal(run("result", FIXTURE, { payload, env, args }).status, 0);
     const failed = run("result", FIXTURE, {
       payload,
       env: { ...env, NEEDS: JSON.stringify({ ...needs, worker: { result: "failure" } }) },
+      args,
     });
     assert.equal(failed.status, 1);
     assert.match(failed.stdout, /^FAIL worker: failure/m);
-    assert.equal(run("result", FIXTURE, { payload, env: { ...env, NEEDS: "nope" } }).status, 1);
+    assert.equal(run("result", FIXTURE, { payload, env: { ...env, NEEDS: "nope" }, args }).status, 1);
+    // By default it reads the base's config, and a payload without the base commit fails closed.
+    const unknown = run("result", FIXTURE, { payload, env });
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stdout, /config-source base needs the pull request's base commit/);
   });
 
   it("reports no conflict outside a pull request, and lint findings with annotations", () => {

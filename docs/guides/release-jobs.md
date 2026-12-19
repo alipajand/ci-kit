@@ -9,6 +9,7 @@ Every sample here runs in CI (`test/docs.test.mjs`): the config is loaded by `sr
 <!-- doctest: config -->
 ```json
 {
+  "version": 1,
   "workflow": ".github/workflows/ci.yml",
   "fullBranches": ["main"],
   "jobs": { "test": { "paths": ["src/**", "test/**"] } },
@@ -64,7 +65,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: base
 
@@ -122,7 +123,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}

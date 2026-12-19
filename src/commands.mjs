@@ -8,16 +8,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { PLAN_AUTHENTICITY, authenticityProblems, producerProblem } from "./authenticity.mjs";
-import {
-  DEFAULT_CONFIG_PATH,
-  LEGACY_CONFIG_NOTICE,
-  isLegacyConfig,
-  knownJobs,
-  loadConfig,
-  repositoryPath,
-  workflowPath,
-} from "./config.mjs";
-import { describeSource, resolveConfig } from "./config-source.mjs";
+import { DEFAULT_CONFIG_PATH, knownJobs, loadConfig, repositoryPath, workflowPath } from "./config.mjs";
+import { DEFAULT_CONFIG_SOURCE, describeSource, resolveConfig } from "./config-source.mjs";
 import { diagnoseRun, diagnosesMarkdown, diagnosesWithin } from "./diagnose.mjs";
 import { discoverRepository } from "./discover.mjs";
 import { commandData, jsonText, markdownText, plainText, workflowCommand } from "./encode.mjs";
@@ -305,7 +297,7 @@ export async function computePlan({
 export async function runPlan({
   root,
   configPath,
-  configSource = "workspace",
+  configSource = DEFAULT_CONFIG_SOURCE,
   token,
   payload,
   env = process.env,
@@ -343,15 +335,6 @@ export async function runPlan({
           "The plan uses the base's copy, but once this merges, a plan, result or lint that reads the checkout fails on it."
       )
     );
-  }
-  if (isLegacyConfig(config)) {
-    // The 1.x deprecation notice (#44): a notice, never a failure, and the plan is unchanged.
-    // Read from the base, the notice is about the base's copy: a change adding "version" applies once merged.
-    const where =
-      source.origin === "base"
-        ? ` The plan reads the base's copy of ${source.path}, so "version" added by this change applies once it's merged.`
-        : "";
-    log(workflowCommand("notice", `${LEGACY_CONFIG_NOTICE}${where}`));
   }
   if (config.remerge) {
     // GHSA-6w26-j475-gv7x: an earlier passing run doesn't verify the merge candidate, so the key
@@ -595,7 +578,7 @@ export async function runResult({
   diagnose = diagnoseRun,
   root,
   configPath,
-  configSource = "workspace",
+  configSource = DEFAULT_CONFIG_SOURCE,
   token,
   needsJson,
   sha,
@@ -1077,7 +1060,8 @@ export async function runPolicyStep({
  * - `verify-upgrade --from <sha> --to <sha>`: upgrade provenance, read-only.
  *
  * Exits 0 when every check passes, 1 when one fails, 3 when none failed but some couldn't be
- * verified, and 2 on a usage error. Nothing here creates a tag, a ref, a release, an asset or a
+ * verified, and 2 on a usage error, whose message and synopsis go to `err` (stderr) as the onboarding
+ * commands' do; 1.x printed them to stdout. Nothing here creates a tag, a ref, a release, an asset or a
  * commit, pushes or publishes. In Actions it writes an `::error::` line per failure, a
  * `::warning::` line per check it couldn't verify, and the table to the job summary. `checks` and
  * `remote` inject the local and remote dependencies for tests.
@@ -1087,14 +1071,15 @@ export async function runRelease({
   root: defaultRoot,
   env = process.env,
   out = log,
+  err = (line) => process.stderr.write(`${line}\n`),
   writeSummary = summary,
   checks = {},
   remote,
 }) {
   const { command, options, error } = parseReleaseArgs(argv);
   const usage = (message) => {
-    out(`ci-kit release: ${message}`);
-    out(RELEASE_USAGE);
+    err(`ci-kit release: ${message}`);
+    err(RELEASE_USAGE);
     return 2;
   };
   if (error) return usage(error);
