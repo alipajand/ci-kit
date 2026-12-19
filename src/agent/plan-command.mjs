@@ -18,7 +18,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
 import { jsonText } from "../cli.mjs";
 import { parseConfig } from "../config.mjs";
-import { isPlainBranch, pathAtCommit } from "../github.mjs";
+import { isPlainBranch } from "../github.mjs";
 import { changeGraph } from "../explain.mjs";
 import { verifierImplementation } from "../implementation.mjs";
 import { CODEOWNERS_PATHS, ownersFor } from "../settings.mjs";
@@ -34,7 +34,7 @@ import {
   recomputationFor,
   requiredOf,
 } from "./contribution.mjs";
-import { actorOf, appMappingOf, baseOf, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
+import { actorOf, appMappingOf, baseOf, listAtCommit, objectsBetween, protectionOf, resultJobOf } from "./context.mjs";
 import { classifyIdentity } from "./classify.mjs";
 import { loadGrantsHistory } from "./history.mjs";
 import { UNESTABLISHED, headCheck, nameWitness } from "./replay.mjs";
@@ -221,16 +221,14 @@ export async function derive({ repository, task, root, env, readers, loadGrants,
   }
   const floor = kindOf(task.kind)?.floor ?? "full";
   // The kind's envelope sources at the base: test directories, adapter roots, config directories.
-  // One that can't be resolved adds nothing, so its kind's paths stay outside the envelope.
+  // One read as empty adds nothing, so its kind's paths stay outside the envelope; one that can't
+  // be read is unknown. The listing ignores the caller's GIT_* variables, as on every path (#27).
   const envelope = resolveEnvelopeSources({
     kind: task.kind,
     config,
     graph: config && !graphUnknown ? graph : null,
     graphUnknown: unknown,
-    listFiles: () => {
-      if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
-      return pathAtCommit(root, commit, "").files;
-    },
+    listFiles: () => listAtCommit(root, commit),
   });
   notes.push(...envelope.notes);
   const envelopeSources = envelope.sources;
