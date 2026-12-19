@@ -21,6 +21,7 @@ The config's schema is closed: a ci-kit that doesn't know a key rejects the conf
 | 1.6.0 | `workspaceDependencies`, `crossEcosystemEdges` | Declared edges between components, and edges derived between ecosystems |
 | 1.6.0 | `draft` | A draft profile: the only jobs that run on a draft pull request. CI result still fails every draft |
 | 1.8.0 | `.github/ci-kit-agents.json` | The agent grants file read by `ci-kit agent` and the agent governance checks ([AI agents](agents.md)) |
+| 1.9.0 | `migrationDirectories`, `adrDirectory` | The `database-migration` and `adr` kinds' path envelopes for `ci-kit agent` ([AI agents](agents.md)) |
 
 The [README](../../README.md#configuration) has each key's default and meaning, and [CHANGELOG.md](../../CHANGELOG.md) has each release's known limitations. A ci-kit older than the release in the table rejects that key.
 
