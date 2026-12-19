@@ -1011,7 +1011,9 @@ describe("the read-only git runner", () => {
     const calls = [];
     const git = readOnlyGit(tmpdir(), { run: (cmd, args) => (calls.push([cmd, ...args]), { status: 0, stdout: "x" }) });
     assert.deepEqual(git(["config", "--get", "user.signingkey"]), { status: 0, stdout: "x" });
-    assert.deepEqual(calls, [["git", "--no-replace-objects", "config", "--get", "user.signingkey"]]);
+    assert.deepEqual(calls, [
+      ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "config", "--get", "user.signingkey"],
+    ]);
     for (const args of [
       ["config", "user.signingkey", "x"],
       ["config", "--get"],

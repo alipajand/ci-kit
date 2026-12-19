@@ -176,6 +176,15 @@ export async function publishChecks({ repository, claim, dir, root, from, env = 
   const baseReasons = [];
   let baseUnknown = false;
   if (c !== null) {
+    // The base is the default branch the grants are read from, as agent plan --check requires: a
+    // contract based on another branch would carry that branch's commits into the pull request
+    // while the change is read only from its tip (v1.9.0 audit).
+    if (typeof governed?.ref === "string") {
+      if (governed.ref !== c.base.ref) baseReasons.push("stale: the contract's base isn't the default branch now");
+    } else {
+      baseReasons.push("which branch the grants govern can't be read");
+      baseUnknown = true;
+    }
     let tip;
     try {
       tip = await readers.grants.branchTip(repository, c.base.ref);
