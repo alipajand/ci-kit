@@ -258,7 +258,7 @@ With `--contract <contract.json>`, which needs `--json`, the document's `contrac
 
 ## MCP server
 
-`ci-kit mcp` (unreleased, for 1.9.0, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) serves the read-only commands above, and `discover`, `explain`, `policy check`, `diagnose` and `verify-evidence`, as Model Context Protocol tools over stdio, so an agent from any provider can ask ci-kit the same questions without a shell. A client starts it as a subprocess in the repository it should read; the [CLI reference](../CLI.md#mcp-server) has a client configuration, the tool table and every rule.
+`ci-kit mcp` (unreleased, for 1.9.0, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) serves two of the commands above, `agent plan` and `agent plan --check` (the tools `agent_plan` and `agent_plan_check`; `agent authorize`, `agent check` and `agent findings import` aren't tools), and `discover`, `explain`, `policy check`, `diagnose` and `verify-evidence`, as Model Context Protocol tools over stdio, so an agent from any provider can ask ci-kit the same questions without a shell. A client starts it as a subprocess in the repository it should read; the [CLI reference](../CLI.md#mcp-server) has a client configuration, the tool table and every rule.
 
 One message per line, JSON-RPC 2.0. A session starts with `initialize`, whose answer names the server's version (left out below). A call to the reserved mutation tool is refused, since this version serves none and no flag enables one, and a path that leaves the repository is a tool error:
 

@@ -92,7 +92,7 @@ job test-report: runs (affected workspace(s) report)
 
 ## What ci-kit can't read, it doesn't guess
 
-A file no component, workspace input or job path claims plans `full`: every job runs. So does a manifest an adapter can't read completely, such as a Dockerfile instruction ci-kit doesn't know. A pull request can add impact but never remove it: on a pull request the plan reads each adapter's graph at the base and at the head, and uses the owners and dependents from both.
+A file no component, workspace input or job path claims plans `full`: every job runs. So does a manifest an adapter can't read completely, such as a Dockerfile instruction ci-kit doesn't know, when the change reaches it: a changed file in its directory, or a change that affects any component of its ecosystem, since the unknown component's dependencies aren't known either. A change elsewhere plans as usual ([ECOSYSTEMS.md](../ECOSYSTEMS.md)). A pull request can add impact but never remove it: on a pull request the plan reads each adapter's graph at the base and at the head, and uses the owners and dependents from both.
 
 <!-- doctest: run -->
 ```bash
