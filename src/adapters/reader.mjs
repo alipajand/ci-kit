@@ -314,21 +314,24 @@ export const readCheckoutFile = (root, path, options) => checkoutReader(root, op
  * fails the plan instead of reading as an empty tree. A blob larger than `maxBytes` throws before
  * it is read: `GIT_READ_BYTES` (src/github.mjs) by default, the base's limit, and
  * `MAX_MANIFEST_BYTES` for the head the actions read from its commit, the checkout reader's.
+ * With `isolated`, every git read runs in `isolatedGitEnv()` (src/github.mjs): the agent commands'
+ * reads of the trusted base (#27).
  */
-export function commitReader(root, sha, { maxBytes } = {}) {
-  listTreeDirs(root, sha, "");
+export function commitReader(root, sha, { maxBytes, isolated = false } = {}) {
+  const options = { isolated };
+  listTreeDirs(root, sha, "", options);
   // A commit doesn't change: each directory's links are listed once, for read and listLinks.
   const linkCache = new Map();
   const links = (dir) => {
     if (!linkCache.has(dir)) {
-      linkCache.set(dir, listTreeLinks(root, sha, dir).sort(compare));
+      linkCache.set(dir, listTreeLinks(root, sha, dir, options).sort(compare));
     }
     return linkCache.get(dir);
   };
   const dirCache = new Map();
   const dirs = (dir) => {
     if (!dirCache.has(dir)) {
-      dirCache.set(dir, listTreeDirs(root, sha, dir).sort(compare));
+      dirCache.set(dir, listTreeDirs(root, sha, dir, options).sort(compare));
     }
     return dirCache.get(dir);
   };
@@ -346,7 +349,7 @@ export function commitReader(root, sha, { maxBytes } = {}) {
     for (let at = 0; at < segments.length; at++) {
       const parent = segments.slice(0, at).join("/");
       if (!dirs(parent).includes(segments[at])) {
-        if (listTreeSubmodules(root, sha, parent).includes(segments[at])) {
+        if (listTreeSubmodules(root, sha, parent, options).includes(segments[at])) {
           submodules.add(segments.slice(0, at + 1).join("/"));
         }
         return;
@@ -361,19 +364,19 @@ export function commitReader(root, sha, { maxBytes } = {}) {
     return false;
   };
   return {
-    read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path, { maxBytes }) : null),
+    read: (path) => (found(path, false) ? readBlobAtCommit(root, sha, path, { maxBytes, isolated }) : null),
     listDirs: (dir) => {
       if (!found(dir, true)) {
         return [];
       }
-      for (const name of listTreeSubmodules(root, sha, dir)) {
+      for (const name of listTreeSubmodules(root, sha, dir, options)) {
         submodules.add(dir ? `${dir}/${name}` : name);
       }
       return [...dirs(dir)];
     },
     /** The submodules met so far, by a listing or on a path asked for, sorted. */
     submodules: () => [...submodules].sort(compare),
-    listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir).sort(compare) : []),
+    listFiles: (dir) => (found(dir, true) ? listTreeFiles(root, sha, dir, options).sort(compare) : []),
     listLinks: (dir) => (found(dir, true) ? [...links(dir)] : []),
   };
 }

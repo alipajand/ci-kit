@@ -4,6 +4,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -519,26 +520,62 @@ export function changedFilesBetween(root, base, head, { threeDot = false } = {})
 export const GIT_READ_BYTES = 16 * 1024 * 1024;
 
 /**
+ * The environment of an isolated git read: the caller's, less every `GIT_*` variable (none can
+ * move the repository, its objects or its config), with no lazy fetch of an object a partial clone
+ * lacks (that object is unknown, not read) and no prompt. The agent commands read the trusted base
+ * this way (src/agent/context.mjs, #27); the planner doesn't, so a partial clone it plans from
+ * still fetches what it reads.
+ */
+export const isolatedGitEnv = (env = process.env) => ({
+  ...Object.fromEntries(Object.entries(env).filter(([name]) => !/^GIT_/i.test(name))),
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_TERMINAL_PROMPT: "0",
+});
+
+/**
  * Runs a read-only git command. An answer larger than `GIT_READ_BYTES` sets `error` (ENOBUFS) but
  * can still leave `status` 0, so any `error` reads as a failed status: the limit is the same on
- * every run, and no caller takes an answer past it.
+ * every run, and no caller takes an answer past it. `isolated` runs it in `isolatedGitEnv()`.
  */
-const gitRead = (root, args) => {
+const gitRead = (root, args, { isolated = false, encoding = "utf8" } = {}) => {
   const result = spawnSync("git", [...GIT, ...args], {
     cwd: root,
-    encoding: "utf8",
+    encoding,
     maxBuffer: GIT_READ_BYTES,
     stdio: ["ignore", "pipe", "ignore"],
+    ...(isolated ? { env: isolatedGitEnv() } : {}),
   });
   return result.error ? { ...result, status: null } : result;
 };
 
+/**
+ * The text of blob `oid`, held to its id: git checks a tree or a commit it parses against its id,
+ * but hands back a blob's bytes unchecked, so an object store that holds other bytes under the id
+ * (another `GIT_OBJECT_DIRECTORY`, a forged loose object) would be read as the committed file
+ * (#27). A mismatch throws, like a failed read. Decoded as UTF-8, as before.
+ */
+function readBlob(root, oid, path, sha, options) {
+  const blob = gitRead(root, ["cat-file", "blob", oid], { ...options, encoding: "buffer" });
+  if (blob.status !== 0 || !Buffer.isBuffer(blob.stdout)) {
+    throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
+  }
+  const bytes = blob.stdout;
+  const id = createHash(oid.length === 64 ? "sha256" : "sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+  if (id !== oid) {
+    throw new Error(`${path} at ${sha.slice(0, 9)} doesn't match its blob id`);
+  }
+  return bytes.toString("utf8");
+}
+
 /** Throws unless `sha` is a full commit SHA the clone holds. */
-function requireCommit(root, sha) {
+function requireCommit(root, sha, options = {}) {
   if (!COMMIT_SHA.test(sha ?? "")) {
     throw new Error("refusing a commit that isn't a full SHA");
   }
-  if (gitRead(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
+  if (gitRead(root, ["cat-file", "-e", `${sha}^{commit}`], options).status !== 0) {
     throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone`);
   }
 }
@@ -547,8 +584,8 @@ function requireCommit(root, sha) {
  * The names of the directories directly under `dir` ("" for the root) at commit `sha`, or an
  * empty list when there is no such directory. Throws when the clone doesn't hold the commit.
  */
-export function listTreeDirs(root, sha, dir) {
-  return listTree(root, sha, dir)
+export function listTreeDirs(root, sha, dir, options = {}) {
+  return listTree(root, sha, dir, options)
     .filter((entry) => entry.type === "tree")
     .map((entry) => entry.name);
 }
@@ -557,28 +594,29 @@ export function listTreeDirs(root, sha, dir) {
  * The names of the regular files directly in `dir` at commit `sha` (no symbolic links or
  * submodules), or [] when the commit has no such directory.
  */
-export function listTreeFiles(root, sha, dir) {
-  return listTree(root, sha, dir)
+export function listTreeFiles(root, sha, dir, options = {}) {
+  return listTree(root, sha, dir, options)
     .filter((entry) => entry.type === "blob" && (entry.mode === "100644" || entry.mode === "100755"))
     .map((entry) => entry.name);
 }
 
 /** The names of the submodules directly in `dir` at commit `sha`, or [] when there is no such directory. */
-export function listTreeSubmodules(root, sha, dir) {
-  return listTree(root, sha, dir)
+export function listTreeSubmodules(root, sha, dir, options = {}) {
+  return listTree(root, sha, dir, options)
     .filter((entry) => entry.type === "commit")
     .map((entry) => entry.name);
 }
 
 /** The names of the symbolic links directly in `dir` at commit `sha`, or [] when there is no such directory. */
-export function listTreeLinks(root, sha, dir) {
-  return listTree(root, sha, dir)
+export function listTreeLinks(root, sha, dir, options = {}) {
+  return listTree(root, sha, dir, options)
     .filter((entry) => entry.mode === "120000")
     .map((entry) => entry.name);
 }
 
-function listTree(root, sha, given) {
-  requireCommit(root, sha);
+/** `options.isolated`: every git read runs in `isolatedGitEnv()`. */
+function listTree(root, sha, given, options = {}) {
+  requireCommit(root, sha, options);
   // git names a tree entry without a leading `./` or a trailing `/`, so the directory is compared
   // in that form: `./apps` is `apps`, as `sha:./apps` was (#140 review). A path above the root throws.
   const normal = posix.normalize(given || ".").replace(/\/+$/, "");
@@ -590,7 +628,7 @@ function listTree(root, sha, given) {
   if (dir) {
     // Absent only when its parent tree, read whole, has no entry for it: a tree object the clone
     // lacks (a partial clone whose fetch failed) throws instead of listing as empty (#140 review).
-    const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", dir]);
+    const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", dir], options);
     if (entry.status !== 0) {
       throw new Error(`git couldn't list ${dir} at ${sha.slice(0, 9)}`);
     }
@@ -598,7 +636,7 @@ function listTree(root, sha, given) {
       return [];
     }
   }
-  const listed = gitRead(root, ["ls-tree", "-z", tree]);
+  const listed = gitRead(root, ["ls-tree", "-z", tree], options);
   if (listed.status !== 0) {
     throw new Error(`git couldn't list ${dir || "the root"} at ${sha.slice(0, 9)}`);
   }
@@ -654,13 +692,15 @@ const notAFile = (message) => Object.assign(new Error(message), { notAFile: true
  * The text of `path` at commit `sha`, or null when the commit has no such file. A symbolic link
  * (mode 120000) or a submodule there throws: its blob is a target path, not the file's text (#106,
  * P5). With `maxBytes` (below `GIT_READ_BYTES`), a blob larger than that throws before it is read.
+ * The blob is held to its id (`readBlob`). With `isolated`, every git read runs in `isolatedGitEnv()`.
  */
-export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } = {}) {
-  requireCommit(root, sha);
+export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES, isolated = false } = {}) {
+  const options = { isolated };
+  requireCommit(root, sha, options);
   // The tree entry decides first, whether or not its object is in the clone: absent only when the
   // lookup succeeds and lists nothing, so a submodule whose commit isn't fetched is refused, not
   // read as no file (#133 review). Literal: a leading ":" or a "*" isn't pathspec magic.
-  const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path]);
+  const entry = gitRead(root, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path], options);
   if (entry.status !== 0) {
     throw new Error(`git couldn't read the tree of ${sha.slice(0, 9)}`);
   }
@@ -679,7 +719,7 @@ export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } 
     throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
   }
   if (maxBytes < GIT_READ_BYTES) {
-    const size = gitRead(root, ["cat-file", "-s", oid]);
+    const size = gitRead(root, ["cat-file", "-s", oid], options);
     const bytes = size.status === 0 && /^\d+\n?$/.test(size.stdout) ? Number(size.stdout) : NaN;
     if (!Number.isSafeInteger(bytes)) {
       throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
@@ -688,11 +728,7 @@ export function readBlobAtCommit(root, sha, path, { maxBytes = GIT_READ_BYTES } 
       throw new Error(`${path} is larger than ${maxBytes} bytes`);
     }
   }
-  const blob = gitRead(root, ["cat-file", "blob", oid]);
-  if (blob.status !== 0) {
-    throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
-  }
-  return blob.stdout;
+  return readBlob(root, oid, path, sha, options);
 }
 
 /**
@@ -732,11 +768,7 @@ export async function readFileAtCommit({ root, sha, path, repository, token }) {
     if (!/^[0-9a-f]{40,64}$/.test(oid ?? "")) {
       throw new Error(`git listed ${path} at ${sha.slice(0, 9)} in an unexpected form`);
     }
-    const blob = git("cat-file", "blob", oid);
-    if (blob.status !== 0) {
-      throw new Error(`git couldn't read ${path} at ${sha.slice(0, 9)}`);
-    }
-    return { text: blob.stdout, via: "git", blob: oid };
+    return { text: readBlob(root, oid, path, sha), via: "git", blob: oid };
   }
   if (!repository) {
     throw new Error(`commit ${sha.slice(0, 9)} isn't in the clone, and there is no repository to ask the API`);

@@ -37,6 +37,7 @@ import {
   apiUser,
   GIT,
   isPlainBranch,
+  isolatedGitEnv,
   isPlainPath,
   listPages,
   readFileViaApi,
@@ -442,9 +443,10 @@ export async function baseOf(reader, repository, commit, requested) {
  * `base.config`, read through the API at `commit` and held to its blob id; the component graph and
  * the file listing are read from the clone at `commit` itself, never the head or the working tree,
  * so a branch that edits its config or adds a directory can't widen its own envelope. The listing
- * goes through `listAtCommit`, with no caller's `GIT_*` variable and no lazy fetch. The graph goes
- * through src/github.mjs's readers (`--no-replace-objects`, which pass the caller's environment:
- * #27), and git, not ci-kit, checks the trees it reads against their ids. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
+ * goes through `listAtCommit` and the graph through src/github.mjs's readers with `isolated`, so
+ * neither sees a caller's `GIT_*` variable or fetches a missing object lazily (#27): the two agree
+ * on what the clone holds. git checks the trees it reads against their ids, and ci-kit checks each
+ * blob it reads (`readBlob`, src/github.mjs). A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
  * listing the clone can't give at `commit` (a clone that doesn't hold it), and an incomplete graph
  * make the source `unknown`, which denies that kind's mutations as `context-unknown`.
  *
@@ -477,7 +479,7 @@ export function envelopeAtBase({ clone, commit, base, kind }) {
   if (config !== null) {
     try {
       if (!COMMIT.test(commit ?? "")) throw new Error("the base commit isn't known");
-      ({ graph, unknown: graphUnknown } = changeGraph(clone, config, commit, commit));
+      ({ graph, unknown: graphUnknown } = changeGraph(clone, config, commit, commit, { isolated: true }));
     } catch (error) {
       notes.push(`the clone can't read the base's graph at ${commit} (${error.message})`);
       graph = null;
@@ -583,11 +585,7 @@ function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined
   // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
   // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
   // A partial clone never fetches a missing object either: that object is unknown, not read.
-  const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name))),
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_TERMINAL_PROMPT: "0",
-  };
+  const env = isolatedGitEnv();
   try {
     return execFileSync("git", [...GIT, "-c", "diff.ignoreSubmodules=none", "-C", root, ...args], {
       env,
