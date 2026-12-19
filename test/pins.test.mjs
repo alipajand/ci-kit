@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { knownRelease, releaseCommits, releaseOf } from "../src/pins.mjs";
+import {
+  knownRelease,
+  OWN_TAG,
+  OWN_VERSION,
+  pinnedRelease,
+  releaseCommits,
+  releaseOf,
+  releaseTagOf,
+} from "../src/pins.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -24,7 +32,7 @@ const tagged = (tag) => {
 describe("release commits", () => {
   it("lists each release once, by its full lowercase commit SHA", () => {
     const table = releaseCommits();
-    assert.ok(table.length >= 14, "every release from v1.0.0 to v1.9.0");
+    assert.ok(table.length >= 15, "every release from v1.0.0 to v2.0.0");
     assert.equal(new Set(table.map(([, tag]) => tag)).size, table.length, "one commit per release");
     for (const [sha, tag] of table) {
       assert.match(sha, /^[0-9a-f]{40}$/, tag);
@@ -35,6 +43,12 @@ describe("release commits", () => {
       tag: "v1.9.0",
       major: 1,
       minor: 9,
+      patch: 0,
+    });
+    assert.deepEqual(knownRelease("76e4041f227bc023c910c834f246a79e19141dfd"), {
+      tag: "v2.0.0",
+      major: 2,
+      minor: 0,
       patch: 0,
     });
   });
@@ -70,6 +84,44 @@ describe("release commits", () => {
     }
     for (const [sha, tag] of releaseCommits()) {
       assert.equal(tagged(tag), sha, tag);
+    }
+  });
+
+  it("keeps every listed release whatever this ci-kit's own version is", () => {
+    // A version bump changes OWN_TAG only. Each earlier release stays known by its commit and by
+    // its exact tag, so a 2.1.0 install still accepts a v2.0.0 or v1.x pin it accepted before.
+    const older = (tag) => {
+      const [a, b] = [releaseOf(tag), releaseOf(OWN_TAG)];
+      return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+    };
+    for (const [sha, tag] of releaseCommits()) {
+      assert.ok(older(tag) <= 0, `${tag} is no later than this ci-kit (${OWN_VERSION})`);
+      assert.deepEqual(releaseTagOf("alipajand/ci-kit", tag), { tag, ...releaseOf(tag), sha }, tag);
+      assert.deepEqual(pinnedRelease("alipajand/ci-kit", tag), pinnedRelease("alipajand/ci-kit", sha), tag);
+      assert.equal(releaseTagOf("someone/ci-kit", tag), null, `a fork's ${tag}`);
+    }
+  });
+
+  it("lists every earlier release tag the clone has", (t) => {
+    // A release ships before its commit can be listed, so the next version adds it. A version that
+    // forgot would take its predecessor's tag pins as unknown: this catches it before release.
+    const tags = (() => {
+      try {
+        return execFileSync("git", ["tag", "--list", "v*"], { cwd: ROOT, encoding: "utf8" }).split("\n");
+      } catch {
+        return [];
+      }
+    })().filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag) && tag !== OWN_TAG);
+    if (tags.length === 0) {
+      t.skip("this clone has no release tags");
+      return;
+    }
+    const listed = new Set(releaseCommits().map(([, tag]) => tag));
+    for (const tag of tags) {
+      const [a, b] = [releaseOf(tag), releaseOf(OWN_TAG)];
+      if ((a.major - b.major || a.minor - b.minor || a.patch - b.patch) < 0) {
+        assert.ok(listed.has(tag), `${tag} is in RELEASE_COMMITS`);
+      }
     }
   });
 });
