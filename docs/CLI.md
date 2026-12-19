@@ -18,8 +18,8 @@ Every `ci-kit` command, its options and its exit codes. The [README](../README.m
 | `migrate`, `upgrade` | 1.5.0 | Config version migrations, and moving the ci-kit pins to a verified release ([Onboarding commands](#onboarding-commands)) |
 | `verify-evidence` | 1.7.0 | Check saved run evidence (`ci-kit.evidence/v1`) offline against a repository and commit ([Run evidence](#run-evidence)) |
 | `agent authorize`, `check`, `plan`, `findings import` | 1.8.0 | R15 and R14's agent commands: decide one action, audit a pull request, plan a contribution, import findings ([Agent authorization](#agent-authorization)) |
-| `agent draft`, `agent publish` | Unreleased | Local drafts from a contract, each decided by R15; `publish` checks and always refuses the remote write ([Agent draft](#agent-draft)) |
-| `mcp` | Unreleased | An optional MCP server on stdin and stdout: the read-only commands as tools for any MCP client ([MCP server](#mcp-server)) |
+| `agent draft`, `agent publish` | 1.9.0 | Local drafts from a contract, each decided by R15; `publish` checks and always refuses the remote write ([Agent draft](#agent-draft)) |
+| `mcp` | 1.9.0 | An optional MCP server on stdin and stdout: the read-only commands as tools for any MCP client ([MCP server](#mcp-server)) |
 
 <!-- doctest: skip synopsis: <sha> and the bracketed options are placeholders -->
 ```bash
@@ -215,7 +215,7 @@ The `policy` action (1.7.0) runs the same check in a workflow, with the run's ow
 permissions:
   contents: read
 steps:
-  - uses: alipajand/ci-kit/policy@0000000000000000000000000000000000000000 # v1.8.0 or later: replace with the release commit SHA
+  - uses: alipajand/ci-kit/policy@0000000000000000000000000000000000000000 # v1.9.0 or later: replace with the release commit SHA
     with:
       branch: main
 ```
@@ -391,7 +391,7 @@ A malformed option, a missing file argument, `--repo` or `--sha` is a usage erro
 
 ## MCP server
 
-`ci-kit mcp` (Unreleased, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) is an optional [Model Context Protocol](https://modelcontextprotocol.io) server, so any MCP client, from any provider, can call ci-kit's read-only commands as tools. It speaks JSON-RPC 2.0 over stdio, one message per line, with Node.js built-ins only. No action imports it, and nothing in CI needs it.
+`ci-kit mcp` (1.9.0, R17, [#30](https://github.com/alipajand/ci-kit/issues/30)) is an optional [Model Context Protocol](https://modelcontextprotocol.io) server, so any MCP client, from any provider, can call ci-kit's read-only commands as tools. It speaks JSON-RPC 2.0 over stdio, one message per line, with Node.js built-ins only. No action imports it, and nothing in CI needs it.
 
 <!-- doctest: skip synopsis: the bracketed options are placeholders -->
 ```bash

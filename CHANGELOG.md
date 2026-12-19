@@ -2,7 +2,35 @@
 
 Versions follow semantic versioning. Consumers pin a release commit SHA, with the tag as a comment.
 
-## Unreleased
+## 1.9.0 (2026-12-19)
+
+A feature release: R16's local draft generation ([#29](https://github.com/alipajand/ci-kit/issues/29)) and R17's read-only MCP server ([#30](https://github.com/alipajand/ci-kit/issues/30)), both CLI only and imported by no action; contracts for all thirteen of R14's contribution kinds, with one envelope for a kind on every decision path ([#27](https://github.com/alipajand/ci-kit/issues/27)); fixes from a pre-release audit ([#151](https://github.com/alipajand/ci-kit/pull/151)); and reference documentation, generated and checked against the code ([#33](https://github.com/alipajand/ci-kit/issues/33)). It activates nothing: no ci-kit command writes for an agent, `agent publish` always refuses, the MCP server serves no mutation tool, no new check is required, and the protected verifier stays off.
+
+### Upgrading from 1.8.0
+
+1. Pin every `alipajand/ci-kit/*` action to the 1.9.0 release commit SHA, keeping `# v1.9.0` as the comment, and upgrade them together. `ci-kit upgrade --to v1.9.0` does it for the workflows in `.github/workflows` after verifying the release.
+2. No action input, output or template changes. Two config keys are new and optional: `migrationDirectories` (default `[]`) and `adrDirectory` (default `null`). Only `ci-kit agent` reads them; the plan and CI result don't. A ci-kit older than 1.9.0 rejects a config that uses them, so upgrade the pins first.
+3. If you validate `ci-kit discover --json`, `testDirectories` is a new, additive property. `ci-kit.agent-draft/v1` and `ci-kit.agent-publish/v1` are new contracts. The config schema gains the two optional keys; every other published schema is byte-identical to 1.8.0's.
+4. Optional: `ci-kit agent draft` writes local drafts from a contract, `ci-kit agent publish` checks what opening one would need and never writes, and `ci-kit mcp` serves the read-only commands to an MCP client over stdio ([docs/CLI.md](docs/CLI.md)).
+5. If you script `ci-kit agent plan` for `issue` or `review`: they now need the `comment` action, not `draft.local` (1.8.0 rejected both kinds whatever the grant).
+
+### Breaking-change assessment
+
+No action path, input, output, configuration key or command is removed or renamed. The new commands, contracts, config keys and properties are additions, so 1.9.0 is a minor release. These changes can still change an outcome of the optional agent commands, which no action imports, and each one fails more or reports more, never less:
+
+- `agent authorize`, `agent check` and pre-write revalidation resolve the `tests`, `infrastructure`, `database-migration` and `adr` envelope sources as `agent plan` does. A source that can't be read is `unknown`: `authorize` denies with `context-unknown`, and `agent check` reports `unknown` where 1.8.0 reported `deny` (`outside-kind-envelope`).
+- `infrastructure` is stricter where a component's ecosystem can't be read completely (an `ONBUILD` Docker image, for one): its envelope source is `unknown`, so such a change is refused.
+- The base config is decoded as strict UTF-8 on every agent path: a config whose bytes aren't UTF-8 leaves its sources unread.
+- `issue` and `review` contracts need `comment` on `--issue`, the action R14 gives them, where 1.8.0 rejected both kinds whatever the grant.
+- The standalone `verify-evidence` reads a pipe or `/dev/stdin` as 1.8.0 did; only the MCP server's bounded read refuses a file that isn't regular.
+
+### Known limitations
+
+- **No remote agent writes.** `agent draft` writes local files only, after R15 allows `draft.local` and `artifact.write`. `agent publish` checks what opening the draft pull request would need and always fails its `remote` check: remote publication needs A1 and A2, which stay unestablished ([docs/evidence/activity-trial/](docs/evidence/activity-trial/README.md)), and is deferred to [#147](https://github.com/alipajand/ci-kit/issues/147). Before it can be enabled, `publish` must post a body rebuilt from the contract, not the drafted file.
+- **The MCP server serves no mutation tool.** Every call to one is refused, and no flag enables one. It needs a trusted checkout: a directory replaced between a path check and the command's read isn't caught (the root itself is checked before each call), a mount point passes, and a name in another Unicode normalization is refused. Windows reserved device names in path arguments aren't refused by the path check.
+- **Envelope sources need the trusted commit in the clone.** `tests` and `infrastructure` read the clone at the commit the grants were read at; a shallow checkout (`fetch-depth: 1`) makes both `unknown`, and a treeless one makes `tests` `unknown`. Use `fetch-depth: 0`. The component graph's git reads still take the caller's environment ([#27](https://github.com/alipajand/ci-kit/issues/27)).
+- **A contract authorizes nothing.** Its digest is unkeyed: it detects an edit, and anyone can compute one. R15 decides every write again.
+- 1.8.0's limitations stand unchanged: A1 and A2 are unestablished, so history-dependent decisions are `unknown`; an App token's identity isn't established; `agent check` and the governance checks are optional and recommended; R14's level 3 to 5 evidence isn't `pass` ([#99](https://github.com/alipajand/ci-kit/issues/99)); the protected verifier and its reconstruction are off; and the npm package and Marketplace listing are prepared, not published ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
 
 ### Changes
 
