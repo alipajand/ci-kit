@@ -1,6 +1,6 @@
 # Migrating from 1.x to 2.0
 
-ci-kit 2.0.0 is unreleased. This page says what it changes for a repository that runs 1.x, and the order to move in so no pull request is left without a passing CI result ([#44](https://github.com/alipajand/ci-kit/issues/44)). [VERSIONING.md](VERSIONING.md) is the policy behind it.
+This page says what it changes for a repository that runs 1.x, and the order to move in so no pull request is left without a passing CI result ([#44](https://github.com/alipajand/ci-kit/issues/44)). [VERSIONING.md](VERSIONING.md) is the policy behind it.
 
 ## What changes
 
@@ -110,11 +110,11 @@ The configs that released 1.x versions documented without `version` are kept as 
 <!-- doctest: skip fragment: two steps of a workflow -->
 ```yaml
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
       # …
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
           needs: ${{ toJSON(needs) }}
