@@ -470,7 +470,13 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
     process.env.GIT_DIR = join(other, ".git");
     try {
       // Control: the variable is set and does move a plain git call to the other repository.
-      const seen = execFileSync("git", ["rev-list", "--all"], { cwd: c.root, encoding: "utf8" });
+      // Only the tested GIT_DIR: no other inherited GIT_* variable may move the control's git.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+      const seen = execFileSync("git", ["rev-list", "--all"], {
+        cwd: c.root,
+        encoding: "utf8",
+        env: { ...env, GIT_DIR: process.env.GIT_DIR },
+      });
       assert.ok(!seen.includes(c.M0), "GIT_DIR must point git elsewhere");
       const { sources, notes } = envelopeAtBase({ clone: c.root, commit: c.M0, base: {}, kind: "tests" });
       assert.deepEqual(sources, { "discovery.test-directories": ["test/**"] }, JSON.stringify(notes));
