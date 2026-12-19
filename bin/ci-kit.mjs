@@ -70,7 +70,7 @@ import {
   runVerify,
 } from "../src/commands.mjs";
 import { DEFAULT_CONFIG_PATH, repositoryPath } from "../src/config.mjs";
-import { EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
+import { CLI_USAGE, EXIT, contractOf, jsonText, printable } from "../src/cli.mjs";
 import { runDiff } from "../src/diff.mjs";
 import { runDiagnose } from "../src/diagnose.mjs";
 import { runDoctor } from "../src/doctor.mjs";
@@ -86,12 +86,7 @@ import { runUpgrade } from "../src/upgrade.mjs";
 import { runValidate } from "../src/validate.mjs";
 import { runVerifyEvidence } from "../src/verify-evidence.mjs";
 
-const USAGE =
-  "usage: ci-kit lint|plan|result|merge-conflict|settings|verify|verify-evidence|discover|init|generate|validate|doctor|explain|diff|diagnose|migrate|upgrade|policy|agent|mcp|release check|release verify|release verify-upgrade [--root <dir>] [--config <path>] " +
-  "[--config-source workspace|base] [--plan-evidence off|verify|recompute] [--plan-authenticity off|api] " +
-  "[--bootstrap allow|require-inventory] [--sha <sha>] [--fail] " +
-  "[--repository <owner/name>] [--branch <name>] [--check <name>] [--run-id <id>] [--check-name <name>] [--app-id <id>] " +
-  "[--approve-policy <pr> --head-sha <sha>] [--no-check] [--tag vX.Y.Z] [--only <check,...>] [--json]";
+const USAGE = CLI_USAGE;
 
 /** The value of `--name`: `fallback` when the option is absent, an error when it has no value. */
 function arg(args, name, fallback = "") {
