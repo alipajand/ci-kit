@@ -553,6 +553,38 @@ describe("the sourced kinds: an envelope source that can't be read is unknown, n
     assert.deepEqual(sources, { "discovery.test-directories": "unknown" });
     assert.ok(notes.some((note) => /can't be listed/.test(note)));
   });
+
+  // 2.0 refuses a config without version (#44), so a base config that lacks it can't name the
+  // config's directories: those sources are unknown, never an empty or a guessed envelope.
+  it("a base config without version leaves the config's directories unknown (2.0)", () => {
+    const { version, ...legacy } = CONFIG;
+    assert.equal(version, 1);
+    // The base's config as agent authorize reads it: its bytes and their blob id.
+    const baseWith = (text) => {
+      const bytes = new TextEncoder().encode(text);
+      return { configPath: ".github/ci-kit.json", config: { bytes, blob: gitBlobId(bytes) } };
+    };
+    for (const [kind, source, directory] of [
+      ["database-migration", "config.migration-directories", "db/migrations/**"],
+      ["adr", "config.adr-directory", "docs/adr/**"],
+    ]) {
+      const c = clone(KINDS[kind].inside);
+      // Control: the same base config with the key resolves the directory.
+      const versioned = envelopeAtBase({ clone: c.root, commit: c.M0, base: baseWith(CONFIG_TEXT), kind });
+      assert.deepEqual(versioned.sources, { [source]: [directory] }, JSON.stringify(versioned.notes));
+      const { sources, notes } = envelopeAtBase({
+        clone: c.root,
+        commit: c.M0,
+        base: baseWith(`${JSON.stringify(legacy, null, 2)}\n`),
+        kind,
+      });
+      assert.deepEqual(sources, { [source]: "unknown" }, JSON.stringify(notes));
+      assert.ok(
+        notes.some((note) => /the base's config can't be read: .*version is required/.test(note)),
+        JSON.stringify(notes)
+      );
+    }
+  });
 });
 
 describe("the sourced kinds: the actual changed objects are judged on every path (#27)", () => {

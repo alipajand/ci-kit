@@ -8,7 +8,7 @@ ci-kit 2.0.0 is unreleased. This page says what it changes for a repository that
 | --- | --- | --- |
 | `config-source` on `ci-kit/plan` and `ci-kit/result`, and `--config-source` in the CLI, when it is omitted | `workspace`: a pull request is planned and judged by its own `.github/ci-kit.json` | `base`: a pull request is planned and judged by its base commit's config, so a change to the config applies once it's merged |
 | `config-source: workspace`, written out | the default | an explicit opt-out that `ci-kit lint` reports (`workspace-config`) |
-| A config without `version` | read as legacy version 1, leniently in a few places | refused: the plan fails, so every job runs, and CI result fails |
+| A config without `version` | read as legacy version 1, leniently in a few places; from 1.8.0 `plan` and `validate` note that 2.0 will require the key | refused: the plan fails, so every job runs, and CI result fails |
 | `ci-kit migrate` on a config without `version` | writes nothing, and notes that the key is missing | adds `"version": 1` |
 | A `ci-kit release` usage error (an unknown subcommand or option, a malformed value, `verify` without a repository or tag) | its message and the synopsis on stdout | the same text on stderr, and nothing on stdout, as the onboarding commands print theirs; the exit code is still 2 |
 | The actions contract | `ci-kit.actions/v1` | `ci-kit.actions/v2`: the same inputs and outputs, with `config-source` defaulting to `base` ([schema](../schema/ci-kit.actions.v2.json)) |
@@ -96,6 +96,8 @@ validate: .github/ci-kit.json is valid (version 1).
 ```
 
 On a pull request, a base config without `version` fails closed like any base config that can't be read: the plan fails, so every job runs, and CI result fails. A base with no config at all is the adoption pull request, as in 1.x with `config-source: base`: every job runs and every job in `needs` must succeed ([Trusted config](../README.md#trusted-config)).
+
+The `ci-kit agent` commands read the base's config the same way. Without `version`, the config's directories (`migrationDirectories`, `adrDirectory`) are unknown, so a `database-migration` or `adr` change is never inside its kind's envelope (`context-unknown`), and `agent plan` requires every job.
 
 The configs that released 1.x versions documented without `version` are kept as they were recorded (`test/fixtures/compat/`). 2.0 refuses each one with the message above, and plans it as its release did once `ci-kit migrate` has added the key; `test/compat.test.mjs` holds both.
 

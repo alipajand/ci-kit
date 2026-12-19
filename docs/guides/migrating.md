@@ -1,6 +1,6 @@
-# Upgrading within 1.x, and preparing for 2.0
+# Upgrading within 1.x, and moving to 2.0
 
-Every 1.x release keeps the contracts in [VERSIONING.md](../VERSIONING.md): a config, workflow and set of action inputs that work on one 1.x release work on every later one, and plan the same. Security fixes are the exception: they can make a plan run more jobs, never fewer. 1.3.2 disabled `remerge` ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)), so a re-merge of a head that had passed, which planned no jobs, now runs the jobs its changes select, with no opt-in. What changes your setup is opt-in, a key or input you add when you want it. This guide lists those opt-ins by release, shows how to move a legacy config to `"version": 1`, and says what 2.0 is planned to change.
+Every 1.x release keeps the contracts in [VERSIONING.md](../VERSIONING.md): a config, workflow and set of action inputs that work on one 1.x release work on every later one, and plan the same. Security fixes are the exception: they can make a plan run more jobs, never fewer. 1.3.2 disabled `remerge` ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)), so a re-merge of a head that had passed, which planned no jobs, now runs the jobs its changes select, with no opt-in. What changes your setup is opt-in, a key or input you add when you want it. This guide lists those opt-ins by release, shows how to move a legacy config to `"version": 1`, and points to what 2.0 changes.
 
 Every sample here runs in CI (`test/docs.test.mjs`) with this checkout's `ci-kit`.
 
