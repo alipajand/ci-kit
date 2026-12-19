@@ -6,7 +6,7 @@ How ci-kit reaches its users. ci-kit is meant to ship through two more channels:
 
 | Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
 | --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.8.0` (also `result`, `merge-conflict`, `lint`, `verify`, `policy`)                                                                                                                     |
+| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v1.9.0` (also `result`, `merge-conflict`, `lint`, `verify`, `policy`)                                                                                                                     |
 | CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
 | Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
 | npm: `@alipajand/ci-kit`          | Not published        | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
@@ -76,7 +76,7 @@ The docs don't settle whether the first version of a new package can be publishe
 - The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
 - Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
 
-No version is on npm, v1.8.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-18. v1.8.0 was released on GitHub on 2026-12-14 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped (release run 49195200906: "Independent rebuild" and "Release" succeeded), as v1.5.0, v1.6.0 and v1.7.0 were released on GitHub only. Publishing any version to npm waits for the owner's separate decision; preparing 1.9.0 doesn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; v1.8.0's tag is already pushed, so that path can start only with 1.9.0 or a later release. Otherwise the owner publishes one version (v1.8.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
+No version is on npm, v1.8.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-18. v1.8.0 was released on GitHub on 2026-12-14 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped (release run 49195200906: "Independent rebuild" and "Release" succeeded), as v1.5.0, v1.6.0 and v1.7.0 were released on GitHub only. Publishing any version to npm waits for the owner's separate decision; preparing or releasing 1.9.0 doesn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; a release's tag runs the workflow once, so that path can start only with a release whose tag is pushed after the trusted publisher and `NPM_PUBLISH` are set. Otherwise the owner publishes one version (v1.8.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
@@ -96,9 +96,9 @@ Done once, before the first version is published to npm (none is; which one goes
 
 **Path A: npm lets you add it before the package exists.**
 
-Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. v1.7.0 and v1.8.0 were tagged before the npm decision, so they can reach npm only through Path B; Path A starts with 1.9.0 or a later release.
+Path A must be chosen before the release's signed tag is pushed. The release workflow runs only on a tag `push`, has no manual trigger, and pushing a tag that already exists doesn't start it again. So once a release is on GitHub without the npm job, Path A can't publish it: publish that version by hand (Path B, step 5), or start Path A with the next release. Every release tagged before the npm decision (v1.7.0 and v1.8.0 among them) can reach npm only through Path B; Path A starts with the first release tagged after it.
 
-4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed tag of the release to publish (1.9.0 or later: v1.8.0's tag is already pushed).
+4. Add it as in step 3. Within two days, set the repository variable `NPM_PUBLISH` to `true` (Settings → Secrets and variables → Actions → Variables), then push the signed tag of the release to publish (one whose tag isn't pushed yet).
 5. Approve the `npm` environment when the release workflow's "Publish to npm" job asks. If the two days pass first, delete the trusted publisher and add it again.
 
 **Path B: it needs the package to exist first.**
@@ -110,7 +110,7 @@ Path A must be chosen before the release's signed tag is pushed. The release wor
    ```bash
    npm --version   # 11.5.1 or later; upgrade npm first if it's older
    npm login --registry=https://registry.npmjs.org/
-   VERSION=1.8.0   # the version you chose to publish first, as in the INSTALL.md commands
+   VERSION=1.9.0   # the version you chose to publish first, as in the INSTALL.md commands
    npm publish "alipajand-ci-kit-$VERSION.tgz" --access public --provenance=false --ignore-scripts
    npm logout --registry=https://registry.npmjs.org/
    ```
@@ -172,7 +172,7 @@ For each ci-kit release from v1.4.0:
 
    <!-- doctest: skip owner: renders the listing from a release on GitHub -->
    ```bash
-   tag=v1.8.0
+   tag=v1.9.0
    sha="$(gh api repos/alipajand/ci-kit/commits/$tag --jq .sha)"
    gh api -H "Accept: application/vnd.github.raw" "repos/alipajand/ci-kit/contents/docs/marketplace/action.template.yml?ref=$sha" \
      | sed -e "s/CI_KIT_SHA/$sha/g" -e "s/CI_KIT_VERSION/$tag/g" > action.yml
@@ -180,7 +180,7 @@ For each ci-kit release from v1.4.0:
 
    Commit `action.yml`, plus `README.md` rendered the same way from `README.template.md`, to the listing repository. Sign the commit.
 
-5. In the listing repository, draft a release with the same tag (`v1.8.0`):
+5. In the listing repository, draft a release with the same tag (`v1.9.0`):
    - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;
    - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;
    - publish the release.

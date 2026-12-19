@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/alipajand/ci-kit/main/schema/ci-kit.agent-publish.v1.json",
   "title": "ci-kit agent publish --json, version 1",
-  "description": "Unreleased, R16. What `ci-kit agent publish` checked before it refused to open a draft's pull request. Remote publication is disabled in this release: the command reads (GET requests through src/github.mjs, and the local clone) and never writes, so ok and published are always false and the remote check always fails. It never marks a pull request ready, merges, approves, tags or releases. Additive changes stay in version 1.",
+  "description": "1.9.0, R16. What `ci-kit agent publish` checked before it refused to open a draft's pull request. Remote publication is disabled in this release: the command reads (GET requests through src/github.mjs, and the local clone) and never writes, so ok and published are always false and the remote check always fails. It never marks a pull request ready, merges, approves, tags or releases. Additive changes stay in version 1.",
   "type": "object",
   "required": [
     "version",
