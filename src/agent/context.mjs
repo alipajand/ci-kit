@@ -440,9 +440,11 @@ export async function baseOf(reader, repository, commit, requested) {
  *
  * The inputs are the trusted base's, never the head's or the working tree's: the config is
  * `base.config`, read through the API at `commit` and held to its blob id; the component graph and
- * the file listing are read from the clone at `commit` itself (git with `--no-replace-objects`,
- * objects checked by id), so a branch that edits its config or adds a directory can't widen its own
- * envelope. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
+ * the file listing are read from the clone at `commit` itself, never the head or the working tree,
+ * so a branch that edits its config or adds a directory can't widen its own envelope. The listing
+ * goes through `listAtCommit`, with no caller's `GIT_*` variable and no lazy fetch. The graph goes
+ * through src/github.mjs's readers (`--no-replace-objects`, which pass the caller's environment:
+ * #27), and git, not ci-kit, checks the trees it reads against their ids. A config that isn't there, doesn't match its blob id or doesn't parse, a graph or a
  * listing the clone can't give at `commit` (a clone that doesn't hold it), and an incomplete graph
  * make the source `unknown`, which denies that kind's mutations as `context-unknown`.
  *
