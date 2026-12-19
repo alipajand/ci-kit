@@ -6,7 +6,7 @@ Every sample here runs in CI (`test/docs.test.mjs`) with this checkout's `ci-kit
 
 ## Upgrade ci-kit first, then the config
 
-The config's schema is closed: a ci-kit that doesn't know a key rejects the config, and fails closed. So move the action pins to the new release first, then add the keys it brings. `ci-kit upgrade --to vX.Y.Z` verifies the release first, as `release verify-upgrade` does (the new pin is a release tag's commit, a newer version that descends from the old pin, and it passes every `release verify` check), and only then moves the pins; `--dry-run` shows the change. It reads GitHub, so it isn't sampled here: see the [CLI reference](../CLI.md#onboarding-commands).
+The config's schema is closed: a ci-kit that doesn't know a key rejects the config, and fails closed. So move the action pins to the new release first, then add the keys it brings. `ci-kit upgrade --to vX.Y.Z` verifies the release first, as `release verify-upgrade` does (the new pin is a release tag's commit, a newer version that descends from the old pin, and it passes every `release verify` check), and only then moves the pins, keeping a tag pin a tag; `--dry-run` shows the change. It reads GitHub, so it isn't sampled here: see the [CLI reference](../CLI.md#onboarding-commands).
 
 ## The opt-ins, by release
 
@@ -22,8 +22,9 @@ The config's schema is closed: a ci-kit that doesn't know a key rejects the conf
 | 1.6.0 | `draft` | A draft profile: the only jobs that run on a draft pull request. CI result still fails every draft |
 | 1.8.0 | `.github/ci-kit-agents.json` | The agent grants file read by `ci-kit agent` and the agent governance checks ([AI agents](agents.md)) |
 | 1.9.0 | `migrationDirectories`, `adrDirectory` | The `database-migration` and `adr` kinds' path envelopes for `ci-kit agent` ([AI agents](agents.md)) |
+| Unreleased | `lint.requireSha` | Require a full commit SHA for ci-kit's own actions too; otherwise an exact ci-kit release tag (`@v2.0.0`) counts as pinned ([pinning](../INSTALL.md#pinning-release-tags-or-shas)) |
 
-The [README](../../README.md#configuration) has each key's default and meaning, and [CHANGELOG.md](../../CHANGELOG.md) has each release's known limitations. A ci-kit older than the release in the table rejects that key.
+[CONFIGURATION.md](../CONFIGURATION.md#keys) has each key's default and meaning, and [CHANGELOG.md](../../CHANGELOG.md) has each release's known limitations. A ci-kit older than the release in the table rejects that key.
 
 ## From a legacy config to `"version": 1`
 

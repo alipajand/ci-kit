@@ -275,7 +275,7 @@ The actors are those of [docs/ASSURANCE_CASE.md](../ASSURANCE_CASE.md), plus the
 
 ## Test and acceptance plan
 
-These are tests to be written. Each maps to an acceptance requirement in [the design index](README.md).
+The test plan as designed. Each test maps to an acceptance requirement in [the design index](README.md).
 
 | Test | Requirement |
 | --- | --- |

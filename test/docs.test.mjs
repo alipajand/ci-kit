@@ -102,11 +102,16 @@ function runDocument(file) {
         mkdirSync(dirname(join(state.repo, path)), { recursive: true });
         writeFileSync(join(state.repo, path), `${block.body}\n`);
         if (file.startsWith("docs/guides/")) {
-          // A guide documents this checkout's actions. A real release SHA could name a release
-          // without the inputs the sample uses (config-source is new in 1.4.0) and silently read
-          // the pull request's own config, so guides pin the placeholder.
-          for (const [, sha] of block.body.matchAll(/alipajand\/ci-kit\/[\w-]+@([0-9a-f]{40})/g)) {
-            assert.equal(sha, "0".repeat(40), `${where}: a guide pins ci-kit to the all-zero placeholder SHA`);
+          // A guide documents this checkout's actions. Another release could lack the inputs the
+          // sample uses (config-source is new in 1.4.0) and silently read the pull request's own
+          // config, so guides pin this checkout's own release tag, the public form `ci-kit init`
+          // writes, and nothing else: no SHA, alias, branch or other tag.
+          for (const [, ref] of block.body.matchAll(/alipajand\/ci-kit\/[\w-]+@(\S+)/g)) {
+            assert.equal(
+              ref,
+              `v${PKG.version}`,
+              `${where}: a guide pins ci-kit to its own release tag, v${PKG.version}`
+            );
           }
         }
         const findings = lintRepository(state.repo);

@@ -73,6 +73,4 @@ job test-core: skipped (nothing it selects changed)
 job test-billing: runs (affected workspace(s) shop-billing)
 ```
 
-## The protected verifier
-
-The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label).
+The optional protected verifier requires every job while `components` is set: [polyglot repositories](ecosystems.md#the-protected-verifier) says what to do.

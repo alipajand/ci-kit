@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@v2.0.0
         with:
           config-source: base
 
@@ -127,7 +127,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@v2.0.0
         with:
           config-source: workspace
           needs: ${{ toJSON(needs) }}
@@ -154,7 +154,16 @@ When the base has no config yet, there is nothing trusted to plan with. The plan
 { "mode": "full", "jobs": { "test": true }, "reason": "no trusted config: .github/ci-kit.json isn't on the base yet" }
 ```
 
-CI result then requires every job in `needs` to succeed, and compares that list with the base's copy of the workflow, when it has one. With `bootstrap: require-inventory` on the result step, it fails when the base has no copy to compare with. The README's [Trusted config](../../README.md#trusted-config) has the details.
+CI result then requires every job in `needs` to succeed, release jobs included, since nothing trusted says which branches are full. Adopt ci-kit with a pull request into the default branch, where the release jobs run anyway, and let other branches pick the config up from there. That `needs` check covers the jobs the workflow lists, not that the list is complete, so CI result also compares it with two inventories: the `needs` of this same job in the base's copy of the running workflow (trusted, from the base commit), and the jobs the checkout's config names (self-declared). A job either one has and `needs` lacks fails. With no trusted inventory (the workflow or the job is new), CI result says so, and `bootstrap: require-inventory` on the result step fails it.
+
+## How the base is read
+
+- The base commit (`pull_request.base.sha`) is read with git when the clone has it, and otherwise through the contents API, which needs `contents: read` (the default `token` input has it).
+- A pull request that changes the config is planned and judged by the base's copy. The plan logs a notice, and the change applies once it's merged.
+- Anything else that goes wrong (no base SHA in the event, an unreadable or invalid base config, an API error) fails the plan, so every job runs, and fails CI result.
+- `--config-source` in the CLI has the same default, `base`, from 2.0.0.
+
+`ci-kit lint` fails (`config-source`) when the plan and result steps read from different sources, and reports a step that sets `config-source: workspace` (`workspace-config`) on the input's line. A step that omits the input reads its pinned release's default, so lint reads the release from the pin's commit or an exact ci-kit release tag it knows, never from a comment: a 1.x release, or a pin whose comment claims one, is reported as the opt-out it is; a pin it can't tie to a release, a `# v2.0.0` comment on an unknown commit included, gets a `config-source` finding until the input is written; and a release before 1.4.0, which has no such input, is reported whatever the step says. A step or an input lint can't read with certainty (an expression, a flow `with:`, a `uses:` it can't tie to a step) is a finding too, not read as `base`. Lint reads the workflow's own steps, so a ci-kit step inside a composite action or a called reusable workflow isn't seen ([RULES.md](../../RULES.md), rule 27).
 
 ## What it doesn't cover
 

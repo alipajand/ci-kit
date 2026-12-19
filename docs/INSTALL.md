@@ -2,9 +2,35 @@
 
 How to pin a ci-kit release, check that it is the release the maintainers signed, and rebuild it yourself. The [README](../README.md#adopting-ci-kit) has the quick start.
 
-## Versions
+## Pinning: release tags or SHAs
 
-Pin a release commit SHA, never a tag or a branch: `alipajand/ci-kit/plan@<sha> # v2.0.0`, with `<sha>` the commit that the signed `v2.0.0` tag points to ([Install and verify](#install-and-verify) shows how to resolve and check it). Pin every ci-kit action to the same release: plan and result in particular read each other's outputs. Release tags are immutable. Every release commit and tag is signed, and [CHANGELOG.md](../CHANGELOG.md) lists what changed. Dependabot's `github-actions` ecosystem proposes upgrades.
+Pin every ci-kit action to the same release, in one of two forms: plan and result in particular read each other's outputs.
+
+- **A release tag**: `uses: alipajand/ci-kit/plan@v2.0.0`. This is what `ci-kit init` and `ci-kit generate` write.
+- **A commit SHA**: `uses: alipajand/ci-kit/plan@<sha> # v2.0.0`, with `<sha>` the commit the signed `v2.0.0` tag points to and the tag as a comment ([Install and verify](#install-and-verify) shows how to resolve and check it). Pins written this way keep working.
+
+`ci-kit lint` (`pinned-uses`), `ci-kit doctor` and `ci-kit policy check` accept a tag pin only when the repository is exactly `alipajand/ci-kit` (in any case), the tag is an exact `vMAJOR.MINOR.PATCH`, and the release is one this ci-kit knows: v1.0.0 to v1.9.0 from its release table, or its own version. An alias (`v2`, `v2.0`), a prerelease, a later tag, a branch, a fork's tag or a look-alike repository isn't pinned. A `# vX.Y.Z` comment is never evidence of a release: lint reads a SHA pin's release from its commit. Every other action still needs a full commit SHA, and a `docker://` image a digest ([RULES.md](../RULES.md) rule 1).
+
+**What a tag pin trusts.** Every ci-kit release is an immutable GitHub release, and a tag ruleset with no bypass actors blocks moving or deleting a `v*` tag, so `v2.0.0` keeps naming one commit; `ci-kit release verify` checks that the release is immutable. A SHA pin also holds if the maintainer's account is compromised, since nobody can change what a commit is; a tag pin trusts the repository's protections, which that account administers ([TRUST_MODEL.md](TRUST_MODEL.md#release-tags)).
+
+**Requiring SHAs.** A policy that accepts no tag sets `"lint": { "requireSha": true }` in `.github/ci-kit.json`: lint, doctor and policy check then require a full commit SHA for ci-kit's actions too ([CONFIGURATION.md](CONFIGURATION.md#keys)). An organization's policy file can set `"requireSha": true` for `policy check` alone ([Policy check](CLI.md#policy-check)). The protected verifier's workflow, [ci-kit-verify.yml](../templates/.github/workflows/ci-kit-verify.yml), always pins a SHA: its version-skew check compares commits.
+
+**zizmor.** zizmor's `unpinned-uses` audit asks for a hash by default, so it reports a tag pin. Allow ci-kit's tags in `.github/zizmor.yml` and keep the hash policy for every other action:
+
+<!-- doctest: skip fragment: a zizmor configuration file -->
+```yaml
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "alipajand/ci-kit/*": ref-pin
+```
+
+zizmor's `ref-pin` takes any ref, a branch included; `ci-kit lint` is what holds the ref to an exact release tag ci-kit knows, so run both.
+
+**Upgrading.** Dependabot's `github-actions` ecosystem proposes upgrades, and `ci-kit release verify-upgrade` checks one before you merge it. `ci-kit upgrade --to <tag>` moves the pins only after verifying the release: a tag pin of `alipajand/ci-kit` stays a tag when the target is a release the running ci-kit knows (run the new release's CLI to move to it by tag), and with `lint.requireSha` it writes SHAs. [CHANGELOG.md](../CHANGELOG.md) lists what each release changed. Moving from 1.x to 2.0 has an order of its own: add `version` with `ci-kit migrate` and merge it while CI still runs 1.x, then move the pins ([MIGRATING-2.0.md](MIGRATING-2.0.md)).
+
+## Verifying a release
 
 From 1.2.1, the [release workflow](../.github/workflows/release.yml) publishes each release from its tag. Every release is immutable and carries the packed tarball, its `SHA256SUMS`, and a signed SLSA build provenance attestation. To verify a download:
 
@@ -56,17 +82,17 @@ npm pack --ignore-scripts --silent && shasum -a 256 ci-kit-1.3.0.tgz
 
 ## Install and verify
 
-| Channel | Status |
-| --- | --- |
-| The actions, pinned to a release commit SHA | the supported way to run ci-kit in CI (`verify` only once set up: [Protected verifier](../README.md#protected-verifier)) |
-| The CLI, run from GitHub at a pinned commit | available |
-| The release tarball on each GitHub release | available from 1.2.1: `ci-kit-<version>.tgz`, and `alipajand-ci-kit-<version>.tgz` from 1.4.0 |
-| npm: [`@alipajand/ci-kit`](https://www.npmjs.com/package/@alipajand/ci-kit) | prepared, not yet published |
-| GitHub Marketplace, through a separate listing repository | prepared, not yet listed |
+| Channel                                                                     | Status                                                                                                    |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| The actions, pinned to a release tag or commit SHA                          | the supported way to run ci-kit in CI (`verify` only once set up: [VERIFIER_SETUP.md](VERIFIER_SETUP.md)) |
+| The CLI, run from GitHub at a release tag or pinned commit                  | available                                                                                                 |
+| The release tarball on each GitHub release                                  | available from 1.2.1: `ci-kit-<version>.tgz`, and `alipajand-ci-kit-<version>.tgz` from 1.4.0             |
+| npm: [`@alipajand/ci-kit`](https://www.npmjs.com/package/@alipajand/ci-kit) | prepared, not yet published                                                                               |
+| GitHub Marketplace, through a separate listing repository                   | prepared, not yet listed                                                                                  |
 
-The action paths (`alipajand/ci-kit/plan@<sha>` and the others) stay as they are. [docs/DISTRIBUTION.md](DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
+The action paths (`alipajand/ci-kit/plan` and the others) stay as they are. [docs/DISTRIBUTION.md](DISTRIBUTION.md) covers the npm package, the Marketplace listing and the steps left to the owner.
 
-**Actions.** Resolve the tag to its commit, check the release, and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag. If you already pin 1.4.0 or later, run `release verify --tag v2.0.0` from that pin with `--signers`, as [above](#versions), before you pin the new SHA:
+**Actions.** Check the release, then pin its tag, or resolve the tag to its commit and pin that SHA. `gh api` only resolves the tag, and `gh release verify` checks GitHub's attestation that the release is immutable. Neither checks who signed the tag. If you already pin 1.4.0 or later, run `release verify --tag v2.0.0` from that pin with `--signers`, as [above](#verifying-a-release), before you pin it:
 
 <!-- doctest: skip network: reads the release from GitHub -->
 ```bash
@@ -96,10 +122,11 @@ The chain stops at the first failed step. `git verify-tag` must succeed on its o
 npx --yes --allow-git=all github:alipajand/ci-kit#<verified sha> release verify --tag v2.0.0 --repository alipajand/ci-kit --signers ci-kit-signers
 ```
 
-**CLI from GitHub.** Pin the same SHA. npm then fetches exactly that commit:
+**CLI from GitHub.** Pin the same release, by tag or by SHA; npm 12 refuses a git-hosted package without `--allow-git=all`:
 
 <!-- doctest: skip synopsis: <sha> is the release commit -->
 ```bash
+npx --yes --allow-git=all github:alipajand/ci-kit#v2.0.0 lint
 npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint
 ```
 

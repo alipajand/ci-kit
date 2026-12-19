@@ -115,4 +115,4 @@ List such files in `noImpact` when they can't affect any job.
 
 ## The protected verifier
 
-The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components` or `crossEcosystemEdges`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label). See the [README](../../README.md) and [TRUST_MODEL.md](../TRUST_MODEL.md).
+The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components` or `crossEcosystemEdges`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label). See [VERIFIER.md](../VERIFIER.md) and [TRUST_MODEL.md](../TRUST_MODEL.md).

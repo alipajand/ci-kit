@@ -1,22 +1,22 @@
 # Distribution
 
-How ci-kit reaches its users. ci-kit is meant to ship through two more channels: the npm package `@alipajand/ci-kit`, and a GitHub Marketplace listing from a separate, thin listing repository. Both are prepared in this repository and neither is live. Publishing the package, creating the listing repository, publishing the listing and every npm or GitHub setting are the owner's steps. They are listed below as [checklists](#owner-checklist-npm).
+How ci-kit reaches its users. ci-kit is meant to ship through two more channels: the npm package `@alipajand/ci-kit`, and a GitHub Marketplace listing from a separate, thin listing repository. Both are prepared in this repository and neither is live. Publishing the package, creating the listing repository and publishing the listing are the owner's steps, as is every npm setting. They are listed below as [checklists](#owner-checklist-npm). The repository's `npm` environment exists (created 2026-12-19: the owner as required reviewer, deployments only from `v*` tags); `NPM_PUBLISH` is unset.
 
 ## Channels
 
 | Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
 | --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a pinned commit | Available            | `uses: alipajand/ci-kit/plan@<sha> # v2.0.0` (also `result`, `merge-conflict`, `lint`, `verify`, `policy`)                                                                                                                     |
-| CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`                                                                                                                                             |
+| GitHub Actions at a release tag   | Available            | `uses: alipajand/ci-kit/plan@v2.0.0` (also `result`, `merge-conflict`, `lint`, `verify`, `policy`), or a commit SHA with the tag as a comment ([INSTALL.md](INSTALL.md#pinning-release-tags-or-shas))                                     |
+| CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#v2.0.0 lint`                                                                                                                                             |
 | Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
 | npm: `@alipajand/ci-kit`          | Not published        | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
 | GitHub Marketplace                | Not listed yet       | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
 
-The action paths don't change. `alipajand/ci-kit/plan@<sha>`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. The README's [Install and verify](INSTALL.md#install-and-verify) section has the commands that check each channel.
+The action paths don't change. `alipajand/ci-kit/plan`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. [Install and verify](INSTALL.md#install-and-verify) has the commands that check each channel.
 
 ## Sources
 
-Checked on 2026-11-28. Where a page doesn't say something, this file says so instead of guessing.
+Checked on 2026-11-28; the npm pages again on 2026-12-19 (trusted publishers, edited 2026-10-06; `npm trust`, edited 2026-06-02). Where a page doesn't say something, this file says so instead of guessing.
 
 - npm: [Trusted publishing](https://docs.npmjs.com/trusted-publishers), [Creating and publishing scoped public packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages), [Generating provenance statements](https://docs.npmjs.com/generating-provenance-statements), [package.json `publishConfig`](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#publishconfig), [Package name guidelines](https://docs.npmjs.com/package-name-guidelines).
 - GitHub: [Publishing actions in GitHub Marketplace](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace), [Metadata syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax) (`branding`, composite `runs`).
@@ -69,7 +69,7 @@ What the docs say about this setup:
 
 ### The first publication
 
-The docs don't settle whether the first version of a new package can be published with OIDC:
+The docs don't settle whether the first version of a new package can be published with OIDC, and the one page that says anything says no: the `npm trust` command's page requires that "the package you're configuring must already exist on the npm registry". So plan on Path B below: the owner publishes the first version by hand, then adds the trusted publisher.
 
 - The trusted-publisher page starts from "your package settings on npmjs.com". It never says whether a package that has never been published can have a trusted publisher, and nothing on it says a first publish needs a token.
 - "A newly created trusted publisher configuration must complete its first successful publish within 2 days", and "npm does not verify your trusted publisher configuration when you save it."
@@ -86,6 +86,8 @@ Done once, before the first version is published to npm (none is; which one goes
 2. In the repository settings, create an environment named `npm`:
    - add yourself as a required reviewer;
    - under deployment branches and tags, allow only tags matching `v*`.
+
+   Done on 2026-12-19, as listed; check it under Settings → Environments → `npm`.
 3. Open npmjs.com → your packages, and try to add a trusted publisher for `@alipajand/ci-kit` with these values:
    - publisher: GitHub Actions;
    - organization or user: `alipajand`;
@@ -117,7 +119,13 @@ Path A must be chosen before the release's signed tag is pushed. The release wor
 
    `npm login` asks for 2FA, and `npm logout` revokes the login's token, so no long-lived token is left behind. Don't create an access token for this. Both name the registry the tarball's `publishConfig` publishes to, so the login is the one the publish uses, whatever your default registry is. `--provenance=false` asks npm not to generate provenance, which needs a cloud CI runner. The tarball's `publishConfig` asks for it, and the flag wins: npm's [`publish` command](https://github.com/npm/cli/blob/v11.5.1/lib/commands/publish.js) drops any `publishConfig` key that is also set on the command line. An environment variable such as `NPM_CONFIG_PROVENANCE=false` doesn't override `publishConfig`, so keep the flag. If npm stops with a provenance error anyway, nothing has been published.
 
-6. When the release after the version you published by hand is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push that release's signed tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From that release on, every release publishes through the workflow, with provenance.
+6. When the release after the version you published by hand is ready to tag, add the trusted publisher as in step 3, set `NPM_PUBLISH` to `true`, and push that release's signed tag within two days. A configuration that hasn't published within two days expires: if that happens, delete the trusted publisher and add it again. From that release on, every release publishes through the workflow, with provenance. Once the package exists, the trusted publisher can also be added from the command line, with npm 11.15.0 or later, 2FA on the account, and a login (not a token that bypasses 2FA):
+
+   <!-- doctest: skip owner: adds the trusted publisher once the package exists -->
+   ```bash
+   npm trust github @alipajand/ci-kit --repo alipajand/ci-kit --file release.yml --env npm --allow-publish
+   npm trust list @alipajand/ci-kit
+   ```
 
 After the first publication, on either path:
 

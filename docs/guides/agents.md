@@ -1,6 +1,6 @@
 # AI agents
 
-1.8.0 adds optional CLI commands for AI agents that contribute to a repository. R15, the [agent capability engine](../design/R15-agent-capability-engine.md), gives a grants file that says what each agent may do, `ci-kit agent authorize` to decide one action against it, and `ci-kit agent check` to audit an agent's pull request. R14, [contribution planning](../design/R14-ai-contribution-planning.md), gives `ci-kit agent plan` to state what a task may touch and must prove before review, and `ci-kit agent findings import` to add other tools' findings to that. `ci-kit policy check` gains four agent governance checks. These shipped in 1.8.0 (2026-12-13). 1.9.0 adds `ci-kit agent draft`, `ci-kit agent publish` (checks only) and the [MCP server](#mcp-server).
+ci-kit has optional CLI commands for AI agents that contribute to a repository. R15, the [agent capability engine](../design/R15-agent-capability-engine.md), gives a grants file that says what each agent may do, `ci-kit agent authorize` to decide one action against it, and `ci-kit agent check` to audit an agent's pull request. R14, [contribution planning](../design/R14-ai-contribution-planning.md), gives `ci-kit agent plan` to state what a task may touch and must prove before review, and `ci-kit agent findings import` to add other tools' findings to that. `ci-kit policy check` gains four agent governance checks. These shipped in 1.8.0; 1.9.0 added `ci-kit agent draft`, `ci-kit agent publish` (checks only) and the [MCP server](#mcp-server).
 
 Every command here decides and reports. None writes, pushes, opens, comments or merges for an agent, locally or on GitHub. No action runs them, and no workflow needs them.
 
@@ -8,7 +8,7 @@ Every sample here runs in CI (`test/docs.test.mjs`). `agent authorize`, `agent c
 
 ## What is active and what isn't
 
-These are not active in 1.8.0:
+These are not active:
 
 - **Remote agent writes.** No ci-kit command performs one. The revalidation a remote write needs depends on two assumptions about GitHub's activity listing: A1, that a ref's retained activity has no gap, and A2, that entries age out only by age, uniformly. GitHub documents neither, and [the trial](../evidence/activity-trial/README.md) establishes neither. So `branch.push-draft`, `pr.open-draft` and `pr.update-draft` can't be revalidated, and every decision that depends on that history is `unknown`. Accepting A1 or A2 is the owner's decision.
 - **An App installation token's identity.** It isn't established ([the recorded reads](../evidence/agent-reads/README.md)). `agent authorize` denies every action requested with one. ci-kit provisions no App.

@@ -97,7 +97,7 @@ note: .github/ci-kit.json has no version key (legacy version 1, which ci-kit 2.0
 validate: .github/ci-kit.json is valid (version 1).
 ```
 
-On a pull request, a base config without `version` fails closed like any base config that can't be read: the plan fails, so every job runs, and CI result fails. The error ends by naming the copy it read (`.github/ci-kit.json at the base commit …, the base branch's copy`), since the pull request's own copy may already have the key. A base with no config at all is the adoption pull request, as in 1.x with `config-source: base`: every job runs and every job in `needs` must succeed ([Trusted config](../README.md#trusted-config)).
+On a pull request, a base config without `version` fails closed like any base config that can't be read: the plan fails, so every job runs, and CI result fails. The error ends by naming the copy it read (`.github/ci-kit.json at the base commit …, the base branch's copy`), since the pull request's own copy may already have the key. A base with no config at all is the adoption pull request, as in 1.x with `config-source: base`: every job runs and every job in `needs` must succeed ([trusted config](guides/trusted-config.md#the-pull-request-that-adopts-ci-kit)).
 
 The `ci-kit agent` commands read the base's config the same way. Without `version`, the config's directories (`migrationDirectories`, `adrDirectory`) are unknown, so a `database-migration` or `adr` change is never inside its kind's envelope (`context-unknown`), and `agent plan` stops (exit 1): it asks for full verification and can't list the jobs, since the base's config wasn't read.
 
@@ -110,11 +110,11 @@ The configs that released 1.x versions documented without `version` are kept as 
 <!-- doctest: skip fragment: two steps of a workflow -->
 ```yaml
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@v2.0.0
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
       # …
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@v2.0.0
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
           needs: ${{ toJSON(needs) }}
@@ -122,4 +122,4 @@ The configs that released 1.x versions documented without `version` are kept as 
 
 `"lint": { "ignore": { "workspace-config": [".github/workflows/ci.yml"] } }` in the config turns the rule off for a workflow instead. The plan and result steps must still read the same source (`config-source`).
 
-Lint reads the release from each pin's commit: ci-kit knows every release from v1.0.0 to v1.9.0 by the commit its signed tag names. A `vX.Y.Z` comment and a version tag as the ref are claims anyone can write, so they can only make a verdict stricter: a step that omits `config-source` on a 1.x release's commit, or on a pin that claims one, is reported like one that sets `workspace`; one on any other commit, a `# v2.0.0` comment included, is asked to write the input; and one on a release before 1.4.0, or on a pin that claims one, is reported whatever it says, since that release has no such input. A pin's commit decides over its comment: v1.9.0's commit commented `# v2.0.0` is reported as v1.9.0. Lint reads the workflow's own steps: a ci-kit step inside a composite action or a reusable workflow a job calls isn't seen.
+Lint reads the release from each pin's commit, or from an exact release tag of `alipajand/ci-kit` itself: ci-kit knows every release from v1.0.0 to v1.9.0 by the commit its signed tag names, and its own release by its tag ([pinning](INSTALL.md#pinning-release-tags-or-shas)). A `vX.Y.Z` comment, an alias tag (`v2`) and a fork's tag are claims anyone can write, so they can only make a verdict stricter: a step that omits `config-source` on a 1.x release's commit, or on a pin that claims one, is reported like one that sets `workspace`; one on any other commit, a `# v2.0.0` comment included, is asked to write the input; and one on a release before 1.4.0, or on a pin that claims one, is reported whatever it says, since that release has no such input. A pin's commit decides over its comment: v1.9.0's commit commented `# v2.0.0` is reported as v1.9.0. Lint reads the workflow's own steps: a ci-kit step inside a composite action or a reusable workflow a job calls isn't seen.

@@ -96,6 +96,4 @@ job test-report: runs (the plan is full: outside any mapped path: settings.gradl
 job test-app: runs (the plan is full: outside any mapped path: settings.gradle.kts)
 ```
 
-## The protected verifier
-
-The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label).
+The optional protected verifier requires every job while `components` is set: [polyglot repositories](ecosystems.md#the-protected-verifier) says what to do.

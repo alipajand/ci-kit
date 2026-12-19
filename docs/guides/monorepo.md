@@ -154,7 +154,7 @@ job test-api: runs (affected workspace(s) api)
 job test-web: runs (affected workspace(s) web)
 job test-packages: runs (affected workspace(s) money (through "*"))
 job migrations: skipped (nothing it selects changed)
-always-run build: not selected by the plan (the README's Modes says when it runs)
+always-run build: not selected by the plan (docs/CONFIGURATION.md, Modes, says when it runs)
 ```
 
 `--json` prints the same explanation as a `ci-kit.explain-path/v1` document ([CLI reference](../CLI.md#onboarding-commands)).

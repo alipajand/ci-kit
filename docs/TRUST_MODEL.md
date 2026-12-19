@@ -80,7 +80,7 @@ One of these has to hold for the verdict to be trusted:
 2. **A required workflow.** An organization ruleset that requires a workflow from a protected repository or ref. The pull request can't edit it, so a CI result job there is independent of the pull request's workflow file.
 3. **A protected verifier** (`verify/`, `templates/.github/workflows/ci-kit-verify.yml`). A workflow that runs from the default branch, never executes pull request code, recomputes the plan with a pinned ci-kit release from the base commit's policy, reads the job results of the pull request's run through the API, and posts its own check run, `ci-kit verify`, as a GitHub App only the verifier holds the key to. Make that check required, pinned to the App's `integration_id`, next to or in place of CI result ("Protected verifier", below; docs/VERIFIER_SETUP.md). **Until that pin and the policy-change procedure are in place, the verifier is not independently trusted.**
 
-ci-kit can't change repository settings. `ci-kit settings` (README, "Settings check") reads the ones this section relies on: a required pull request, the result job as a required check, code-owner review, CODEOWNERS coverage of the policy files, and no force pushes or deletion. A setting its token can't read is reported as unknown, never as compliant. It doesn't read organization-required workflows, so option 2 is never shown compliant by it.
+ci-kit can't change repository settings. `ci-kit settings` ([Settings check](CLI.md#settings-check)) reads the ones this section relies on: a required pull request, the result job as a required check, code-owner review, CODEOWNERS coverage of the policy files, and no force pushes or deletion. A setting its token can't read is reported as unknown, never as compliant. It doesn't read organization-required workflows, so option 2 is never shown compliant by it.
 
 ### Solo maintainers
 
@@ -109,6 +109,16 @@ What it doesn't guarantee:
 - that anyone other than the author reviewed it, or that it matches what the maintainer meant to ship;
 - anything about settings: an admin can still change the rulesets, the required checks or the verifier itself on the default branch, and the pinned ci-kit release is trusted as it is;
 - that jobs no policy selects were run at all: a docs-only change runs only the always-run jobs.
+
+## Release tags
+
+A workflow can pin ci-kit's actions to an exact release tag (`alipajand/ci-kit/plan@v2.0.0`) or to the commit that tag names ([INSTALL.md](INSTALL.md#pinning-release-tags-or-shas)). Both run the same code today; they differ in what has to stay true for that to hold.
+
+- **A SHA pin** trusts git: the commit's content can't change. It holds even if the maintainer's account, or the repository's settings, are compromised.
+- **A tag pin** trusts the repository's protections: every ci-kit release is an immutable GitHub release, and a tag ruleset with no bypass actors blocks moving or deleting a `v*` tag. A compromise of the maintainer's account, which administers those protections, is outside what a tag pin protects against.
+- **What lint accepts as a tag pin** is narrow: `alipajand/ci-kit` itself, an exact `vMAJOR.MINOR.PATCH`, and a release the running ci-kit knows. A fork's tag, an alias such as `v2`, a branch or a later tag is unpinned, and a `# vX.Y.Z` comment is never evidence of a release.
+
+A policy that accepts only the first kind of trust sets `lint.requireSha` ([CONFIGURATION.md](CONFIGURATION.md#keys)) or `requireSha` in its policy file. The protected verifier pins a SHA regardless: its version-skew check compares commits.
 
 ## Protected verifier
 

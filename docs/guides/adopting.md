@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@v2.0.0
         with:
           config-source: base
 
@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/lint@v2.0.0
       - run: npm ci && npm run build
 
   test:
@@ -100,13 +100,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@v2.0.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
 ```
 
-Replace the all-zero SHA with the commit of the release you adopt, for `plan`, `lint` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../INSTALL.md#install-and-verify) shows how to resolve and check the SHA.
+`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.0.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). Whichever you pick, it must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
 
 Three details carry the design:
 
@@ -117,7 +117,7 @@ Three details carry the design:
 
 ## 3. Lint it
 
-Run the linter from the repository root. The npm package isn't published yet, so run the CLI from GitHub at the release commit you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`, or from the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). Once the package is on npm, you can add it as an exact dev dependency and run `npx --no ci-kit lint`. This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>` for that form. To run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#<sha>'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
+Run the linter from the repository root, with the release you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#v2.0.0 lint` from GitHub, `npx --yes @alipajand/ci-kit@2.0.0 lint` once the npm package is published ([DISTRIBUTION.md](../DISTRIBUTION.md) has its status), or the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>`; to run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#v2.0.0'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
 
 <!-- doctest: run -->
 ```bash
@@ -249,7 +249,17 @@ FAIL test: skipped (required)
 
 ## 6. Make CI result the only required check
 
-In a ruleset or branch protection, require **CI result** and nothing else. A required job that is skipped counts as passing on GitHub, so job-level required checks would let a skip through; CI result doesn't. Then list `.github/` in CODEOWNERS and require code-owner review, since the workflow file itself comes from the pull request. `ci-kit settings` reports whether those settings hold (README, [Settings check](../CLI.md#settings-check)).
+In a ruleset or branch protection, require **CI result** and nothing else. A required job that is skipped counts as passing on GitHub, so job-level required checks would let a skip through; CI result doesn't. Then list `.github/` in CODEOWNERS and require code-owner review, since the workflow file itself comes from the pull request. `ci-kit settings` reports whether those settings hold ([Settings check](../CLI.md#settings-check)).
+
+## Agent checks
+
+The [template](../../templates/.github/workflows/ci.yml) also has an `agents` job, an always-run job that uses three tools that work the same way (deterministic, no LLM):
+
+- [agent-readiness-action](https://github.com/alipajand/agent-readiness-action) scores how ready the repository is for AI coding agents. With `context-audit`, it also audits the agent instruction files with its bundled [agent-context-doctor](https://github.com/alipajand/agent-context-doctor). Set `min-score` to the current score, and keep `max-score-drop: 0` on pull requests so no change lowers it. `context-fail-on: medium` fails on unsafe or contradictory instructions.
+- [agent-pr-reviewer-lite](https://github.com/alipajand/agent-pr-reviewer-lite) annotates the files in a pull request that a human should review before merge. It's advisory in the template, and its config (`agent-pr-reviewer-lite.config.json`) is read from the base, so a pull request can't change its own review. To make it a gate, drop the `exit 0`.
+- [agent-readiness-kit](https://github.com/alipajand/agent-readiness-kit) is the CLI behind the score. Run it locally (`ark audit`, `ark fix`) to see what's missing.
+
+The reviewer installs from GitHub at a pinned commit. npm 12 refuses git dependencies unless `--allow-git=all` is passed, so the template passes it.
 
 ## When the wiring breaks
 
