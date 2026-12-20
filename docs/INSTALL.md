@@ -62,13 +62,13 @@ gh release download v2.2.0 --repo alipajand/ci-kit --pattern '*.tgz' --pattern '
   npm exec --yes --package="$PWD/alipajand-ci-kit-2.2.0.tgz" -- ci-kit lint   # an absolute path: npm reads ./ from its project root
 ```
 
-**npm.** The package is on npm from 2.1.0, as the attested release tarball itself: npm's integrity hash matches the GitHub release's, and `gh attestation verify` (above) checks the file `npm pack @alipajand/ci-kit@<version>` downloads. 2.1.0 was published by hand, so it has no npm provenance statement (`dist.attestations` is empty). Later releases are published by the release workflow, which adds one ([DISTRIBUTION.md](DISTRIBUTION.md#the-first-publication)). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
+**npm.** The package is on npm from 2.1.0, as the attested release tarball itself: npm's integrity hash matches the GitHub release's, and `gh attestation verify` (above) checks the file `npm pack @alipajand/ci-kit@<version>` downloads. From 2.2.0 the release workflow publishes each version with trusted publishing and an npm provenance statement (`dist.attestations`), which `npm audit signatures` verifies. 2.1.0 was published by hand and has none ([DISTRIBUTION.md](DISTRIBUTION.md#the-first-publication-through-the-workflow)). The package's only interface is the `ci-kit` command. It has no JavaScript API, and `import` of the package or of its `src/` files is unsupported and refused:
 
 Check the package before running it. The commands are chained with `&&`, so a failed check stops before `ci-kit` runs. Run them at the root of the project that will use ci-kit. The install adds the package as an exact dev dependency, changing package.json and the lockfile: `npm audit signatures` checks the project's declared dependencies, and would skip a package installed with `--no-save`. `npx --no` refuses to fetch anything that isn't installed. Set `VERSION` to a version npm lists (`npm view @alipajand/ci-kit versions`; ignore `0.0.0-stage`, a placeholder npm made when the package was created):
 
 <!-- doctest: skip network: reads the package from npm -->
 ```bash
-VERSION=2.1.0   # the release you adopt
+VERSION=2.2.0   # the release you adopt
 npm view "@alipajand/ci-kit@$VERSION" dist.integrity dist.attestations.url &&
   npm install --ignore-scripts --save-dev --save-exact "@alipajand/ci-kit@$VERSION" &&
   npm audit signatures &&
