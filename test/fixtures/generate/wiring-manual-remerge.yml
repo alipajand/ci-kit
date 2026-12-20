@@ -14,6 +14,8 @@ on:
     branches: [main, release]
   # A manual run (the config's manual): the plan selects every planned job, and it runs
   # the release jobs e2e, visual; CI result requires every other release job to be skipped.
+  # Only a run from a full branch runs them: from another branch they skip and CI result fails,
+  # so a manual verdict can't stand in for a feature branch's pull request on the same commit.
   workflow_dispatch:
 
 permissions:
@@ -128,9 +130,9 @@ jobs:
           npm run test --workspace @wiring/web
 
   e2e:
-    # A release job: a ready pull request into a full branch or a manual run, after the always-run jobs passed.
+    # A release job: a ready pull request into a full branch or a manual run from one, after the always-run jobs passed.
     needs: workflow-rules
-    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.base_ref == 'main' || github.base_ref == 'release')) || github.event_name == 'workflow_dispatch') && needs.workflow-rules.result == 'success' }}
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.base_ref == 'main' || github.base_ref == 'release')) || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release'))) && needs.workflow-rules.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -145,9 +147,9 @@ jobs:
           exit 1
 
   visual:
-    # A release job: a ready pull request into a full branch or a manual run, after the always-run jobs passed.
+    # A release job: a ready pull request into a full branch or a manual run from one, after the always-run jobs passed.
     needs: workflow-rules
-    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.base_ref == 'main' || github.base_ref == 'release')) || github.event_name == 'workflow_dispatch') && needs.workflow-rules.result == 'success' }}
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.base_ref == 'main' || github.base_ref == 'release')) || (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release'))) && needs.workflow-rules.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

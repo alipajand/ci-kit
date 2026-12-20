@@ -715,6 +715,19 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
       : branches.length === 1
         ? `github.base_ref == '${branches[0]}'`
         : `(${branches.map((branch) => `github.base_ref == '${branch}'`).join(" || ")})`;
+  // A manual run counts only from a full branch. Its CI result check lands on the commit it tested,
+  // under the same name as a pull request's, and a name-based required check can't tell the two
+  // apart: a passing manual verdict (other release jobs skipped) on an open pull request's head
+  // would stand in for the pull request's, which requires them. A feature branch is such a head,
+  // so from any branch but a full one the manual jobs skip and CI result fails, which blocks. A full
+  // branch's tip heads a pull request only between two full branches (a promotion or back-merge):
+  // with more than one full branch that overlap remains, and generate says so in a note.
+  const fromFull =
+    branches.length === 0
+      ? "false"
+      : branches.length === 1
+        ? `github.ref == 'refs/heads/${branches[0]}'`
+        : `(${branches.map((branch) => `github.ref == 'refs/heads/${branch}'`).join(" || ")})`;
   for (const id of release) {
     const needs = always.length > 0 ? always : [plan];
     const succeeded = always.map((need) => ` && needs.${need}.result == 'success'`).join("");
@@ -722,13 +735,13 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     // requires every other release job to be skipped, which their pull_request guard does.
     const onManual = manualJobs.has(id);
     const when = onManual
-      ? `((github.event_name == 'pull_request' && ${draft} && ${base}) || github.event_name == '${MANUAL_EVENT}')`
+      ? `((github.event_name == 'pull_request' && ${draft} && ${base}) || (github.event_name == '${MANUAL_EVENT}' && ${fromFull}))`
       : `github.event_name == 'pull_request' && ${draft} && ${base}`;
     job(
       id,
       [
         onManual
-          ? "    # A release job: a ready pull request into a full branch or a manual run, after the always-run jobs passed."
+          ? "    # A release job: a ready pull request into a full branch or a manual run from one, after the always-run jobs passed."
           : "    # A release job: a ready pull request into a full branch, after the always-run jobs passed.",
         needsLine(needs),
         `    if: \${{ !cancelled() && ${when}${succeeded} }}`,
@@ -782,6 +795,11 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
       ],
     ]
   );
+  if (manual && manual.jobs.length > 0 && branches.length > 1) {
+    notes.push(
+      `a manual run from one full branch posts its CI result on that branch's tip, which also heads any open pull request from it into another full branch (${branches.join(", ")}): don't start one while such a pull request is open, or that pull request's required check can take the manual verdict`
+    );
+  }
   if (config.remerge) {
     notes.push(
       "the config sets remerge, which ci-kit ignores since 1.3.2 (GHSA-6w26-j475-gv7x): there is nothing to wire for it; remove the key"
@@ -801,14 +819,20 @@ function manualTrigger(manual, workflow) {
     manual.jobs.length > 0
       ? `  # the release jobs ${manual.jobs.join(", ")}; CI result requires every other release job to be skipped.`
       : "  # no release job; CI result requires every release job to be skipped.",
+    ...(manual.jobs.length > 0
+      ? [
+          "  # Only a run from a full branch runs them: from another branch they skip and CI result fails,",
+          "  # so a manual verdict can't stand in for a feature branch's pull request on the same commit.",
+        ]
+      : []),
   ];
   if (!manual.pinnedSha) {
     return [...comment, `  ${MANUAL_EVENT}:`];
   }
   return [
     ...comment,
-    "  # Start it on the branch whose tip is the commit to test, with that commit's full SHA:",
-    `  # gh workflow run ${file} --ref <branch> -f sha=<full commit SHA>`,
+    "  # Start it on the full branch whose tip is the commit to test, with that commit's full SHA:",
+    `  # gh workflow run ${file} --ref <full branch> -f sha=<full commit SHA>`,
     `  ${MANUAL_EVENT}:`,
     "    inputs:",
     "      sha:",
