@@ -117,11 +117,12 @@ jobs:
           fetch-depth: 0 # the score baseline and the review diff need the base
 
       - name: Agent readiness and instruction files
-        uses: alipajand/agent-readiness-action@8e3b737539789992397b50496cf9c9ff23420b9e # v1.2.0
+        uses: alipajand/agent-readiness-action@3ff60cc8d74794a6903c6f909db806c777ddd091 # v1.4.1
         with:
           min-score: "55"
           context-audit: "true"
           context-fail-on: medium
+          pr-risk: "true" # reporting mode: no pr-risk-fail-on
           baseline-ref: ${{ github.event.pull_request.base.sha }}
           max-score-drop: ${{ github.event_name == 'pull_request' && '0' || '' }}
 
