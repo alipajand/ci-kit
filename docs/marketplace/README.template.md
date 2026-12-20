@@ -29,6 +29,7 @@ A commit SHA works too: `alipajand/ci-kit-action@<sha> # CI_KIT_VERSION`.
 
 - **`ci-kit lint` doesn't see through this wrapper.** It recognizes ci-kit's plan and result steps by their `uses:` path, so its wiring rules (`config-source`, `plan-evidence`, the plan job's isolation) don't check a workflow that uses this action, and `plan-authenticity: api` fails with it.
 - **`ci-kit lint` reports this listing's tag as unpinned** (`pinned-uses`): it takes only `alipajand/ci-kit`'s own exact release tags as pinned. If you run ci-kit's lint, pin this action by commit SHA, or use ci-kit's actions directly, which lint accepts by tag: `uses: alipajand/ci-kit/plan@CI_KIT_VERSION`, and the same for `result`, `merge-conflict` and `lint`.
+- **zizmor reports this listing's tag as unpinned** (`unpinned-uses`), as it does any tag: pin a commit SHA if you run it.
 - **Four commands only.** `policy` and the protected verifier, `verify`, aren't wrapped: use `alipajand/ci-kit/policy` and `alipajand/ci-kit/verify` directly.
 
 Issues and security reports go to [alipajand/ci-kit](https://github.com/alipajand/ci-kit). MIT licensed.

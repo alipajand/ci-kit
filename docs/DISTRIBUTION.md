@@ -163,7 +163,7 @@ Limits a listing user should know:
 Done once:
 
 1. Turn on 2FA, if it isn't already, and accept the GitHub Marketplace Developer Agreement for the account that will own the listing repository.
-2. Create a public repository for the listing, for example `alipajand/ci-kit-action`, with the MIT license. Keep it free of workflows, tests and anything else the action doesn't need. Turn on immutable releases, and add a tag ruleset for `refs/tags/v*` (deletion, update and non-fast-forward, no bypass actors), as this repository has: the listing's README promises both.
+2. Create the public repository `alipajand/ci-kit-action` for the listing, with the MIT license. The listing's README names it; to use another name, change it in `docs/marketplace/README.template.md` first. Keep it free of workflows, tests and anything else the action doesn't need. Turn on immutable releases, and add a tag ruleset for `refs/tags/v*` (deletion, update and non-fast-forward, no bypass actors), as this repository has: the listing's README promises both.
 3. Search the Marketplace to confirm that "ci-kit change-aware CI" is free. If it isn't, change `name:` in the template and in `test/marketplace.test.mjs` in this repository first.
 
 For each ci-kit release from v1.4.0:
@@ -188,7 +188,10 @@ For each ci-kit release from v1.4.0:
    - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;
    - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;
    - publish the release.
-6. Open the listing page and check the name, the branding and that the snippet resolves.
+6. Check the listing before linking it from this repository's README:
+   - the listing page shows the name and branding, and its snippet resolves;
+   - `gh api repos/alipajand/ci-kit-action/immutable-releases` reports them enabled, and `gh release view <tag> --repo alipajand/ci-kit-action --json isImmutable` reports `true`;
+   - `gh api repos/alipajand/ci-kit-action/rulesets` lists the active `refs/tags/v*` ruleset with no bypass actors.
 
 ## Reproduction records
 
