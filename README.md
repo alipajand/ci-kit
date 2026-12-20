@@ -3,6 +3,7 @@
 [![CI](https://github.com/alipajand/ci-kit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alipajand/ci-kit/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/alipajand/ci-kit/badge)](https://scorecard.dev/viewer/?uri=github.com/alipajand/ci-kit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16962/badge)](https://www.bestpractices.dev/projects/16962)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-ci--kit%20change--aware%20CI-blue?logo=github)](https://github.com/marketplace/actions/ci-kit-change-aware-ci)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Change-aware CI for GitHub Actions: ci-kit decides which jobs a pull request needs, and checks at the end that every job ran as planned.
@@ -18,7 +19,7 @@ ci-kit is a set of GitHub Actions plus a CLI (Node 22 or later, no runtime depen
 npx --yes --allow-git=all github:alipajand/ci-kit#v2.1.0 init
 ```
 
-In CI, pin each action to the same exact release tag, `alipajand/ci-kit/<action>@v2.1.0`, or to its commit SHA. [docs/INSTALL.md](docs/INSTALL.md) has every channel, how to pin, and how to verify a release's signature, provenance and SBOM.
+In CI, pin each action to the same exact release tag, `alipajand/ci-kit/<action>@v2.1.0`, or to its commit SHA. [docs/INSTALL.md](docs/INSTALL.md) has every channel, how to pin, and how to verify a release's signature, provenance and SBOM. The GitHub Marketplace lists the actions as [ci-kit change-aware CI](https://github.com/marketplace/actions/ci-kit-change-aware-ci), a wrapper of four of them whose limits its page lists: `ci-kit lint` can't check a workflow that uses it, so the per-action paths above are the ones to pin.
 
 ## Adopting ci-kit
 

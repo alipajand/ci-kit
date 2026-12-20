@@ -1,6 +1,6 @@
 # Distribution
 
-How ci-kit reaches its users. ci-kit is meant to ship through two more channels: the npm package `@alipajand/ci-kit`, and a GitHub Marketplace listing from a separate, thin listing repository. Both are prepared in this repository and neither is live. Publishing the package, creating the listing repository and publishing the listing are the owner's steps, as is every npm setting. They are listed below as [checklists](#owner-checklist-npm). The repository's `npm` environment exists (created 2026-12-19: the owner as required reviewer, deployments only from `v*` tags); `NPM_PUBLISH` is unset.
+How ci-kit reaches its users. Besides the actions, the CLI from GitHub and the release tarball, ci-kit ships through the npm package `@alipajand/ci-kit` (from 2.1.0, [the first publication](#the-first-publication)) and a GitHub Marketplace listing from a separate, thin listing repository (from v2.1.0, [the listing](#the-listing)). Publishing either is the owner's step, as is every npm setting; the [checklists](#owner-checklist-npm) below list them. The repository's `npm` environment exists (created 2026-12-19: the owner as required reviewer, deployments only from `v*` tags). `NPM_PUBLISH` stays unset until the trusted publisher is added (checklist step 6).
 
 ## Channels
 
@@ -61,6 +61,15 @@ What the docs say about this setup:
 
 ### The first publication
 
+**2.1.0 was the first version on npm**, published by the owner on 2026-12-20 by hand (Path B below) from the verified v2.1.0 release tarball, with 2FA and no stored token:
+
+- npm records `2.1.0` with `dist.integrity` `sha512-ZDnLBhrImjiJnhl3qxWfQgxh8lA7kwoULofu0Qrwd5LHIXivQLeH80zFpY2rTqju/mb4cflcXg6+eDCHjMlfqA==` and 143 files. The tarball it serves is byte-identical to the release's `alipajand-ci-kit-2.1.0.tgz` (SHA-256 `2e129f54af01603af15a58185eca03c2123e32fd6f0d8442a417e98eace3839c`), and `gh attestation verify` accepts it. It has no npm provenance statement, since it wasn't published from CI.
+- The package was created by a staged publication, which left a public placeholder version, `0.0.0-stage`. `latest` is `2.1.0`.
+- A clean install of `@alipajand/ci-kit@2.1.0` with INSTALL.md's commands passed `npm audit signatures`, `ci-kit lint` and `ci-kit doctor`, and `import "@alipajand/ci-kit"` was refused (`ERR_PACKAGE_PATH_NOT_EXPORTED`).
+- The trusted publisher isn't added yet: a new one expires unless it publishes within two days, so it is added with the next release (checklist step 6), and `NPM_PUBLISH` stays unset until then.
+
+What the docs said before the first publication:
+
 The docs don't settle whether the first version of a new package can be published with OIDC, and the one page that says anything says no: the `npm trust` command's page requires that "the package you're configuring must already exist on the npm registry". So plan on Path B below: the owner publishes the first version by hand, then adds the trusted publisher.
 
 - The trusted-publisher page starts from "your package settings on npmjs.com". It never says whether a package that has never been published can have a trusted publisher, and nothing on it says a first publish needs a token.
@@ -68,11 +77,11 @@ The docs don't settle whether the first version of a new package can be publishe
 - The provenance page says a first publish must set access explicitly: `npm publish --provenance --access public`. The job passes `--access public`, and `publishConfig` repeats it.
 - Provenance needs "a supported cloud CI/CD provider using a cloud-hosted runner". The page doesn't describe provenance from a local machine.
 
-No version is on npm, v1.9.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-19. v1.9.0 was released on GitHub on 2026-12-19 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped (release run 50477374978: "Independent rebuild" and "Release" succeeded), as v1.5.0 through v1.8.0 were released on GitHub only (v1.8.0 on 2026-12-14, release run 49195200906). Publishing any version to npm waits for the owner's separate decision; releasing 1.9.0 didn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; a release's tag runs the workflow once, so that path can start only with a release whose tag is pushed after the trusted publisher and `NPM_PUBLISH` are set. Otherwise the owner publishes one version (v1.9.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
+Until 2.1.0 no version was on npm, v1.9.0 included: `npm view @alipajand/ci-kit` answered 404 on 2026-12-19. v1.9.0 was released on GitHub on 2026-12-19 with `NPM_PUBLISH` unset, so its "Publish to npm" job was skipped (release run 50477374978: "Independent rebuild" and "Release" succeeded), as v1.5.0 through v1.8.0 were released on GitHub only (v1.8.0 on 2026-12-14, release run 49195200906). Publishing any version to npm waits for the owner's separate decision; releasing 1.9.0 didn't make it. When that is made, the checklist has two paths. It uses OIDC from the release workflow if npmjs.com lets the owner add a trusted publisher before the first version exists; a release's tag runs the workflow once, so that path can start only with a release whose tag is pushed after the trusted publisher and `NPM_PUBLISH` are set. Otherwise the owner publishes one version (v1.9.0, or a later one) once by hand, with 2FA and no stored token. That one version has the GitHub release's attestation but no npm provenance. Every later release goes through the workflow.
 
 ### Owner checklist: npm
 
-Done once, before the first version is published to npm (none is; which one goes first is the owner's decision):
+Done once; steps 1 to 5 and 7 to 8 of Path B were done for 2.1.0 on 2026-12-20, and step 6 waits for the next release:
 
 1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
 2. In the repository settings, create an environment named `npm`:
@@ -125,6 +134,14 @@ After the first publication, on either path:
 8. Check the result with the npm verification commands in [INSTALL.md](INSTALL.md#install-and-verify).
 
 ## GitHub Marketplace
+
+### The listing
+
+[ci-kit change-aware CI](https://github.com/marketplace/actions/ci-kit-change-aware-ci) is listed from v2.1.0, published by the owner on 2026-12-20 from [alipajand/ci-kit-action](https://github.com/alipajand/ci-kit-action):
+
+- The repository is MIT-licensed and holds only `action.yml`, `README.md` and `LICENSE`. Its releases are immutable, and a ruleset on `refs/tags/v*` (deletion, update, non-fast-forward, no bypass actors) matches this repository's.
+- Its `v2.1.0` is a signed tag on commit `1175cd1218f8374a7a738012d7164e0c0ddd4963`, whose `action.yml` was rendered from this repository's template at v2.1.0 (step 4 below) and pins ci-kit's four actions to `52ec1d5d6bc3493382ba0973df873635fabb4308`. The release is immutable, and the listing's snippet is `alipajand/ci-kit-action@v2.1.0`.
+- Before the listing went up, a hosted run of that `action.yml` on a temporary branch (since deleted) ran the four commands and an unknown one: `plan` set its outputs, `merge-conflict` passed on a push, `result` passed, and the unknown command failed at the first step. `lint`, run through the wrapper on that workflow, failed as the limits below say.
 
 ### Requirements
 
