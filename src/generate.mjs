@@ -715,6 +715,17 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
       : branches.length === 1
         ? `github.base_ref == '${branches[0]}'`
         : `(${branches.map((branch) => `github.base_ref == '${branch}'`).join(" || ")})`;
+  // A manual run counts only from a full branch. Its CI result check lands on the commit it tested,
+  // under the same name as a pull request's, and a name-based required check can't tell the two
+  // apart: a passing manual verdict (other release jobs skipped) on an open pull request's head
+  // would stand in for the pull request's, which requires them. A full branch's tip is never such
+  // a head. From any other branch the manual jobs skip and CI result fails, which blocks.
+  const fromFull =
+    branches.length === 0
+      ? "false"
+      : branches.length === 1
+        ? `github.ref == 'refs/heads/${branches[0]}'`
+        : `(${branches.map((branch) => `github.ref == 'refs/heads/${branch}'`).join(" || ")})`;
   for (const id of release) {
     const needs = always.length > 0 ? always : [plan];
     const succeeded = always.map((need) => ` && needs.${need}.result == 'success'`).join("");
@@ -722,13 +733,13 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     // requires every other release job to be skipped, which their pull_request guard does.
     const onManual = manualJobs.has(id);
     const when = onManual
-      ? `((github.event_name == 'pull_request' && ${draft} && ${base}) || github.event_name == '${MANUAL_EVENT}')`
+      ? `((github.event_name == 'pull_request' && ${draft} && ${base}) || (github.event_name == '${MANUAL_EVENT}' && ${fromFull}))`
       : `github.event_name == 'pull_request' && ${draft} && ${base}`;
     job(
       id,
       [
         onManual
-          ? "    # A release job: a ready pull request into a full branch or a manual run, after the always-run jobs passed."
+          ? "    # A release job: a ready pull request into a full branch or a manual run from one, after the always-run jobs passed."
           : "    # A release job: a ready pull request into a full branch, after the always-run jobs passed.",
         needsLine(needs),
         `    if: \${{ !cancelled() && ${when}${succeeded} }}`,
@@ -801,14 +812,20 @@ function manualTrigger(manual, workflow) {
     manual.jobs.length > 0
       ? `  # the release jobs ${manual.jobs.join(", ")}; CI result requires every other release job to be skipped.`
       : "  # no release job; CI result requires every release job to be skipped.",
+    ...(manual.jobs.length > 0
+      ? [
+          "  # Only a run from a full branch runs them: from another branch they skip and CI result fails,",
+          "  # so a manual verdict never stands in for an open pull request's on the same commit.",
+        ]
+      : []),
   ];
   if (!manual.pinnedSha) {
     return [...comment, `  ${MANUAL_EVENT}:`];
   }
   return [
     ...comment,
-    "  # Start it on the branch whose tip is the commit to test, with that commit's full SHA:",
-    `  # gh workflow run ${file} --ref <branch> -f sha=<full commit SHA>`,
+    "  # Start it on the full branch whose tip is the commit to test, with that commit's full SHA:",
+    `  # gh workflow run ${file} --ref <full branch> -f sha=<full commit SHA>`,
     `  ${MANUAL_EVENT}:`,
     "    inputs:",
     "      sha:",

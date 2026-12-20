@@ -904,10 +904,14 @@ describe("ci-kit generate: the command", () => {
         ["push", "main"],
         ["merge_group", "main"],
         ["workflow_dispatch", "main"],
+        // A manual run from a branch that isn't full, such as an open pull request's head branch.
+        ["workflow_dispatch", "feature"],
       ]) {
+        const ref = { pull_request: "refs/pull/7/merge", merge_group: "refs/heads/gh-readonly-queue/main/pr-7" };
         const context = {
           "github.event_name": event,
           "github.base_ref": event === "pull_request" ? baseRef : "",
+          "github.ref": ref[event] ?? `refs/heads/${baseRef}`,
           "github.event.pull_request.draft": event === "pull_request" ? false : null,
           "needs.build.result": "success",
         };
@@ -926,7 +930,13 @@ describe("ci-kit generate: the command", () => {
             { event, baseRef, draft: false, sha, runSha: sha }
           ).ok;
         const where = `${event} into ${baseRef}`;
-        if (event === "workflow_dispatch") {
+        if (event === "workflow_dispatch" && baseRef !== "main") {
+          // Its CI result check would share the name a pull request's required check matches, on
+          // a commit that may be an open pull request's head: the manual job skips, and the
+          // verdict fails, so it can never pass in the pull request's place.
+          assert.deepEqual(runs, { e2e: false, visual: false }, where);
+          assert.equal(judge("skipped", "skipped"), false, where);
+        } else if (event === "workflow_dispatch") {
           assert.deepEqual(runs, { e2e: true, visual: false }, where);
           assert.equal(judge("success", "skipped"), true, where);
           assert.equal(judge("skipped", "skipped"), false, where);

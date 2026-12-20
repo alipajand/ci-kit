@@ -43,7 +43,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -91,7 +91,7 @@ jobs:
 
   e2e:
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -128,11 +128,13 @@ jobs:
           sha: ${{ inputs.sha }} # empty on every other event
 ```
 
-- `e2e` runs on a pull request into `main` and on a manual run; `visual` only on a pull request into `main`.
+- `e2e` runs on a pull request into `main` and on a manual run from `main`; `visual` only on a pull request into `main`.
+- A manual run from another branch skips `e2e`, so its CI result fails. That is on purpose. Its check lands on the commit it tested, under the name a pull request's required check matches, and GitHub can't tell the two apart. A passing manual verdict (with `visual` skipped) on an open pull request's head would stand in for that pull request's, which requires `visual`. A full branch's tip is never an open pull request's head.
+- Each manual run is its own concurrency group (`manual-<run id>`), so it never cancels, or replaces while pending, a push run for the same commit.
 - The result job needs both, like any other job.
 - `sha` is empty on every other event, and CI result reads it only on a manual run.
 
-To start a manual run, pick the branch whose tip is the commit you want tested, and pass that commit's full SHA: in the Actions tab ("Run workflow"), or with `gh workflow run ci.yml --ref main -f sha=<full commit SHA>`.
+To start a manual run, pick the full branch whose tip is the commit you want tested, and pass that commit's full SHA: in the Actions tab ("Run workflow"), or with `gh workflow run ci.yml --ref main -f sha=<full commit SHA>`.
 
 The run checks out the tip of `--ref` (`GITHUB_SHA`). If the branch moved between choosing the SHA and the run starting, the two differ and CI result fails: the run didn't test the commit it was asked to.
 
