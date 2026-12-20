@@ -32,7 +32,7 @@ The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner
 - **Activating the protected verifier's component-graph reconstruction** ([#26](https://github.com/alipajand/ci-kit/issues/26), [#99](https://github.com/alipajand/ci-kit/issues/99)). It is implemented and off: with `components` or `crossEcosystemEdges` set, the verifier requires every job. What activation needs (the installation-token trial, holding reconstructions to one at a time, the limits) is operational and tracked in [#99](https://github.com/alipajand/ci-kit/issues/99), as are R14's evidence levels 3 to 5.
 - **Remote agent writes and draft publication** ([#147](https://github.com/alipajand/ci-kit/issues/147)). They need retention assumptions A1 and A2 about GitHub's activity listing, which stay unestablished ([docs/evidence/activity-trial/](docs/evidence/activity-trial/README.md)); accepting them is the owner's decision.
 - **Workflow generation for configs with `manual` or `remerge`** ([#20](https://github.com/alipajand/ci-kit/issues/20)).
-- **npm publication and the Marketplace listing** ([#33](https://github.com/alipajand/ci-kit/issues/33)), the owner's steps ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+- **npm trusted publishing** ([#33](https://github.com/alipajand/ci-kit/issues/33)): 2.1.0 is on npm, published by hand; the owner adds the trusted publisher and sets `NPM_PUBLISH` with the next release, so later releases publish from the release workflow with provenance ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#owner-checklist-npm)).
 - **Continuous:** repository maintenance ([#31](https://github.com/alipajand/ci-kit/issues/31)) and documentation ([#33](https://github.com/alipajand/ci-kit/issues/33)).
 
 ## Decisions
@@ -43,7 +43,7 @@ Recorded here so later work doesn't reopen them:
 - **Config versioning.** The config gets an explicit `version` (#16). Every 1.x release reads a config without one as legacy v1. 2.0 refuses it: `ci-kit migrate` adds `"version": 1`, to be merged while CI still runs 1.4.0 or later (#44). This replaces the earlier decision to read a versionless config as legacy v1 indefinitely.
 - **Published JSON Schemas,** one per config version, at a stable versioned path, tested against the validator (#16).
 - **2.0 makes trusted config the default.** `config-source: base` becomes the default, with an upgrade note. Generated and template workflows set it already in 1.x. Released in 2.0.0 (#44): `workspace` stays as an explicit opt-out that lint reports, and `ci-kit upgrade` checks a 1.x repository before it moves the pins.
-- **Distribution.** Prepare an npm package for the CLI and a Marketplace listing for the actions (#33), prepared in 1.4.0 and not yet published. The package is `@alipajand/ci-kit` and installs the `ci-kit` command; the action paths don't change. The release workflow publishes it with npm trusted publishing (OIDC), with no long-lived npm token. The Marketplace listing is a separate, thin listing repository (branding `check-circle`, `green`). Publishing stays with the owner ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+- **Distribution.** An npm package for the CLI and a Marketplace listing for the actions (#33), prepared in 1.4.0 and published from 2.1.0. The package is `@alipajand/ci-kit` and installs the `ci-kit` command; the action paths don't change. After the first, hand-published version, the release workflow publishes it with npm trusted publishing (OIDC), with no long-lived npm token. The Marketplace listing is a separate, thin listing repository, [alipajand/ci-kit-action](https://github.com/alipajand/ci-kit-action) (branding `check-circle`, `green`). Publishing stays with the owner ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
 - **Dependencies.** The core stays dependency-free. An optional package (an MCP server, an ecosystem adapter that needs a parser) may take audited, pinned dependencies, isolated from the actions.
 - **AI contributions are draft-first.** Agent changes arrive as draft pull requests.
 - **AI agents never get autonomous merge, approval, release, deployment or administration capabilities.** This is enforced where the action executes (tokens, permissions, rulesets), not by instructions (#28).
@@ -56,7 +56,7 @@ These need the owner. None blocks the work above:
 - Creating the priority and phase labels and the milestones.
 - Turning on **Require review from Code Owners** for `main`, or adopting the protected verifier (#40) as the required check. Either affects how a solo maintainer merges their own pull requests.
 - Whether a pull request's ready-for-review state, merge and release happen in a given order. Agents don't mark pull requests ready, merge, tag or publish.
-- Publishing the npm package and the Marketplace listing, including creating the listing repository ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) has the checklists).
+- Publishing each npm version and Marketplace listing release, and adding npm's trusted publisher ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) has the checklists).
 - The disposition of security reports under [SECURITY.md](SECURITY.md), and what each release note says about them.
 
 ## Not planned
