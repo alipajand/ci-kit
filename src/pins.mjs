@@ -201,7 +201,7 @@ export const isCiKitRepository = (_owner, name) => name.toLowerCase() === "ci-ki
  * `alipajand/ci-kit` written as an exact release tag keeps that form (`@v2.1.0`, its comment kept
  * without a leading version), unless `sha` style is asked for (`shaOnly`); every other pin moves to
  * `@<sha> # <tag>`: a leading version in its comment (`# v1.2.3`, `# vX.Y.Z: replace with a
- * release commit SHA`) is replaced, any other comment kept after the tag. Every other byte stays.
+ * release tag or commit SHA`, or the older `… a release commit SHA`) is replaced, any other comment kept after the tag. Every other byte stays.
  */
 export function repin(text, lines, { sha, tag, shaOnly = false }) {
   const wanted = new Set(lines);

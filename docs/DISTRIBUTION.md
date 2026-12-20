@@ -154,7 +154,7 @@ The template is [docs/marketplace/action.template.yml](marketplace/action.templa
 Limits a listing user should know:
 
 - `ci-kit lint` recognizes the plan and result steps by their `uses:` path (`…/plan`, `…/result`). It doesn't see the wrapper, so the wiring rules (`config-source`, `plan-evidence`) don't check a workflow that uses it. The README of the listing repository says so, and points users who want those checks to the per-action paths. Teaching lint the wrapper is a follow-up.
-- The Marketplace's copy-paste snippet uses a tag. ci-kit's lint takes only `alipajand/ci-kit`'s own release tags as pinned (RULES.md rule 1), not the listing repository's, so its README asks for a commit SHA.
+- The Marketplace's copy-paste snippet uses a tag. The listing repository's releases are immutable and its `v*` tags ruleset-protected, so its README leads with the tag; ci-kit's lint still takes only `alipajand/ci-kit`'s own release tags as pinned (RULES.md rule 1), so the README says to pin a SHA, or use the per-action paths, where ci-kit's lint runs.
 
 [docs/marketplace/README.template.md](marketplace/README.template.md) is the listing repository's README.
 
@@ -163,7 +163,7 @@ Limits a listing user should know:
 Done once:
 
 1. Turn on 2FA, if it isn't already, and accept the GitHub Marketplace Developer Agreement for the account that will own the listing repository.
-2. Create a public repository for the listing, for example `alipajand/ci-kit-action`, with the MIT license. Keep it free of workflows, tests and anything else the action doesn't need.
+2. Create a public repository for the listing, for example `alipajand/ci-kit-action`, with the MIT license. Keep it free of workflows, tests and anything else the action doesn't need. Turn on immutable releases, and add a tag ruleset for `refs/tags/v*` (deletion, update and non-fast-forward, no bypass actors), as this repository has: the listing's README promises both.
 3. Search the Marketplace to confirm that "ci-kit change-aware CI" is free. If it isn't, change `name:` in the template and in `test/marketplace.test.mjs` in this repository first.
 
 For each ci-kit release from v1.4.0:

@@ -114,6 +114,7 @@ A workflow can pin ci-kit's actions to an exact release tag (`alipajand/ci-kit/p
 
 - **A SHA pin** trusts git: the commit's content can't change. It holds even if the maintainer's account, or the repository's settings, are compromised.
 - **A tag pin** trusts the repository's protections: every ci-kit release is an immutable GitHub release, and a tag ruleset with no bypass actors blocks moving or deleting a `v*` tag. A compromise of the maintainer's account, which administers those protections, is outside what a tag pin protects against.
+
 A policy that accepts only the first kind of trust sets `lint.requireSha` ([CONFIGURATION.md](CONFIGURATION.md#keys)) or `requireSha` in its policy file. [INSTALL.md](INSTALL.md#pinning-release-tags-or-shas) says which tags lint accepts.
 
 **The protected verifier needs SHA pins for reduced plans.** It accepts a plan that skips jobs only when the CI workflow's plan step and the verifier's own `verify` step pin ci-kit to the same full commit SHA (version skew, below). A tag-pinned workflow is still verified, but with every job required, so a run that skipped a job fails the check. Ordinary tag pins satisfy lint, doctor and policy check, not this.

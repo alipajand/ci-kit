@@ -104,7 +104,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 ```
 
-`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.0.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
+`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.1.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
 
 Three details carry the design:
 

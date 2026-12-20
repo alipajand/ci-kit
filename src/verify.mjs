@@ -27,7 +27,7 @@
  * mismatched run) fails. The caller (`runVerify` in commands.mjs) posts the verdict as a check run
  * on the head and checks that no other App reports a check of the same name.
  *
- * With `approval`, a person who passed the protected environment's review (docs/TRUST_MODEL.md,
+ * With `approval`, a person who passed the protected environment's review (docs/VERIFIER_SETUP.md,
  * "Changing the policy") approves one policy change at one head commit. The verifier then requires
  * a policy change (an approval never stands in for the automatic verdict), plans every job, and
  * takes the inventory from the head's workflow, which is what the run executed.
@@ -964,7 +964,7 @@ export async function verifyRun({
   if (!approval && edited.length > 0) {
     return fail(
       `#${number} changes ${named}: the run executed the pull request's own workflow, actions or config, so ` +
-        'its job results can\'t be trusted without a human review (docs/TRUST_MODEL.md, "Changing the policy")'
+        'its job results can\'t be trusted without a human review (docs/VERIFIER_SETUP.md, "Changing the policy")'
     );
   }
   if (approval) {

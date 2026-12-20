@@ -19,8 +19,10 @@ name: ci-kit verify
 # run executed the pull request's own policy. Such a pull request passes only through the
 # approve-policy job: a manual dispatch on the default branch that a required reviewer of the
 # ci-kit-policy-approval environment approves (docs/VERIFIER_SETUP.md, "Changing the policy").
-# It never plans `remerge`, so with remerge on a re-merge's skipped jobs fail it; turn remerge off
-# where this check is required.
+# Pin alipajand/ci-kit/verify below to the same full commit SHA as your CI workflow's
+# alipajand/ci-kit/plan step: the verifier accepts a run that skipped jobs only for a planner at its
+# own commit, and requires every job otherwise, a tag-pinned CI workflow included
+# (docs/VERIFIER_SETUP.md, "Before you start").
 on:
   # zizmor: ignore[dangerous-triggers] runs only pinned ci-kit on API data; no pull request code is checked out or run
   workflow_run:
