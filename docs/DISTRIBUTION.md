@@ -1,6 +1,6 @@
 # Distribution
 
-How ci-kit reaches its users. Besides the actions, the CLI from GitHub and the release tarball, ci-kit ships through the npm package `@alipajand/ci-kit` (from 2.1.0, [the first publication](#the-first-publication)) and a GitHub Marketplace listing from a separate, thin listing repository (from v2.1.0, [the listing](#the-listing)). Publishing either is the owner's step, as is every npm setting; the [checklists](#owner-checklist-npm) below list them. The repository's `npm` environment exists (created 2026-12-19: the owner as required reviewer, deployments only from `v*` tags). A trusted publisher exists ([below](#the-first-publication)); `NPM_PUBLISH` stays unset until a release is about to be tagged (checklist step 6).
+How ci-kit reaches its users. Besides the actions, the CLI from GitHub and the release tarball, ci-kit ships through the npm package `@alipajand/ci-kit` (from 2.1.0, [the first publication](#the-first-publication); from 2.2.0 published by the release workflow with npm provenance, [the first publication through the workflow](#the-first-publication-through-the-workflow)) and a GitHub Marketplace listing from a separate, thin listing repository (from v2.1.0, [the listing](#the-listing)). Publishing either is the owner's step, as is every npm setting; the [checklists](#owner-checklist-npm) below list them. The repository's `npm` environment exists (created 2026-12-19: the owner as required reviewer, deployments only from `v*` tags). A trusted publisher exists ([below](#the-first-publication)), and `NPM_PUBLISH` has been `true` since 2026-12-20, when it was set for v2.2.0: every release tag now publishes to npm once the owner approves the `npm` environment.
 
 ## Channels
 
@@ -43,7 +43,7 @@ The `ci-kit` command is the only supported interface of the npm package. ci-kit 
 
 ### Publishing from the release workflow
 
-The `npm` job in [release.yml](../.github/workflows/release.yml) runs after the release job, and only when the repository variable `NPM_PUBLISH` is `true`. Until the owner sets it, a tag push releases on GitHub exactly as before. The job:
+The `npm` job in [release.yml](../.github/workflows/release.yml) runs after the release job, and only when the repository variable `NPM_PUBLISH` is `true`. It has been `true` since 2026-12-20; with it unset, a tag push releases on GitHub only. The job:
 
 1. downloads the release's tarball, its SBOM and `SHA256SUMS` from the release that was just published, and checks every checksum;
 2. verifies the SLSA provenance attestation (`gh attestation verify`, signed by `release.yml` at `refs/tags/<tag>`);
@@ -66,7 +66,25 @@ What the docs say about this setup:
 - npm records `2.1.0` with `dist.integrity` `sha512-ZDnLBhrImjiJnhl3qxWfQgxh8lA7kwoULofu0Qrwd5LHIXivQLeH80zFpY2rTqju/mb4cflcXg6+eDCHjMlfqA==` and 143 files. The tarball it serves is byte-identical to the release's `alipajand-ci-kit-2.1.0.tgz` (SHA-256 `2e129f54af01603af15a58185eca03c2123e32fd6f0d8442a417e98eace3839c`), and `gh attestation verify` accepts it. It has no npm provenance statement, since it wasn't published from CI.
 - The package was created by a staged publication, which left a public placeholder version, `0.0.0-stage`. The owner deprecated it ("placeholder from npm's staged publishing; use 2.1.0 or later"). `latest` is `2.1.0`.
 - A clean install of `@alipajand/ci-kit@2.1.0` with INSTALL.md's commands passed `npm audit signatures`, `ci-kit lint` and `ci-kit doctor`, and `import "@alipajand/ci-kit"` was refused (`ERR_PACKAGE_PATH_NOT_EXPORTED`).
-- **The trusted publisher was added on 2026-12-20.** `npm trust list @alipajand/ci-kit` shows one GitHub configuration: repository `alipajand/ci-kit`, file `release.yml`, environment `npm`, permissions `publish, stage publish`. npm allows one configuration per package: running `npm trust github` again answers `409 Conflict`. A configuration that hasn't published within two days expires, so this one lapses about 2026-12-22 unless a release publishes through it first. `NPM_PUBLISH` stays unset until a release is about to be tagged (checklist step 6).
+- **The trusted publisher was added on 2026-12-20.** `npm trust list @alipajand/ci-kit` shows one GitHub configuration: repository `alipajand/ci-kit`, file `release.yml`, environment `npm`, permissions `publish, stage publish`. npm allows one configuration per package: running `npm trust github` again answers `409 Conflict`. A configuration that hasn't completed its first publish within two days expires; this one published 2.2.0 on 2026-12-20, the day it was added, so that limit no longer applies to it ([below](#the-first-publication-through-the-workflow)).
+
+### The first publication through the workflow
+
+**2.2.0 was the first version published by the release workflow**, on 2026-12-20, with trusted publishing (OIDC) and an npm provenance statement:
+
+- Before the tag, `npm trust list @alipajand/ci-kit` showed the one configuration added that day (repository `alipajand/ci-kit`, file `release.yml`, environment `npm`, permissions `publish, stage publish`), and `NPM_PUBLISH` was set to `true`. The signed tag `v2.2.0` on `f8a7f560ef043a623a3494ef48d1164fa1432c7e` (the merge commit of #173) started [release run 50648288493](https://github.com/alipajand/ci-kit/actions/runs/50648288493): "Independent rebuild" and "Release" succeeded, the owner approved the `npm` environment, and "Publish to npm" succeeded.
+- The job's log: "Signed provenance statement with source and build information from GitHub Actions", published to the Sigstore transparency log (log index 4514000585), then `+ @alipajand/ci-kit@2.2.0`. npm took a few minutes to list the version.
+- npm records `2.2.0` as `latest`, with `dist.integrity` `sha512-vRnstFimrb30tIi6ESAkmafYImGr4xMlhHpwfUrt6fHcO+geuzgK2wCJlbowN8AgYKxLhLBYrhJvozuJUlu43w==`, 143 files, and `dist.attestations` with an SLSA v1 provenance predicate. The tarball `npm pack @alipajand/ci-kit@2.2.0` downloads is byte-identical to the release's `alipajand-ci-kit-2.2.0.tgz` (SHA-256 `e8d4adcde7999387abd4cc59e5dc2b97c37d8318ec10f8fc41db29c38b34ebc5`, the value `release check` reported for the accepted commit), and `gh attestation verify` accepts both files.
+- `ci-kit release verify --tag v2.2.0` passes all 8 checks, and `release verify-upgrade` from v2.1.0's commit to v2.2.0's all 10 (run with `GITHUB_TOKEN` set: unauthenticated, GitHub's limit of 60 requests an hour ran out and the checks came back `not verified`).
+- Clean installs on 2026-12-20, each in a new directory:
+  - **npm**, with INSTALL.md's commands in a new two-workspace project. `npm audit signatures` reported "1 package has a verified attestation". `init`, `validate`, `lint` and `doctor` passed, `doctor` with its two expected warnings (no CODEOWNERS, no protected verifier). `generate --write` for a config with `manual` wrote the full-branch guard, and `lint` passed on it. `import "@alipajand/ci-kit"` was refused (`ERR_PACKAGE_PATH_NOT_EXPORTED`).
+  - **GitHub**: `npx --allow-git=all github:alipajand/ci-kit#v2.2.0 lint` passed.
+  - **Release tarball**: after the checksum and the attestation, `npm exec --package=<tarball> -- ci-kit lint` passed.
+  - **First adoption**: the tag verified against the maintainer's fingerprint in a new keyring, and `release verify` from that commit, with that signers file, passed.
+- Upgrade from 2.1.0, with the 2.2.0 CLI from npm and no `--signers`:
+  - a workflow `ci-kit init` 2.1.0 wrote (tag pins) moved to `@v2.2.0`, still tags;
+  - a workflow pinned to v2.1.0's commit moved to `@f8a7f560… # v2.2.0`;
+  - `lint` passed on both.
 
 What the docs said before the first publication:
 
@@ -81,7 +99,7 @@ Until 2.1.0 no version was on npm, v1.9.0 included: `npm view @alipajand/ci-kit`
 
 ### Owner checklist: npm
 
-Done once; steps 1 to 5 and 7 to 8 of Path B were done for 2.1.0 on 2026-12-20, and step 6 waits for the next release:
+Done once: steps 1 to 5 and 7 to 8 of Path B were done for 2.1.0 on 2026-12-20, and step 6 for 2.2.0 the same day. For each later release, leave `NPM_PUBLISH` at `true`, approve the `npm` environment when the "Publish to npm" job asks, and check the result with the npm commands in [INSTALL.md](INSTALL.md#install-and-verify): `dist.attestations` must name a provenance statement.
 
 1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
 2. In the repository settings, create an environment named `npm`:
