@@ -99,7 +99,7 @@ Until 2.1.0 no version was on npm, v1.9.0 included: `npm view @alipajand/ci-kit`
 
 ### Owner checklist: npm
 
-Done once: steps 1 to 5 and 7 to 8 of Path B were done for 2.1.0 on 2026-12-20, and step 6 for 2.2.0 the same day. For each later release, leave `NPM_PUBLISH` at `true`, approve the `npm` environment when the "Publish to npm" job asks, and check the result with the npm commands in [INSTALL.md](INSTALL.md#install-and-verify): `dist.attestations` must name a provenance statement.
+Done once: steps 1 to 5 and 7 to 8 of Path B were done for 2.1.0 on 2026-12-20, and step 6 for 2.2.0 the same day. For each later release, leave `NPM_PUBLISH` at `true`, approve the `npm` environment when the "Publish to npm" job asks, and check the provenance statement: `npm view @alipajand/ci-kit@<version> dist.attestations --json` must show `provenance.predicateType` `https://slsa.dev/provenance/v1` (2.2.0 does), and the npm commands in [INSTALL.md](INSTALL.md#install-and-verify) must pass, `npm audit signatures` among them.
 
 1. On npmjs.com, confirm that the `@alipajand` scope belongs to your account (user `alipajand`) or to an npm organization you own, and that 2FA is on.
 2. In the repository settings, create an environment named `npm`:
