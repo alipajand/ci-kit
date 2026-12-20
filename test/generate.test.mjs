@@ -826,6 +826,33 @@ describe("ci-kit generate: the command", () => {
     assert.ok(generated.notes.some((note) => /remerge, which ci-kit ignores since 1\.3\.2/.test(note)));
   });
 
+  it("notes the overlap a manual run keeps when a full branch can head a pull request (#172 review)", () => {
+    const notesFor = (fullBranches, jobs) =>
+      renderWorkflow({
+        config: parseConfig(
+          JSON.stringify({
+            version: 1,
+            fullBranches,
+            jobs: { t: { paths: ["**"] } },
+            alwaysRun: ["build"],
+            release: { jobs: ["e2e", "visual"] },
+            manual: { event: "workflow_dispatch", jobs, pinnedSha: true },
+          })
+        ),
+        configPath: ".github/ci-kit.json",
+        inventory: { components: [], unknown: [], nodeManager: "npm" },
+        pins: loadPins(),
+        root: ROOT,
+      }).notes.filter((note) => note.startsWith("a manual run from one full branch"));
+    // Two full branches: a promotion pull request's head is a full branch's tip, so it's noted.
+    const [note, ...more] = notesFor(["main", "release"], ["e2e"]);
+    assert.deepEqual(more, []);
+    assert.match(note, /\(main, release\)/);
+    // One full branch, or no manual job: nothing to note.
+    assert.deepEqual(notesFor(["main"], ["e2e"]), []);
+    assert.deepEqual(notesFor(["main", "release"], []), []);
+  });
+
   it("wires a manual entry point: the judge's manual jobs run on a manual run, the other release jobs skip (#169)", () => {
     const render = (manual) => {
       const config = parseConfig(

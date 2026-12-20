@@ -23,6 +23,8 @@ A minor release: `ci-kit generate` writes the workflow for a config that sets `m
 ### Known limitations
 
 - `generate` writes a manual entry point only for `workflow_dispatch`, and its manual jobs run only from a full branch.
+- With more than one full branch, a full branch's tip can also head an open pull request into another full branch (a promotion or a back-merge). A manual run started from that branch while the pull request is open posts a CI result its required check can take. generate notes it for such a config. A result check name of its own for manual runs would close it, and needs `policy check` and `settings` to read that name.
+- Expressions compare strings ignoring case, so the `github.ref` guard also matches a branch whose name differs from a full branch's only in case. Creating one needs write access. CI result doesn't check the ref.
 - A hand-written manual entry point that runs release jobs from any branch has the same check-name overlap: a manual run on an open pull request's head posts a CI result that a name-based required check accepts. Guard the manual jobs by `github.ref`, as [the release jobs guide](docs/guides/release-jobs.md#wiring) does.
 - 2.2.0 doesn't know its own release commit, so a SHA pin of 2.2.0 reads as an unknown release until the next release, as with every release before it.
 - The protected verifier ([#99](https://github.com/alipajand/ci-kit/issues/99)), remote agent writes ([#147](https://github.com/alipajand/ci-kit/issues/147)), component-graph verification and MCP mutation tools stay disabled, and so does `remerge`.
