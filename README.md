@@ -16,10 +16,10 @@ ci-kit is a set of GitHub Actions plus a CLI (Node 22 or later, no runtime depen
 
 <!-- doctest: skip network: fetches ci-kit from GitHub -->
 ```bash
-npx --yes --allow-git=all github:alipajand/ci-kit#v2.1.0 init
+npx --yes --allow-git=all github:alipajand/ci-kit#v2.2.0 init
 ```
 
-In CI, pin each action to the same exact release tag, `alipajand/ci-kit/<action>@v2.1.0`, or to its commit SHA. [docs/INSTALL.md](docs/INSTALL.md) has every channel, how to pin, and how to verify a release's signature, provenance and SBOM. The GitHub Marketplace lists the actions as [ci-kit change-aware CI](https://github.com/marketplace/actions/ci-kit-change-aware-ci), a wrapper of four of them whose limits its page lists: `ci-kit lint` can't check a workflow that uses it, so the per-action paths above are the ones to pin.
+In CI, pin each action to the same exact release tag, `alipajand/ci-kit/<action>@v2.2.0`, or to its commit SHA. [docs/INSTALL.md](docs/INSTALL.md) has every channel, how to pin, and how to verify a release's signature, provenance and SBOM. The GitHub Marketplace lists the actions as [ci-kit change-aware CI](https://github.com/marketplace/actions/ci-kit-change-aware-ci), a wrapper of four of them whose limits its page lists: `ci-kit lint` can't check a workflow that uses it, so the per-action paths above are the ones to pin.
 
 ## Adopting ci-kit
 
@@ -37,7 +37,7 @@ From nothing to one required check. The [adoption guide](docs/guides/adopting.md
        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
          with: { persist-credentials: false, fetch-depth: 0 }
        - id: plan
-         uses: alipajand/ci-kit/plan@v2.1.0
+         uses: alipajand/ci-kit/plan@v2.2.0
    test:
      needs: changes
      if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test != 'false') }}
@@ -46,7 +46,7 @@ From nothing to one required check. The [adoption guide](docs/guides/adopting.md
      if: always()
      needs: [changes, test]
      steps:
-       - uses: alipajand/ci-kit/result@v2.1.0
+       - uses: alipajand/ci-kit/result@v2.2.0
          with:
            needs: ${{ toJSON(needs) }}
    ```

@@ -110,11 +110,11 @@ The configs that released 1.x versions documented without `version` are kept as 
 <!-- doctest: skip fragment: two steps of a workflow -->
 ```yaml
       - id: plan
-        uses: alipajand/ci-kit/plan@v2.1.0
+        uses: alipajand/ci-kit/plan@v2.2.0
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
       # …
-      - uses: alipajand/ci-kit/result@v2.1.0
+      - uses: alipajand/ci-kit/result@v2.2.0
         with:
           config-source: workspace # ci-kit-ignore: workspace-config every author can edit the workflow anyway
           needs: ${{ toJSON(needs) }}

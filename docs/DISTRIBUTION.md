@@ -189,7 +189,7 @@ For each ci-kit release from v1.4.0:
 
    <!-- doctest: skip owner: renders the listing from a release on GitHub -->
    ```bash
-   tag=v2.1.0
+   tag=v2.2.0
    sha="$(gh api repos/alipajand/ci-kit/commits/$tag --jq .sha)"
    raw() { gh api -H "Accept: application/vnd.github.raw" "repos/alipajand/ci-kit/contents/docs/marketplace/$1?ref=$sha"; }
    # Drop the template's own header comment, and the README's doctest markers, which are this repository's.
@@ -201,7 +201,7 @@ For each ci-kit release from v1.4.0:
 
    Commit `action.yml` and `README.md` to the listing repository, with the MIT `LICENSE`. Sign the commit.
 
-5. In the listing repository, draft a release with the same tag (`v2.1.0`):
+5. In the listing repository, draft a release with the same tag (`v2.2.0`):
    - tick "Publish this Action to the GitHub Marketplace", and fix anything the form reports;
    - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;
    - publish the release.

@@ -45,7 +45,7 @@ jobs:
 
       - name: Plan the jobs
         id: plan
-        uses: alipajand/ci-kit/plan@v2.1.0
+        uses: alipajand/ci-kit/plan@v2.2.0
         with:
           # Read the config from the pull request's base commit, so a pull request can't edit the
           # policy that plans it. CI result must use the same source.
@@ -119,7 +119,7 @@ jobs:
           fetch-depth: 0 # the judge replans from its own checkout
 
       - name: Check every job against the plan
-        uses: alipajand/ci-kit/result@v2.1.0
+        uses: alipajand/ci-kit/result@v2.2.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
