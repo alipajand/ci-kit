@@ -8,7 +8,7 @@ A minor release: `ci-kit generate` writes the workflow for a config that sets `m
 
 ### Upgrading from 2.1.0
 
-- Nothing is required. Move the pins with `ci-kit upgrade --to v2.2.0`, which verifies the release first; a tag pin stays a tag.
+- Nothing is required. Move the pins with 2.2.0's own CLI: `npx --yes --allow-git=all github:alipajand/ci-kit#v2.2.0 upgrade --to v2.2.0` (or `npx --yes @alipajand/ci-kit@2.2.0 upgrade --to v2.2.0`). It verifies the release first. 2.2.0 knows v2.1.0's commit, so a v2.1.0 pin, by tag or SHA, names its signers and needs no `--signers`. A tag pin stays a tag unless the config sets `lint.requireSha`, which writes SHAs. The 2.1.0 CLI doesn't know v2.2.0 or its own commit: from a tag pin it asks for `--signers`, and it writes SHA pins.
 - If you wrote a manual entry point by hand that runs release jobs from any branch, guard those jobs by `github.ref` as [the release jobs guide](docs/guides/release-jobs.md#wiring) now does, or run `ci-kit generate` and compare (Known limitations, below).
 
 ### Changes
