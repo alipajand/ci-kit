@@ -2,8 +2,6 @@
 
 This guide takes a repository with one `package.json` from no ci-kit to one required check. It covers the config, a complete workflow that `ci-kit lint` accepts, what the plan decides for a few typical pull requests, and how CI result catches a skipped job.
 
-Every sample on this page runs in ci-kit's own CI (`test/docs.test.mjs`): the config is loaded, the workflow is linted, the plans are computed and the verdicts are judged by the code in `src/`. If a sample here stops matching what ci-kit does, CI fails.
-
 ## 1. The config
 
 Put this in `.github/ci-kit.json`. `test` is a planned job: it runs when a change touches its paths. `build` always runs, except on a Markdown-only change. Files under `docs/` select nothing.
@@ -106,7 +104,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 ```
 
-`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.0.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). Whichever you pick, it must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
+`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.0.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
 
 Three details carry the design:
 
@@ -253,13 +251,7 @@ In a ruleset or branch protection, require **CI result** and nothing else. A req
 
 ## Agent checks
 
-The [template](../../templates/.github/workflows/ci.yml) also has an `agents` job, an always-run job that uses three tools that work the same way (deterministic, no LLM):
-
-- [agent-readiness-action](https://github.com/alipajand/agent-readiness-action) scores how ready the repository is for AI coding agents. With `context-audit`, it also audits the agent instruction files with its bundled [agent-context-doctor](https://github.com/alipajand/agent-context-doctor). Set `min-score` to the current score, and keep `max-score-drop: 0` on pull requests so no change lowers it. `context-fail-on: medium` fails on unsafe or contradictory instructions.
-- [agent-pr-reviewer-lite](https://github.com/alipajand/agent-pr-reviewer-lite) annotates the files in a pull request that a human should review before merge. It's advisory in the template, and its config (`agent-pr-reviewer-lite.config.json`) is read from the base, so a pull request can't change its own review. To make it a gate, drop the `exit 0`.
-- [agent-readiness-kit](https://github.com/alipajand/agent-readiness-kit) is the CLI behind the score. Run it locally (`ark audit`, `ark fix`) to see what's missing.
-
-The reviewer installs from GitHub at a pinned commit. npm 12 refuses git dependencies unless `--allow-git=all` is passed, so the template passes it.
+The [template](../../templates/.github/workflows/ci.yml) also has an `agents` job, an always-run job with three deterministic tools (no LLM): [agent-readiness-action](https://github.com/alipajand/agent-readiness-action) scores how ready the repository is for AI coding agents and audits its agent instruction files, [agent-pr-reviewer-lite](https://github.com/alipajand/agent-pr-reviewer-lite) annotates the files a human should review (advisory; drop its `exit 0` to make it a gate), and [agent-readiness-kit](https://github.com/alipajand/agent-readiness-kit) is the CLI behind the score (`ark audit`, `ark fix`). It's optional: remove the job, and its entry in the result job's `needs`, if you don't want it.
 
 ## When the wiring breaks
 

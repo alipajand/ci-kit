@@ -58,18 +58,7 @@ Anything ci-kit can't decide plans everything, and a plan that failed counts as 
 
 ### Remerge is disabled
 
-Until 1.3.2, `remerge` skipped every planned job when a pull request's head merged the base into an earlier head that had passed the workflow. ci-kit 1.3.2 turns it off for every configuration ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)): the earlier passing run doesn't establish what it verified.
-
-- It may have run under a different workflow, ci-kit configuration, dependency set or base branch than the merge candidate has now.
-- The combined merge candidate never ran. An earlier head and a base that each passed can still fail together.
-
-No check ci-kit can make from the earlier run's record closes both gaps, so the optimization is removed rather than kept for compatibility. What that means for an existing configuration:
-
-- A `remerge` key is still accepted and validated, so no configuration breaks. The plan ignores it and logs a warning. Remove the key.
-- A pull request that `remerge` would have skipped now runs the jobs its own changes select, so CI can take longer.
-- The plan job no longer needs `actions: read`. You can drop it.
-- CI result rejects a `remerge` plan and requires every job. A workflow that pins plan below 1.3.2 and result at 1.3.2 or later fails closed this way; upgrade both pins together.
-- To verify one pull request completely, add a label from `fullLabels` (see below).
+`remerge`, which skipped every job when a head merged the base into an earlier passing head, is off for every configuration since 1.3.2 ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)): the earlier run doesn't establish what the merge candidate would do. The key is still accepted, and ignored with a warning: remove it. CI result rejects a `remerge` plan from an older plan action and requires every job.
 
 ### Forcing full verification
 

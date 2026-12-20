@@ -1,6 +1,6 @@
 # JVM: jobs by Maven module or Gradle project
 
-How to select jobs by component in a Gradle build. Every sample here runs in CI (`test/docs.test.mjs`): the repository is written to disk and committed, and each explanation is printed by this checkout's `ci-kit explain`, which plans with the same planner and adapters as the plan action. The [polyglot guide](ecosystems.md) covers configs with several ecosystems, and [ECOSYSTEMS.md](../ECOSYSTEMS.md) is the reference for what the `jvm` adapter reads and what makes its graph unknown.
+How to select jobs by component in a Gradle build. The [polyglot guide](ecosystems.md) covers configs with several ecosystems, and [ECOSYSTEMS.md](../ECOSYSTEMS.md) is the reference for what the `jvm` adapter reads and what makes its graph unknown.
 
 ## The repository
 

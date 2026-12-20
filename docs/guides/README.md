@@ -12,7 +12,6 @@ Task-focused guides to ci-kit. Each one's samples are executed by ci-kit's own C
 | [Trusted config](trusted-config.md) | Config validation, `config-source: base` and the adoption pull request |
 | [Merge queues](merge-queues.md) | `merge_group` runs |
 | [AI agents](agents.md) | The agent grants file, `ci-kit agent` and the agent governance checks, and what isn't active yet |
-| [Upgrading, and moving to 2.0](migrating.md) | The opt-ins by release, moving to `"version": 1`, and where [MIGRATING-2.0.md](../MIGRATING-2.0.md) says what 2.0 changes |
 
 Reference material: [CONFIGURATION.md](../CONFIGURATION.md) (config keys and modes), [ACTIONS.md](../ACTIONS.md) (the wiring and what CI result requires), [RULES.md](../../RULES.md) (the workflow rules), [COMPATIBILITY.md](../COMPATIBILITY.md) (runtimes, events and interfaces, generated from the source) and [DISTRIBUTION.md](../DISTRIBUTION.md) (install channels).
 

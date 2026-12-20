@@ -13,14 +13,14 @@ Include the affected version or commit, a description, steps to reproduce, and t
 1. **Acknowledgement** within 5 business days.
 2. **Assessment.** The maintainer reproduces the report, decides whether it's in scope, and rates its severity with CVSS. You hear the outcome either way.
 3. **Fix.** The fix is developed in a private fork of the advisory, with a regression test, and reviewed before release. The target is 30 days for a high or critical issue.
-4. **Release.** A new version ships with a GitHub security advisory and, where it applies, a CVE. Users are told to move their pinned SHA to the new release.
+4. **Release.** A new version ships with a GitHub security advisory and, where it applies, a CVE. Users are told to move their pins to the new release.
 5. **Credit.** You're credited in the advisory and the changelog unless you ask not to be.
 
 Please keep the report private until the advisory is published.
 
 ## Supported versions
 
-Only the latest release gets security fixes. Pin a release commit SHA and let Dependabot propose upgrades.
+Only the latest release gets security fixes. Pin an exact release tag or a release commit SHA ([docs/INSTALL.md](docs/INSTALL.md#pinning-release-tags-or-shas)) and let Dependabot propose upgrades.
 
 ## Scope
 
@@ -39,8 +39,10 @@ Out of scope: findings in a repository that uses ci-kit but configures it agains
 
 Known limitations, both under a trusted checkout (one only the user running ci-kit can change while it runs). A report that shows a supported way to reach these races across a privilege or ownership boundary is in scope.
 
-- Writer: the CLI commands that write files (`init`, `migrate`, `upgrade`, `generate --write`) hold each directory open and check every directory's identity around each change, but no platform confines a write to the repository unconditionally. The publish fails when its temporary file's path resolves to no entry (a directory moved or replaced after the last check), but a lookup that resolves to anything lets it go ahead and proves nothing more: a replacement holding another file at the temporary name gets that file published, and a directory moved after the last check with a link left in its place, or a move inside the rename itself, can still put the file outside the repository, where names are resolved by path (macOS, Windows, a Linux without `/proc`) through the link, and where they are bound to the directories held open (Linux with a working `/proc/self/fd`) with the held directory. The identity check after the publish can report it while the change is still visible (exit 4); it doesn't prevent it, can't guarantee to detect it (a directory put back first passes), and can't undo it. The [CLI reference](docs/CLI.md#onboarding-commands) states exactly what the writer guarantees, and [#82](https://github.com/alipajand/ci-kit/issues/82) records the assessment.
-- Readers: since 1.7.0, the readers the actions use on a pull request's checkout (the workspace graph, the config, lint's workflows and the component reader behind `components`) refuse a symbolic link found anywhere on the path, read only a regular file, through one descriptor bound to the file they checked, and at most 1 MiB. That isn't containment. Each directory above the file is still checked by path, so a process that replaces one between the check and the open can redirect the read, except on macOS 11 and later, where the open itself refuses a link anywhere on the path (`O_NOFOLLOW_ANY`, since 1.8.0). A directory the component reader lists is refused when it became a link or another directory (device and inode) while it was listed; a swap and a swap back between the two reads isn't seen, nor is a directory recreated with the same inode number. Other listings (lint's and the pin tools' `.github/workflows`, the root's agent instruction files) aren't checked this way, though each file they name is then read through the component reader. On Windows, a junction to a volume path or a volume mount point, which Node.js's `lstat` doesn't report as a link, is refused by the component reader and by discovery since 1.8.0: their checks resolve paths as the operating system does (`realpathSync.native`), comparing without case on Windows and macOS. Windows has no `O_NOFOLLOW`, so a link or junction swapped in after the check is still followed there. Since 1.8.0, the plan action, and the result action when it replans, read the head's workspace and component manifests from the checkout's HEAD commit through git, so nothing in the working tree (a link, a junction, a FIFO, a file changed during the job) changes what they read; the config (`config-source: workspace`) and lint's workflows are still read from the working tree, and `ci-kit plan` and `ci-kit result` run from the CLI read it too. A checkout with no HEAD commit (not a git clone) is read from the working tree as well; it has nothing to compare, so its plan never narrows by that graph. The CLI-only readers (`settings`, `doctor`'s workflows and CODEOWNERS, `validate`, the `diagnose` and `explain` probes) read through the same component reader since 1.8.0, and `generate`'s config read is bound to the file it checked and capped; so do `readTarget`, the read the writer plans from, and `release check`'s checkout reads, and the writer checks every target again, bounded the same way, before it publishes. [Reader-side risks](docs/CLI.md#reader-side-risks) lists each one, and [#106](https://github.com/alipajand/ci-kit/issues/106) records the built-in fixes, P1 to P7, all in 1.8.0.
+- Writer: the commands that write files (`init`, `migrate`, `upgrade`, `generate --write`) check every directory's identity around each change, but no platform confines a write to the repository unconditionally.
+- Readers: since 1.7.0, the checkout readers refuse a symbolic link anywhere on the path, read only a regular file, and at most 1 MiB, but a directory replaced between a check and an open can still redirect a read.
+
+[docs/CLI.md](docs/CLI.md#onboarding-commands) gives what the writer guarantees and what each reader does ("Reader-side risks").
 
 ## Dispositions
 
@@ -65,11 +67,11 @@ Impact: confidentiality, because bytes of any file the runner user can read reac
 
 **Assessment.** These are vulnerabilities against ci-kit's own stated model: the checkout is untrusted (docs/ASSURANCE_CASE.md), and this file said the readers refuse a link they find. So they're eligible for a GitHub security advisory. Severity is low in the supported setup, where they add no capability. It's moderate only in setups RULES.md already rejects.
 
-**Recommendation, pending the owner's acceptance.**
+**Disposition.**
 
-- Ship the fix in 1.7.0, with a security note in the changelog.
+- Fixed in 1.7.0, with a security note in the changelog.
 - No 1.6.x maintenance release. Only the latest release is supported (above), and the supported setup gains no exposure. The fix also changes behavior, which suits a minor release: a linked or oversized manifest, config or workflow is now an error, and `config` must be a plain repository path.
-- Whether to publish an advisory, with a CVSS rating and a CVE, is the owner's decision. None is published, and no security release is tagged, without that separate acceptance.
+- The advisory (GHSA-5w3j-h53j-m33w) is a draft: publishing it, with a CVSS rating and a CVE, is the owner's decision.
 
 **Regression tests** (`test/checkout-reads.test.mjs`):
 

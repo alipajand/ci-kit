@@ -2,7 +2,7 @@
 
 Outside JavaScript, ci-kit reads a repository's component graph from its own manifests: Go modules, Python projects, Rust crates, JVM and .NET projects, Ruby gems, Docker images and Terraform modules. The config's `components` key turns an ecosystem's adapter on, and a job selects components by name in its `workspaces` list, as it selects JavaScript workspaces. A change to a component affects it and every component that depends on it, across ecosystems when you ask for that.
 
-Every sample here runs in CI (`test/docs.test.mjs`): the repository below is written to disk and committed, and each explanation is printed by this checkout's `ci-kit explain`, which plans with the same planner and adapters as the plan action. [ECOSYSTEMS.md](../ECOSYSTEMS.md) is the reference: what each adapter reads, the edge kinds, the compatibility matrix and what makes a graph unknown.
+[ECOSYSTEMS.md](../ECOSYSTEMS.md) is the reference: what each adapter reads, the edge kinds, the compatibility matrix and what makes a graph unknown.
 
 ## The repository
 
@@ -115,4 +115,4 @@ List such files in `noImpact` when they can't affect any job.
 
 ## The protected verifier
 
-The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components` or `crossEcosystemEdges`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label). See [VERIFIER.md](../VERIFIER.md) and [TRUST_MODEL.md](../TRUST_MODEL.md).
+The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components` or `crossEcosystemEdges`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label). See [VERIFIER_SETUP.md](../VERIFIER_SETUP.md).

@@ -2,8 +2,6 @@
 
 In a repository with JavaScript workspaces (npm, pnpm, Yarn or Bun), ci-kit maps jobs to workspaces instead of paths. A change to a workspace affects that workspace and every workspace that depends on it, transitively, so a change to a shared package runs the tests of the apps that use it.
 
-Every sample here runs in CI (`test/docs.test.mjs`): the repository below is written to disk, its workspaces are read the way the plan action reads them, and each plan is computed by `src/plan.mjs`.
-
 ## The repository
 
 Two apps and two shared packages. `web` uses both packages, and `api` uses `money`:

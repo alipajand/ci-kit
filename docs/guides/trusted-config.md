@@ -2,8 +2,6 @@
 
 ci-kit's config decides which jobs a pull request may skip, so a pull request must not be able to edit the config that plans it. This guide shows how ci-kit validates the config, where it reads it from, and what happens on the pull request that adopts ci-kit, when the base has no config yet.
 
-Every sample here runs in CI (`test/docs.test.mjs`) against `src/config.mjs`, `src/lint.mjs` and `src/plan.mjs`.
-
 ## A config is valid or nothing is skipped
 
 Unknown keys are errors, so a typo can't silently turn a rule off:
@@ -40,7 +38,7 @@ A config error fails the plan step, so every planned job runs. CI result loads t
 
 ## Read the config from the base
 
-On a `pull_request` run the checkout is the pull request's merge commit, config included. With `config-source: base`, the default from 2.0.0 (set it on both steps with a 1.x release), the plan and CI result read `.github/ci-kit.json` from the pull request's base commit instead, so a change to the config applies once it's merged, not to the pull request that makes it. A `merge_group` run reads the merge group's base commit when that config sets `mergeQueue` ([merge queues](merge-queues.md#planning-from-the-queues-changes)). Every other event reads the checkout, which is already the branch it runs for. The plan then never sees the pull request's own config, so validate it with the `lint` action, which reads the checkout. Run it in a job the result job `needs`, as the [adopting](adopting.md) workflow's `build` does: a broken config then fails lint, that job and CI result. Lint in a job CI result doesn't need blocks nothing unless its own check is required, and a broken config merged that way fails every later pull request's CI result.
+On a `pull_request` run the checkout is the pull request's merge commit, config included. With `config-source: base`, the default from 2.0.0, the plan and CI result read `.github/ci-kit.json` from the pull request's base commit instead, so a change to the config applies once it's merged, not to the pull request that makes it. A `merge_group` run reads the merge group's base commit when that config sets `mergeQueue` ([merge queues](merge-queues.md#planning-from-the-queues-changes)). Every other event reads the checkout, which is already the branch it runs for. The plan then never sees the pull request's own config, so validate it with the `lint` action, which reads the checkout. Run it in a job the result job `needs`, as the [adopting](adopting.md) workflow's `build` does: a broken config then fails lint, that job and CI result. Lint in a job CI result doesn't need blocks nothing unless its own check is required, and a broken config merged that way fails every later pull request's CI result.
 
 <!-- doctest: config -->
 ```json
@@ -133,7 +131,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 ```
 
-The fix is to drop `config-source: workspace` from the result step, or to set `config-source: base` on it as [adopting](adopting.md) does. With a 1.x release, set `base` on both steps, since 1.x reads the checkout by default (lint reports a 1.x pin that omits the input, and asks for the input when the pin's commit is no release it knows, whatever the comment says), and pin both actions to a release from 1.4.0, the first with `config-source`: an older release ignores the setting and reads the pull request's config. A repository that wants the pull request's own config anyway sets `workspace` on both steps and keeps the `workspace-config` finding with `# ci-kit-ignore: workspace-config <reason>` on each input's line ([MIGRATING-2.0.md](../MIGRATING-2.0.md#keeping-the-pull-requests-own-config)).
+The fix is to drop `config-source: workspace` from the result step, or to set `config-source: base` on it as [adopting](adopting.md) does. A repository that wants the pull request's own config anyway sets `workspace` on both steps and keeps the `workspace-config` finding with `# ci-kit-ignore: workspace-config <reason>` on each input's line ([MIGRATING-2.0.md](../MIGRATING-2.0.md#keeping-the-pull-requests-own-config)).
 
 ## The pull request that adopts ci-kit
 

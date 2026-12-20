@@ -1,4 +1,4 @@
-# Compatibility and migration policy
+# Versioning policy
 
 This is what ci-kit promises about the things other code and other people depend on, what may change in a release, and how a change that breaks one of them reaches you ([#16](https://github.com/alipajand/ci-kit/issues/16)). [COMPATIBILITY.md](COMPATIBILITY.md) is generated from the source and lists what exists today: the runtimes, the mode for each event, the action interfaces and the CLI contracts.
 
@@ -74,7 +74,7 @@ When a config version 2 exists, it comes with:
 
 A version is dropped only in a major release, and only after at least one minor release that read both it and its successor. The legacy reading (no `version` key) was to go with version 1; [#44](https://github.com/alipajand/ci-kit/issues/44) decided to drop it in 2.0.0 instead, while version 1 itself stays. Every release from 1.4.0 reads both forms, so a repository can add the key on 1.x before it upgrades, and must: with `config-source: base` the default, the pull request that upgrades is planned by the base's config. `ci-kit migrate` adds the key, and `ci-kit upgrade` refuses to move the pins to 2.0 while the config lacks it. As a deprecation (below), 2.0.0 also waited for a 1.x minor release that warns on a config without `version`: 1.8.0 is that release.
 
-The [upgrade guide](guides/migrating.md) lists the opt-ins by release, and walks a legacy config to `"version": 1`; [MIGRATING-2.0.md](MIGRATING-2.0.md) says what 2.0 changes.
+[CONFIGURATION.md](CONFIGURATION.md#keys) gives the release each key arrived in, and [MIGRATING-2.0.md](MIGRATING-2.0.md) walks a legacy config to `"version": 1` and says what 2.0 changes.
 
 ## Deprecations
 

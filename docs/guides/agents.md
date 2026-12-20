@@ -19,7 +19,7 @@ The engine refuses and audits. It doesn't enforce anything on GitHub: the agent 
 
 ## The commands
 
-With no subcommand, `ci-kit agent` prints its usage and exits 2. The CLI runs as in [adopting](adopting.md#3-lint-it).
+With no subcommand, `ci-kit agent` prints its usage and exits 2. The CLI runs as in [adopting](adopting.md#3-lint-it). [CLI.md](../CLI.md#agent-authorization) is the reference for every agent command's options and exit codes; this guide shows how they fit together.
 
 <!-- doctest: run exit=2 -->
 ```bash
@@ -116,8 +116,6 @@ A removed entry still marks its identity as an agent: `agent check` treats every
 - **The decision** runs [the evaluator's twelve checks](../design/R15-agent-capability-engine.md#the-evaluator) in order, and the first deny wins. The text form prints `allow:` with the entry that allows it, or `deny:` with the reason, the step and the fact, capability or paths it names. `--json` prints a `ci-kit.agent/v1` document holding the `ci-kit.authorization/v1` record. A record is a log, not a credential.
 - **A remote action** (`branch.push-draft`, `pr.open-draft`, `pr.update-draft`) also needs revalidation, which isn't active. An `allow` for one reports what the grant allows. Nothing acts on it.
 
-Exit codes: `0` allow, `1` deny, `2` a usage error, `4` an error ci-kit didn't expect.
-
 ## Auditing a pull request: `agent check`
 
 `ci-kit agent check --pull-request <n>` audits whether an agent-authored pull request stayed inside its grant, and prints a `ci-kit.agent-check/v1` document with `--json`. It is optional and read-only. It reads GitHub's API and the git objects of a local clone, runs no code from the pull request and writes nothing. It isn't a required check, isn't in the templates and isn't connected to the protected verifier. Run it from a trusted checkout, never on `pull_request_target`. Its token needs `contents: read`, `pull-requests: read` and `issues: read`.
@@ -129,8 +127,6 @@ The pull request declares its kind twice, and both must agree on a kind the gran
 Every decision uses the current grants. `withinCurrentGrant` says whether a change falls within today's grant, never whether it was authorized when it happened.
 
 **What it reports today.** An `allow`, or not-applicable for a person's pull request, needs the branch's history shown complete, which needs A1. A1 isn't established, so in production the audit ends `unknown` or `deny` and exits 1, whoever authored the pull request. Its per-event decisions still show what falls within the grant.
-
-Exit codes: `0` allow or not-applicable, `1` deny or unknown, `2` a usage error, `3` an invalid grants file, `4` a grants file that couldn't be read or an error ci-kit didn't expect.
 
 ## Planning a contribution: `agent plan`
 
@@ -179,8 +175,6 @@ ci-kit agent plan --check contract.json --repository octo-org/app --pull-request
 ```text
 ci-kit agent: --pull-request needs --head, the head the contract is checked at
 ```
-
-Exit codes: `0` an accepted contract or a check that passed, `1` a rejected contract or a failed check, `2` a usage error or a contract that isn't strict JSON, `3` an invalid grants file, `4` a file that couldn't be read or an error ci-kit didn't expect.
 
 ## Governance checks in `policy check`
 

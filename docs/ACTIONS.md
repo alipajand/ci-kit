@@ -1,4 +1,4 @@
-# GitHub Actions integration
+# Actions, wiring and CI result
 
 How ci-kit's actions fit into a workflow: what each one does, how the jobs are wired, what the plan's evidence lets the judge check, and what CI result requires. [CONFIGURATION.md](CONFIGURATION.md) has the config keys and modes, [RULES.md](../RULES.md) the workflow rules `ci-kit lint` checks, and the [starter workflow](../templates/.github/workflows/ci.yml) all of it wired.
 
@@ -50,7 +50,7 @@ The plan step also writes `evidence`: canonical JSON of what it saw and decided 
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `off` (the default) | The outputs fit the event, as in 1.3                                                                                                                                                                                                                                                                                                 |
 | `verify`            | Also that the evidence is present, canonical, and names this run, workflow, commit, pull request, ci-kit version and config, and agrees with the outputs. When it names its `producer`, that it is whole, names the config's `planJob`, and is of this run attempt or an earlier one; evidence without one is read as 1.6.0 wrote it |
-| `recompute`         | Also that its own plan, from its own checkout and config, selects nothing the plan skipped, over the same changed files. The result job then needs the full tree and enough history for the comparison (`fetch-depth: 2` or more)                                                                                                    |
+| `recompute`         | Also that its own plan, from its own checkout and config, selects nothing the plan skipped, over the same changed files. The result job then needs a checkout of the plan's commit with the full tree (no `sparse-checkout`) and enough history for the comparison (`fetch-depth: 2` or more); without them the plan is unusable     |
 
 A plan that fails a check is unusable: every planned job must have succeeded, and with `exactPlan` CI result fails. `ci-kit lint` fails (`plan-evidence`) when the result step checks evidence the plan job doesn't forward. The template uses `recompute`; the default is `off`.
 
@@ -62,9 +62,9 @@ A plan that fails a check is unusable: every planned job must have succeeded, an
 
 Anything it can't read or match, an API error or a job listing shorter than the API's count included, makes the plan unusable. The default is `off`, and the template leaves it off; ci-kit's own CI turns it on. An `actions/attest` attestation of the evidence is optional and ci-kit doesn't read one.
 
-With `plan-evidence` on, upgrading or rolling back the plan or result action alone isn't supported. Upgrade or roll back both together, preferably pinned to the same immutable commit SHA. The judge requires the evidence's ci-kit version to exactly match its own (since 1.6.0, when evidence began), so a plan and a result of different releases make the plan unusable and every job is required: never fewer. `producer` adds nothing to that: with `plan-authenticity` off, evidence without it is read as before, and only `api` requires it. [COMPATIBILITY.md](COMPATIBILITY.md#plan-evidence-across-releases) lists each pair.
+With `plan-evidence` on, upgrade or roll back the plan and result actions together: the judge requires the evidence's ci-kit version to match its own, so a mixed pair makes the plan unusable and every job is required ([TRUST_MODEL.md](TRUST_MODEL.md#what-each-check-proves), [COMPATIBILITY.md](COMPATIBILITY.md#plan-evidence-across-releases)).
 
-`verify` and `recompute` are consistency checks, and `api` checks provenance inside the run. `verify` checks identity and agreement: it catches a plan made from another config, or from another run or commit. A plan step that was replaced or fed other inputs can still write evidence that is consistent with this run, and `verify` accepts it; `recompute` checks coverage and catches such a plan when it selects less than the judge's own. None of them proves a trusted planner ran: on a pull request the result step, and the choice to check authenticity at all, are part of the same workflow the pull request can edit. [TRUST_MODEL.md](TRUST_MODEL.md) covers what has to enforce policy from outside it.
+`verify` and `recompute` check consistency and coverage, and `api` checks provenance inside the run. None of them proves a trusted planner ran, since the result step is part of the workflow the pull request can edit: [TRUST_MODEL.md](TRUST_MODEL.md#what-each-check-proves) says what each proves and what has to enforce policy from outside.
 
 ## Run evidence
 
@@ -93,7 +93,3 @@ By default a `merge_group` run plans every job; `mergeQueue: { "plan": "impact" 
 It prints one line per job (`ok`, `FAIL`) and a summary table.
 
 Since 1.7.0 the summary also has a **Diagnostics** section when something needs attention: each item names a class, the job, what happened and one "What to do" line. The classes are `unusable-plan` (each problem that discarded the plan is listed), `wiring` (a job missing from the result job's `needs`, a planned job whose guard skipped it when the plan job didn't succeed, a job that ran although `exactPlan` deselected it, a release job a manual run ran outside `manual.jobs`, the manual run's `sha` input), `failure`, `cancellation`, `timeout`, `required-skipped` (a usable plan required the job and something skipped it, or the plan job succeeded but CI result rejected its plan), `conflict` and `draft`. The diagnostics are worked out after the verdict, from the same `needs`, plan and config, and never change it: an error in them leaves the verdict, the log and the exit code as they were and adds a note. In the action a timeout reads as a `failure`, because `needs` reports it so; `ci-kit diagnose --run-id` tells them apart through the jobs API. No log is read.
-
-## Protected verifier
-
-On a pull request, CI result is a step of the pull request's own workflow. The optional protected verifier, `ci-kit/verify`, runs after each CI run from the default branch, judges it against the base's policy through the API and posts the **ci-kit verify** check. It is not independently trusted until set up with its own GitHub App as [VERIFIER_SETUP.md](VERIFIER_SETUP.md) describes. [VERIFIER.md](VERIFIER.md) lists what it checks, and [TRUST_MODEL.md](TRUST_MODEL.md#protected-verifier) what a passing check guarantees.

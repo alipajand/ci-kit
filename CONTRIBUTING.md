@@ -61,7 +61,7 @@ git commit -s -S -m "Describe the change"
 
 ## Conduct and decisions
 
-Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNANCE.md](GOVERNANCE.md) says who decides what, [ROADMAP.md](ROADMAP.md) what's planned, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the code fits together.
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNANCE.md](GOVERNANCE.md) says who decides what, [ROADMAP.md](ROADMAP.md) what's planned, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the code fits together, [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) how releases reach npm and the Marketplace, and [docs/design/](docs/design/README.md) the design records.
 
 [AGENTS.md](AGENTS.md) has the same rules in more detail, for people and coding agents alike.
 

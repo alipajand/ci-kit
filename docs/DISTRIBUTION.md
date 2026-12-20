@@ -4,15 +4,7 @@ How ci-kit reaches its users. ci-kit is meant to ship through two more channels:
 
 ## Channels
 
-| Channel                           | Status               | How a consumer uses it                                                                                                                                                                                     |
-| --------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Actions at a release tag   | Available            | `uses: alipajand/ci-kit/plan@v2.0.0` (also `result`, `merge-conflict`, `lint`, `verify`, `policy`), or a commit SHA with the tag as a comment ([INSTALL.md](INSTALL.md#pinning-release-tags-or-shas))                                     |
-| CLI from GitHub                   | Available            | `npx --yes --allow-git=all github:alipajand/ci-kit#v2.0.0 lint`                                                                                                                                             |
-| Release tarball                   | Available from 1.2.1 | the `.tgz` asset of each [GitHub release](https://github.com/alipajand/ci-kit/releases), with `SHA256SUMS` and a signed SLSA provenance attestation (from 1.4.0 also a CycloneDX SBOM and its attestation) |
-| npm: `@alipajand/ci-kit`          | Not published        | `npx --yes @alipajand/ci-kit@<version> lint`                                                                                                                                                               |
-| GitHub Marketplace                | Not listed yet       | the listing repository's action, `command: plan` and so on                                                                                                                                                 |
-
-The action paths don't change. `alipajand/ci-kit/plan`, `result`, `merge-conflict` and `lint` keep working as they do, whatever happens to npm or the Marketplace. [Install and verify](INSTALL.md#install-and-verify) has the commands that check each channel.
+[INSTALL.md](INSTALL.md#install-and-verify) lists each channel's status and the commands that check it. The action paths (`alipajand/ci-kit/plan` and the others) don't change, whatever happens to npm or the Marketplace.
 
 ## Sources
 
@@ -197,3 +189,7 @@ For each ci-kit release from v1.4.0:
    - choose the categories, for example Continuous integration as primary and Code quality as secondary, if the dropdown has them;
    - publish the release.
 6. Open the listing page and check the name, the branding and that the snippet resolves.
+
+## Reproduction records
+
+Releases older than `scripts/pack-check.mjs` were reproduced by hand with `npm pack --ignore-scripts` in a clean checkout of the tag. `v1.3.0`, packed with npm 12.2.1 on Node 24.22.1, reproduces the released `ci-kit-1.3.0.tgz`: `d2d1b68573771e1cdb5fd8bde2e0b45301466778cad7ef8137e1165c20c71847`. Releases up to 1.3.2 name the tarball `ci-kit-<version>.tgz`, and those before 1.4.0 carry no SBOM.

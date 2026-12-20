@@ -2,8 +2,6 @@
 
 Some jobs are too slow or too costly for every pull request: an end-to-end suite, a visual diff, a release gate. ci-kit calls them release jobs. They are required on a ready pull request into a `fullBranches` branch and optional everywhere else. A manual entry point (`workflow_dispatch`) can run some of them on demand.
 
-Every sample here runs in CI (`test/docs.test.mjs`): the config is loaded by `src/config.mjs`, and each verdict is the one `src/result.mjs` gives.
-
 ## The config
 
 <!-- doctest: config -->
