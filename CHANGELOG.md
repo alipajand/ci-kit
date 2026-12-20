@@ -1,8 +1,15 @@
 # Changelog
 
-Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.1.0`) or a release commit SHA with the tag as a comment.
+Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.2.0`) or a release commit SHA with the tag as a comment.
 
-## Unreleased
+## 2.2.0 (2026-12-20)
+
+A minor release: `ci-kit generate` writes the workflow for a config that sets `manual` or `remerge`, which it refused before ([#169](https://github.com/alipajand/ci-kit/issues/169)), and 2.2.0 knows v2.1.0 by its release commit. Nothing that 2.1.0 accepts is refused, and every workflow `generate` wrote for a config without `manual` is the same, byte for byte.
+
+### Upgrading from 2.1.0
+
+- Nothing is required. Move the pins with `ci-kit upgrade --to v2.2.0`, which verifies the release first; a tag pin stays a tag.
+- If you wrote a manual entry point by hand that runs release jobs from any branch, guard those jobs by `github.ref` as [the release jobs guide](docs/guides/release-jobs.md#wiring) now does, or run `ci-kit generate` and compare (Known limitations, below).
 
 ### Changes
 
@@ -11,12 +18,14 @@ Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-
   - `remerge` is ignored by every action since 1.3.2 ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)), so there is no remerge workflow to write: generate writes the same workflow as without the key, with a note to remove it.
   - Still refused (exit 3), with a message: a `manual` on an event other than `workflow_dispatch`, which has no `sha` input to pin the commit with. The event name isn't echoed.
   - Golden workflows for a config with `manual`, one with `remerge` and one with both are in test/fixtures/generate/ (`wiring-*.yml`, from the repositories in test/fixtures/wiring/), and CI runs actionlint and zizmor on them as on the others. A test holds each release job's generated condition to CI result's verdict on a pull request into a full branch and another, a push, a merge group and a manual run.
+- **v2.1.0 in the release table.** 2.2.0 knows v2.1.0 by its release commit (`52ec1d5`), so a SHA pin of 2.1.0 reads as v2.1.0 in `lint`, `doctor`, `policy check` and `upgrade`, where 2.1.0 itself read it as an unknown release.
 
 ### Known limitations
 
 - `generate` writes a manual entry point only for `workflow_dispatch`, and its manual jobs run only from a full branch.
 - A hand-written manual entry point that runs release jobs from any branch has the same check-name overlap: a manual run on an open pull request's head posts a CI result that a name-based required check accepts. Guard the manual jobs by `github.ref`, as [the release jobs guide](docs/guides/release-jobs.md#wiring) does.
-- The protected verifier, remote agent writes, component-graph verification and MCP mutation tools stay disabled.
+- 2.2.0 doesn't know its own release commit, so a SHA pin of 2.2.0 reads as an unknown release until the next release, as with every release before it.
+- The protected verifier ([#99](https://github.com/alipajand/ci-kit/issues/99)), remote agent writes ([#147](https://github.com/alipajand/ci-kit/issues/147)), component-graph verification and MCP mutation tools stay disabled, and so does `remerge`.
 
 ## 2.1.0 (2026-12-19)
 

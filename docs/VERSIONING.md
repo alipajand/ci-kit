@@ -20,7 +20,7 @@ The tests hold each schema to the code that reads or writes it (`test/schema.tes
 
 ## Schemas
 
-ci-kit publishes machine-readable contracts in [`schema/`](../schema/), part of every release and of the package, whether npm or `npx github:alipajand/ci-kit#v2.1.0` installs it:
+ci-kit publishes machine-readable contracts in [`schema/`](../schema/), part of every release and of the package, whether npm or `npx github:alipajand/ci-kit#v2.2.0` installs it:
 
 | File                                                                                                                                                 | What it describes                                                                                                                                                                                                                                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

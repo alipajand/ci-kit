@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@v2.1.0
+        uses: alipajand/ci-kit/plan@v2.2.0
         with:
           config-source: base
 
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@v2.1.0
+      - uses: alipajand/ci-kit/result@v2.2.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}

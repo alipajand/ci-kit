@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@v2.1.0
+        uses: alipajand/ci-kit/plan@v2.2.0
         with:
           config-source: base
 
@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/lint@v2.1.0
+      - uses: alipajand/ci-kit/lint@v2.2.0
       - run: npm ci && npm run build
 
   test:
@@ -98,13 +98,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@v2.1.0
+      - uses: alipajand/ci-kit/result@v2.2.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
 ```
 
-`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.1.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
+`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.2.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
 
 Three details carry the design:
 
@@ -115,7 +115,7 @@ Three details carry the design:
 
 ## 3. Lint it
 
-Run the linter from the repository root, with the release you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#v2.1.0 lint` from GitHub, `npx --yes @alipajand/ci-kit@2.0.0 lint` once the npm package is published ([DISTRIBUTION.md](../DISTRIBUTION.md) has its status), or the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>`; to run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#v2.1.0'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
+Run the linter from the repository root, with the release you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#v2.2.0 lint` from GitHub, `npx --yes @alipajand/ci-kit@2.2.0 lint` from npm ([Install and verify](../INSTALL.md#install-and-verify) checks the package first), or the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>`; to run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#v2.2.0'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
 
 <!-- doctest: run -->
 ```bash

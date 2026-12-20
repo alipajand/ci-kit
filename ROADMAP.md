@@ -24,6 +24,7 @@ These hold for every item:
 | 5. AI contribution and MCP, as optional read-only extensions: R14, R15, R16's local drafts, R17's MCP server | 1.8.0, 1.9.0 | [#27](https://github.com/alipajand/ci-kit/issues/27), [#28](https://github.com/alipajand/ci-kit/issues/28), [#29](https://github.com/alipajand/ci-kit/issues/29), [#30](https://github.com/alipajand/ci-kit/issues/30) |
 | Trusted config by default, `version` required | 2.0.0 | [#44](https://github.com/alipajand/ci-kit/issues/44) |
 | ci-kit's own exact release tags accepted as pins, `lint.requireSha` for SHA-only policies | 2.1.0 | [#33](https://github.com/alipajand/ci-kit/issues/33) |
+| `generate` writes the workflow for configs with `manual` (a `workflow_dispatch` entry point whose manual jobs run from a full branch) or `remerge` (a note: the key is ignored since 1.3.2) | 2.2.0 | [#169](https://github.com/alipajand/ci-kit/issues/169) |
 
 The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner's decisions for phase 5.
 
@@ -31,7 +32,6 @@ The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner
 
 - **Activating the protected verifier's component-graph reconstruction** ([#26](https://github.com/alipajand/ci-kit/issues/26), [#99](https://github.com/alipajand/ci-kit/issues/99)). It is implemented and off: with `components` or `crossEcosystemEdges` set, the verifier requires every job. What activation needs (the installation-token trial, holding reconstructions to one at a time, the limits) is operational and tracked in [#99](https://github.com/alipajand/ci-kit/issues/99), as are R14's evidence levels 3 to 5.
 - **Remote agent writes and draft publication** ([#147](https://github.com/alipajand/ci-kit/issues/147)). They need retention assumptions A1 and A2 about GitHub's activity listing, which stay unestablished ([docs/evidence/activity-trial/](docs/evidence/activity-trial/README.md)); accepting them is the owner's decision.
-- **Workflow generation for configs with `manual` or `remerge`** ([#169](https://github.com/alipajand/ci-kit/issues/169), split from [#20](https://github.com/alipajand/ci-kit/issues/20)). Implemented on `main` and unreleased (CHANGELOG.md, "Unreleased"): `generate` writes the `workflow_dispatch` entry point, and a `remerge` key, ignored since 1.3.2, only gets a note. It moves to Done with the release that ships it.
 - **npm trusted publishing**, the owner's step at the next release ([#33](https://github.com/alipajand/ci-kit/issues/33), closed): 2.1.0 is on npm, published by hand, and the trusted publisher was added on 2026-12-20. It expires unless it publishes within two days, so at the next release the owner checks it (adding it again if it expired) and sets `NPM_PUBLISH`, and later releases publish from the release workflow with provenance ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#owner-checklist-npm)).
 - **Continuous:** repository maintenance and documentation. Their tracking issues, [#31](https://github.com/alipajand/ci-kit/issues/31) and [#33](https://github.com/alipajand/ci-kit/issues/33), are closed, and new work gets its own issue.
 

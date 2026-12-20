@@ -4,7 +4,7 @@ How ci-kit's actions fit into a workflow: what each one does, how the jobs are w
 
 ## The actions
 
-Pin every action to the same release, `alipajand/ci-kit/<action>@v2.1.0` or its commit SHA ([pinning](INSTALL.md#pinning-release-tags-or-shas)): plan and result read each other's outputs.
+Pin every action to the same release, `alipajand/ci-kit/<action>@v2.2.0` or its commit SHA ([pinning](INSTALL.md#pinning-release-tags-or-shas)): plan and result read each other's outputs.
 
 | Action                  | What it does                                                                                                                                                                                                                                                  |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

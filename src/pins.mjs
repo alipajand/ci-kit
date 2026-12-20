@@ -116,6 +116,7 @@ const RELEASE_COMMITS = Object.freeze({
   "9b0f5e248eec933a5e1735150759b1a801acec3c": "v1.8.0",
   "997561f9956683ba732f400d56f2048efc3fd2e3": "v1.9.0",
   "76e4041f227bc023c910c834f246a79e19141dfd": "v2.0.0",
+  "52ec1d5d6bc3493382ba0973df873635fabb4308": "v2.1.0",
 });
 
 /** The release table, `[[sha, tag]]`, for the tests and the docs. */
