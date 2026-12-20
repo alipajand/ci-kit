@@ -1,6 +1,6 @@
 # .NET: jobs by project
 
-How to select jobs by component in C# projects. Every sample here runs in CI (`test/docs.test.mjs`): the repository is written to disk and committed, and each explanation is printed by this checkout's `ci-kit explain`, which plans with the same planner and adapters as the plan action. The [polyglot guide](ecosystems.md) covers configs with several ecosystems, and [ECOSYSTEMS.md](../ECOSYSTEMS.md) is the reference for what the `dotnet` adapter reads and what makes its graph unknown.
+How to select jobs by component in C# projects. The [polyglot guide](ecosystems.md) covers configs with several ecosystems, and [ECOSYSTEMS.md](../ECOSYSTEMS.md) is the reference for what the `dotnet` adapter reads and what makes its graph unknown.
 
 ## The repository
 
@@ -92,6 +92,4 @@ job test-core: skipped (nothing it selects changed)
 job test-api: runs (affected workspace(s) Shop.Api, Shop.Api.Tests)
 ```
 
-## The protected verifier
-
-The protected verifier doesn't reconstruct component graphs yet ([#26](https://github.com/alipajand/ci-kit/issues/26)). When the base's config sets `components`, it requires every job, so run every job on the branches it protects (`fullBranches` or a `fullLabels` label).
+The optional protected verifier requires every job while `components` is set: [polyglot repositories](ecosystems.md#the-protected-verifier) says what to do.

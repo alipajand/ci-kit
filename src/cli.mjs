@@ -603,7 +603,7 @@ function readWhole(fd, limit) {
  * publish, or the temporary file's removal, failed; the error then has `published: true`), so a
  * caller can say what was written.
  *
- * What it guarantees, and what's left (#82, README "Onboarding commands"):
+ * What it guarantees, and what's left (#82, docs/CLI.md):
  *
  * - A directory below the root that is a symbolic link, a junction or another link Node.js
  *   reports, or is replaced between its lookup and its open, is refused, and so is one this

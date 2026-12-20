@@ -2,8 +2,6 @@
 
 Some jobs are too slow or too costly for every pull request: an end-to-end suite, a visual diff, a release gate. ci-kit calls them release jobs. They are required on a ready pull request into a `fullBranches` branch and optional everywhere else. A manual entry point (`workflow_dispatch`) can run some of them on demand.
 
-Every sample here runs in CI (`test/docs.test.mjs`): the config is loaded by `src/config.mjs`, and each verdict is the one `src/result.mjs` gives.
-
 ## The config
 
 <!-- doctest: config -->
@@ -65,7 +63,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@v2.1.0
         with:
           config-source: base
 
@@ -123,7 +121,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@v2.1.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}

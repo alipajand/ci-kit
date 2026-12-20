@@ -16,7 +16,7 @@ import { DEFAULT_CONFIG_PATH, loadConfig } from "./config.mjs";
 import { CONFIG_SOURCES, DEFAULT_CONFIG_SOURCE } from "./config-source.mjs";
 import { evaluateTemplate, isUnique, literal, OPAQUE, UNIQUE } from "./expression.mjs";
 import { matchesAny } from "./glob.mjs";
-import { knownRelease, releaseOf } from "./pins.mjs";
+import { OWN_TAG, isCanonicalRepository, isReleaseTag, pinnedRelease, releaseOf, releaseTagOf } from "./pins.mjs";
 import { isCiKit, planJobProblems } from "./plan-job.mjs";
 import {
   fieldKeys,
@@ -42,7 +42,8 @@ export const RULES = {
   permissions: "The workflow sets top-level `permissions:` (least privilege, usually `contents: read`).",
   timeout: "Every job that runs on a runner sets `timeout-minutes:`.",
   concurrency: "A workflow triggered by pull_request or push sets `concurrency:`.",
-  "pinned-uses": "Every action outside this repository is pinned to a full commit SHA.",
+  "pinned-uses":
+    "Every action outside this repository is pinned to a full commit SHA, or a ci-kit action to an exact release tag ci-kit knows.",
   "checkout-credentials": "Every actions/checkout step sets `persist-credentials: false`.",
   "draft-ready": "A workflow that skips drafts also triggers on `ready_for_review`.",
   config: "The ci-kit config is valid.",
@@ -220,8 +221,11 @@ function conjuncts(text) {
 /** A draft reference, in an expression read through `expressionForm`. */
 const DRAFT_REF = /pull_request\.draft\b/;
 
-/** Findings for one workflow file's text. `planned` is the config when this is its workflow. */
-export function lintWorkflow(file, text, config = null) {
+/**
+ * Findings for one workflow file's text. `planned` is the config when this is its workflow.
+ * `requireSha` (the config's `lint.requireSha`) takes no release tag for a pin, ci-kit's own included.
+ */
+export function lintWorkflow(file, text, config = null, { requireSha = false } = {}) {
   const wf = readWorkflow(text);
   const found = [];
   const add = (rule, line, message) => found.push(finding(rule, file, line, message));
@@ -364,7 +368,10 @@ export function lintWorkflow(file, text, config = null) {
       continue;
     }
     if (!PINNED.test(ref)) {
-      add("pinned-uses", line, `\`${ref}\` isn't pinned to a full commit SHA (add the version as a comment).`);
+      const problem = tagPinProblem(ref, requireSha);
+      if (problem !== null) {
+        add("pinned-uses", line, problem);
+      }
     }
   }
   for (const { line, ref, certain } of usesLines(wf.lines)) {
@@ -422,8 +429,8 @@ export function lintWorkflow(file, text, config = null) {
               "workspace-config",
               step.line,
               `ci-kit can't tell which config this ${which} step reads: it can't read the step or its \`config-source\` ` +
-                "with certainty, or the step gives none and its pin is no release ci-kit knows by its commit (a comment or a " +
-                "tag only claims one, and a local action may wrap any release). It could be the pull " +
+                "with certainty, or the step gives none and its pin is no release ci-kit knows by its commit or exact release " +
+                "tag (a comment, an alias tag or a fork's tag only claims one, and a local action may wrap any release). It could be the pull " +
                 "request's own. Write the step as plain block YAML, with `config-source: base`."
             );
           }
@@ -657,8 +664,8 @@ function lintPlanWiring(file, wf, config) {
         "merge-queue",
         planned.line,
         planned.why === "pin"
-          ? "The plan step gives no `config-source`, and its pin is no release ci-kit knows by its commit (a comment or " +
-              "a tag only claims one, and a local action may wrap any release), so ci-kit can't tell whether the merge group's base config plans it: set " +
+          ? "The plan step gives no `config-source`, and its pin is no release ci-kit knows by its commit or exact " +
+              "release tag (a comment, an alias tag or a fork's tag only claims one, and a local action may wrap any release), so ci-kit can't tell whether the merge group's base config plans it: set " +
               "`config-source: base` on the plan and result steps."
           : "ci-kit can't read the plan step's `config-source` with certainty, so it can't tell whether the merge group's " +
               `base config plans it. ${simpler("merge-queue")}`
@@ -681,8 +688,8 @@ function lintPlanWiring(file, wf, config) {
         "config-source",
         step.line,
         step.why === "pin"
-          ? `This ${which} step gives no \`config-source\`, and its pin is no release ci-kit knows by its commit ` +
-              "(a `# vX.Y.Z` comment or a tag only claims one, and a local action may wrap any release), so ci-kit can't tell which default it runs with: a 1.x " +
+          ? `This ${which} step gives no \`config-source\`, and its pin is no release ci-kit knows by its commit or ` +
+              "exact release tag (a `# vX.Y.Z` comment, an alias tag or a fork's tag only claims one, and a local action may wrap any release), so ci-kit can't tell which default it runs with: a 1.x " +
               "release reads the pull request's own config, 2.0 the base's. Set `config-source: base` on it."
           : step.why === "step"
             ? `ci-kit can't read this ${which} step (its \`uses:\` isn't a plain key on the step's own \`- \` line, or a ` +
@@ -743,9 +750,10 @@ function lintPlanWiring(file, wf, config) {
 
 /**
  * What the pin of ci-kit step `step` says about the release it runs: `{ known, claimsOld, claims1x }`.
- * `known` is the release whose commit the ref is (`knownRelease`), the only evidence of a release:
- * a version tag in the ref (`@v2`, `@v1.9.0`) and the one `vX.Y.Z` its line's comment names
- * (`# v1.9.0`) are claims, which anyone can write on any commit, and a tag can be moved. A local
+ * `known` is the release the pin runs by evidence (`pinnedRelease`): the release whose commit the ref
+ * is, or an exact release tag ci-kit knows of `alipajand/ci-kit` itself, whose tags are immutable.
+ * Any other version tag in the ref (`@v2`, a fork's `@v1.9.0`, a later `@v9.0.0`) and the one
+ * `vX.Y.Z` its line's comment names (`# v1.9.0`) are claims, which anyone can write. A local
  * `$/<name>` or `./<name>` is this repository's own action, which is ci-kit only in ci-kit's own
  * repository: in another, a wrapper of the same name may run any release, so it is known to be no
  * release either. A claim may only make the verdict stricter: `claimsOld` when one names a release
@@ -765,10 +773,40 @@ function pinRelease(wf, step) {
     claims.push(named);
   }
   return {
-    known: at === -1 ? null : knownRelease(ref),
+    known: at === -1 ? null : pinnedRelease(step.ref.slice(0, at).split("/").slice(0, 2).join("/"), ref),
     claimsOld: claims.some(beforeConfigSource),
     claims1x: claims.some((claim) => claim.major < 2),
   };
+}
+
+/**
+ * What is wrong with `ref`, an action ref that isn't a full commit SHA, or null when it is an exact,
+ * known release tag of ci-kit (`alipajand/ci-kit/plan@v2.1.0`, `releaseTagOf`) and SHAs aren't
+ * required. Any other tag, a branch, an alias such as `v2`, a fork's tag or a release this ci-kit
+ * doesn't know is unpinned.
+ */
+function tagPinProblem(ref, requireSha) {
+  const at = ref.indexOf("@");
+  const repository = at === -1 ? "" : ref.slice(0, at).split("/").slice(0, 2).join("/");
+  const version = at === -1 ? "" : ref.slice(at + 1);
+  // The whole path must be plain segments: `alipajand/ci-kit/../x@v1.9.0` names no ci-kit action.
+  const plainPath =
+    at !== -1 &&
+    ref
+      .slice(0, at)
+      .split("/")
+      .every((segment) => /^[A-Za-z0-9_.-]+$/.test(segment) && !/^\.{1,2}$/.test(segment));
+  const ciKitTag = plainPath && isCanonicalRepository(repository) && isReleaseTag(version);
+  if (!ciKitTag) {
+    return `\`${ref}\` isn't pinned to a full commit SHA (add the version as a comment).`;
+  }
+  if (requireSha) {
+    return `\`${ref}\` is a ci-kit release tag, and this repository's config requires full commit SHAs (lint.requireSha).`;
+  }
+  return releaseTagOf(repository, version) === null
+    ? `\`${ref}\` names no ci-kit release this ci-kit knows (it knows releases up to ${OWN_TAG}): pin a known ` +
+        "release tag or a full commit SHA, or upgrade ci-kit."
+    : null;
 }
 
 /** Whether release `{ major, minor }` predates `config-source` (1.4.0); a major-only `v1` doesn't say. */
@@ -1052,7 +1090,10 @@ export function lintRepository(root, configPath = DEFAULT_CONFIG_PATH) {
     const text = reader.read(file);
     const planned = config && config.workflow === file ? config : null;
     const ignore = config?.lint.ignore ?? {};
-    findings.push(...lintWorkflow(file, text, planned).filter((f) => !matchesAny(ignore[f.rule], f.file)));
+    const requireSha = config?.lint.requireSha === true;
+    findings.push(
+      ...lintWorkflow(file, text, planned, { requireSha }).filter((f) => !matchesAny(ignore[f.rule], f.file))
+    );
   }
   if (config && !files.includes(config.workflow)) {
     findings.push(finding("config-job", configPath, null, `The configured workflow ${config.workflow} doesn't exist.`));

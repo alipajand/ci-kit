@@ -6,8 +6,10 @@
  *
  * The config's `workspaces` is discovery's suggestion when it has one (`ci-kit discover`), so a
  * repository whose root declares its JavaScript workspaces starts with them; otherwise the
- * template's. Everything else is the template as published, pins included: its ci-kit actions are
- * pinned to the all-zero placeholder, which `ci-kit upgrade` replaces with a verified release.
+ * template's. Everything else is the template as published, but for its ci-kit pins: the
+ * template's all-zero placeholder becomes this release's tag (`alipajand/ci-kit/plan@v2.1.0`),
+ * immutable, which lint takes as pinned. A repository whose policy requires SHAs sets
+ * `lint.requireSha` and runs `ci-kit upgrade`.
  */
 
 import { readFileSync } from "node:fs";
@@ -15,6 +17,7 @@ import { join, resolve } from "node:path";
 import { EXIT, STDIO, applyWrites, contractOf, jsonText, parseArgs, planWrite, printable, usageText } from "./cli.mjs";
 import { DEFAULT_CONFIG_PATH } from "./config.mjs";
 import { discoverRepository } from "./discover.mjs";
+import { OWN_TAG } from "./pins.mjs";
 
 const TEMPLATES = join(import.meta.dirname, "../templates");
 export const INIT_FILES = [DEFAULT_CONFIG_PATH, ".github/workflows/ci.yml"];
@@ -22,12 +25,20 @@ export const INIT_USAGE = usageText("ci-kit init [--root <dir>] [--force] [--dry
 
 const WORKSPACES_LINE = /^ {2}"workspaces": \[.*\],$/m;
 
-/** What to do about the placeholder pins, in init's notes and doctor's pins check. */
-export const PLACEHOLDER_NOTE =
-  "the ci-kit actions are pinned to the all-zero placeholder: run ci-kit upgrade --to vX.Y.Z --signers <file>";
+/** What init's pins are, in its notes. */
+export const PINS_NOTE =
+  `the ci-kit actions are pinned to release tag ${OWN_TAG}, which is immutable; to pin commit SHAs instead, ` +
+  `set "lint": { "requireSha": true } in the config and run ci-kit upgrade --to ${OWN_TAG} --signers <file>`;
 
 /** The template's text for `path`. */
 export const templateText = (path) => readFileSync(join(TEMPLATES, path), "utf8");
+
+// A ci-kit pin on the template's all-zero placeholder, and its placeholder comment.
+const PLACEHOLDER_PIN =
+  /(alipajand\/ci-kit\/[a-z-]+)@0{40} # vX\.Y\.Z: replace with a release (?:tag or )?commit SHA$/gm;
+
+/** The starter workflow: the template, its ci-kit actions pinned to this release's tag. */
+export const starterWorkflow = () => templateText(INIT_FILES[1]).replace(PLACEHOLDER_PIN, `$1@${OWN_TAG}`);
 
 /**
  * The starter config for `root`: the template, with `workspaces` set to discovery's suggestion
@@ -81,7 +92,7 @@ export function runInit({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
     workspaces = config.workspaces;
     const plans = [
       planWrite(root, INIT_FILES[0], config.text, { replace: options.force === true }),
-      planWrite(root, INIT_FILES[1], templateText(INIT_FILES[1]), { replace: options.force === true }),
+      planWrite(root, INIT_FILES[1], starterWorkflow(), { replace: options.force === true }),
     ];
     files = applyWrites(root, plans, { dryRun });
   } catch (problem) {
@@ -101,7 +112,7 @@ export function runInit({ argv = [], root: cwd = process.cwd(), out = STDIO.out,
     return EXIT.environment;
   }
 
-  const notes = [`workspaces: from the ${workspaces.from} (${workspaces.basis})`, PLACEHOLDER_NOTE];
+  const notes = [`workspaces: from the ${workspaces.from} (${workspaces.basis})`, PINS_NOTE];
   if (options.json) {
     out(jsonText({ version: contractOf("init"), ok: true, dryRun, files, notes }));
     return EXIT.ok;

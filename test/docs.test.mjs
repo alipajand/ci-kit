@@ -102,11 +102,16 @@ function runDocument(file) {
         mkdirSync(dirname(join(state.repo, path)), { recursive: true });
         writeFileSync(join(state.repo, path), `${block.body}\n`);
         if (file.startsWith("docs/guides/")) {
-          // A guide documents this checkout's actions. A real release SHA could name a release
-          // without the inputs the sample uses (config-source is new in 1.4.0) and silently read
-          // the pull request's own config, so guides pin the placeholder.
-          for (const [, sha] of block.body.matchAll(/alipajand\/ci-kit\/[\w-]+@([0-9a-f]{40})/g)) {
-            assert.equal(sha, "0".repeat(40), `${where}: a guide pins ci-kit to the all-zero placeholder SHA`);
+          // A guide documents this checkout's actions. Another release could lack the inputs the
+          // sample uses (config-source is new in 1.4.0) and silently read the pull request's own
+          // config, so guides pin this checkout's own release tag, the public form `ci-kit init`
+          // writes, and nothing else: no SHA, alias, branch or other tag.
+          for (const [, ref] of block.body.matchAll(/alipajand\/ci-kit\/[\w-]+@(\S+)/g)) {
+            assert.equal(
+              ref,
+              `v${PKG.version}`,
+              `${where}: a guide pins ci-kit to its own release tag, v${PKG.version}`
+            );
           }
         }
         const findings = lintRepository(state.repo);
@@ -286,5 +291,20 @@ describe("doctest annotations", () => {
     );
     assert.deepEqual(block.annotation.args, { reason: "network", why: "needs the API" });
     assert.deepEqual(commandsOf(block.body), ["gh api x    --jq .y"]);
+  });
+});
+
+describe("the zizmor configuration for release-tag pins", () => {
+  it("is the one docs/INSTALL.md gives consumers, which CI audits the generated workflows with", () => {
+    const install = readFileSync(new URL("../docs/INSTALL.md", import.meta.url), "utf8");
+    const block = install.match(/\*\*zizmor\.\*\*[\s\S]*?```yaml\n([\s\S]*?)```/)?.[1];
+    assert.ok(block, "docs/INSTALL.md has the zizmor block");
+    const file = readFileSync(new URL("./zizmor-consumer.yml", import.meta.url), "utf8")
+      .split("\n")
+      .filter((line) => !line.startsWith("#"))
+      .join("\n");
+    assert.equal(file, block);
+    // Only ci-kit's own actions may be pinned by ref: every other action keeps the hash policy.
+    assert.deepEqual(block.match(/^\s+"[^"]+": [a-z-]+$/gm), ['        "alipajand/ci-kit/*": ref-pin']);
   });
 });

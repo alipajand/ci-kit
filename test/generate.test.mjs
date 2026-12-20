@@ -6,6 +6,7 @@
 // actionlint and zizmor on those files too.
 
 import assert from "node:assert/strict";
+import { OWN_TAG } from "../src/pins.mjs";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -150,6 +151,15 @@ describe("ci-kit generate: every generated workflow", () => {
       const uses = [...text.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(([, value]) => value);
       assert.ok(uses.length > 0);
       for (const value of uses) {
+        // ci-kit's own actions: this release's tag, exactly, and nothing else of alipajand/ci-kit.
+        if (value.startsWith("alipajand/ci-kit/")) {
+          assert.match(
+            value,
+            new RegExp(`^alipajand/ci-kit/(plan|result|merge-conflict|lint)@${OWN_TAG.replaceAll(".", "\\.")}$`),
+            name
+          );
+          continue;
+        }
         const [, action, sha, comment] = value.match(/^(\S+)@([0-9a-f]{40}) # (.+)$/) ?? [];
         assert.ok(action, `${name}: ${value} isn't pinned by full SHA with a comment`);
         assert.deepEqual({ sha, comment }, pins[action], `${name}: ${action}`);

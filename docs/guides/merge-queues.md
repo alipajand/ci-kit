@@ -2,8 +2,6 @@
 
 With a merge queue, GitHub tests each pull request merged onto the queue's tip before it lands, in a `merge_group` run. By default ci-kit plans every job on `merge_group`: the queue's commit isn't the one the pull request tested, so no planned or always-run job may be skipped there. From 1.5.0, `mergeQueue: { "plan": "impact" }` in the base's config plans a merge group from its own changes instead ([below](#planning-from-the-queues-changes)). Release jobs are the exception. CI result requires them only on a ready pull request into a `fullBranches` branch, so on the queue a skipped release job still passes. To require a job on the queued commit, list it in `jobs` or `alwaysRun`, not in `release.jobs`.
 
-Every sample here runs in CI (`test/docs.test.mjs`) against `src/lint.mjs`, `src/plan.mjs` and `src/result.mjs`.
-
 ## The config
 
 Without `mergeQueue`, nothing in the config is specific to merge queues:
@@ -61,7 +59,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@v2.1.0
         with:
           config-source: base
 
@@ -97,7 +95,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@v2.1.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
@@ -261,7 +259,16 @@ FAIL test: skipped (required)
 
 Nothing from an earlier run counts: a merge group that GitHub rebuilds, or that holds a tree that passed before, is planned and judged from its own diff again. With `plan-evidence: recompute`, CI result also replans the merge group from its own checkout, which then needs `fetch-depth: 0` too.
 
+The rest follows the pull request rules, and fails closed:
+
+- The plan reads the workspace and component graphs at the base too, as on a pull request.
+- A merge group can't opt itself in: a `mergeQueue` key only in the queued pull request's copy of the config plans every job.
+- Every job runs when anything doesn't check out: a base or head SHA that isn't a full commit SHA, a target that isn't a plain branch, a run or checkout on another commit than the head, a base commit or config that can't be read, or a base the clone can't diff.
+- `fullLabels` doesn't apply: a merge group carries no labels.
+
 ## Lint
+
+`ci-kit lint` checks the wiring (`merge-queue`): a workflow triggered by `merge_group` must give each merge group its own concurrency group (lint evaluates the group's expressions as they would run on `merge_group`, and fails one that is the same for every merge group or that it can't evaluate or read for certain), and a config with `mergeQueue` impact needs the trigger and `config-source: base`. The [protected verifier](../VERIFIER_SETUP.md) runs only after `pull_request` runs and posts no check on a merge group, so require CI result in the ruleset that turns the merge queue on.
 
 With the CLI installed, as in [adopting](adopting.md#3-lint-it) (`npx --no ci-kit lint` runs it from the project):
 

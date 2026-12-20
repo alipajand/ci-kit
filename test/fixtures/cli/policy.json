@@ -55,7 +55,7 @@
       "id": "pinned-actions",
       "level": "required",
       "status": "fail",
-      "detail": "1 action not pinned to a full commit SHA or image digest (.github/workflows/ci.yml:52)"
+      "detail": "1 action not pinned to a full commit SHA, an image digest or a ci-kit release tag this ci-kit knows (.github/workflows/ci.yml:52)"
     },
     {
       "id": "fork-secrets",

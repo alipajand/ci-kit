@@ -764,6 +764,9 @@ describe("release check with injected git and npm", () => {
     const marketplace = "`uses: o/r/plan@CI_KIT_SHA # CI_KIT_VERSION`, and the same for `result`";
     assert.ok(check(marketplace, "docs/marketplace/README.template.md").ok);
     assert.match(check(marketplace).detail, /README\.md:1 has no "# vX\.Y\.Z" comment/);
+    const byTag = "`o/r/plan@CI_KIT_VERSION`, the release tag";
+    assert.ok(check(byTag, "docs/marketplace/README.template.md").ok);
+    assert.match(check(byTag).detail, /README\.md:1 has no "# vX\.Y\.Z" comment/);
     // Executed guide samples pin the all-zero SHA with the version being released.
     const sample = `        uses: o/r/plan@${zero} # v1.4.0 or later: replace with the release commit SHA`;
     const verdict = check(sample, "docs/guides/adopting.md");
@@ -782,6 +785,29 @@ describe("release check with injected git and npm", () => {
       ["uses: o/r/plan@CI_KIT_SHA # v1.4.0", "docs/marketplace/README.template.md", /isn't the commit/],
     ]) {
       const result = check(text, path);
+      assert.equal(result.ok, false, text);
+      assert.match(result.detail, problem, text);
+    }
+  });
+
+  it("takes a release tag ref only when it is this release's tag", () => {
+    const check = (text, path = "README.md") =>
+      checkDocRefs({ repository: "o/r", version: "2.1.0", files: { [path]: text }, tagCommit: () => undefined });
+    for (const text of [
+      "uses: o/r/plan@v2.1.0",
+      "uses: o/r/plan@v2.1.0 # v2.1.0",
+      "- uses: o/r/lint@v2.1.0 # the workflow rules",
+    ]) {
+      assert.ok(check(text).ok, text);
+      assert.ok(check(text, "templates/.github/workflows/ci.yml").ok, text);
+    }
+    for (const [text, problem] of [
+      ["uses: o/r/plan@v2.0.0", /pins v2\.0\.0, not v2\.1\.0/],
+      ["uses: o/r/plan@v2.1.0 # v2.0.0", /names v2\.0\.0 on v2\.1\.0/],
+      ["uses: o/r/plan@v2", /no "# vX\.Y\.Z" comment/],
+      ["uses: o/r/plan@v2.1", /no "# vX\.Y\.Z" comment/],
+    ]) {
+      const result = check(text);
       assert.equal(result.ok, false, text);
       assert.match(result.detail, problem, text);
     }

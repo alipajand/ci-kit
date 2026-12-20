@@ -10,7 +10,7 @@ import { describe, it } from "node:test";
 import { EXIT } from "../src/cli.mjs";
 import { MISSING_VERSION, parseConfig } from "../src/config.mjs";
 import { MIGRATIONS, migrateConfig, runMigrate, versionedText, withVersion } from "../src/migrate.mjs";
-import { findPins, isCiKitRepository, repin } from "../src/pins.mjs";
+import { OWN_TAG, findPins, isCiKitRepository, repin } from "../src/pins.mjs";
 import { majorUpgradeCheck, runUpgrade } from "../src/upgrade.mjs";
 import { assertContract, assertGolden, capture, cli, temp } from "./cli-helpers.mjs";
 import { COMMIT, OLD, OWNER, TAG, TAG_OBJECT, status, world } from "./release-world.mjs";
@@ -284,6 +284,77 @@ describe("ci-kit upgrade", () => {
     assert.match(moved, new RegExp(`fork/ci-kit/lint@${OTHER_PIN} # v1.2.0\\r$`, "m"));
     assert.equal(moved.split("\r\n").length, WORKFLOW.split("\n").length);
     assert.equal(repin("uses: nope\n", [1], { sha: COMMIT, tag: TAG }), "uses: nope\n");
+  });
+
+  it("repin keeps a ci-kit release tag a tag, and writes a SHA for any other pin or when SHAs are required", () => {
+    const text = [
+      "      - uses: alipajand/ci-kit/plan@v1.9.0 # the planner",
+      "      - uses: Alipajand/CI-Kit/result@v1.9.0",
+      "      - uses: fork/ci-kit/lint@v1.9.0",
+      "      - uses: alipajand/ci-kit/lint@v2",
+    ].join("\n");
+    assert.deepEqual(repin(text, [1, 2, 3, 4], { sha: COMMIT, tag: TAG }).split("\n"), [
+      `      - uses: alipajand/ci-kit/plan@${TAG} # the planner`,
+      `      - uses: Alipajand/CI-Kit/result@${TAG}`,
+      `      - uses: fork/ci-kit/lint@${COMMIT} # ${TAG}`,
+      `      - uses: alipajand/ci-kit/lint@${COMMIT} # ${TAG}`,
+    ]);
+    assert.equal(
+      repin(text, [1], { sha: COMMIT, tag: TAG, shaOnly: true }).split("\n")[0],
+      `      - uses: alipajand/ci-kit/plan@${COMMIT} # ${TAG} the planner`
+    );
+    // A target this ci-kit wouldn't take as pinned (a prerelease, a later release) is written as a
+    // SHA: a tag its own lint rejects would leave the workflow unpinned.
+    for (const later of ["v2.1.0-rc.1", "v99.0.0"]) {
+      assert.equal(
+        repin(text, [1], { sha: COMMIT, tag: later }).split("\n")[0],
+        `      - uses: alipajand/ci-kit/plan@${COMMIT} # ${later} the planner`,
+        later
+      );
+    }
+    // A leftover commit in the comment of a tag pin is dropped: it would name another release.
+    assert.equal(
+      repin(`      - uses: alipajand/ci-kit/plan@v1.9.0 # ${"9".repeat(40)} why`, [1], { sha: COMMIT, tag: TAG }),
+      `      - uses: alipajand/ci-kit/plan@${TAG} # why`
+    );
+  });
+
+  it("with lint.requireSha, moves ci-kit's own tag pins at the target to the SHA, never a no-op (#review)", async () => {
+    const canonical = "alipajand/ci-kit";
+    const text = `jobs:\n  changes:\n    steps:\n      - uses: ${canonical}/plan@${TAG}\n`;
+    const config = { version: 1, jobs: { test: { paths: ["**"] } } };
+    const at = async (lint) => {
+      const root = upgradeRoot(text, { ".github/ci-kit.json": JSON.stringify({ ...config, ...lint }) });
+      const { deps } = world({ repo: canonical });
+      const result = await capture(runUpgrade, {
+        argv: ["--repository", canonical, "--to", TAG, "--json"],
+        root,
+        deps,
+        env: {},
+      });
+      return { ...result, root };
+    };
+    // Without it, ci-kit's own tag at the target is there already.
+    const loose = await at({});
+    assert.equal(loose.code, EXIT.ok, loose.out);
+    assert.match(loose.json.notes.join(" "), /already/);
+    // With it, the pin is pending: it moves to the SHA after the verification, or stops for it.
+    const strict = await at({ lint: { requireSha: true } });
+    assert.doesNotMatch(JSON.stringify(strict.json?.notes ?? []), /already/, strict.out);
+    assert.ok(
+      strict.code !== EXIT.ok || new RegExp(`plan@[0-9a-f]{40} # ${TAG}`).test(workflowText(strict.root)),
+      strict.out
+    );
+  });
+
+  it("moves a fork's tag pin at the target to the SHA: only ci-kit's own tags stay (#review)", async () => {
+    const text = WORKFLOW.replace(`o/ci-kit/plan@${OLD} # v1.3.0`, `o/ci-kit/plan@${TAG}`);
+    const root = upgradeRoot(text);
+    // Pending, not "already there": the fork's tag vouches for nothing, so it needs --signers.
+    const run = await upgrade(root, ["--to", TAG, "--json"]);
+    assert.doesNotMatch(JSON.stringify(run.json?.notes ?? []), /already/, run.out);
+    assert.match(run.json.error ?? run.out, /aren't a release commit that could name the expected signers/);
+    assert.equal(workflowText(root), text, "nothing written without the signers");
   });
 
   it("golden: a dry run verifies, shows the diff and writes nothing; the run writes; a rerun is a no-op", async () => {
@@ -757,6 +828,20 @@ describe("ci-kit upgrade from 1.x to 2.0 (#44)", () => {
       "a pin without a version comment may be 1.x"
     );
     assert.ok(check(root, "v3.0.0").blocking);
+  });
+
+  it("reads a pin's release from an exact ci-kit release tag it knows, and from no other tag", () => {
+    const root = configRoot({ jobs: { test: JOB } });
+    const at = (ref, repository = "alipajand/ci-kit") =>
+      STEPS.replaceAll(`o/ci-kit/plan@${OLD} # v1.7.0`, `${repository}/plan@${ref}`).replaceAll(
+        `o/ci-kit/result@${OLD} # v1.7.0`,
+        `${repository}/result@${ref}`
+      );
+    assert.ok(check(root, "v2.1.0", at("v1.9.0")).blocking, "v1.9.0's tag is a 1.x release");
+    assert.deepEqual(check(root, "v2.1.0", at(OWN_TAG)), { blocking: null, notes: [] }, "this ci-kit's own tag");
+    for (const [ref, repository] of [["v2"], ["v2.0"], ["v99.0.0"], [OWN_TAG, "fork/ci-kit"]]) {
+      assert.ok(check(root, "v2.1.0", at(ref, repository)).blocking, `${repository ?? "alipajand/ci-kit"}@${ref}`);
+    }
   });
 
   it("notes a config it can't read or parse, and blocks only on a missing version", () => {

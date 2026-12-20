@@ -28,12 +28,18 @@ import { filesOf, gitStore, link, submodule } from "./git-api.mjs";
 import { BASE, HEAD, PULL, R, RUN, changed, file, httpError, job, verify } from "./verifier-fake.mjs";
 import { migratedFixture } from "./helpers.mjs";
 import { withVersion } from "../src/migrate.mjs";
+import { OWN_TAG } from "../src/pins.mjs";
 
 const ECOSYSTEMS = migratedFixture("ecosystems");
 const MIXED = join(ECOSYSTEMS, "mixed");
 const MIXED_CONFIG = loadConfig(MIXED);
 const MIXED_RAW = readFileSync(join(MIXED, ".github/ci-kit.json"), "utf8");
-const MIXED_WORKFLOW = readFileSync(join(import.meta.dirname, "fixtures/generate/ecosystems-mixed.yml"), "utf8");
+// generate pins ci-kit by its release tag; the verifier's version-skew check compares commits, so
+// these tests pin the plan step to the placeholder commit, as the verifier's own template does.
+const MIXED_WORKFLOW = readFileSync(
+  join(import.meta.dirname, "fixtures/generate/ecosystems-mixed.yml"),
+  "utf8"
+).replace(`alipajand/ci-kit/plan@${OWN_TAG}`, `alipajand/ci-kit/plan@${"0".repeat(40)}`);
 
 const store = gitStore();
 after(() => store.cleanup());

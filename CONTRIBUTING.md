@@ -19,7 +19,11 @@ npm run format           # format the code; CI runs npm run format:check
 node bin/ci-kit.mjs lint
 ```
 
-If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows`.
+If you change a workflow or a template, also run [actionlint](https://github.com/rhysd/actionlint) and `uvx zizmor==1.31.1 --offline --min-severity medium .github/workflows templates/.github/workflows` (CI also audits `test/fixtures/generate/*.yml` with `--config test/zizmor-consumer.yml`).
+
+`npm run pack:check` checks that the tarball is reproducible (two packs, the same bytes); CI runs it with the tests, and `npm run release:check` runs it with the other local-readiness checks ([Releasing](#releasing)). After changing `engines`, an `action.yml`, a workflow's Node version or the planner, run `node test/compatibility.mjs --write`: `test/compatibility-matrix.test.mjs` fails while docs/COMPATIBILITY.md is stale.
+
+ci-kit's own CI runs its own actions at the commit under test (`uses: $/plan`), then actionlint, zizmor and the agent checks; CodeQL and OpenSSF Scorecard run separately. The tests include property-based tests ([fast-check](https://fast-check.dev)) for the glob matcher, the plan, the result judge and the API client.
 
 ## Supported Node lines and compatibility
 
@@ -40,7 +44,7 @@ The property tests in `test/properties.test.js` run with the seed in `FC_SEED`. 
 - **Tests are required.** Every new feature and every behavior change comes with tests in `test/`, and every bug fix with a regression test that fails without the fix. A pull request without them isn't merged. CI fails below 80% line, branch or function coverage.
 - **Coding style.** Plain ES modules (`.mjs`), Node built-ins only, small pure functions for the decision logic, with a doc comment on each exported function. Formatting is [Prettier](https://prettier.io) with [.prettierrc.json](.prettierrc.json) and [.editorconfig](.editorconfig); CI fails when `npm run format:check` does.
 - **Docs are tested.** Every code block in a Markdown file needs a `<!-- doctest: … -->` annotation, which `npm test` runs or checks (`test/doctest.mjs` lists the kinds). Relative links and anchors must resolve. docs/COMPATIBILITY.md and docs/CLI-USAGE.md are generated: run `node test/compatibility.mjs --write` or `node test/cli-reference.mjs --write` when a test says one is stale.
-- A behavior change updates the README, RULES.md when a rule changes, the templates when the wiring changes, and CHANGELOG.md under an "Unreleased" heading.
+- A behavior change updates the docs that describe it (the README, docs/CONFIGURATION.md for modes and config keys, docs/ACTIONS.md for the wiring and what CI result requires), RULES.md when a rule changes, the templates when the wiring changes, and CHANGELOG.md under an "Unreleased" heading.
 - Pin every action by full commit SHA, with the version as a comment.
 - Sign your commits. `main` accepts only signed commits, through a pull request with a passing **CI result**.
 
@@ -57,7 +61,7 @@ git commit -s -S -m "Describe the change"
 
 ## Conduct and decisions
 
-Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNANCE.md](GOVERNANCE.md) says who decides what, [ROADMAP.md](ROADMAP.md) what's planned, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the code fits together.
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNANCE.md](GOVERNANCE.md) says who decides what, [ROADMAP.md](ROADMAP.md) what's planned, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the code fits together, [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) how releases reach npm and the Marketplace, and [docs/design/](docs/design/README.md) the design records.
 
 [AGENTS.md](AGENTS.md) has the same rules in more detail, for people and coding agents alike.
 
@@ -65,7 +69,7 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNA
 
 Releases are the owner's call.
 
-1. In a pull request, bump `version` in package.json, move the `## Unreleased` entries under a new `## <version> (YYYY-MM-DD)` heading in CHANGELOG.md (leaving `## Unreleased` empty), and change the `# v<old>` comments of the action refs in the docs to `# v<version>`. Add the previous release to `RELEASE_COMMITS` in `src/pins.mjs`, by the full SHA its signed tag names, if it isn't there: a release can't list its own commit, and `lint`, `doctor`, `policy check` and `upgrade` confirm a pin's release only from that table (`test/pins.test.mjs` checks each entry against the tags in a full clone).
+1. In a pull request, bump `version` in package.json, move the `## Unreleased` entries under a new `## <version> (YYYY-MM-DD)` heading in CHANGELOG.md (leaving `## Unreleased` empty), and change the action refs in the docs to the new version: the release tags (`@v<old>` to `@v<version>`) and the `# v<old>` comments. Add the previous release to `RELEASE_COMMITS` in `src/pins.mjs`, by the full SHA its signed tag names, if it isn't there: a release can't list its own commit, and `lint`, `doctor`, `policy check` and `upgrade` confirm a pin's release only from that table (`test/pins.test.mjs` checks each entry against the tags in a full clone).
 2. After it merges, update your local `main` and check out the commit you accept for the release: the pull request's merge commit, the one `main` points to, never the pull request's head. Use a clean tree, and not the release branch's own worktree.
 3. Run `npm run release:check -- --commit <accepted sha>` (local readiness). It is a dry run: it checks that package.json, the changelog, the tag and the action refs in the docs agree, that the tree is clean, that HEAD is the accepted commit and on `main`'s first-parent history (a pull request's head, which `main` holds only as a merge's second parent, fails: [#110](https://github.com/alipajand/ci-kit/issues/110)), that the tag doesn't exist yet, that git signs with a key listed in [.github/release-signers](.github/release-signers), that `npm pack` ships exactly the package.json `files` and packs reproducibly, and that the SBOM matches the tarball and the lockfile. It creates no tag, release or commit, pushes nothing and calls no network. Fix whatever it reports as `FAIL`.
 4. Push a signed `v<version>` tag naming the accepted commit by its full SHA: `git tag -s v<version> -m v<version> <accepted sha>`, then `git push origin v<version>` (the check prints both). Never tag HEAD implicitly: v1.7.0 was tagged from the release branch's worktree, on the pull request's head instead of its merge commit.

@@ -59,7 +59,7 @@ jobs:
 
       - name: Plan the jobs
         id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release tag or commit SHA
         with:
           # Read .github/ci-kit.json from the pull request's base commit, so a pull request can't
           # edit the policy that plans it. CI result must use the same source.
@@ -84,10 +84,10 @@ jobs:
 
       - name: Merge conflict
         if: github.event_name == 'pull_request'
-        uses: alipajand/ci-kit/merge-conflict@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        uses: alipajand/ci-kit/merge-conflict@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release tag or commit SHA
 
       - name: Workflow rules
-        uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release tag or commit SHA
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -252,7 +252,7 @@ jobs:
           fetch-depth: 0
 
       - name: Check every job against the plan
-        uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA
+        uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release tag or commit SHA
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}

@@ -109,7 +109,7 @@ function edited(...pairs) {
 
 const PLAN_STEP = `      - name: Plan the jobs
         id: plan
-        uses: alipajand/ci-kit/plan@${PIN} # vX.Y.Z: replace with a release commit SHA`;
+        uses: alipajand/ci-kit/plan@${PIN} # vX.Y.Z: replace with a release tag or commit SHA`;
 
 describe("plan evidence authenticity", () => {
   it("accepts the evidence of an honest run of the template, and says why", () => {

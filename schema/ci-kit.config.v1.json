@@ -182,6 +182,11 @@
           "description": "Rule → workflow globs where that rule is off.",
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/globList" }
+        },
+        "requireSha": {
+          "description": "Require a full commit SHA for every action, ci-kit's own included: an exact ci-kit release tag (alipajand/ci-kit/plan@v2.1.0) is then a pinned-uses finding. For policies that accept no tag. Default false.",
+          "type": "boolean",
+          "default": false
         }
       },
       "default": { "ignore": {} }

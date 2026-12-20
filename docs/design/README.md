@@ -1,19 +1,19 @@
 # Design documents
 
-Designs for roadmap items that aren't implemented yet. A design here describes a proposal, not ci-kit's behavior. [README.md](../../README.md), [docs/CLI.md](../CLI.md) and [docs/TRUST_MODEL.md](../TRUST_MODEL.md) describe what ci-kit does today.
+The designs behind ci-kit's optional agent features, with the owner's decisions recorded. Both are implemented as optional, read-only CLI commands that no action imports (1.8.0 and 1.9.0); the parts that stay off are listed below. Where a design and the code differ, [docs/CLI.md](../CLI.md), the [AI agents guide](../guides/agents.md) and [docs/TRUST_MODEL.md](../TRUST_MODEL.md) describe what ci-kit does.
 
-| Design | Issue | Target | Status |
-| --- | --- | --- | --- |
-| [R15: Agent capability and authorization engine](R15-agent-capability-engine.md) | [#28](https://github.com/alipajand/ci-kit/issues/28) | v1.8.0, optional extension | Owner decisions recorded; stages 2 and 3 (the taxonomy, the grants file and the scope language), the evaluator and `ci-kit agent authorize` implemented; `ci-kit agent check` implemented as an optional, read-only audit (its creation and opening baselines stay `unknown` until the retention assumptions are accepted); pre-write revalidation and acknowledgement recovery implemented as a decision with no writer (no remote agent write is enabled) |
-| [R14: AI contribution planning](R14-ai-contribution-planning.md) | [#27](https://github.com/alipajand/ci-kit/issues/27) | v1.8.0, optional extension | Owner decisions recorded; the verification requirement, the contract, `agent plan`, `--check` and the findings importers implemented; R16 ([#29](https://github.com/alipajand/ci-kit/issues/29), 1.9.0) consumes the contract with `agent draft` (local drafts) and `agent publish` (checks, then a refusal: remote publication is disabled) |
+| Design                                                                           | Issue                                                | Shipped                                                                                                                                                                                                                                                        | Not active                                                                                                                                                                               |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [R15: Agent capability and authorization engine](R15-agent-capability-engine.md) | [#28](https://github.com/alipajand/ci-kit/issues/28) | 1.8.0: the taxonomy, the grants file and scope language, the evaluator and `ci-kit agent authorize`, `ci-kit agent check` (an optional, read-only audit), pre-write revalidation as a decision with no writer, the governance checks in `policy check`         | Remote agent writes ([#147](https://github.com/alipajand/ci-kit/issues/147)); `agent check`'s creation and opening baselines stay `unknown` until the retention assumptions are accepted |
+| [R14: AI contribution planning](R14-ai-contribution-planning.md)                 | [#27](https://github.com/alipajand/ci-kit/issues/27) | 1.8.0: the verification requirement, the contract, `agent plan` and `--check`, the findings importers; 1.9.0: every contribution kind, and R16's `agent draft` and `agent publish` consume the contract ([#29](https://github.com/alipajand/ci-kit/issues/29)) | Evidence levels 3 to 5 ([#99](https://github.com/alipajand/ci-kit/issues/99)); remote draft publication                                                                                  |
 
-Both follow the invariants in [ROADMAP.md](../../ROADMAP.md): the planner stays deterministic, the result judge stays fail-closed, published 1.x interfaces keep working, the core has no runtime dependencies, and no LLM is needed for normal CI.
+Both follow the invariants in [ROADMAP.md](../../ROADMAP.md): the planner stays deterministic, the result judge stays fail-closed, published interfaces keep working, the core has no runtime dependencies, and no LLM is needed for normal CI.
 
 R15 owns the shared taxonomy (contribution kinds, capabilities, hard denies, path classes and the restricted scope language) and doesn't depend on R14. R14 depends on R15's taxonomy and its `authorize` evaluator.
 
 ## Implementation sequence (v1.8.0)
 
-Each stage is its own small draft pull request, with signed and signed-off commits and the verification AGENTS.md requires.
+The sequence 1.8.0 followed, kept as the record. Each stage was its own small draft pull request, with signed and signed-off commits and the verification AGENTS.md requires.
 
 1. Merge the design.
 2. The shared contribution-kind and capability taxonomy, with the hard-denied capability definitions (R15).
@@ -27,7 +27,7 @@ Each stage is its own small draft pull request, with signed and signed-off commi
 
 ## Acceptance requirements
 
-Tests to be written. Each design maps its tests to these:
+Each design maps its tests to these:
 
 - Hard denies can't be enabled by any grant.
 - Unknown or malformed input denies.

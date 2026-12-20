@@ -1350,7 +1350,7 @@ function checkBody({ conclusion, title, summary, text, detailsUrl, externalId })
 }
 
 /**
- * The protected verifier's API budget for one verification (#26; docs/VERIFIER.md, "API cost").
+ * The protected verifier's API budget for one verification (#26; docs/evidence/graph-trial/README.md, "Cost").
  * Provisional, as the acceptance decision set them.
  */
 export const VERIFIER_LIMITS = Object.freeze({

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * The real-API trial of the component-graph reconstruction (#26, docs/VERIFIER.md, "Real API
- * trial"). Not part of the package, and not run by CI: it needs a token and the network.
+ * The real-API trial of the component-graph reconstruction (#26; its record is docs/evidence/graph-trial/README.md).
+ * Not part of the package, and not run by CI: it needs a token and the network.
  *
  * For each case (a repository, a base and a head commit, and a `components` selection) it builds
  * the same pull request graph twice from the same commits and compares them:

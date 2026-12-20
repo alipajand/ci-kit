@@ -26,7 +26,7 @@ import { DOCTOR_CHECKS, diagnose, runDoctor } from "../src/doctor.mjs";
 import { MISSING_VERSION, normalizeConfig } from "../src/config.mjs";
 import { withVersion } from "../src/migrate.mjs";
 import { affectedCauses, explainPlan, runExplain } from "../src/explain.mjs";
-import { INIT_FILES, runInit, starterConfig, templateText } from "../src/init.mjs";
+import { INIT_FILES, runInit, starterConfig, starterWorkflow, templateText } from "../src/init.mjs";
 import { MODES, planJobs } from "../src/plan.mjs";
 import { findPins, isCiKitRepository } from "../src/pins.mjs";
 import { runValidate, validateConfigText, validatorPointer } from "../src/validate.mjs";
@@ -37,6 +37,8 @@ import { assertContract, assertGolden, capture, cli, gitRepository, temp } from 
 import { migratedFixture } from "./helpers.mjs";
 
 const STARTER = Object.fromEntries(INIT_FILES.map((path) => [path, templateText(path)]));
+// What init writes: the template, its ci-kit pins on this release's tag.
+const WRITTEN = { ...STARTER, [INIT_FILES[1]]: starterWorkflow() };
 
 describe("cli conventions", () => {
   it("parses arguments strictly", () => {
@@ -363,7 +365,7 @@ describe("ci-kit init", () => {
     assert.equal(code, EXIT.ok);
     assertContract("init", json);
     assert.deepEqual(readdirSync(root), [], "a dry run writes nothing");
-    for (const file of json.files) assert.equal(file.diff, unifiedDiff(file.path, null, STARTER[file.path]));
+    for (const file of json.files) assert.equal(file.diff, unifiedDiff(file.path, null, WRITTEN[file.path]));
     assertGolden("init", { ...json, files: json.files.map((file) => ({ ...file, diff: "<the whole template>" })) });
   });
 
@@ -373,7 +375,7 @@ describe("ci-kit init", () => {
     assert.equal(first.code, EXIT.ok);
     assert.match(first.out, /^init: create \.github\/ci-kit\.json$/m);
     assert.match(first.out, /^init: 2 file\(s\) written\.$/m);
-    for (const path of INIT_FILES) assert.equal(readFileSync(join(root, path), "utf8"), STARTER[path]);
+    for (const path of INIT_FILES) assert.equal(readFileSync(join(root, path), "utf8"), WRITTEN[path]);
     const again = await capture(runInit, { argv: ["--json"], root });
     assert.deepEqual(
       again.json.files.map((file) => [file.action, file.written]),
@@ -757,7 +759,7 @@ describe("ci-kit doctor", () => {
 
   it("takes no pin comment as evidence of the plan step's release (#138)", () => {
     const workflow = STARTER[".github/workflows/ci.yml"];
-    const PLACEHOLDER = `@${"0".repeat(40)} # vX.Y.Z: replace with a release commit SHA`;
+    const PLACEHOLDER = `@${"0".repeat(40)} # vX.Y.Z: replace with a release tag or commit SHA`;
     const PLAN_INPUT =
       "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n";
     assert.ok(workflow.includes(PLACEHOLDER) && workflow.includes(PLAN_INPUT));
@@ -813,7 +815,7 @@ describe("ci-kit doctor", () => {
     );
     assert.equal(mixed.node.status, "fail");
     assert.equal(mixed.pins.status, "warn");
-    assert.match(mixed.pins.detail, /2 different commits/);
+    assert.match(mixed.pins.detail, /2 different releases/);
     assert.equal(mixed.codeowners.status, "warn");
     assert.match(mixed.codeowners.detail, /gives no owner to \.github\/ci-kit\.json/);
     const unpinned = at(
@@ -825,7 +827,53 @@ describe("ci-kit doctor", () => {
       })
     );
     assert.equal(unpinned.pins.status, "fail");
-    assert.match(unpinned.pins.detail, /not pinned to a full commit SHA \(\.github\/workflows\/ci\.yml:\d+\)/);
+    assert.match(
+      unpinned.pins.detail,
+      /not pinned to a full commit SHA or a ci-kit release tag this ci-kit knows \(\.github\/workflows\/ci\.yml:\d+\)/
+    );
+    // Every ci-kit pin at one release: by an exact tag ci-kit knows, or by that tag and its commit.
+    const allAt = (ref) => workflow.replace(/(alipajand\/ci-kit\/[a-z-]+)@\S+(?: #.*)?$/gm, `$1@${ref}`);
+    const byTag = at(diagnose({ root: gitRepository({ ...STARTER, ".github/workflows/ci.yml": allAt("v1.9.0") }) }));
+    assert.equal(byTag.pins.status, "pass", byTag.pins.detail);
+    assert.match(byTag.pins.detail, /pinned to release v1\.9\.0/);
+    const both = at(
+      diagnose({
+        root: gitRepository({
+          ...STARTER,
+          ".github/workflows/ci.yml": allAt("v1.9.0").replace(
+            "plan@v1.9.0",
+            "plan@997561f9956683ba732f400d56f2048efc3fd2e3 # v1.9.0"
+          ),
+        }),
+      })
+    );
+    assert.equal(both.pins.status, "pass", both.pins.detail);
+    // A later tag, or v1.8.0 beside v1.9.0, isn't one release ci-kit knows.
+    const later = at(diagnose({ root: gitRepository({ ...STARTER, ".github/workflows/ci.yml": allAt("v99.0.0") }) }));
+    assert.equal(later.pins.status, "fail");
+    const two = at(
+      diagnose({
+        root: gitRepository({
+          ...STARTER,
+          ".github/workflows/ci.yml": allAt("v1.9.0").replace("plan@v1.9.0", "plan@v1.8.0"),
+        }),
+      })
+    );
+    assert.equal(two.pins.status, "warn");
+    // The config's lint.requireSha takes no tag.
+    const strictConfig = JSON.parse(STARTER[".github/ci-kit.json"]);
+    strictConfig.lint = { ...strictConfig.lint, requireSha: true };
+    const strict = at(
+      diagnose({
+        root: gitRepository({
+          ...STARTER,
+          ".github/ci-kit.json": JSON.stringify(strictConfig),
+          ".github/workflows/ci.yml": allAt("v1.9.0"),
+        }),
+      })
+    );
+    assert.equal(strict.pins.status, "fail");
+    assert.match(strict.pins.detail, /lint\.requireSha/);
     const broken = at(diagnose({ root: gitRepository({ ".github/ci-kit.json": "{" }) }));
     assert.equal(broken.config.status, "fail");
     assert.equal(broken.workflow.status, "fail");
@@ -882,7 +930,7 @@ describe("ci-kit doctor", () => {
             ...STARTER,
             ".github/workflows/ci.yml": workflow
               .replace(/^ +config-source: base\n/gm, "")
-              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+              .replaceAll("# vX.Y.Z: replace with a release tag or commit SHA", comment),
           }),
         })
       )["config-source"];
@@ -904,7 +952,7 @@ describe("ci-kit doctor", () => {
             ...STARTER,
             ".github/workflows/ci.yml": workflow
               .replaceAll("config-source: base", to)
-              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+              .replaceAll("# vX.Y.Z: replace with a release tag or commit SHA", comment),
           }),
         })
       )["config-source"];

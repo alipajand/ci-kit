@@ -2,8 +2,6 @@
 
 This guide takes a repository with one `package.json` from no ci-kit to one required check. It covers the config, a complete workflow that `ci-kit lint` accepts, what the plan decides for a few typical pull requests, and how CI result catches a skipped job.
 
-Every sample on this page runs in ci-kit's own CI (`test/docs.test.mjs`): the config is loaded, the workflow is linted, the plans are computed and the verdicts are judged by the code in `src/`. If a sample here stops matching what ci-kit does, CI fails.
-
 ## 1. The config
 
 Put this in `.github/ci-kit.json`. `test` is a planned job: it runs when a change touches its paths. `build` always runs, except on a Markdown-only change. Files under `docs/` select nothing.
@@ -63,7 +61,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: plan
-        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+        uses: alipajand/ci-kit/plan@v2.1.0
         with:
           config-source: base
 
@@ -76,7 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/lint@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/lint@v2.1.0
       - run: npm ci && npm run build
 
   test:
@@ -100,13 +98,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: alipajand/ci-kit/result@0000000000000000000000000000000000000000 # v2.0.0 or later: replace with the release commit SHA
+      - uses: alipajand/ci-kit/result@v2.1.0
         with:
           config-source: base
           needs: ${{ toJSON(needs) }}
 ```
 
-Replace the all-zero SHA with the commit of the release you adopt, for `plan`, `lint` and `result`, keeping the tag as a comment. It must be **1.4.0 or later**: `config-source` is new in 1.4.0, and an older release has no such input, so its actions would read the pull request's own config and a pull request could edit the policy that plans it. The README's [Install and verify](../INSTALL.md#install-and-verify) shows how to resolve and check the SHA.
+`plan`, `lint` and `result` are pinned to one release, by its exact tag, as `ci-kit init` writes them; the commit that tag names, with the tag as a comment (`@<sha> # v2.1.0`), works too ([pinning](../INSTALL.md#pinning-release-tags-or-shas)). [Install and verify](../INSTALL.md#install-and-verify) shows how to check a release.
 
 Three details carry the design:
 
@@ -117,7 +115,7 @@ Three details carry the design:
 
 ## 3. Lint it
 
-Run the linter from the repository root. The npm package isn't published yet, so run the CLI from GitHub at the release commit you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#<sha> lint`, or from the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). Once the package is on npm, you can add it as an exact dev dependency and run `npx --no ci-kit lint`. This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>` for that form. To run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#<sha>'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
+Run the linter from the repository root, with the release you pinned in step 2: `npx --yes --allow-git=all github:alipajand/ci-kit#v2.1.0 lint` from GitHub, `npx --yes @alipajand/ci-kit@2.0.0 lint` once the npm package is published ([DISTRIBUTION.md](../DISTRIBUTION.md) has its status), or the verified release tarball ([Install and verify](../INSTALL.md#install-and-verify)). This guide's samples (`lint`, `validate`, `doctor`) write `ci-kit <command>`; to run them as written, define it once in your shell: `alias ci-kit='npx --yes --allow-git=all github:alipajand/ci-kit#v2.1.0'`. In CI, the `lint` step runs the same check. (ci-kit's own CI runs this sample with its checkout's CLI on `PATH`.)
 
 <!-- doctest: run -->
 ```bash
@@ -249,7 +247,11 @@ FAIL test: skipped (required)
 
 ## 6. Make CI result the only required check
 
-In a ruleset or branch protection, require **CI result** and nothing else. A required job that is skipped counts as passing on GitHub, so job-level required checks would let a skip through; CI result doesn't. Then list `.github/` in CODEOWNERS and require code-owner review, since the workflow file itself comes from the pull request. `ci-kit settings` reports whether those settings hold (README, [Settings check](../CLI.md#settings-check)).
+In a ruleset or branch protection, require **CI result** and nothing else. A required job that is skipped counts as passing on GitHub, so job-level required checks would let a skip through; CI result doesn't. Then list `.github/` in CODEOWNERS and require code-owner review, since the workflow file itself comes from the pull request. `ci-kit settings` reports whether those settings hold ([Settings check](../CLI.md#settings-check)).
+
+## Agent checks
+
+The [template](../../templates/.github/workflows/ci.yml) also has an `agents` job, an always-run job with three deterministic tools (no LLM): [agent-readiness-action](https://github.com/alipajand/agent-readiness-action) scores how ready the repository is for AI coding agents and audits its agent instruction files, [agent-pr-reviewer-lite](https://github.com/alipajand/agent-pr-reviewer-lite) annotates the files a human should review (advisory; drop its `exit 0` to make it a gate), and [agent-readiness-kit](https://github.com/alipajand/agent-readiness-kit) is the CLI behind the score (`ark audit`, `ark fix`). It's optional: remove the job, and its entry in the result job's `needs`, if you don't want it.
 
 ## When the wiring breaks
 

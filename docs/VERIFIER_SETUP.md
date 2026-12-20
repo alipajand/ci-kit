@@ -1,8 +1,26 @@
-# Setting up the protected verifier
+# The protected verifier (optional)
 
-> **Status: not independently trusted.** Until every owner step below is done and the end-to-end check in step 5 has passed, the `ci-kit verify` check proves nothing about who posted it. ci-kit's own repository doesn't run it yet. Don't make it a required check in production until the owner has done steps 1 to 5 and decided to.
+> **Not independently trusted until set up.** Until every owner step below is done and the end-to-end check in step 5 has passed, the `ci-kit verify` check proves nothing about who posted it. ci-kit's own repository doesn't run it yet. It is not a substitute for independent human review.
 
-The verifier ([templates/.github/workflows/ci-kit-verify.yml](../templates/.github/workflows/ci-kit-verify.yml), [docs/TRUST_MODEL.md](TRUST_MODEL.md#protected-verifier)) runs from the default branch, reads a pull request's CI run through the API and posts its verdict as the `ci-kit verify` check run. Its verdict is worth only as much as the guarantee that nobody else can post a check of that name. Two things provide that guarantee:
+Under `pull_request`, GitHub runs the pull request's own copy of the workflow, so CI result is a step the pull request can edit. The protected verifier ([templates/.github/workflows/ci-kit-verify.yml](../templates/.github/workflows/ci-kit-verify.yml)) runs after each CI run on `workflow_run`, from the default branch's copy of the file. It checks out nothing, reads the run, the pull request and the base's policy through the API, recomputes the plan, and posts its verdict as the `ci-kit verify` check run. [TRUST_MODEL.md](TRUST_MODEL.md#protected-verifier) lists each check it makes and what a passing check guarantees.
+
+## Before you start: reduced plans need SHA pins
+
+The verifier accepts a run that skipped jobs only when it can tell the run's planner is its own ci-kit: **the CI workflow's `ci-kit/plan` step and the verifier's `ci-kit/verify` step must pin `alipajand/ci-kit` to the same full commit SHA**, upgraded together. Otherwise it still verifies the run, but requires every job, so a run whose plan skipped a job fails the check.
+
+A workflow pinned to a release tag (`alipajand/ci-kit/plan@v2.1.0`, the form `ci-kit init` writes) passes lint, doctor and policy check, but not this stricter requirement. To use the verifier with reduced plans, pin by SHA (`ci-kit upgrade` writes SHAs once the config sets `"lint": { "requireSha": true }`). The verifier also requires every job when the base's config sets `components` or `crossEcosystemEdges`, whose graphs it doesn't reconstruct yet ([#26](https://github.com/alipajand/ci-kit/issues/26)), or a `fullLabels` label is on the pull request. To pass there, have CI run every job: put the target branch in `fullBranches`, or add a `fullLabels` label.
+
+| `verify` input               | Default               | Meaning                                                                                                          |
+| ---------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `token`                      | `github.token`        | The verifier App's installation token: `checks: write`, `actions: read`, `contents: read`, `pull-requests: read` |
+| `app-id`                     | empty                 | The verifier App's id. Empty leaves the check `UNPINNED`                                                         |
+| `check-name`                 | `ci-kit verify`       | The check run's name                                                                                             |
+| `approve-policy`, `head-sha` | empty                 | A policy-change approval of that pull request at that head ("Changing the policy", below)                        |
+| `config`                     | `.github/ci-kit.json` | Read from the base branch's tip                                                                                  |
+
+## Setting it up
+
+Its verdict is worth only as much as the guarantee that nobody else can post a check of that name. Two things provide that guarantee:
 
 - **Status authenticity.** The check is posted by a GitHub App that only the verifier's workflow holds the key to, and the ruleset requires the check from that App's integration id. With `github.token`, every workflow posts as the github-actions App (integration id 15368), a same-repository pull request's own workflow included, so a forged check can't be told apart from a real one.
 - **Policy-update boundaries.** A pull request that changes a workflow, an action or the config can't pass the automatic verdict. Its only way through is the audited approval in "Changing the policy", below. Nothing approves its own policy change, and there is no general bypass.
@@ -77,7 +95,7 @@ Set `prevent_self_review` to `true` once a second maintainer can approve.
 
 ## 3. Add the workflow
 
-Copy [templates/.github/workflows/ci-kit-verify.yml](../templates/.github/workflows/ci-kit-verify.yml) to `.github/workflows/`. Pin `alipajand/ci-kit/verify` to a release's full commit SHA and set `workflows: [CI]` to your CI workflow's `name:`. Turn `remerge` off where the check will be required: the verifier has no clone and never plans it.
+Copy [templates/.github/workflows/ci-kit-verify.yml](../templates/.github/workflows/ci-kit-verify.yml) to `.github/workflows/`. Pin `alipajand/ci-kit/verify` to a release's full commit SHA, the same one your CI workflow's `ci-kit/plan` step pins ("Before you start", above), and set `workflows: [CI]` to your CI workflow's `name:`.
 
 Adding this file is itself a workflow change, so the verifier, once it runs, fails the pull request that adds it. That is expected: the check isn't required yet. Merge it through your normal review.
 

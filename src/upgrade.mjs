@@ -29,7 +29,7 @@
  */
 
 import { resolve } from "node:path";
-import { DEFAULT_CONFIG_PATH, repositoryPath } from "./config.mjs";
+import { DEFAULT_CONFIG_PATH, loadConfig, repositoryPath } from "./config.mjs";
 import { configSourceSteps } from "./lint.mjs";
 import {
   EXIT,
@@ -43,7 +43,16 @@ import {
   readTarget,
   usageText,
 } from "./cli.mjs";
-import { ZERO_SHA, findPins, isCiKitRepository, knownRelease, majorOf, repin, workflowFiles } from "./pins.mjs";
+import {
+  ZERO_SHA,
+  findPins,
+  isCiKitRepository,
+  knownRelease,
+  majorOf,
+  releaseTagOf,
+  repin,
+  workflowFiles,
+} from "./pins.mjs";
 import { SIGNERS_PATH, isReleaseTag, loadSigners, renderReport, verdictOf } from "./release.mjs";
 import { releaseVerify, remoteDeps, upgradeVerify } from "./release-verify.mjs";
 
@@ -78,7 +87,9 @@ export function majorUpgradeCheck({
   release = knownRelease,
 }) {
   const major = majorOf(tag);
-  if (major === null || major < 2 || !pins.some((pin) => (release(pin.sha)?.major ?? 1) < 2)) {
+  // A pin's release by evidence: its commit, or an exact ci-kit release tag this ci-kit knows.
+  const releaseOfPin = (pin) => release(pin.sha) ?? (pin.sha === null ? releaseTagOf(pin.repository, pin.ref) : null);
+  if (major === null || major < 2 || !pins.some((pin) => (releaseOfPin(pin)?.major ?? 1) < 2)) {
     return { blocking: null, notes: [] };
   }
   const notes = [];
@@ -324,7 +335,20 @@ export async function runUpgrade({
   }
   const commit = resolved.commit;
   document.commit = commit;
-  const pending = targets.filter((pin) => pin.sha !== commit);
+  // A pin written as a ci-kit release tag stays one, unless the config asks for SHAs (read before
+  // anything is pending: with it, a tag pin at the target still moves to the SHA).
+  let requireSha = false;
+  try {
+    requireSha = loadConfig(root, configPath).lint.requireSha === true;
+  } catch {
+    // No config, or one that doesn't load (lint reports it): the pins keep the form they have.
+  }
+  // A pin at the target's own tag, of ci-kit itself, is there already, unless SHAs are required; a
+  // fork's tag is moved to the SHA. A tag pin whose commit ci-kit knows vouches for that release.
+  const atTarget = (pin) =>
+    !requireSha && pin.sha === null && pin.ref === tag && releaseTagOf(pin.repository, pin.ref) !== null;
+  const pending = targets.filter((pin) => pin.sha !== commit && !atTarget(pin));
+  const commitOf = (pin) => pin.sha ?? releaseTagOf(pin.repository, pin.ref)?.sha ?? null;
   if (pending.length === 0) {
     return finish(EXIT.ok, {
       checks: [],
@@ -335,8 +359,8 @@ export async function runUpgrade({
   }
 
   // 3. The verification.
-  const vouching = [...new Set(pending.filter((pin) => pin.sha && pin.sha !== ZERO_SHA).map((pin) => pin.sha))].sort();
-  const unvouched = pending.filter((pin) => !pin.sha || pin.sha === ZERO_SHA);
+  const vouching = [...new Set(pending.map(commitOf).filter((sha) => sha !== null && sha !== ZERO_SHA))].sort();
+  const unvouched = pending.filter((pin) => commitOf(pin) === null || commitOf(pin) === ZERO_SHA);
   if (unvouched.length > 0 && signers === undefined) {
     const first = unvouched[0];
     return stop(
@@ -406,7 +430,10 @@ export async function runUpgrade({
           ? null
           : // `expect`: the text read before the verification, which takes seconds. A workflow saved
             // since then stops the upgrade before any file is written (applyWrites checks again).
-            planWrite(root, path, repin(text, lines, { sha: commit, tag }), { replace: true, expect: text });
+            planWrite(root, path, repin(text, lines, { sha: commit, tag, shaOnly: requireSha }), {
+              replace: true,
+              expect: text,
+            });
       })
       .filter(Boolean);
     files = applyWrites(root, plans, { dryRun, ...writeHooks });
