@@ -1,0 +1,1 @@
+{ "name": "@wiring/web", "scripts": { "test": "node --test" }, "dependencies": { "@wiring/ui": "*" } }

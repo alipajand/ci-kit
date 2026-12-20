@@ -8,6 +8,9 @@
  * - an always-run job runs whenever the plan didn't succeed, and skips a Markdown-only plan;
  * - a planned job fails open: it runs unless the plan succeeded and said `false`;
  * - a release job runs on a ready pull request into a full branch;
+ * - with `manual`, a workflow_dispatch trigger (a required `sha` input under pinnedSha, passed to
+ *   the result step), each release job manual.jobs names also runs on a manual run, and each
+ *   manual run is its own concurrency group (#169); `remerge`, ignored since 1.3.2, gets a note;
  * - the result job runs `always()`, needs every job and judges with `config-source: base` and
  *   `plan-evidence: recompute`.
  *
@@ -67,6 +70,9 @@ export const GENERATE_USAGE = usageText(
 
 /** The always-run job generate knows the steps of: the merge-conflict check and `ci-kit lint`. */
 export const WORKFLOW_RULES_JOB = "workflow-rules";
+
+/** The only manual event generate writes: the one with inputs, where the `sha` input comes from. */
+const MANUAL_EVENT = "workflow_dispatch";
 
 export const PIN_TABLE = join(import.meta.dirname, "action-pins.json");
 // The `$schema` a derived config names: the config schema's own `$id`, so the URL has one source.
@@ -567,6 +573,11 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     types.push("labeled", "unlabeled");
   }
   const branches = config.fullBranches;
+  // A manual entry point (the config's `manual`, RULES.md rule 21): a workflow_dispatch trigger,
+  // with a `sha` input under pinnedSha that CI result checks against the run's commit, and the
+  // release jobs manual.jobs names run on it. checkSupported refuses any other event.
+  const manual = config.manual || null;
+  const manualJobs = new Set(manual ? manual.jobs : []);
   if (!SAFE_PATH.test(configPath)) {
     throw configError("the config path has a character generate won't write into an action input");
   }
@@ -587,14 +598,25 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
     "    types: [checks_requested]",
     // No full branch: no push is planned in full, and an empty branch filter isn't valid.
     ...(branches.length > 0 ? ["  push:", `    branches: [${branches.join(", ")}]`] : []),
+    ...(manual ? manualTrigger(manual, config.workflow) : []),
     "",
     "permissions:",
     "  contents: read",
     "",
-    "# A newer push cancels a pull request's older run; a push and each merge queue entry are grouped",
-    "# by their commit, so a later merge or queue entry never cancels an earlier one's run.",
-    "concurrency:",
-    "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}",
+    ...(manual
+      ? [
+          "# A newer push cancels a pull request's older run; a push and each merge queue entry are grouped",
+          "# by their commit, and each manual run is its own group, so a later merge, queue entry or manual",
+          "# run never cancels, or replaces while pending, an earlier one's run.",
+          "concurrency:",
+          "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) || github.sha }}",
+        ]
+      : [
+          "# A newer push cancels a pull request's older run; a push and each merge queue entry are grouped",
+          "# by their commit, so a later merge or queue entry never cancels an earlier one's run.",
+          "concurrency:",
+          "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}",
+        ]),
     "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
     "",
     "jobs:",
@@ -696,12 +718,20 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
   for (const id of release) {
     const needs = always.length > 0 ? always : [plan];
     const succeeded = always.map((need) => ` && needs.${need}.result == 'success'`).join("");
+    // A release job manual.jobs names runs on a manual run too; CI result requires it there and
+    // requires every other release job to be skipped, which their pull_request guard does.
+    const onManual = manualJobs.has(id);
+    const when = onManual
+      ? `((github.event_name == 'pull_request' && ${draft} && ${base}) || github.event_name == '${MANUAL_EVENT}')`
+      : `github.event_name == 'pull_request' && ${draft} && ${base}`;
     job(
       id,
       [
-        "    # A release job: a ready pull request into a full branch, after the always-run jobs passed.",
+        onManual
+          ? "    # A release job: a ready pull request into a full branch or a manual run, after the always-run jobs passed."
+          : "    # A release job: a ready pull request into a full branch, after the always-run jobs passed.",
         needsLine(needs),
-        `    if: \${{ !cancelled() && github.event_name == 'pull_request' && ${draft} && ${base}${succeeded} }}`,
+        `    if: \${{ !cancelled() && ${when}${succeeded} }}`,
         "    runs-on: ubuntu-24.04",
         "    timeout-minutes: 30",
       ],
@@ -743,19 +773,59 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
         "          # The plan's evidence must name this run, commit and config, and select at least what",
         "          # the judge's own plan selects. A consistency check, not proof (docs/TRUST_MODEL.md).",
         "          plan-evidence: recompute",
+        ...(manual?.pinnedSha
+          ? [
+              "          # A manual run's pinned commit: CI result fails unless it is the commit the run checked out.",
+              "          sha: ${{ inputs.sha }} # empty on every other event",
+            ]
+          : []),
       ],
     ]
   );
+  if (config.remerge) {
+    notes.push(
+      "the config sets remerge, which ci-kit ignores since 1.3.2 (GHSA-6w26-j475-gv7x): there is nothing to wire for it; remove the key"
+    );
+  }
   return { text: `${lines.join("\n")}\n`, notes };
+}
+
+/**
+ * The manual entry point's trigger: workflow_dispatch, with the required `sha` input when the
+ * config pins the commit (CI result's `sha`).
+ */
+function manualTrigger(manual, workflow) {
+  const file = workflow.slice(workflow.lastIndexOf("/") + 1);
+  const comment = [
+    "  # A manual run (the config's manual): the plan selects every planned job, and it runs",
+    manual.jobs.length > 0
+      ? `  # the release jobs ${manual.jobs.join(", ")}; CI result requires every other release job to be skipped.`
+      : "  # no release job; CI result requires every release job to be skipped.",
+  ];
+  if (!manual.pinnedSha) {
+    return [...comment, `  ${MANUAL_EVENT}:`];
+  }
+  return [
+    ...comment,
+    "  # Start it on the branch whose tip is the commit to test, with that commit's full SHA:",
+    `  # gh workflow run ${file} --ref <branch> -f sha=<full commit SHA>`,
+    `  ${MANUAL_EVENT}:`,
+    "    inputs:",
+    "      sha:",
+    "        description: The full SHA of the commit to test, the tip of the branch the run starts on",
+    "        required: true",
+    "        type: string",
+  ];
 }
 
 /** Refuses a config whose wiring generate doesn't write yet, or whose names it won't write. */
 function checkSupported(config) {
-  if (config.manual) {
-    throw configError("the config sets manual: generate doesn't write the workflow_dispatch entry point yet");
-  }
-  if (config.remerge) {
-    throw configError("the config sets remerge: generate doesn't write the remerge workflow yet");
+  // A manual entry point on another event has no `sha` input to pin the commit with, and an
+  // event name generate would have to write into a trigger and an expression: refused.
+  if (config.manual && config.manual.event !== MANUAL_EVENT) {
+    throw configError(
+      `manual.event isn't ${MANUAL_EVENT}: generate writes the manual entry point only as a ${MANUAL_EVENT} trigger. Set "event": "${MANUAL_EVENT}", or write that part of the workflow by hand`
+    );
   }
   if (!WORKFLOW_PATH.test(config.workflow)) {
     throw configError(`the config's workflow must be .github/workflows/<name>.yml for generate to write it`);

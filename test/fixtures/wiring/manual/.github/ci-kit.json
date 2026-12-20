@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "workspaces": ["apps/*", "packages/*"],
+  "jobs": { "web": { "workspaces": ["@wiring/web"] }, "ui": { "workspaces": ["@wiring/ui"] } },
+  "alwaysRun": ["workflow-rules"],
+  "release": { "jobs": ["e2e", "visual"] },
+  "manual": { "event": "workflow_dispatch", "jobs": ["e2e"], "pinnedSha": true }
+}

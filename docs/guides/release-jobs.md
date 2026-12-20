@@ -21,7 +21,7 @@ A job can be in only one of `jobs`, `alwaysRun` and `release.jobs`. `manual.jobs
 
 ## Wiring
 
-A release job doesn't read the plan. It runs on its own condition, after the jobs it builds on. The manual entry point needs three pieces: a `workflow_dispatch` trigger with a `sha` input, a release job whose condition includes `workflow_dispatch`, and the result step passing that input as `sha`. The complete workflow:
+A release job doesn't read the plan. It runs on its own condition, after the jobs it builds on. The manual entry point needs three pieces: a `workflow_dispatch` trigger with a `sha` input, a release job whose condition includes `workflow_dispatch`, and the result step passing that input as `sha`. `ci-kit generate` writes all three from the config ([workflow generation](../CLI.md#workflow-generation)). The complete workflow:
 
 <!-- doctest: workflow -->
 ```yaml

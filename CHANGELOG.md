@@ -2,6 +2,21 @@
 
 Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.1.0`) or a release commit SHA with the tag as a comment.
 
+## Unreleased
+
+### Changes
+
+- **`ci-kit generate` writes the workflow for a config with `manual` or `remerge`** ([#169](https://github.com/alipajand/ci-kit/issues/169)). Since 1.6.0 it refused both and wrote nothing.
+  - `manual` gets the entry point [the release jobs guide](docs/guides/release-jobs.md#wiring) describes: a `workflow_dispatch` trigger, with a required `sha` input under `pinnedSha` that the result step passes to CI result as `sha`, and each release job in `manual.jobs` also runs on a manual run, after the always-run jobs passed. The other release jobs keep their pull request guard, so they skip on a manual run, as CI result requires. Each manual run gets its own concurrency group (`manual-<run id>`), so a later run never cancels it or replaces it while it waits. A config without `manual` gets the same workflow as before, byte for byte.
+  - `remerge` is ignored by every action since 1.3.2 ([GHSA-6w26-j475-gv7x](https://github.com/alipajand/ci-kit/security/advisories/GHSA-6w26-j475-gv7x)), so there is no remerge workflow to write: generate writes the same workflow as without the key, with a note to remove it.
+  - Still refused (exit 3), with a message: a `manual` on an event other than `workflow_dispatch`, which has no `sha` input to pin the commit with. The event name isn't echoed.
+  - Golden workflows for a config with `manual`, one with `remerge` and one with both are in test/fixtures/generate/ (`wiring-*.yml`, from the repositories in test/fixtures/wiring/), and CI runs actionlint and zizmor on them as on the others. A test holds each release job's generated condition to CI result's verdict on a pull request into a full branch and another, a push, a merge group and a manual run.
+
+### Known limitations
+
+- `generate` writes a manual entry point only for `workflow_dispatch`.
+- The protected verifier, remote agent writes, component-graph verification and MCP mutation tools stay disabled.
+
 ## 2.1.0 (2026-12-19)
 
 A minor release: ci-kit can be installed by its exact release tag, without looking up a commit SHA ([#33](https://github.com/alipajand/ci-kit/issues/33)). Nothing that 2.0.0 accepts is refused, every SHA pin keeps working, and SHA-only policies can require SHAs.
