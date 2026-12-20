@@ -25,7 +25,7 @@ In CI, pin each action to the same exact release tag, `alipajand/ci-kit/<action>
 
 From nothing to one required check. The [adoption guide](docs/guides/adopting.md) walks through it with samples ci-kit's CI executes.
 
-1. **Write the starter files.** `ci-kit init` writes `.github/ci-kit.json` and `.github/workflows/ci.yml`, with ci-kit's actions pinned to its release tag. Rename the jobs and steps to match your repository, and map each job to the paths or workspaces it tests ([configuration](docs/CONFIGURATION.md)).
+1. **Write the starter files.** `ci-kit init` writes `.github/ci-kit.json` and `.github/workflows/ci.yml`, with ci-kit's actions pinned to its release tag. Rename the jobs and steps to match your repository, and map each job to the paths or workspaces it tests ([configuration](docs/CONFIGURATION.md)). Or let `ci-kit generate` write the workflow from your config and manifests, release jobs and a manual entry point included ([workflow generation](docs/CLI.md#workflow-generation)).
 2. **Wire the jobs.** The plan job runs `ci-kit/plan`; each planned job runs unless the plan succeeded and said `false`; the result job needs every other job and runs `ci-kit/result`:
 
    <!-- doctest: skip fragment: three jobs of the starter workflow -->

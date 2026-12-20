@@ -50,9 +50,10 @@ const BIN = join(ROOT, "bin/ci-kit.mjs");
 const SCHEMA = loadSchema("ci-kit.generate.v1.json");
 
 // The fixture repositories, as [golden name, directory]. ambiguous is broken on purpose (an
-// unknown config key) and is checked on its own below.
+// unknown config key) and is checked on its own below. wiring holds configs that set `manual`,
+// `remerge` or both (#169).
 const BROKEN = new Set(["discover/trees/ambiguous"]);
-const REPOSITORIES = ["discover/trees", "ecosystems"].flatMap((group) =>
+const REPOSITORIES = ["discover/trees", "ecosystems", "wiring"].flatMap((group) =>
   readdirSync(migratedFixture(group), { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && !BROKEN.has(`${group}/${entry.name}`))
     .map((entry) => entry.name)
@@ -522,10 +523,17 @@ describe("ci-kit generate: the command", () => {
     const ambiguous = run(["--root", join(migratedFixture("discover/trees"), "ambiguous")]);
     assert.equal(ambiguous.code, EXIT.config);
     assert.match(ambiguous.err, /unknown key/);
-    // The monorepo fixture sets manual and remerge, which generate doesn't wire yet.
-    const monorepo = run(["--root", migratedFixture("monorepo")]);
-    assert.equal(monorepo.code, EXIT.config);
-    assert.match(monorepo.err, /manual/);
+    // A manual entry point on an event other than workflow_dispatch, which has no sha input.
+    const repo = copy(migratedFixture("monorepo"));
+    const raw = JSON.parse(readFileSync(join(repo, ".github/ci-kit.json"), "utf8"));
+    writeFileSync(
+      join(repo, ".github/ci-kit.json"),
+      JSON.stringify({ ...raw, manual: { ...raw.manual, event: "repository_dispatch" } })
+    );
+    const other = run(["--root", repo]);
+    assert.equal(other.code, EXIT.config);
+    assert.match(other.err, /manual\.event isn't workflow_dispatch/);
+    assert.doesNotMatch(other.err, /repository_dispatch/, "the event name isn't echoed");
     // A config path outside the repository, or one that doesn't exist.
     assert.equal(run(["--root", migratedFixture("monorepo"), "--config", "../x.json"]).code, EXIT.config);
     assert.equal(
@@ -557,7 +565,14 @@ describe("ci-kit generate: the command", () => {
       [{ fullBranches: ["main' || true"] }, /fullBranches/],
       [{ fullBranches: ["release/*"] }, /fullBranches/],
       [{ workflow: ".github/ci.yml" }, /workflow must be/],
-      [{ remerge: { workflow: "ci.yml" } }, /remerge/],
+      [
+        {
+          fullBranches: ["main"],
+          release: { jobs: ["e2e"] },
+          manual: { event: "schedule", jobs: ["e2e"] },
+        },
+        /manual\.event/,
+      ],
     ]) {
       write({ workflow: ".github/workflows/ci.yml", jobs, ...config });
       const result = run(["--root", repo]);
@@ -799,6 +814,136 @@ describe("ci-kit generate: the command", () => {
       }
       assert.equal(required, baseRef === "main", baseRef);
       assert.equal(runs, baseRef.toLowerCase() === "main", baseRef);
+    }
+  });
+
+  it("generates the monorepo fixture, which sets manual and remerge (#169)", () => {
+    const dir = migratedFixture("monorepo");
+    const generated = generateFiles(dir);
+    const workflow = workflowOf(generated);
+    assert.deepEqual(lintWorkflow(workflow.path, workflow.content, configOf(generated, dir)), []);
+    assert.match(workflow.content, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}sha:$/m);
+    assert.ok(generated.notes.some((note) => /remerge, which ci-kit ignores since 1\.3\.2/.test(note)));
+  });
+
+  it("wires a manual entry point: the judge's manual jobs run on a manual run, the other release jobs skip (#169)", () => {
+    const render = (manual) => {
+      const config = parseConfig(
+        JSON.stringify({
+          version: 1,
+          fullBranches: ["main"],
+          jobs: { t: { paths: ["**"] } },
+          alwaysRun: ["build"],
+          release: { jobs: ["e2e", "visual"] },
+          ...(manual ? { manual } : {}),
+        })
+      );
+      const inventory = { components: [], unknown: [], nodeManager: "npm" };
+      const { text } = renderWorkflow({
+        config,
+        configPath: ".github/ci-kit.json",
+        inventory,
+        pins: loadPins(),
+        root: ROOT,
+      });
+      assert.deepEqual(lintWorkflow(".github/workflows/ci.yml", text, config), []);
+      return { config, text };
+    };
+    const header = (text, id) => text.split(`\n  ${id}:\n`)[1].split("\n    steps:\n")[0];
+    // The evaluator has no status functions: `!cancelled()` holds in a run nobody cancelled.
+    const condition = (text, id) => header(text, id).match(/^ {4}if: \$\{\{ !cancelled\(\) && (.*) \}\}$/m)[1];
+    const evaluate = (expression, context) =>
+      evaluateTemplate(`\${{ ${expression} }}`, (path) =>
+        path.join(".") in context ? literal(context[path.join(".")]) : OPAQUE
+      ).value.value;
+
+    // Without manual: no workflow_dispatch trigger, no sha input, the concurrency group as before.
+    const without = render(null);
+    assert.doesNotMatch(without.text, /workflow_dispatch|inputs\.sha|manual-/);
+
+    for (const pinnedSha of [true, false]) {
+      const { config, text } = render({ event: "workflow_dispatch", jobs: ["e2e"], pinnedSha });
+      // The trigger, with the sha input only under pinnedSha, and CI result given that input.
+      assert.match(text, /^ {2}workflow_dispatch:$/m);
+      assert.equal(/^ {4}inputs:\n {6}sha:\n/m.test(text), pinnedSha);
+      assert.equal(/^ {10}sha: \$\{\{ inputs\.sha \}\} # empty on every other event$/m.test(text), pinnedSha);
+      // Every other part of the workflow is the same as without manual.
+      const strip = (workflow) =>
+        workflow
+          .replace(/\n {2}# A manual run[\s\S]*?\n(?=\n)/, "\n")
+          .replace(/\n# A newer push[\s\S]*?\n {2}cancel-in-progress/, "\nCONCURRENCY")
+          .replace(/\n {4}# A release job[^\n]*\n/g, "\n")
+          .replace(/\n {4}if: [^\n]*dispatch[^\n]*/g, "")
+          .replace(/\n {4}if: [^\n]*base_ref[^\n]*/g, "")
+          .replace(/\n {10}# A manual run's pinned commit[^\n]*\n {10}sha: [^\n]*/, "");
+      assert.equal(strip(text), strip(without.text));
+
+      const group = text.match(/^ {2}group: (.*)$/m)[1];
+      for (const event of ["pull_request", "push", "merge_group", "workflow_dispatch"]) {
+        const context = {
+          "github.event_name": event,
+          "github.workflow": "CI",
+          "github.event.pull_request.number": event === "pull_request" ? 7 : null,
+          "github.sha": "abc",
+          "github.run_id": 42,
+        };
+        const expected = { pull_request: "CI-pr-7", workflow_dispatch: "CI-manual-42" }[event] ?? "CI-abc";
+        assert.equal(
+          evaluateTemplate(group, (path) => (path.join(".") in context ? literal(context[path.join(".")]) : OPAQUE))
+            .value.value,
+          expected,
+          event
+        );
+      }
+
+      // The release jobs on each event, after build passed: each runs wherever the judge requires
+      // it, and skips wherever the judge requires it skipped.
+      for (const [event, baseRef] of [
+        ["pull_request", "main"],
+        ["pull_request", "dev"],
+        ["push", "main"],
+        ["merge_group", "main"],
+        ["workflow_dispatch", "main"],
+      ]) {
+        const context = {
+          "github.event_name": event,
+          "github.base_ref": event === "pull_request" ? baseRef : "",
+          "github.event.pull_request.draft": event === "pull_request" ? false : null,
+          "needs.build.result": "success",
+        };
+        const runs = Object.fromEntries(["e2e", "visual"].map((id) => [id, evaluate(condition(text, id), context)]));
+        const sha = "a".repeat(40);
+        const judge = (e2e, visual) =>
+          verifyResults(
+            config,
+            {
+              changes: { result: "failure" },
+              build: { result: "success" },
+              t: { result: "success" },
+              e2e: { result: e2e },
+              visual: { result: visual },
+            },
+            { event, baseRef, draft: false, sha, runSha: sha }
+          ).ok;
+        const where = `${event} into ${baseRef}`;
+        if (event === "workflow_dispatch") {
+          assert.deepEqual(runs, { e2e: true, visual: false }, where);
+          assert.equal(judge("success", "skipped"), true, where);
+          assert.equal(judge("skipped", "skipped"), false, where);
+          assert.equal(judge("success", "success"), false, where);
+        } else {
+          const release = event === "pull_request" && baseRef === "main";
+          assert.deepEqual(runs, { e2e: release, visual: release }, where);
+          assert.equal(judge(release ? "success" : "skipped", release ? "success" : "skipped"), true, where);
+        }
+      }
+    }
+
+    // No manual job: a manual run skips every release job, as the judge requires.
+    const none = render({ event: "workflow_dispatch", jobs: [] });
+    assert.match(none.text, /# no release job; CI result requires every release job to be skipped\./);
+    for (const id of ["e2e", "visual"]) {
+      assert.doesNotMatch(condition(none.text, id), /workflow_dispatch/);
     }
   });
 

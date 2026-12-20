@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "workflow": ".github/workflows/ci.yml",
+  "fullBranches": ["main"],
+  "workspaces": ["apps/*", "packages/*"],
+  "jobs": { "web": { "workspaces": ["@wiring/web"] }, "ui": { "workspaces": ["@wiring/ui"] } },
+  "alwaysRun": ["workflow-rules"],
+  "remerge": { "workflow": "ci.yml" }
+}
