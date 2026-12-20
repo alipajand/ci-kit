@@ -216,7 +216,7 @@ export function repin(text, lines, { sha, tag, shaOnly = false }) {
       if (!action) return raw;
       const rest = (uses[6] ?? "")
         .replace(/^#\s*/, "")
-        .replace(/^v?(?:\d+\.\d+\.\d+[\w.+-]*|X\.Y\.Z)(?::\s*replace with a release commit SHA)?\s*/, "")
+        .replace(/^v?(?:\d+\.\d+\.\d+[\w.+-]*|X\.Y\.Z)(?::\s*replace with a release (?:tag or )?commit SHA)?\s*/, "")
         .trim();
       // A tag stays a tag only when the target is one this ci-kit takes as pinned: a prerelease, or
       // a release later than this ci-kit, would be written as a tag its own lint rejects.

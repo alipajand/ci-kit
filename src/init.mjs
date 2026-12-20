@@ -34,7 +34,8 @@ export const PINS_NOTE =
 export const templateText = (path) => readFileSync(join(TEMPLATES, path), "utf8");
 
 // A ci-kit pin on the template's all-zero placeholder, and its placeholder comment.
-const PLACEHOLDER_PIN = /(alipajand\/ci-kit\/[a-z-]+)@0{40} # vX\.Y\.Z: replace with a release commit SHA$/gm;
+const PLACEHOLDER_PIN =
+  /(alipajand\/ci-kit\/[a-z-]+)@0{40} # vX\.Y\.Z: replace with a release (?:tag or )?commit SHA$/gm;
 
 /** The starter workflow: the template, its ci-kit actions pinned to this release's tag. */
 export const starterWorkflow = () => templateText(INIT_FILES[1]).replace(PLACEHOLDER_PIN, `$1@${OWN_TAG}`);

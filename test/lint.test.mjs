@@ -32,7 +32,7 @@ const rules = (text, config = null) => lintWorkflow(".github/workflows/x.yml", t
 // The template's pins name no release (`# vX.Y.Z: replace with a release commit SHA`). `pinned`
 // gives each ci-kit pin a release comment, as `ci-kit upgrade` writes it: an omitted
 // `config-source` takes that release's default (`workspace` in 1.x, `base` from 2.0.0).
-const PLACEHOLDER = "# vX.Y.Z: replace with a release commit SHA";
+const PLACEHOLDER = "# vX.Y.Z: replace with a release tag or commit SHA";
 const pinned = (text, tag) => {
   assert.ok(text.includes(PLACEHOLDER));
   return text.replaceAll(PLACEHOLDER, `# ${tag}`);
@@ -44,7 +44,10 @@ const pinned = (text, tag) => {
 // name: v1.9.0's default is `workspace`, and v1.3.0 has no `config-source` input.
 const own = (text) => {
   assert.ok(text.includes(PLACEHOLDER));
-  return text.replace(/alipajand\/ci-kit\/([a-z-]+)@0{40} # vX\.Y\.Z: replace with a release commit SHA/g, "$/$1");
+  return text.replace(
+    /alipajand\/ci-kit\/([a-z-]+)@0{40} # vX\.Y\.Z: replace with a release tag or commit SHA/g,
+    "$/$1"
+  );
 };
 const V190 = "997561f9956683ba732f400d56f2048efc3fd2e3";
 const V130 = "6522385e29306252a8c6cf22b91a38eadf976a70";
@@ -862,7 +865,7 @@ describe("plan wiring", () => {
     // A closed double-quoted `uses:` whose only fault is an escape YAML 1.2 doesn't define (`\q`):
     // the finding is on that line and names the escape.
     const plan =
-      "        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA";
+      "        uses: alipajand/ci-kit/plan@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release tag or commit SHA";
     const escaped = '        uses: "alipajand/ci-kit/pl\\qan@0000000000000000000000000000000000000000" # vX.Y.Z';
     assert.ok(TEMPLATE.includes(plan));
     const lines = TEMPLATE.replace(plan, escaped).split("\n");
@@ -1166,7 +1169,7 @@ describe("plan wiring", () => {
     // immutable. v1.9.0's reads the pull request's own config, and this ci-kit's own tag runs its
     // own default, the base. An alias (`v2`), a later release, a fork's tag or an upper-case `V` is
     // a claim: one that names 1.x is reported, and one that names 2 is unknown, not `base`.
-    const SHA = "@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release commit SHA";
+    const SHA = "@0000000000000000000000000000000000000000 # vX.Y.Z: replace with a release tag or commit SHA";
     const configSource = (text) =>
       lintWorkflow("t.yml", text, TEMPLATE_CONFIG).filter((f) => f.rule === "config-source");
     assert.equal(opted(omitted.replaceAll(SHA, "@v1")).length, 2);

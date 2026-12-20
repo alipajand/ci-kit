@@ -759,7 +759,7 @@ describe("ci-kit doctor", () => {
 
   it("takes no pin comment as evidence of the plan step's release (#138)", () => {
     const workflow = STARTER[".github/workflows/ci.yml"];
-    const PLACEHOLDER = `@${"0".repeat(40)} # vX.Y.Z: replace with a release commit SHA`;
+    const PLACEHOLDER = `@${"0".repeat(40)} # vX.Y.Z: replace with a release tag or commit SHA`;
     const PLAN_INPUT =
       "          # edit the policy that plans it. CI result must use the same source.\n          config-source: base\n";
     assert.ok(workflow.includes(PLACEHOLDER) && workflow.includes(PLAN_INPUT));
@@ -930,7 +930,7 @@ describe("ci-kit doctor", () => {
             ...STARTER,
             ".github/workflows/ci.yml": workflow
               .replace(/^ +config-source: base\n/gm, "")
-              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+              .replaceAll("# vX.Y.Z: replace with a release tag or commit SHA", comment),
           }),
         })
       )["config-source"];
@@ -952,7 +952,7 @@ describe("ci-kit doctor", () => {
             ...STARTER,
             ".github/workflows/ci.yml": workflow
               .replaceAll("config-source: base", to)
-              .replaceAll("# vX.Y.Z: replace with a release commit SHA", comment),
+              .replaceAll("# vX.Y.Z: replace with a release tag or commit SHA", comment),
           }),
         })
       )["config-source"];

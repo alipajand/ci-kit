@@ -63,6 +63,7 @@ describe("releaseOf", () => {
       undefined,
       " a release",
       " vX.Y.Z: replace with a release commit SHA",
+      " vX.Y.Z: replace with a release tag or commit SHA",
       " v2",
       " v2.1",
       " 1.9.0",
