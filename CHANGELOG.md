@@ -1,10 +1,19 @@
 # Changelog
 
-Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.0.0`) or a release commit SHA with the tag as a comment.
+Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.1.0`) or a release commit SHA with the tag as a comment.
 
-## Unreleased
+## 2.1.0 (2026-12-19)
 
-Additive, for a minor release: ci-kit can be installed by its release tag, without looking up a commit SHA. Nothing that 2.0.0 accepts is refused, and every SHA pin keeps working.
+A minor release: ci-kit can be installed by its exact release tag, without looking up a commit SHA ([#33](https://github.com/alipajand/ci-kit/issues/33)). Nothing that 2.0.0 accepts is refused, every SHA pin keeps working, and SHA-only policies can require SHAs.
+
+### Upgrading from 2.0.0
+
+- Nothing is required. 2.0.0 accepts only SHA pins, and `ci-kit upgrade --to v2.1.0` moves them to 2.1.0's commit after verifying the release; from 2.1.0 on, it keeps a tag pin a tag.
+- To pin by tag, write `uses: alipajand/ci-kit/<action>@v2.1.0`. If you run zizmor, allow ci-kit's tags with the `ref-pin` policy in [docs/INSTALL.md](docs/INSTALL.md#pinning-release-tags-or-shas), and keep its hash policy for every other action.
+- To keep SHAs only, set `"lint": { "requireSha": true }` in `.github/ci-kit.json` (or `"requireSha": true` in a policy file). A 2.0.0 install rejects the `lint.requireSha` key, so add it after the pins move to 2.1.0.
+- If you use the protected verifier, keep its workflow and the CI workflow's plan step on one commit SHA: it plans less than every job only for a planner at its own commit, so a tag-pinned CI workflow is verified with every job required ([docs/VERIFIER_SETUP.md](docs/VERIFIER_SETUP.md#before-you-start-reduced-plans-need-sha-pins)).
+
+### Changes
 
 - **Release-tag pins.** `ci-kit lint` (`pinned-uses`), `doctor` and `policy check` (`pinned-actions`) take an exact, known release tag of ci-kit's own repository as pinned: `uses: alipajand/ci-kit/plan@v2.0.0`. Only `alipajand/ci-kit` itself counts (in any case), only an exact `vMAJOR.MINOR.PATCH`, and only a release this ci-kit knows (its release table, or its own version). An alias (`@v2`, `@v2.0`), a prerelease, a later release, a branch, a fork's tag or a look-alike repository stays unpinned, and a `# vX.Y.Z` comment is still no evidence. What makes such a tag stand for one commit is the repository's protection: every release is an immutable GitHub release, and a ruleset with no bypass blocks moving or deleting a `v*` tag. A SHA pin also holds against a compromise of the maintainer's account; [docs/TRUST_MODEL.md](docs/TRUST_MODEL.md) says what each pin trusts. Every other action still needs a full commit SHA, and a Docker image a digest.
 - **The release a tag runs.** A known tag is evidence of its release, as its commit is: lint's `config-source` rules, doctor, policy check and `upgrade`'s 2.0 check read it. A step on `@v2.0.0` that omits `config-source` reads the base, as 2.0.0's default; one on `@v1.9.0` reads the pull request's own config.
@@ -12,6 +21,15 @@ Additive, for a minor release: ci-kit can be installed by its release tag, witho
 - **Onboarding by tag.** `ci-kit init` pins the starter workflow's ci-kit actions to its own release tag instead of the all-zero placeholder, and `ci-kit generate` does the same (`src/action-pins.json` now holds only third-party pins). The template file keeps its placeholder; the protected verifier's template keeps a SHA placeholder, since its version-skew check needs a commit.
 - **`ci-kit upgrade` keeps a tag a tag.** A pin written as a ci-kit release tag moves to the new tag after the same release verification, and a known tag pin vouches for its release as its commit would. Other pins move to `@<sha> # <tag>`, as before.
 - **`release check`.** The `doc-refs` check takes `alipajand/ci-kit/<action>@v<version>`, the public form, and still checks SHA pins against the tag's commit.
+- **v2.0.0 in the release table.** 2.1.0 knows v2.0.0 by its release commit (`76e4041`), so a v2.0.0 pin, by tag or by SHA, reads as v2.0.0; a test fails a later version that forgets its predecessor.
+- **Template placeholder.** The starter workflow's ci-kit pins say "replace with a release tag or commit SHA". `init` and `upgrade` read the old wording too. The verifier's template still asks for a commit SHA.
+- **Documentation.** The README starts with installing; the reference material lives in one place per concept, with duplicated passages removed (docs/guides/migrating.md and the docs/ASSESSMENT.md stub are gone). docs/VERIFIER_SETUP.md is the protected verifier's one user page, and docs/VERIFIER.md its #26 acceptance record.
+
+### Known limitations
+
+- A tag pin trusts the repository's protections (immutable releases, a tag ruleset with no bypass), which the maintainer's account administers; a SHA pin trusts only git ([docs/TRUST_MODEL.md](docs/TRUST_MODEL.md#release-tags)).
+- A ci-kit knows only the releases up to its own: run the target release's CLI to move a tag pin to it. 2.1.0 doesn't know its own release commit, so a SHA pin of 2.1.0 reads as an unknown release until 2.2.0, as with every release before it.
+- The protected verifier, remote agent writes, component-graph verification and MCP mutation tools stay disabled.
 
 ## 2.0.0 (2026-12-19)
 

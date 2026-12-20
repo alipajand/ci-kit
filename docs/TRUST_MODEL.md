@@ -110,7 +110,7 @@ What it doesn't guarantee:
 
 ## Release tags
 
-A workflow can pin ci-kit's actions to an exact release tag (`alipajand/ci-kit/plan@v2.0.0`) or to the commit that tag names ([INSTALL.md](INSTALL.md#pinning-release-tags-or-shas)). Both run the same code today; they differ in what has to stay true for that to hold.
+A workflow can pin ci-kit's actions to an exact release tag (`alipajand/ci-kit/plan@v2.1.0`) or to the commit that tag names ([INSTALL.md](INSTALL.md#pinning-release-tags-or-shas)). Both run the same code today; they differ in what has to stay true for that to hold.
 
 - **A SHA pin** trusts git: the commit's content can't change. It holds even if the maintainer's account, or the repository's settings, are compromised.
 - **A tag pin** trusts the repository's protections: every ci-kit release is an immutable GitHub release, and a tag ruleset with no bypass actors blocks moving or deleting a `v*` tag. A compromise of the maintainer's account, which administers those protections, is outside what a tag pin protects against.

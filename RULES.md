@@ -4,7 +4,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 
 ## Supply chain
 
-1. **Pin every action to a full commit SHA**, with the tag as a comment: `uses: actions/checkout@<40-hex sha> # v6.1.0`. Pin Docker images by `@sha256:` digest. A tag can be moved; a SHA can't. The one exception is ci-kit's own actions, which may also be pinned to an exact release tag that ci-kit knows (`uses: alipajand/ci-kit/plan@v2.0.0`): its releases are immutable and a ruleset blocks moving their tags ([docs/INSTALL.md](docs/INSTALL.md#pinning-release-tags-or-shas) says which tags count, and what a tag pin trusts). A policy that wants SHAs everywhere sets `"lint": { "requireSha": true }` in the config. zizmor reports a tag pin unless its config allows `alipajand/ci-kit/*` by `ref-pin` ([docs/INSTALL.md](docs/INSTALL.md#pinning-release-tags-or-shas)). Reference this repository's own actions as `uses: $/path`: it runs the path at the running commit, needs no checkout, and can't load an action written into the workspace by an earlier step, as `./path` can. _Lint (`pinned-uses`), zizmor._
+1. **Pin every action to a full commit SHA**, with the tag as a comment: `uses: actions/checkout@<40-hex sha> # v6.1.0`. Pin Docker images by `@sha256:` digest. A tag can be moved; a SHA can't. The one exception is ci-kit's own actions, which may also be pinned to an exact release tag that ci-kit knows (`uses: alipajand/ci-kit/plan@v2.1.0`): its releases are immutable and a ruleset blocks moving their tags ([docs/INSTALL.md](docs/INSTALL.md#pinning-release-tags-or-shas) says which tags count, and what a tag pin trusts). A policy that wants SHAs everywhere sets `"lint": { "requireSha": true }` in the config. zizmor reports a tag pin unless its config allows `alipajand/ci-kit/*` by `ref-pin` ([docs/INSTALL.md](docs/INSTALL.md#pinning-release-tags-or-shas)). Reference this repository's own actions as `uses: $/path`: it runs the path at the running commit, needs no checkout, and can't load an action written into the workspace by an earlier step, as `./path` can. _Lint (`pinned-uses`), zizmor._
 2. **Let Dependabot propose upgrades**, with a cooldown so a freshly compromised release isn't adopted the day it ships:
 
    <!-- doctest: skip fragment: an entry of .github/dependabot.yml's updates list -->
@@ -57,7 +57,7 @@ The rules every GitHub Actions setup using ci-kit follows. **Lint** marks the on
 23. **Never let a pull request lower the agent-readiness score.** Compare against the base (`baseline-ref`, `max-score-drop: 0`), and keep `min-score` at the current score.
 24. **Agent instruction files are never "just docs".** A change to one runs the always-run jobs, even with the Markdown-only skip on. The list covers the current agent tools and ignores case. _ci-kit plan._
 25. **Flag the files a human must review**, and read the reviewer's config from the base so a pull request can't change its own review. _agent-pr-reviewer-lite with `--config-ref`._
-26. **Pin tools installed from git to a commit SHA**, and allow git installs explicitly (`npm install --allow-git=all github:owner/repo#<sha>`). ci-kit's own exact release tag is the exception, as in rule 1 (`github:alipajand/ci-kit#v2.0.0`).
+26. **Pin tools installed from git to a commit SHA**, and allow git installs explicitly (`npm install --allow-git=all github:owner/repo#<sha>`). ci-kit's own exact release tag is the exception, as in rule 1 (`github:alipajand/ci-kit#v2.1.0`).
 
 ## Policy
 

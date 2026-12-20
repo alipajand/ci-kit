@@ -23,7 +23,7 @@ These hold for every item:
 | 4. Governance, diagnostics and evidence: `policy check`, `diagnose`, plan authenticity, run evidence, reader hardening | 1.6.0 to 1.8.0 | [#24](https://github.com/alipajand/ci-kit/issues/24), [#25](https://github.com/alipajand/ci-kit/issues/25), [#26](https://github.com/alipajand/ci-kit/issues/26), [#103](https://github.com/alipajand/ci-kit/issues/103) |
 | 5. AI contribution and MCP, as optional read-only extensions: R14, R15, R16's local drafts, R17's MCP server | 1.8.0, 1.9.0 | [#27](https://github.com/alipajand/ci-kit/issues/27), [#28](https://github.com/alipajand/ci-kit/issues/28), [#29](https://github.com/alipajand/ci-kit/issues/29), [#30](https://github.com/alipajand/ci-kit/issues/30) |
 | Trusted config by default, `version` required | 2.0.0 | [#44](https://github.com/alipajand/ci-kit/issues/44) |
-| ci-kit's own exact release tags accepted as pins, `lint.requireSha` for SHA-only policies | Unreleased ([CHANGELOG.md](CHANGELOG.md)) | — |
+| ci-kit's own exact release tags accepted as pins, `lint.requireSha` for SHA-only policies | 2.1.0 | [#33](https://github.com/alipajand/ci-kit/issues/33) |
 
 The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner's decisions for phase 5.
 
