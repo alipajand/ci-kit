@@ -718,8 +718,10 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
   // A manual run counts only from a full branch. Its CI result check lands on the commit it tested,
   // under the same name as a pull request's, and a name-based required check can't tell the two
   // apart: a passing manual verdict (other release jobs skipped) on an open pull request's head
-  // would stand in for the pull request's, which requires them. A full branch's tip is never such
-  // a head. From any other branch the manual jobs skip and CI result fails, which blocks.
+  // would stand in for the pull request's, which requires them. A feature branch is such a head,
+  // so from any branch but a full one the manual jobs skip and CI result fails, which blocks. A full
+  // branch's tip heads a pull request only between two full branches (a promotion or back-merge):
+  // with more than one full branch that overlap remains, and generate says so in a note.
   const fromFull =
     branches.length === 0
       ? "false"
@@ -793,6 +795,11 @@ export function renderWorkflow({ config, configPath, inventory, pins, root }) {
       ],
     ]
   );
+  if (manual && manual.jobs.length > 0 && branches.length > 1) {
+    notes.push(
+      `a manual run from one full branch posts its CI result on that branch's tip, which also heads any open pull request from it into another full branch (${branches.join(", ")}): don't start one while such a pull request is open, or that pull request's required check can take the manual verdict`
+    );
+  }
   if (config.remerge) {
     notes.push(
       "the config sets remerge, which ci-kit ignores since 1.3.2 (GHSA-6w26-j475-gv7x): there is nothing to wire for it; remove the key"
@@ -815,7 +822,7 @@ function manualTrigger(manual, workflow) {
     ...(manual.jobs.length > 0
       ? [
           "  # Only a run from a full branch runs them: from another branch they skip and CI result fails,",
-          "  # so a manual verdict never stands in for an open pull request's on the same commit.",
+          "  # so a manual verdict can't stand in for a feature branch's pull request on the same commit.",
         ]
       : []),
   ];

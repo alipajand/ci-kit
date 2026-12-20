@@ -15,7 +15,7 @@ on:
   # A manual run (the config's manual): the plan selects every planned job, and it runs
   # the release jobs e2e, visual; CI result requires every other release job to be skipped.
   # Only a run from a full branch runs them: from another branch they skip and CI result fails,
-  # so a manual verdict never stands in for an open pull request's on the same commit.
+  # so a manual verdict can't stand in for a feature branch's pull request on the same commit.
   workflow_dispatch:
 
 permissions:
