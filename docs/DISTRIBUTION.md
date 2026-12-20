@@ -153,8 +153,8 @@ The template is [docs/marketplace/action.template.yml](marketplace/action.templa
 
 Limits a listing user should know:
 
-- `ci-kit lint` recognizes the plan and result steps by their `uses:` path (`…/plan`, `…/result`). It doesn't see the wrapper, so the wiring rules (`config-source`, `plan-evidence`) don't check a workflow that uses it. The README of the listing repository says so, and points users who want those checks to the per-action paths. Teaching lint the wrapper is a follow-up.
-- The Marketplace's copy-paste snippet uses a tag. The listing repository's releases are immutable and its `v*` tags ruleset-protected, so its README leads with the tag; ci-kit's lint still takes only `alipajand/ci-kit`'s own release tags as pinned (RULES.md rule 1), so the README says to pin a SHA, or use the per-action paths, where ci-kit's lint runs.
+- `ci-kit lint` recognizes the plan and result steps by their `uses:` path (`…/plan`, `…/result`). It doesn't see the wrapper, so it fails a workflow that uses it (`plan-isolation` on the wrapper's plan step, `result-job` on the result job) and can't check its wiring (`config-source`, `plan-evidence`). A hosted run of the v2.1.0 listing confirmed this, and that the four commands and the unknown-command failure work. The README of the listing repository says so, and points users who want those checks to the per-action paths. Teaching lint the wrapper is a follow-up.
+- The Marketplace's copy-paste snippet uses a tag. The listing repository's releases are immutable and its `v*` tags ruleset-protected, so its README leads with the tag; ci-kit's lint still takes only `alipajand/ci-kit`'s own release tags as pinned (RULES.md rule 1), so the README says to pin a SHA where ci-kit's lint or zizmor runs, and to use the per-action paths where ci-kit's lint checks the wiring.
 
 [docs/marketplace/README.template.md](marketplace/README.template.md) is the listing repository's README.
 

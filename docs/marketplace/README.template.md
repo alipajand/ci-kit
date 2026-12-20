@@ -27,9 +27,8 @@ A commit SHA works too: `alipajand/ci-kit-action@<sha> # CI_KIT_VERSION`.
 
 ## Limitations
 
-- **`ci-kit lint` doesn't see through this wrapper.** It recognizes ci-kit's plan and result steps by their `uses:` path, so its wiring rules (`config-source`, `plan-evidence`, the plan job's isolation) don't check a workflow that uses this action, and `plan-authenticity: api` fails with it.
-- **`ci-kit lint` reports this listing's tag as unpinned** (`pinned-uses`): it takes only `alipajand/ci-kit`'s own exact release tags as pinned. If you run ci-kit's lint, pin this action by commit SHA, or use ci-kit's actions directly, which lint accepts by tag: `uses: alipajand/ci-kit/plan@CI_KIT_VERSION`, and the same for `result`, `merge-conflict` and `lint`.
-- **zizmor reports this listing's tag as unpinned** (`unpinned-uses`), as it does any tag: pin a commit SHA if you run it.
+- **`ci-kit lint` fails a workflow that uses this wrapper**, also when it runs through this wrapper's `lint` command. It knows ci-kit's plan and result steps only by their `uses:` paths, so it reports the wrapper's plan step under `plan-isolation` and the result job under `result-job`, and it can't check the wiring rules (`config-source`, `plan-evidence`). `plan-authenticity: api` fails with this wrapper too. If you run ci-kit's lint, use ci-kit's actions directly: `uses: alipajand/ci-kit/plan@CI_KIT_VERSION`, and the same for `result`, `merge-conflict` and `lint`. Lint accepts those by exact release tag.
+- **`ci-kit lint` and zizmor report this listing's tag as unpinned** (`pinned-uses`, `unpinned-uses`): ci-kit's lint takes only `alipajand/ci-kit`'s own exact release tags as pinned, and zizmor asks for a hash. Where either runs, pin a commit SHA: `alipajand/ci-kit-action@<sha> # CI_KIT_VERSION`.
 - **Four commands only.** `policy` and the protected verifier, `verify`, aren't wrapped: use `alipajand/ci-kit/policy` and `alipajand/ci-kit/verify` directly.
 
 Issues and security reports go to [alipajand/ci-kit](https://github.com/alipajand/ci-kit). MIT licensed.
