@@ -2,6 +2,15 @@
 
 Versions follow semantic versioning. Consumers pin a release tag (`alipajand/ci-kit/plan@v2.2.0`) or a release commit SHA with the tag as a comment.
 
+## Unreleased
+
+### Changes
+
+- **Reading a clone's state runs no filter driver** ([#147](https://github.com/alipajand/ci-kit/issues/147)). To compare a file whose timestamp changed, `git status` runs the `filter.<driver>.clean` or `process` program the config names. The read behind `ci-kit agent publish`'s tree check, `ci-kit release check`'s `clean-tree` and the MCP server's mutation gate (which no tool reaches in this version) now turns every driver off, a checked-out submodule's too, as it already ran no file-system monitor. A commit can't write that config, so this matters for a clone someone else prepared, and for one whose config includes a file, or runs a script, from the working tree.
+  - A file a driver converts (Git LFS, say) is compared as it is on disk, so it can count as changed when it was touched, or written just before git recorded it (a commit made right before the read). A plain `git status` records it again.
+  - When a driver can't be turned off (its name has an `=`, which `git -c` can't carry, or isn't UTF-8), `status` doesn't run: the tree check is `unknown`, and `clean-tree` and the gate fail.
+- **`agent publish` reads the repository again after the base branch's tip**, as `agent plan --check` does ([#147](https://github.com/alipajand/ci-kit/issues/147)). A default branch switched after the grants were read went unnoticed; the base check is now `unknown`. A grants read that failed because the default branch changed meanwhile is `unknown` too, where it could be reported as `stale`. `publish` still always refuses.
+
 ## 2.2.0 (2026-12-20)
 
 A minor release: `ci-kit generate` writes the workflow for a config that sets `manual` or `remerge`, which it refused before ([#169](https://github.com/alipajand/ci-kit/issues/169)), and 2.2.0 knows v2.1.0 by its release commit. Nothing that 2.1.0 accepts is refused, and every workflow `generate` wrote for a config without `manual` is the same, byte for byte.
