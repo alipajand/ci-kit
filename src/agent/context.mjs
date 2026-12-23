@@ -35,7 +35,9 @@ import {
   apiApp,
   apiBotUser,
   apiUser,
+  filterOverrides,
   GIT,
+  INDEX_READ_BYTES,
   isPlainBranch,
   isolatedGitEnv,
   isPlainPath,
@@ -577,17 +579,27 @@ export function resultJobOf(config) {
   }
 }
 
+// Submodules are never hidden, whatever a config or `.gitmodules` says, and no command runs the
+// file-system monitor a config names (`ls-files` and `status` would).
+const ALWAYS = ["-c", "diff.ignoreSubmodules=none", "-c", "core.fsmonitor=false"];
+
 /**
  * Runs read-only git in `root`, giving its stdout as bytes, or null when it fails (with `strict`,
- * the failure is thrown, with git's exit `status`).
+ * the failure is thrown, with git's exit `status`). `config` is more `-c` options.
  */
-function git(root, args, maxBuffer = CONTEXT_LIMITS.blobBytes, input = undefined, { strict = false } = {}) {
+function git(
+  root,
+  args,
+  maxBuffer = CONTEXT_LIMITS.blobBytes,
+  input = undefined,
+  { strict = false, config = [] } = {}
+) {
   // No GIT_* variable of the caller's reaches git: none can move the repository, its objects or
-  // its config. Submodules are never hidden, whatever a config or `.gitmodules` says.
+  // its config.
   // A partial clone never fetches a missing object either: that object is unknown, not read.
   const env = isolatedGitEnv();
   try {
-    return execFileSync("git", [...GIT, "-c", "diff.ignoreSubmodules=none", "-C", root, ...args], {
+    return execFileSync("git", [...GIT, ...ALWAYS, ...config, "-C", root, ...args], {
       env,
       maxBuffer,
       input,
@@ -826,22 +838,34 @@ export function isAncestorOf(root, ancestor, head) {
  * commit (null when it can't be read), `branch` the branch HEAD is on (null when detached),
  * `clean` true when nothing is staged, changed or untracked (ignored files don't count), false
  * otherwise, and "unknown" when git can't say; `changes` counts the entries `git status` listed.
- * Git takes no optional lock and runs no file-system monitor, so reading writes nothing.
+ * Git takes no optional lock and runs no file-system monitor and no filter driver, the clone's or a
+ * submodule's (#147), so reading writes nothing and runs no program a config names. "unknown" too
+ * when a driver can't be turned off (`filterOverrides`).
  */
 export function worktreeOf(root) {
   const head = commitOf(root, "HEAD");
   const ref = git(root, ["symbolic-ref", "-q", "HEAD"])?.toString("utf8").trim();
   const branch = typeof ref === "string" && ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
-  const status = git(root, [
-    "-c",
-    "core.fsmonitor=false",
-    "--no-optional-locks",
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
-    "--ignore-submodules=none",
-  ]);
+  const config = filterOverrides(root, (dir, args) => git(dir, args, INDEX_READ_BYTES));
+  const status =
+    config === null
+      ? null
+      : git(
+          root,
+          [
+            "-c",
+            "core.fsmonitor=false",
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+          ],
+          undefined,
+          undefined,
+          { config }
+        );
   if (status === null) return { head, branch, clean: "unknown", changes: 0 };
   // With -z a rename or copy carries its old path as one more field, which isn't an entry.
   const fields = status.toString("utf8").split("\0").filter(Boolean);

@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { GIT, isPlainBranch } from "./github.mjs";
+import { filterOverrides, GIT, INDEX_READ_BYTES, isPlainBranch, submoduleGitEnv } from "./github.mjs";
 import { npmSbom, packTwiceInTemp, readTarball } from "./pack.mjs";
 import { checkSbom } from "./sbom.mjs";
 import { parseSigners, signingKeyIsExpected } from "./signature.mjs";
@@ -394,7 +394,7 @@ export function renderReport({ heading, results, skipped = 0 }) {
  * A read-only git runner for `root`. Only the commands the checks need are allowed (`config` only
  * as `config --get`), so nothing that uses it can tag, commit, push or move a ref even by mistake.
  * Optional locks are off, so `git status` doesn't even refresh the index; replace refs are ignored;
- * and a partial clone never fetches a missing object.
+ * a partial clone never fetches a missing object; and `git status` runs no program a config names.
  */
 export const READ_ONLY_GIT = [
   "status",
@@ -408,19 +408,32 @@ export const READ_ONLY_GIT = [
 ];
 
 export function readOnlyGit(root, { run = spawnSync } = {}) {
+  // No file-system monitor: a repository's core.fsmonitor names a program git would run.
+  const git = (cwd, args, env, options = {}) =>
+    run("git", [...GIT, "-c", "core.fsmonitor=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      // No lazy fetch: in a partial clone, `status` would otherwise fetch a missing object over the
+      // network. Without it, a check that needs an absent object fails rather than going online.
+      env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+      ...options,
+    });
+  // What `filterOverrides` reads: config names, the index and the top directory.
+  const read = (dir, args, { nested }) => {
+    // GIT_CONFIG would make `git config` list another file than the ones `status` reads.
+    const env = { ...(nested ? submoduleGitEnv() : process.env), GIT_CONFIG: undefined };
+    const result = git(dir, args, env, { maxBuffer: INDEX_READ_BYTES });
+    return result.error || result.status !== 0 ? null : result.stdout;
+  };
   return (args) => {
     if (!READ_ONLY_GIT.includes(args[0]) || (args[0] === "config" && (args[1] !== "--get" || args.length !== 3))) {
       throw new Error(`release check doesn't run git ${printable(String(args[0]))}`);
     }
-    // No file-system monitor: a repository's core.fsmonitor names a program git would run.
-    const result = run("git", [...GIT, "-c", "core.fsmonitor=false", ...args], {
-      cwd: root,
-      encoding: "utf8",
-      // No lazy fetch: in a partial clone, `status` would otherwise fetch a missing object over the
-      // network. Without it, a check that needs an absent object fails rather than going online.
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    // Nor a filter driver, the repository's or a submodule's, which only `status` would run (#147).
+    const filters = args[0] === "status" ? filterOverrides(root, read) : [];
+    if (filters === null) return { status: -1, stdout: "" };
+    const result = git(root, [...filters, ...args], process.env);
     return { status: result.status ?? -1, stdout: result.stdout ?? "" };
   };
 }

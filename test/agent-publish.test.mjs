@@ -94,10 +94,13 @@ const recorded = (calls, name, reader) =>
   });
 
 /** The reads, from the clone and fixed grants at `tip`. */
-function readersOf(r, { grants = PUBLISH_GRANTS, tip = r.base, fileError = null, identity, calls = [] } = {}) {
+function readersOf(
+  r,
+  { grants = PUBLISH_GRANTS, tip = r.base, fileError = null, identity, calls = [], defaultBranch } = {}
+) {
   return {
     calls,
-    grants: recorded(calls, "grants", grantsReader({ base: tip, grants, fileError })),
+    grants: recorded(calls, "grants", grantsReader({ base: tip, grants, fileError, defaultBranch })),
     context: contextReader(r, calls, identity ? { identity } : {}),
   };
 }
@@ -483,6 +486,79 @@ describe("ci-kit agent publish: the base check", () => {
     const result = await publish(onFeature, { path, dir, readers });
     // Read from the feature tip, the change is docs only; the base check is what refuses it.
     changedOnly(result, { base: ["fail", /^stale: the contract's base isn't the default branch now$/] });
+  });
+
+  // The default branch each read of the repository names, the last one for every read after it.
+  // loadGrants reads it twice (before and after the grants file), then the base check once.
+  const switching = (...names) => {
+    let reads = 0;
+    return () => names[Math.min(reads++, names.length - 1)];
+  };
+  const CHANGED = /^the repository's default branch changed while it was read$/;
+
+  it("is unknown for a default branch switched after the grants were read (#147)", async () => {
+    const { r, path, dir } = await baseline();
+    const readers = readersOf(r, { defaultBranch: switching("main", "main", "develop") });
+    const result = await publish(r, { path, dir, readers });
+    changedOnly(result, { base: ["unknown", CHANGED] });
+    // The repository is read again after the tip, never before it.
+    const last = result.calls.lastIndexOf("grants.repository");
+    assert.ok(last > result.calls.lastIndexOf("grants.branchTip"), result.calls.join(", "));
+  });
+
+  it("is unknown, not stale, when the old default branch's tip has moved too (#147)", async () => {
+    const { r, path, dir } = await baseline();
+    const readers = readersOf(r, { tip: r.head, defaultBranch: switching("main", "main", "develop") });
+    changedOnly(await publish(r, { path, dir, readers }), { base: ["unknown", CHANGED] });
+  });
+
+  it("takes grants read from a branch that is no longer the default one as unknown, not stale (#147)", async () => {
+    const { r, path, dir } = await baseline();
+    const grants = structuredClone(PUBLISH_GRANTS);
+    grants.agents.push({
+      id: "other-agent",
+      identity: { type: "user", userId: 99 },
+      capabilities: ["read"],
+      kinds: ["documentation"],
+    });
+    const readers = readersOf(r, { grants, defaultBranch: switching("main", "main", "develop") });
+    changedOnly(await publish(r, { path, dir, readers }), { base: ["unknown", CHANGED] });
+  });
+
+  it("is unknown, not stale, for a default branch switched while the grants were read (#147)", async () => {
+    const { r, contract } = await baseline();
+    // The contract is for the branch that becomes the default one: the first read names another.
+    const { path } = resigned(contract, (value) => {
+      value.base = { ref: "develop", sha: r.base };
+    });
+    const dir = await draftOf(r, path);
+    const readers = readersOf(r, { defaultBranch: switching("main", "develop") });
+    const result = await publish(r, { path, dir, readers });
+    changedOnly(
+      result,
+      {
+        base: [
+          "unknown",
+          /^the repository's default branch changed while it was read; whether the grants changed since the contract can't be read$/,
+        ],
+        grant: ["unknown", /^the grants are unreadable: the repository's default branch changed/],
+        scope: ["unknown", /^the change wasn't read/],
+      },
+      EXIT.environment
+    );
+  });
+
+  it("is unknown when the repository can't be read again (#147)", async () => {
+    const { r, path, dir } = await baseline();
+    let reads = 0;
+    const readers = readersOf(r, {
+      defaultBranch: () => {
+        if (++reads > 2) throw Object.assign(new Error("server error"), { status: 502 });
+        return "main";
+      },
+    });
+    const result = await publish(r, { path, dir, readers });
+    changedOnly(result, { base: ["unknown", /^the repository couldn't be read again \(502\)$/] });
   });
 });
 

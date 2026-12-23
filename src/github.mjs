@@ -5,8 +5,8 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
-import { posix } from "node:path";
+import { appendFileSync, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join, posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { outputFileText, plainText } from "./encode.mjs";
 
@@ -531,6 +531,89 @@ export const isolatedGitEnv = (env = process.env) => ({
   GIT_NO_LAZY_FETCH: "1",
   GIT_TERMINAL_PROMPT: "0",
 });
+
+// What points git at one repository: none of it may reach a read of a submodule, as git itself
+// clears it for one.
+const REPOSITORY_ENV =
+  /^GIT_(?:DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|PREFIX)$/i;
+
+/** `env` without the variables that name a repository, for a git command in a submodule. */
+export const submoduleGitEnv = (env = process.env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !REPOSITORY_ENV.test(name)));
+
+/** The most `filterOverrides`' reads return: past it (some 500,000 files) the state is unknown. */
+export const INDEX_READ_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The `-c` options that keep `git status` in `root` from running a filter driver (#147). To compare
+ * a file whose timestamps changed, git runs the `filter.<driver>.clean` or `process` program the
+ * config names, which whoever wrote the config chose. `status` also runs in each submodule, whose
+ * own config can name others, and hands these options down to it, so the drivers of every checked
+ * out submodule are included.
+ *
+ * With its programs emptied, a driver filters nothing: git compares a file as it is on disk. One
+ * that a driver would have cleaned to what is committed counts as changed, and one whose bytes are
+ * what is committed doesn't, though a driver added since would clean it to something else.
+ *
+ * `read(dir, args, { nested })` runs git in `dir`, with no file-system monitor (`ls-files` would
+ * run it), and gives its stdout, or null when it fails; `nested` is true in a submodule. Returns
+ * null when a program could be missed or can't be turned off: a read that failed, or a driver or a
+ * submodule whose name isn't UTF-8, or a driver's with an `=`, where `-c` would split it. Don't run
+ * `status` then.
+ *
+ * The config is read before `status` runs, which reads it again: a driver another process adds in
+ * between can still run. Whoever can write the config at that moment is outside what this guards
+ * against, a clone prepared beforehand.
+ */
+export function filterOverrides(root, read) {
+  const drivers = new Set();
+  const seen = new Set();
+  const visit = (dir, nested) => {
+    const text = (args) => read(dir, args, { nested })?.toString("utf8") ?? null;
+    // Bytes that aren't UTF-8 decode to this, so the name can't be given back to git.
+    const garbled = (name) => name.includes("\ufffd");
+    const names = text(["config", "--list", "--name-only", "-z"]);
+    // Less only the line feed git ends it with: a directory's name can end in any other byte, or in
+    // a line feed of its own, and a submodule looked for in another directory would be missed.
+    const top = text(["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
+    // The whole index, by names from the top, read from `dir` as `status` is: from the top itself,
+    // git could find another repository (`core.worktree` can name a directory with its own .git).
+    const index = text(["--no-literal-pathspecs", "ls-files", "--stage", "-z", "--full-name", "--", ":/"]);
+    if (names === null || index === null || !top || garbled(top)) return false;
+    for (const name of names.split("\0")) {
+      const [, driver, key] = /^filter\.(.*)\.([^.]+)$/s.exec(name) ?? [];
+      if (driver === undefined) continue;
+      if (!driver.includes("=") && !garbled(driver)) drivers.add(driver);
+      // Only these name a program `status` runs.
+      else if (key === "clean" || key === "process") return false;
+    }
+    for (const entry of index.split("\0")) {
+      const path = /^160000 [^\t]*\t(.+)$/s.exec(entry)?.[1];
+      if (path === undefined) continue;
+      if (garbled(path)) return false;
+      const submodule = join(top, path);
+      if (!existsSync(join(submodule, ".git"))) continue;
+      const real = realpathSync(submodule);
+      if (seen.has(real)) continue;
+      seen.add(real);
+      if (!visit(submodule, true)) return false;
+    }
+    return true;
+  };
+  try {
+    if (!visit(root, false)) return null;
+  } catch {
+    return null;
+  }
+  return [...drivers].flatMap((driver) => [
+    "-c",
+    `filter.${driver}.clean=`,
+    "-c",
+    `filter.${driver}.process=`,
+    "-c",
+    `filter.${driver}.required=false`,
+  ]);
+}
 
 /**
  * Runs a read-only git command. An answer larger than `GIT_READ_BYTES` sets `error` (ENOBUFS) but

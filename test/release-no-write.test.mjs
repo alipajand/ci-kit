@@ -224,13 +224,21 @@ describe("ci-kit release can't write", { skip: POSIX_ONLY }, () => {
   const assertReadOnly = (programs) => {
     for (const [program, ...args] of programs) {
       if (program === "git") {
-        // Global options first: --no-replace-objects, and -c core.fsmonitor=false where it is set.
+        // Global options first: --no-replace-objects, then -c core.fsmonitor=false where it is set,
+        // then only options that turn a filter driver off.
         assert.equal(args[0], "--no-replace-objects", `git ${args.join(" ")}`);
-        const global = args[1] === "-c" ? 3 : 1;
-        if (global === 3) assert.equal(args[2], "core.fsmonitor=false", `git ${args.join(" ")}`);
+        let global = 1;
+        for (; args[global] === "-c"; global += 2) {
+          if (global === 1) assert.equal(args[2], "core.fsmonitor=false", `git ${args.join(" ")}`);
+          else assert.match(args[global + 1], /^filter\..*\.(?:clean=|process=|required=false)$/s);
+        }
+        if (args[global] === "--no-literal-pathspecs") global++;
         const sub = args[global];
         assert.ok(READ_ONLY_GIT.includes(sub), `git ${args.join(" ")}`);
-        if (sub === "config") assert.equal(args.at(-2), "--get", `git ${args.join(" ")}`);
+        // config: one value, or the names git status's filter drivers are found by (#147).
+        if (sub === "config" && args.at(-2) !== "--get") {
+          assert.deepEqual(args.slice(global), ["config", "--list", "--name-only", "-z"]);
+        }
       } else if (program === "npm") {
         assert.ok(["pack", "sbom"].includes(args[0]), `npm ${args.join(" ")}`);
         assert.ok(args.includes("--offline"), `npm ${args.join(" ")}`);

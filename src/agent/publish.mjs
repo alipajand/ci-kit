@@ -12,7 +12,8 @@
  * - `tree`: the clone is on the contract's branch, with nothing staged, changed or untracked, and
  *   its head descends from the contract's base and changes something;
  * - `base`: the contract's base is still the remote tip of its branch, read through the API (a
- *   local ref never counts), and the grants haven't changed since the contract;
+ *   local ref never counts), and the grants haven't changed since the contract. The repository is
+ *   read again after the tip: a default branch that changed meanwhile is unknown, never stale;
  * - `grant`: the grants from their trusted source (R15: the default branch's tip, no option names
  *   another), the token's identity, which must be the contract's, and R15's decisions for
  *   `branch.push-draft` and `pr.open-draft` over the head's actual objects. An absent, invalid or
@@ -176,15 +177,6 @@ export async function publishChecks({ repository, claim, dir, root, from, env = 
   const baseReasons = [];
   let baseUnknown = false;
   if (c !== null) {
-    // The base is the default branch the grants are read from, as agent plan --check requires: a
-    // contract based on another branch would carry that branch's commits into the pull request
-    // while the change is read only from its tip (v1.9.0 audit).
-    if (typeof governed?.ref === "string") {
-      if (governed.ref !== c.base.ref) baseReasons.push("stale: the contract's base isn't the default branch now");
-    } else {
-      baseReasons.push("which branch the grants govern can't be read");
-      baseUnknown = true;
-    }
     let tip;
     try {
       tip = await readers.grants.branchTip(repository, c.base.ref);
@@ -196,15 +188,40 @@ export async function publishChecks({ repository, claim, dir, root, from, env = 
     if (tip !== null && !COMMIT.test(tip ?? "")) {
       baseReasons.push("the base branch's tip isn't a commit");
       baseUnknown = true;
-    } else if (tip !== null && tip !== c.base.sha) {
+    }
+    // The default branch can change while the grants are read, or after, while the old branch keeps
+    // its tip: read the repository again, after the tip, as agent plan --check does (#147). What was
+    // read from a branch that is no longer the default one says nothing about the contract: neither
+    // its name, its tip nor its grants can make it stale, or current.
+    let confirmed = false;
+    if (typeof governed?.ref !== "string") {
+      baseReasons.push("which branch the grants govern can't be read");
+      baseUnknown = true;
+    } else {
+      try {
+        const again = await readers.grants.repository(repository);
+        confirmed = again?.id === governed.repository?.id && again?.defaultBranch === governed.ref;
+        if (!confirmed) baseReasons.push("the repository's default branch changed while it was read");
+      } catch (error) {
+        baseReasons.push(`the repository couldn't be read again (${error?.status ?? "error"})`);
+      }
+      if (!confirmed) baseUnknown = true;
+    }
+    // The base is the default branch the grants are read from, as agent plan --check requires: a
+    // contract based on another branch would carry that branch's commits into the pull request
+    // while the change is read only from its tip (v1.9.0 audit).
+    if (confirmed && governed.ref !== c.base.ref) {
+      baseReasons.push("stale: the contract's base isn't the default branch now");
+    }
+    if (confirmed && COMMIT.test(tip ?? "") && tip !== c.base.sha) {
       baseReasons.push("stale: the base branch has moved past the contract's base");
     }
     const recorded = c.policies.find((policy) => policy.kind === "agent-grants")?.digest ?? null;
-    if (loaded.status === "loaded" || loaded.status === "absent") {
-      if ((loaded.digest ?? null) !== recorded) baseReasons.push("stale: the grants changed since the contract");
-    } else {
+    if (loaded.status !== "loaded" && loaded.status !== "absent") {
       baseReasons.push("whether the grants changed since the contract can't be read");
       baseUnknown = true;
+    } else if (confirmed && (loaded.digest ?? null) !== recorded) {
+      baseReasons.push("stale: the grants changed since the contract");
     }
   } else {
     baseReasons.push("no valid contract names a base");
