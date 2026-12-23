@@ -560,6 +560,10 @@ export const INDEX_READ_BYTES = 64 * 1024 * 1024;
  * null when a program could be missed or can't be turned off: a read that failed, or a driver or a
  * submodule whose name isn't UTF-8, or a driver's with an `=`, where `-c` would split it. Don't run
  * `status` then.
+ *
+ * The config is read before `status` runs, which reads it again: a driver another process adds in
+ * between can still run. Whoever can write the config at that moment is outside what this guards
+ * against, a clone prepared beforehand.
  */
 export function filterOverrides(root, read) {
   const drivers = new Set();
@@ -569,7 +573,9 @@ export function filterOverrides(root, read) {
     // Bytes that aren't UTF-8 decode to this, so the name can't be given back to git.
     const garbled = (name) => name.includes("\ufffd");
     const names = text(["config", "--list", "--name-only", "-z"]);
-    const top = text(["rev-parse", "--show-toplevel"])?.replace(/\r?\n$/, "");
+    // Less only the line feed git ends it with: a directory's name can end in any other byte, or in
+    // a line feed of its own, and a submodule looked for in another directory would be missed.
+    const top = text(["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
     // The whole index, by names from the top, read from `dir` as `status` is: from the top itself,
     // git could find another repository (`core.worktree` can name a directory with its own .git).
     const index = text(["--no-literal-pathspecs", "ls-files", "--stage", "-z", "--full-name", "--", ":/"]);

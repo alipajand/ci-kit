@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -154,6 +154,26 @@ describe("reading a clone's state", { skip: process.platform === "win32" }, () =
     worktreeOf(root);
     repositoryState(root);
     assert.deepEqual(filter.ran(), []);
+  });
+
+  it("finds a submodule's driver in a clone whose directory name ends in a line break or a space", () => {
+    const source = repository({ ".gitattributes": "*.txt filter=inner\n", "s.txt": "s\n" });
+    for (const end of ["\r", "\n", "\r\n", " "]) {
+      const first = repository({ "README.md": "# app\n" });
+      git(first, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "sub");
+      commit(first, {}, "submodule");
+      const root = join(temp(), `repo${end}`);
+      renameSync(first, root);
+      const filter = programs();
+      git(join(root, "sub"), "config", "filter.inner.clean", filter.command("in"));
+      touch(root, "sub/s.txt");
+      plainStatus(root);
+      assert.deepEqual(filter.ran(), ["in"], JSON.stringify(end));
+      filter.clear();
+      assert.equal(worktreeOf(root).clean, true, JSON.stringify(end));
+      assert.equal(repositoryState(root).clean, true, JSON.stringify(end));
+      assert.deepEqual(filter.ran(), [], JSON.stringify(end));
+    }
   });
 
   it("isn't stopped by names that have nothing to do with a filter program", () => {
