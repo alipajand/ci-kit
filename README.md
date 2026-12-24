@@ -1,10 +1,12 @@
 # ci-kit
 
 [![CI](https://github.com/alipajand/ci-kit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alipajand/ci-kit/actions/workflows/ci.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/alipajand/ci-kit/badge)](https://scorecard.dev/viewer/?uri=github.com/alipajand/ci-kit)
+[![OpenSSF Scorecard](https://github.com/alipajand/ci-kit/actions/workflows/scorecard.yml/badge.svg?branch=main)](https://scorecard.dev/viewer/?uri=github.com/alipajand/ci-kit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16962/badge)](https://www.bestpractices.dev/projects/16962)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-ci--kit%20change--aware%20CI-blue?logo=github)](https://github.com/marketplace/actions/ci-kit-change-aware-ci)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+<!-- The Scorecard badge shows the workflow's status, not the score: api.scorecard.dev serves a cached 404 for published repositories (https://github.com/ossf/scorecard-webapp/issues/1087), which the score badge renders as "invalid repo path". When that is fixed, its image is https://api.scorecard.dev/projects/github.com/alipajand/ci-kit/badge again. -->
 
 Change-aware CI for GitHub Actions: ci-kit decides which jobs a pull request needs, and checks at the end that every job ran as planned.
 
