@@ -52,7 +52,35 @@ The acceptance decisions ([#94](https://github.com/alipajand/ci-kit/pull/94)) ac
   - the "has no production activation" test changed to match.
 
   Each of those is part of the acceptance change, not of this record.
-- **Decisions on #97 (2026-12-04).** The owner accepted the corrected capacity estimates and the concurrency evaluation below. The ref lease stays a documented architecture candidate: building it needs a separate acceptance that covers atomic acquisition, expiration, exclusion of a stale holder, the clock assumptions, isolation of its credential and recovery from a crash. The second App, the coordination repository and their credentials aren't provisioned. The mandatory checks' reserve is back at 100 requests, the approved figure (criterion 16): the 32 it replaced came from an inferred count of the mandatory checks' requests, not a measurement, and a lower reserve needs a measured analysis and its own acceptance. The installation-token trial is specified in [docs/evidence/installation-trial](evidence/installation-trial/SPEC.md), and isn't authorized to run yet. Neither the production verifier nor the reconstruction has to be on for v1.7.0; what activating them still needs is tracked in [#99](https://github.com/alipajand/ci-kit/issues/99).
+- **Decisions on #97 (2026-12-04).** The owner accepted the corrected capacity estimates and the concurrency evaluation below. The ref lease stays a documented architecture candidate: building it needs a separate acceptance that covers atomic acquisition, expiration, exclusion of a stale holder, the clock assumptions, isolation of its credential and recovery from a crash. The second App, the coordination repository and their credentials aren't provisioned. The mandatory checks' reserve is back at 100 requests, the approved figure (criterion 16): the 32 it replaced came from an inferred count of the mandatory checks' requests, not a measurement, and a lower reserve needs a measured analysis and its own acceptance. The installation-token trial is specified in [docs/evidence/installation-trial](evidence/installation-trial/SPEC.md), and isn't authorized to run yet. Neither the production verifier nor the reconstruction has to be on for v1.7.0; what activating them would need is in "What activation would need", below.
+
+### What activation would need
+
+Neither the verifier on ci-kit's own repository nor the reconstruction is active, and neither is planned. [#99](https://github.com/alipajand/ci-kit/issues/99) tracked this list until the owner closed it as not planned on 2026-12-24 ([ROADMAP.md](../ROADMAP.md#deferred)). Nothing here is authorized. Each item is the owner's to decide, and taking one up again needs a new issue. Meanwhile the mandatory checks' reserve stays at 100 requests.
+
+Before the production verifier is activated:
+
+- The owner creates the verifier App, creates the two environments and stores the key, and adds the workflow ([VERIFIER_SETUP.md](VERIFIER_SETUP.md#1-create-the-verifier-app), steps 1 to 3).
+- The CI workflow's `alipajand/ci-kit/plan` step and the verifier's `alipajand/ci-kit/verify` step pin the same full release commit SHA, not a tag. Since 2.1.0 ci-kit's own exact release tags count as pinned, but the verifier accepts a reduced plan only from a planner at its own commit, so it requires every job of a tag-pinned workflow ([VERIFIER_SETUP.md](VERIFIER_SETUP.md#before-you-start-reduced-plans-need-sha-pins)).
+- The owner runs every check of [step 5](VERIFIER_SETUP.md#5-verify-end-to-end-before-requiring-it) on the real repository, with the check not yet required: among them a same-repository pass, a skipped required job, a policy change and its approval, and a forged check.
+- Only then the owner pins the required check to the App's integration id (step 4).
+
+Before the component-graph reconstruction is activated:
+
+- **The installation-token trial,** on an isolated trial App, as [its specification](evidence/installation-trial/SPEC.md) sets out: minimum permissions, two trial repositories, credential handling, 15 cases and cleanup. Creating the trial App and its repositories needs the owner's authorization.
+- **The reserve measurement:** the trial's count, case by case, of the requests the mandatory checks made. Only with that analysis, and its acceptance, may the reserve go below 100 (criterion 16).
+- **The concurrency mechanism** (criterion 19). Either "no lock" is accepted, where the floor and the budgets bound the cost and not the rate, or building the ref lease is, with the separate acceptance the decisions on #97 name ("Concurrency: the evaluation", below).
+- **The switch,** as "The switch itself" lists it, above.
+
+R14's evidence levels 3 to 5 were tracked with these ([the design](design/R14-ai-contribution-planning.md#evidence-levels)). `ci-kit agent plan --check` computes levels 1 and 2, and reports the others as they stand, never as passed:
+
+| Level | Today | What it would need |
+| --- | --- | --- |
+| 3. API-observed execution | `unknown` | Code: `agent plan --check` doesn't read the run a document names. That would only read, so it needs no activation |
+| 4. Authenticated provenance | Always `unknown` | Code, as a separate piece of work: an authenticated binding of a document's exact bytes to its producer (an attestation over the file, verified against the expected signer and workflow). ci-kit makes and checks none |
+| 5. Independent recomputation | `not-active` without a verifier check run on the head, `unknown` with one, never `pass` | A verifier App pinned in trusted policy, which needs the production verifier activated first |
+
+Until then a contract's evidence reaches level 2 at most. Neither level 3 nor level 4 has an issue of its own.
 
 ### Concurrency: the evaluation
 
