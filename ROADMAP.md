@@ -31,12 +31,17 @@ The R14 and R15 designs ([docs/design/](docs/design/README.md)) record the owner
 
 ## Maintenance mode
 
-From 2.2.0, ci-kit is in maintenance: no new features are planned. Work is limited to confirmed bugs, security updates and genuine user feedback, each with its own issue ([SECURITY.md](SECURITY.md) for vulnerabilities). The experimental and operational capabilities stay off: the protected verifier's component-graph reconstruction, remote agent writes and draft publication, MCP mutation tools, and `remerge`. The two items below stay blocked on the owner's decisions and their prerequisites, and nothing will activate them as maintenance.
+From 2.2.0, ci-kit is in maintenance: no new features are planned. Work is limited to confirmed bugs, security updates and genuine user feedback, each with its own issue ([SECURITY.md](SECURITY.md) for vulnerabilities). The experimental and operational capabilities stay off: the protected verifier's component-graph reconstruction, remote agent writes and draft publication, MCP mutation tools, and `remerge`. The two deferred items below aren't planned, and nothing will activate them as maintenance.
+
+## Deferred
+
+Both are implemented and off. The owner closed their tracking issues as not planned on 2026-12-24, so neither is scheduled. The documents linked here keep what each would need. Taking one up again needs a new issue and the owner's explicit decision.
+
+- **Activating the protected verifier and its component-graph reconstruction** ([#26](https://github.com/alipajand/ci-kit/issues/26), [#99](https://github.com/alipajand/ci-kit/issues/99)). ci-kit's own repository doesn't run the verifier. The reconstruction is implemented and off: with `components` or `crossEcosystemEdges` set, the verifier requires every job. What activation would need (the verifier App and its pinned check, the installation-token trial, holding reconstructions to one at a time, the limits) is operational and listed in [docs/VERIFIER.md](docs/VERIFIER.md#what-activation-would-need), as are R14's evidence levels 3 to 5.
+- **Remote agent writes and draft publication** ([#147](https://github.com/alipajand/ci-kit/issues/147)). `ci-kit agent publish` checks and always refuses. A remote write needs retention assumptions A1 and A2 about GitHub's activity listing, which stay unestablished ([docs/evidence/activity-trial/](docs/evidence/activity-trial/README.md)); accepting them is the owner's decision. [The AI agents guide](docs/guides/agents.md#what-a-remote-write-would-need) lists the rest.
 
 ## Open
 
-- **Activating the protected verifier's component-graph reconstruction** ([#26](https://github.com/alipajand/ci-kit/issues/26), [#99](https://github.com/alipajand/ci-kit/issues/99)). It is implemented and off: with `components` or `crossEcosystemEdges` set, the verifier requires every job. What activation needs (the installation-token trial, holding reconstructions to one at a time, the limits) is operational and tracked in [#99](https://github.com/alipajand/ci-kit/issues/99), as are R14's evidence levels 3 to 5.
-- **Remote agent writes and draft publication** ([#147](https://github.com/alipajand/ci-kit/issues/147)). They need retention assumptions A1 and A2 about GitHub's activity listing, which stay unestablished ([docs/evidence/activity-trial/](docs/evidence/activity-trial/README.md)); accepting them is the owner's decision.
 - **Continuous:** repository maintenance and documentation. Their tracking issues, [#31](https://github.com/alipajand/ci-kit/issues/31) and [#33](https://github.com/alipajand/ci-kit/issues/33), are closed, and new work gets its own issue.
 
 ## Decisions

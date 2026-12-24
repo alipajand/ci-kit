@@ -12,10 +12,26 @@ These are not active:
 
 - **Remote agent writes.** No ci-kit command performs one. The revalidation a remote write needs depends on two assumptions about GitHub's activity listing: A1, that a ref's retained activity has no gap, and A2, that entries age out only by age, uniformly. GitHub documents neither, and [the trial](../evidence/activity-trial/README.md) establishes neither. So `branch.push-draft`, `pr.open-draft` and `pr.update-draft` can't be revalidated, and every decision that depends on that history is `unknown`. Accepting A1 or A2 is the owner's decision.
 - **An App installation token's identity.** It isn't established ([the recorded reads](../evidence/agent-reads/README.md)). `agent authorize` denies every action requested with one. ci-kit provisions no App.
-- **The protected verifier and its component-graph reconstruction.** Both stay off ([#99](https://github.com/alipajand/ci-kit/issues/99), [VERIFIER.md](../VERIFIER.md#component-graph-reconstruction-acceptance)), and no verifier App is pinned in trusted policy. So R14's level 5, the verifier's recomputation, is never `pass`.
+- **The protected verifier and its component-graph reconstruction.** Both stay off ([VERIFIER.md](../VERIFIER.md#component-graph-reconstruction-acceptance)), activating them isn't planned ([what it would need](../VERIFIER.md#what-activation-would-need)), and no verifier App is pinned in trusted policy. So R14's level 5, the verifier's recomputation, is never `pass`.
 - **Mandatory enforcement.** No new check is required. `agent check` is optional and isn't connected to the verifier. The governance checks are `recommended`, run only in the CLI, and never change `policy check`'s exit code.
 
 The engine refuses and audits. It doesn't enforce anything on GitHub: the agent token's permissions and the branch's rulesets do ([the enforcement boundary](../design/R15-agent-capability-engine.md#enforcement-boundary)). A deployment whose agent token can merge isn't made safe by a grants file.
+
+### What a remote write would need
+
+None of this is planned. [#147](https://github.com/alipajand/ci-kit/issues/147) tracked remote draft publication until the owner closed it as not planned on 2026-12-24 ([ROADMAP.md](../../ROADMAP.md#deferred)), and nothing here authorizes it. Before any ci-kit command pushed a branch or opened a pull request:
+
+- Retention assumptions A1 and A2 accepted by the owner ([the trial](../evidence/activity-trial/README.md#the-owner-decision-this-needs) lists the choices). Until then revalidation ends `unknown` and refuses every write.
+- An App installation token's identity established from a recorded response. Today it is `unknown`, so every App action denies.
+- Pre-write revalidation and the read of the draft state after each push wired to a writer, with acknowledgement recovery ([the design](../design/R15-agent-capability-engine.md), "Revalidation before every mutation").
+- The owner's explicit decision to enable remote agent writes.
+
+Once enabled, it would have to hold that:
+
+- publishing with a stale base, changed grants, a moved head or no grant is refused. `agent publish`'s checks report each today, and they would have to gate the write;
+- the pull request is opened as a draft only, and nothing is ever marked ready, merged, approved, tagged or released;
+- revalidation runs before the push and before the opening, and the draft state is read again after each push;
+- no mutation is reachable through the MCP server without its gate. A local-draft MCP tool is deferred with it and needs the same decision.
 
 ## The commands
 
