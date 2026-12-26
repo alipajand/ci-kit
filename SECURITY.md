@@ -71,7 +71,7 @@ Impact: confidentiality, because bytes of any file the runner user can read reac
 
 - Fixed in 1.7.0, with a security note in the changelog.
 - No 1.6.x maintenance release. Only the latest release is supported (above), and the supported setup gains no exposure. The fix also changes behavior, which suits a minor release: a linked or oversized manifest, config or workflow is now an error, and `config` must be a plain repository path.
-- The advisory (GHSA-5w3j-h53j-m33w) is a draft: publishing it, with a CVSS rating and a CVE, is the owner's decision.
+- The advisory ([GHSA-5w3j-h53j-m33w](https://github.com/alipajand/ci-kit/security/advisories/GHSA-5w3j-h53j-m33w)) was published on 2026-12-26, rated moderate (CVSS 3.1: 4.8), without a CVE.
 
 **Regression tests** (`test/checkout-reads.test.mjs`):
 
