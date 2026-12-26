@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { attributionOf, classifyIdentity, classifyPullRequest } from "../src/agent/classify.mjs";
 import { mergeIdentities } from "../src/agent/history.mjs";
 import { DOCS_BOT, TRIAGE, loaded } from "./agent-fixtures.mjs";
@@ -131,8 +131,8 @@ describe("agent classify: one identity", () => {
     assert.equal(role(null), "unknown");
   });
 
-  it("never classifies an identity any version names as a person's (property)", () => {
-    fc.assert(
+  it("never classifies an identity any version names as a person's (property)", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 2 ** 31 }),
         fc.constantFrom("User", "Bot"),

@@ -23,7 +23,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { checkoutReader, scanAdapter } from "../src/adapters/index.mjs";
 import { readSolution } from "../src/adapters/dotnet.mjs";
 import { readGemspecName } from "../src/adapters/ruby.mjs";
@@ -1051,12 +1051,12 @@ const BOUNDS = fc.record({
 });
 
 describe("discovery bound properties", () => {
-  it("any generated tree: the scan stays within its caps and never reads outside the root", () => {
+  it("any generated tree: the scan stays within its caps and never reads outside the root", async () => {
     const outside = tree({
       "package.json": '{"name":"outside","workspaces":["*"]}',
       "Cargo.toml": '[package]\nname = "o"\n',
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(ENTRY, { maxLength: 25 }), BOUNDS, (entries, limits) => {
         const root = realpathSync.native(mkdtempSync(join(tmpdir(), "ci-kit-discover-prop-")));
         try {
@@ -1115,7 +1115,7 @@ describe("discovery bound properties", () => {
     );
   });
 
-  it("any listing and contents: discover never throws and every list comes back sorted", () => {
+  it("any listing and contents: discover never throws and every list comes back sorted", async () => {
     const listing = fc.dictionary(
       fc
         .array(fc.constantFrom("a", "b", ".github/workflows", "x/y"), { maxLength: 2 })
@@ -1125,7 +1125,7 @@ describe("discovery bound properties", () => {
       CONTENT,
       { maxKeys: 15 }
     );
-    fc.assert(
+    await fc.assert(
       fc.property(listing, (files) => {
         const reads = [];
         const document = discover({

@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { parseRunEvidence, sealEvidence, verifyRunEvidence } from "../src/run-evidence.mjs";
 
 const COMMIT = "1".repeat(40);
@@ -70,16 +70,16 @@ const evidenceBody = fc
   }));
 
 describe("run evidence: canonical form (properties)", () => {
-  it("seals one body to one text, whatever order its keys were inserted in", () => {
-    fc.assert(
+  it("seals one body to one text, whatever order its keys were inserted in", async () => {
+    await fc.assert(
       fc.property(fc.dictionary(fc.string(), value, { maxKeys: 8 }), fc.nat(), (body, seed) => {
         assert.equal(sealEvidence(shuffled(body, seed)).text, sealEvidence(body).text);
       })
     );
   });
 
-  it("parses sealed evidence back to the same text, and verifies it", () => {
-    fc.assert(
+  it("parses sealed evidence back to the same text, and verifies it", async () => {
+    await fc.assert(
       fc.property(evidenceBody, (body) => {
         const { text } = sealEvidence(body);
         assert.equal(parseRunEvidence(Buffer.from(`${text}\n`)).text, text);
@@ -90,8 +90,8 @@ describe("run evidence: canonical form (properties)", () => {
     );
   });
 
-  it("rejects the file when any one byte changes", () => {
-    fc.assert(
+  it("rejects the file when any one byte changes", async () => {
+    await fc.assert(
       fc.property(evidenceBody, fc.nat(), fc.integer({ min: 1, max: 255 }), (body, at, delta) => {
         const bytes = Buffer.from(`${sealEvidence(body).text}\n`);
         const index = at % bytes.length;

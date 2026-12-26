@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   BINARY_PROBE,
   encodingOf,
@@ -238,7 +238,7 @@ describe("agent facts: workflow effects", () => {
     assert.equal(workflowEffectsFact(bytes(base), BAD_UTF8), "unknown");
   });
 
-  it("returns only effects the taxonomy models, sorted", () => {
+  it("returns only effects the taxonomy models, sorted", async () => {
     const ids = new Set(EFFECTS.map((effect) => effect.id));
     const tops = [
       "",
@@ -247,7 +247,7 @@ describe("agent facts: workflow effects", () => {
       "permissions: write-all",
       "permissions:\n  contents: write\n",
     ];
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...tops), fc.constantFrom(...tops), fc.boolean(), (a, b, dropNeeds) => {
         let after = workflow({ top: b });
         if (dropNeeds) after = after.replace("needs: [test]", "needs: []");

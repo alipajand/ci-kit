@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   GRANTS_LIMITS,
   NO_GRANTS,
@@ -998,8 +998,8 @@ describe("agent grants: hard denies hold for every file (property)", () => {
   );
   const hardDenied = new Set(HARD_DENIED.map((c) => c.id));
 
-  it("never puts a hard-denied capability in a policy, and rejects any file that names one", () => {
-    fc.assert(
+  it("never puts a hard-denied capability in a policy, and rejects any file that names one", async () => {
+    await fc.assert(
       fc.property(document, (doc) => {
         const parsed = parseGrants(bytes(doc));
         const named = JSON.stringify(doc ?? null);
@@ -1026,8 +1026,8 @@ describe("agent grants: hard denies hold for every file (property)", () => {
     );
   });
 
-  it("never throws, whatever the bytes", () => {
-    fc.assert(
+  it("never throws, whatever the bytes", async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 300 }), (data) => {
         const parsed = parseGrants(data);
         assert.ok(["grants", "redirect", "invalid"].includes(parsed.kind));

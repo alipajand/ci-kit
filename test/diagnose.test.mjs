@@ -9,7 +9,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { EXIT } from "../src/cli.mjs";
 import { runResult } from "../src/commands.mjs";
 import { normalizeConfig, workflowPath } from "../src/config.mjs";
@@ -238,8 +238,8 @@ describe("diagnose: the judge stays the judge", () => {
     labels: fc.constant([]),
   });
 
-  it("diagnoses every job the judge fails, and every failing run, for any results", () => {
-    fc.assert(
+  it("diagnoses every job the judge fails, and every failing run, for any results", async () => {
+    await fc.assert(
       fc.property(jobsArb, planArb, contextArb, fc.boolean(), (results, changes, context, exact) => {
         const config = exact ? EXACT : CONFIG;
         const value = { changes };
