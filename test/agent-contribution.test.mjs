@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   CONTRIBUTION_CONTRACT,
   PLAN_LIMITS,
@@ -267,9 +267,9 @@ describe("agent contribution: the verifier's recomputation, bound to the base (#
     assert.equal(recomputationFor([run()], { baseSha: "main", appId: APP }).result, "unknown");
     assert.equal(recomputationFor([run()], { baseSha: BASE, appId: 0 }).result, "unknown");
   });
-  it("property: only an exact base binding of the pinned App's completed run is pass or fail", () => {
+  it("property: only an exact base binding of the pinned App's completed run is pass or fail", async () => {
     const hex = fc.stringMatching(/^[0-9a-f]{40}$/);
-    fc.assert(
+    await fc.assert(
       // The generated base is the one bound to (#128 review): the run records that base, another
       // valid commit's, text that isn't a binding, or nothing.
       fc.property(

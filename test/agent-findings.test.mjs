@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { jsonText } from "../src/cli.mjs";
 import { runAgent } from "../src/agent/command.mjs";
 import { digestOf } from "../src/agent/contribution.mjs";
@@ -460,9 +460,9 @@ describe("findings: what they raise", () => {
     assert.equal(findingProblem(null), "not a finding");
   });
 
-  it("never throws, writes only well-formed findings, and never lowers what a list raises (property)", () => {
+  it("never throws, writes only well-formed findings, and never lowers what a list raises (property)", async () => {
     const tools = Object.keys(IMPORTERS);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...tools), fc.jsonValue(), fc.jsonValue(), (tool, a, b) => {
         const first = importFindings(tool, bytes(JSON.stringify(a))).findings;
         const second = importFindings(tool, bytes(JSON.stringify(b))).findings;

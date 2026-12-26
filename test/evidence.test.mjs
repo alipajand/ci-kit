@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   CI_KIT_VERSION,
   buildEvidence,
@@ -67,12 +67,12 @@ const problemsOf = (evidence, overrides) =>
   evidenceProblems(parseEvidence(canonicalJson(evidence)).evidence, expected(overrides));
 
 describe("evidence", () => {
-  it("serializes canonically: sorted keys at every level, one form per value", () => {
+  it("serializes canonically: sorted keys at every level, one form per value", async () => {
     assert.equal(canonicalJson({ b: [2, { d: 1, c: null }], a: "x" }), '{"a":"x","b":[2,{"c":null,"d":1}]}');
     assert.equal(canonicalJson(true), "true");
     assert.throws(() => canonicalJson(Number.NaN), /finite/);
     assert.throws(() => canonicalJson({ a: undefined }), /undefined/);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.jsonValue(), (value) => {
         const text = canonicalJson(value);
         assert.equal(canonicalJson(JSON.parse(text)), text);

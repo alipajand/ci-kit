@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   ADAPTER_IDS,
   checkoutReader,
@@ -1533,7 +1533,7 @@ describe("component graph reconstruction: acceptance (#26)", () => {
     const paths = Object.keys(baseFiles).sort();
     const edit = fc.constantFrom("delete", "break", "touch", "move", "empty");
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uniqueArray(fc.tuple(fc.constantFrom(...paths), edit), { minLength: 1, maxLength: 4, selector: ([p]) => p }),
         fc.subarray(paths, { minLength: 0, maxLength: 3 }),
         async (edits, alsoChanged) => {

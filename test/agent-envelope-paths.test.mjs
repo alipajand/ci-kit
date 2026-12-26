@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { agentCheck } from "../src/agent/check.mjs";
 import { authorize } from "../src/agent/authorize.mjs";
 import { runAgent } from "../src/agent/command.mjs";
@@ -662,8 +662,8 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
     )
     .map((files) => [...new Set(files)]);
 
-  it("resolves only subtree entries of directories its inputs name, never a catch-all", () => {
-    fc.assert(
+  it("resolves only subtree entries of directories its inputs name, never a catch-all", async () => {
+    await fc.assert(
       fc.property(listing, fc.array(dir, { maxLength: 3 }), fc.option(dir, { nil: null }), (files, migrations, adr) => {
         const config = parseConfig(
           JSON.stringify({
@@ -696,11 +696,11 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
     );
   });
 
-  it("is unknown, for exactly the asked kind's sources, whenever an input can't be read", () => {
+  it("is unknown, for exactly the asked kind's sources, whenever an input can't be read", async () => {
     const failing = () => {
       throw new Error("no listing");
     };
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(...SOURCED, "code", "documentation", "ci", "issue"),
         fc.boolean(),
@@ -730,7 +730,7 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
     );
   });
 
-  it("the evaluator never allows a sourced kind's mutation on an unknown source, whatever the paths", () => {
+  it("the evaluator never allows a sourced kind's mutation on an unknown source, whatever the paths", async () => {
     // A real loaded policy (test/agent-fixtures.mjs), so the only thing that differs between the
     // control and the case is the envelope: resolved, every path is allowed; unknown, every path is
     // denied as context-unknown on that source, never on anything else.
@@ -738,7 +738,7 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
     const path = fc
       .tuple(fc.constantFrom(...ALLOW.map((entry) => entry.slice(0, -3))), segment)
       .map(([d, f]) => `${d}/${f}.txt`);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...SOURCED), fc.array(path, { minLength: 1, maxLength: 4 }), (kind, paths) => {
         const names = kindOf(kind).envelope.sources.filter((name) => RESOLVED_SOURCES.includes(name));
         const request = draft(
@@ -761,8 +761,8 @@ describe("resolveEnvelopeSources: properties (#27)", () => {
     );
   });
 
-  it("a resolved envelope holds exactly the paths under its directories", () => {
-    fc.assert(
+  it("a resolved envelope holds exactly the paths under its directories", async () => {
+    await fc.assert(
       fc.property(listing, dir, segment, (files, probeDir, name) => {
         const { sources } = resolveEnvelopeSources({
           kind: "tests",
