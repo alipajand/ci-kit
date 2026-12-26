@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   MAX_ENTRY_LENGTH,
   allows,
@@ -262,8 +262,8 @@ describe("agent scope: decisions agree with sampled paths (property)", () => {
   };
   const holds = (e, path) => allows([e], path);
 
-  it("containment is sound and complete", () => {
-    fc.assert(
+  it("containment is sound and complete", async () => {
+    await fc.assert(
       fc.property(anEntry, anEntry, fc.array(aPath, { maxLength: 20 }), (a, b, paths) => {
         const x = entry(a);
         const y = entry(b);
@@ -281,8 +281,8 @@ describe("agent scope: decisions agree with sampled paths (property)", () => {
     );
   });
 
-  it("intersection is sound and complete", () => {
-    fc.assert(
+  it("intersection is sound and complete", async () => {
+    await fc.assert(
       fc.property(anEntry, anEntry, fc.array(aPath, { maxLength: 20 }), (a, b, paths) => {
         const x = entry(a);
         const y = entry(b);
@@ -316,8 +316,8 @@ describe("agent scope: decisions agree with sampled paths (property)", () => {
     );
   });
 
-  it("a deny holds a path and its case variants alike", () => {
-    fc.assert(
+  it("a deny holds a path and its case variants alike", async () => {
+    await fc.assert(
       fc.property(anEntry, aPath, (a, path) => {
         const deny = [entry(a)];
         for (const variant of [path.toUpperCase(), path.toLowerCase()]) {

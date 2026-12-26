@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { normalizeConfig } from "../src/config.mjs";
 import { globToRegExp } from "../src/glob.mjs";
 import { planJobs } from "../src/plan.mjs";
@@ -48,8 +48,8 @@ const pathIn = (s) =>
     .filter((path) => !path.endsWith("/") && !path.includes("//") && path.length > s.prefix.length);
 
 describe("agent verification: the glob bounds (soundness against src/glob.mjs)", () => {
-  it("couldMatch never says no for a glob that matches a path in the entry", () => {
-    fc.assert(
+  it("couldMatch never says no for a glob that matches a path in the entry", async () => {
+    await fc.assert(
       fc.property(
         glob,
         shape.chain((s) => fc.tuple(fc.constant(s), pathIn(s))),
@@ -62,8 +62,8 @@ describe("agent verification: the glob bounds (soundness against src/glob.mjs)",
     );
   });
 
-  it("covers never says yes for an entry holding a path the glob misses", () => {
-    fc.assert(
+  it("covers never says yes for an entry holding a path the glob misses", async () => {
+    await fc.assert(
       fc.property(
         glob,
         shape.chain((s) => fc.tuple(fc.constant(s), pathIn(s))),
@@ -149,7 +149,7 @@ describe("agent verification: before the change", () => {
     assert.equal(preChange(CONFIG, { scope: [], kind: "review" }).mode, "none");
   });
 
-  it("property: a directory or suffix scope requires every job the planner selects for files in it", () => {
+  it("property: a directory or suffix scope requires every job the planner selects for files in it", async () => {
     const dirs = [
       "apps",
       "packages",
@@ -171,7 +171,7 @@ describe("agent verification: before the change", () => {
       fc.constantFrom(".md", ".ts").map((suffix) => ({ text: `**/*${suffix}`, shape: { prefix: "", suffix } }))
     );
     const exact = fc.constantFrom("apps/api/README.md", "apps/web/a.tsx", "docs/a.md", "README.md");
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(entry, { minLength: 1, maxLength: 3 }),
         fc.array(exact, { maxLength: 2 }),
@@ -242,13 +242,13 @@ describe("agent verification: after the change", () => {
     assert.ok(selected(after.jobs).includes("test-api"));
   });
 
-  it("property: never fewer jobs than the actual plan or the pre-change requirement, whatever kind is declared", () => {
+  it("property: never fewer jobs than the actual plan or the pre-change requirement, whatever kind is declared", async () => {
     const files = fc.array(
       fc.constantFrom("apps/api/a.ts", "apps/web/b.tsx", "packages/ui/c.tsx", "docs/d.md", "README.md", "db/m.sql"),
       { minLength: 1, maxLength: 4 }
     );
     const kinds = fc.constantFrom("code", "documentation", "refactor", "tests", "bug-fix", "adr");
-    fc.assert(
+    await fc.assert(
       fc.property(files, kinds, fc.constantFrom("docs/**", "apps/api/**", "packages/ui/**"), (changed, kind, scope) => {
         const pre = required([scope], "code");
         const after = postChange(CONFIG, { required: pre, kind, changedFiles: changed, ...GRAPH });

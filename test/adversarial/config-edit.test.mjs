@@ -17,7 +17,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { resolveConfig } from "../../src/config-source.mjs";
 import { normalizeConfig, parseConfig } from "../../src/config.mjs";
 import { FIXTURE_TEXT, judge, needsFor, plan } from "./attack.mjs";
@@ -109,7 +109,7 @@ describe("adversarial: config edits", () => {
       return { planned, verdict: judge(BASE, needsFor(BASE, planned, { "test-api": { result: "skipped" } })) };
     };
     await fc.assert(
-      fc.asyncProperty(edits, changes, async (edit, files) => {
+      fc.property(edits, changes, async (edit, files) => {
         const text = edit.broken
           ? "{"
           : headText((raw) => {

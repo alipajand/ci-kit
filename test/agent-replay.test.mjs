@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   UNESTABLISHED,
   agentEvents,
@@ -143,8 +143,8 @@ describe("agent replay: open intervals (#113 finding 1)", () => {
     }
   });
 
-  it("never names a pull request open at a time in the same second as one of its transitions (property)", () => {
-    fc.assert(
+  it("never names a pull request open at a time in the same second as one of its transitions (property)", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.integer({ min: 1, max: 50 }), { maxLength: 6 }),
         fc.integer({ min: 0, max: 60 }),

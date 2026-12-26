@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { ADAPTER_IDS } from "../src/adapters/patterns.mjs";
 import {
   CONFIG_KEYS,
@@ -457,7 +457,7 @@ describe("config schema", () => {
     assert.equal(agrees(config, drifted), false);
   });
 
-  it("counts a label's length as the validator does, in UTF-16 code units", () => {
+  it("counts a label's length as the validator does, in UTF-16 code units", async () => {
     const emoji = "\u{1F600}";
     for (const [label, valid] of [
       ["x".repeat(50), true],
@@ -473,7 +473,7 @@ describe("config schema", () => {
       assert.equal(shapeError(config) === null, valid, `validator, ${label.length} code units`);
       assert.equal(schemaErrors(config).length === 0, valid, `schema, ${label.length} code units`);
     }
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ unit: "binary", maxLength: 60 }), (label) =>
         agrees({ ...GENERATED_BASE, fullLabels: [label] })
       ),
@@ -481,7 +481,7 @@ describe("config schema", () => {
     );
   });
 
-  it("agrees with the validator on generated configs", () => {
+  it("agrees with the validator on generated configs", async () => {
     const leaf = fc.oneof(
       fc.constantFrom(
         null,
@@ -525,7 +525,7 @@ describe("config schema", () => {
       ),
     })).value;
     const key = fc.constantFrom(...CONFIG_KEYS);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.tuple(key, value), { maxLength: 3 }), (entries) => {
         const config = structuredClone(GENERATED_BASE);
         for (const [name, entry] of entries) {

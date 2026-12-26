@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   CAPABILITIES,
   EFFECTS,
@@ -497,8 +497,8 @@ describe("agent taxonomy: path classes", () => {
     }
   });
 
-  it("place a path and its case variants in one class (property)", () => {
-    fc.assert(
+  it("place a path and its case variants in one class (property)", async () => {
+    await fc.assert(
       fc.property(
         fc.string({ unit: "grapheme", minLength: 1, maxLength: 12 }),
         fc.constantFrom("", "docs/", ".github/", "sub/"),

@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   AUTHENTICATED_SOURCES,
   AUTHORIZATION_CONTRACT,
@@ -1458,8 +1458,8 @@ function generatedPolicy(doc) {
 }
 
 describe("agent authorize: properties", () => {
-  it("denies every hard-denied capability for every grants file, actor and context", () => {
-    fc.assert(
+  it("denies every hard-denied capability for every grants file, actor and context", async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom(...HARD_DENIED.map((h) => h.id)),
         fc.oneof(anyGrantsDoc, fc.anything()),
@@ -1478,8 +1478,8 @@ describe("agent authorize: properties", () => {
     );
   });
 
-  it("never throws, and returns a valid deny, for arbitrary input", () => {
-    fc.assert(
+  it("never throws, and returns a valid deny, for arbitrary input", async () => {
+    await fc.assert(
       fc.property(fc.anything(), fc.anything(), fc.anything(), fc.anything(), (policy, context, request, options) => {
         const record = authorize(policy, context, request, options);
         assert.deepEqual(validate(JSON.parse(authorizationJson(record)), SCHEMA), []);
@@ -1489,9 +1489,9 @@ describe("agent authorize: properties", () => {
     );
   });
 
-  it("allows a mutation only with every fact known, no hard deny in the change, and every path in scope", () => {
+  it("allows a mutation only with every fact known, no hard deny in the change, and every path in scope", async () => {
     const MUTATIONS = ["draft.local", "branch.push-draft", "pr.open-draft", "pr.update-draft"];
-    fc.assert(
+    await fc.assert(
       fc.property(
         anyGrantsDoc,
         anyCapability,
@@ -1548,9 +1548,9 @@ describe("agent authorize: properties", () => {
     );
   });
 
-  it("never turns a deny into an allow by removing a capability, kind or allow entry, or adding a deny", () => {
+  it("never turns a deny into an allow by removing a capability, kind or allow entry, or adding a deny", async () => {
     const ALLOW = ["docs/**", "src/**", "scripts/**", "**/*.md", "lib/b.mjs"];
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.subarray(ALLOW),
         fc.subarray(DOCS_BOT.capabilities),
@@ -1574,7 +1574,7 @@ describe("agent authorize: properties", () => {
     );
   });
 
-  it("denies when any one required fact of an allowed request is removed or made unknown", () => {
+  it("denies when any one required fact of an allowed request is removed or made unknown", async () => {
     // Every path to the allow below, with one fact taken away: the result must be a deny.
     const cases = [
       ["draft.local", local(), draft([change("docs/a.md")])],
@@ -1602,7 +1602,7 @@ describe("agent authorize: properties", () => {
       (path[0] === "configPath" &&
         !["draft.local", "branch.push-draft", "pr.open-draft", "pr.update-draft"].includes(action)) ||
       (action === "pr.open-draft" && path[0] === "target" && ["number", "author"].includes(path[1]));
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom(...cases),
         fc.nat(),
@@ -1628,7 +1628,7 @@ describe("agent authorize: properties", () => {
     );
   });
 
-  it("reports the first failing check, whatever else fails after it", () => {
+  it("reports the first failing check, whatever else fails after it", async () => {
     // Prevents: a later, weaker reason masking an earlier one, or the reason depending on input order.
     const FAULTS = {
       policy: 1,
@@ -1641,7 +1641,7 @@ describe("agent authorize: properties", () => {
       deniedPath: 10,
       protectedBranch: 11,
     };
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.record({
           policy: fc.boolean(),
@@ -1685,8 +1685,8 @@ describe("agent authorize: properties", () => {
     );
   });
 
-  it("gives the same bytes for the same inputs, however they are ordered or copied", () => {
-    fc.assert(
+  it("gives the same bytes for the same inputs, however they are ordered or copied", async () => {
+    await fc.assert(
       fc.property(
         anyCapability,
         anyKind,

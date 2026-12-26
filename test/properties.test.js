@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { EDGE_KINDS, normalizeConfig } from "../src/config.mjs";
 import { closure, plannedEdges } from "../src/graph.mjs";
 import { explainPath } from "../src/explain.mjs";
@@ -58,8 +58,8 @@ const JOBS = Object.keys(CONFIG.jobs);
 
 describe("properties", () => {
   describe("glob", () => {
-    it("a pattern without wildcards matches exactly its own path", () => {
-      fc.assert(
+    it("a pattern without wildcards matches exactly its own path", async () => {
+      await fc.assert(
         fc.property(path, segment, (p, extra) => {
           const re = globToRegExp(p);
           assert.equal(re.test(p), true);
@@ -71,8 +71,8 @@ describe("properties", () => {
       );
     });
 
-    it("`dir/` matches everything under dir and nothing under a sibling", () => {
-      fc.assert(
+    it("`dir/` matches everything under dir and nothing under a sibling", async () => {
+      await fc.assert(
         fc.property(segment, path, segment, (dir, rest, suffix) => {
           assert.equal(matchesAny([`${dir}/`], `${dir}/${rest}`), true);
           assert.equal(matchesAny([`${dir}/`], `${dir}${suffix}/${rest}`), false);
@@ -81,8 +81,8 @@ describe("properties", () => {
       );
     });
 
-    it("`*` never crosses a `/`, `**/` reaches any depth", () => {
-      fc.assert(
+    it("`*` never crosses a `/`, `**/` reaches any depth", async () => {
+      await fc.assert(
         fc.property(path, markdownName, (dir, name) => {
           assert.equal(matchesAny(["*.md"], `${dir}/${name}`), false);
           assert.equal(matchesAny(["*.md"], name), true);
@@ -105,8 +105,8 @@ describe("properties", () => {
       )
       .map(([dirs, name]) => [...dirs, name].join("/"));
 
-    it("plain Markdown files are Markdown-only, in any order", () => {
-      fc.assert(
+    it("plain Markdown files are Markdown-only, in any order", async () => {
+      await fc.assert(
         fc.property(docs, (files) => {
           assert.equal(isMarkdownOnly(CONFIG, files), true);
           assert.equal(isMarkdownOnly(CONFIG, [...files].reverse()), true);
@@ -115,8 +115,8 @@ describe("properties", () => {
       );
     });
 
-    it("an agent instruction file anywhere in the change is never Markdown-only", () => {
-      fc.assert(
+    it("an agent instruction file anywhere in the change is never Markdown-only", async () => {
+      await fc.assert(
         fc.property(docs, agentFile, fc.nat(), (files, agent, at) => {
           assert.equal(matchesAny(AGENT_INSTRUCTIONS, agent), true);
           const change = [...files];
@@ -127,8 +127,8 @@ describe("properties", () => {
       );
     });
 
-    it("one file that isn't Markdown makes the change not Markdown-only", () => {
-      fc.assert(
+    it("one file that isn't Markdown makes the change not Markdown-only", async () => {
+      await fc.assert(
         fc.property(docs, path, fc.nat(), (files, other, at) => {
           fc.pre(!/\.(md|markdown)$/i.test(other));
           const change = [...files];
@@ -162,8 +162,8 @@ describe("properties", () => {
       changedFiles,
     });
 
-    it("always returns a known mode and a decision for every job", () => {
-      fc.assert(
+    it("always returns a known mode and a decision for every job", async () => {
+      await fc.assert(
         fc.property(input, (i) => {
           const plan = planJobs(CONFIG, i);
           assert.ok(MODES.includes(plan.mode), plan.mode);
@@ -173,8 +173,8 @@ describe("properties", () => {
       );
     });
 
-    it("skips a job only on a pull request outside fullBranches", () => {
-      fc.assert(
+    it("skips a job only on a pull request outside fullBranches", async () => {
+      await fc.assert(
         fc.property(input, (i) => {
           const plan = planJobs(CONFIG, i);
           if (Object.values(plan.jobs).some((run) => !run)) {
@@ -186,8 +186,8 @@ describe("properties", () => {
       );
     });
 
-    it("never skips a job a changed file selects", () => {
-      fc.assert(
+    it("never skips a job a changed file selects", async () => {
+      await fc.assert(
         fc.property(input, (i) => {
           const plan = planJobs(CONFIG, i);
           if (plan.mode !== "impact") {
@@ -279,8 +279,8 @@ describe("properties", () => {
       return { workspaces, dependencies, cross: change.type === "cross" ? true : cross };
     };
 
-    it("adding an edge never removes a selected job (monotonic)", () => {
-      fc.assert(
+    it("adding an edge never removes a selected job (monotonic)", async () => {
+      await fc.assert(
         fc.property(
           components,
           declared,
@@ -304,8 +304,8 @@ describe("properties", () => {
       );
     });
 
-    it("a name only the pull request declares never clears an uncertain edge", () => {
-      fc.assert(
+    it("a name only the pull request declares never clears an uncertain edge", async () => {
+      await fc.assert(
         fc.property(components, declared, changed, name, (workspaces, dependencies, files, fresh) => {
           const config = configOf(dependencies, false);
           const headOnly = [...workspaces, { name: fresh, dir: "new", deps: [], graphs: [1], placesFiles: false }];
@@ -319,8 +319,8 @@ describe("properties", () => {
       );
     });
 
-    it("ci-kit explain <path> selects exactly the plan's jobs, for reasons that select them, along planned edges", () => {
-      fc.assert(
+    it("ci-kit explain <path> selects exactly the plan's jobs, for reasons that select them, along planned edges", async () => {
+      await fc.assert(
         fc.property(
           components,
           declared,
@@ -367,8 +367,8 @@ describe("properties", () => {
       );
     });
 
-    it("without declared or derived edges, the closure is withDependents: existing plans don't change", () => {
-      fc.assert(
+    it("without declared or derived edges, the closure is withDependents: existing plans don't change", async () => {
+      await fc.assert(
         fc.property(components, fc.uniqueArray(name, { maxLength: 3 }), (workspaces, seeds) => {
           const { edges } = plannedEdges(configOf({}, false), workspaces);
           const { affected, truncated } = closure(edges, seeds);
@@ -413,8 +413,8 @@ describe("properties", () => {
 
     const failed = (job) => job?.result === "failure" || job?.result === "cancelled";
 
-    it("fails closed: a failed or cancelled job other than the plan never passes", () => {
-      fc.assert(
+    it("fails closed: a failed or cancelled job other than the plan never passes", async () => {
+      await fc.assert(
         fc.property(needs, context, (n, ctx) => {
           if (Object.entries(n).some(([id, job]) => id !== "changes" && failed(job))) {
             assert.equal(verifyResults(CONFIG, n, ctx).ok, false);
@@ -424,9 +424,9 @@ describe("properties", () => {
       );
     });
 
-    it("fails closed: a plan that didn't succeed passes only if every job ran and succeeded", () => {
+    it("fails closed: a plan that didn't succeed passes only if every job ran and succeeded", async () => {
       // README, "What CI result requires": without a usable plan every planned job is required.
-      fc.assert(
+      await fc.assert(
         fc.property(needs, context, (n, ctx) => {
           if (n.changes.result !== "success" && verifyResults(CONFIG, n, ctx).ok) {
             for (const job of [...JOBS, ...CONFIG.alwaysRun]) {
@@ -438,9 +438,9 @@ describe("properties", () => {
       );
     });
 
-    it("fails closed with exactPlan: a plan that didn't succeed never passes", () => {
+    it("fails closed with exactPlan: a plan that didn't succeed never passes", async () => {
       const exact = normalizeConfig({ ...RAW, exactPlan: true });
-      fc.assert(
+      await fc.assert(
         fc.property(needs, context, (n, ctx) => {
           if (n.changes.result !== "success") {
             assert.equal(verifyResults(exact, n, ctx).ok, false);
@@ -463,8 +463,8 @@ describe("properties", () => {
       assert.equal(verifyResults(CONFIG, { ...n, web: { result: "skipped" } }, ctx).ok, false);
     });
 
-    it("fails closed: a draft never passes", () => {
-      fc.assert(
+    it("fails closed: a draft never passes", async () => {
+      await fc.assert(
         fc.property(needs, (n) => {
           const ctx = { event: "pull_request", baseRef: "develop", draft: true };
           assert.equal(verifyResults(CONFIG, n, ctx).ok, false);
@@ -491,8 +491,8 @@ describe("properties", () => {
       labels: fc.subarray(["ci:full"]),
     });
 
-    it("fails closed: a draft never passes, with or without a draft profile", () => {
-      fc.assert(
+    it("fails closed: a draft never passes, with or without a draft profile", async () => {
+      await fc.assert(
         fc.property(profiled, needs, draftContext, (config, n, ctx) => {
           assert.equal(verifyResults(config, n, ctx).ok, false);
         }),
@@ -500,8 +500,8 @@ describe("properties", () => {
       );
     });
 
-    it("fails closed: a draft never passes, even when the planner's own plan ran and every job succeeded", () => {
-      fc.assert(
+    it("fails closed: a draft never passes, even when the planner's own plan ran and every job succeeded", async () => {
+      await fc.assert(
         fc.property(
           profiled,
           draftContext,
@@ -547,7 +547,7 @@ describe("properties", () => {
       };
       try {
         await fc.assert(
-          fc.asyncProperty(fc.string({ maxLength: 40 }), async (tail) => {
+          fc.property(fc.string({ maxLength: 40 }), async (tail) => {
             const candidates = [
               `/repos/o/r/../${tail}`,
               `/repos/o/r/x#${tail}`,
@@ -609,7 +609,7 @@ describe("properties", () => {
         })
       ).config;
       await fc.assert(
-        fc.asyncProperty(headText, async (text) => {
+        fc.property(headText, async (text) => {
           writeFileSync(join(root, ".github/ci-kit.json"), text);
           // Given, and omitted (#44).
           for (const given of [{ source: "base" }, {}]) {
@@ -628,10 +628,10 @@ describe("properties", () => {
       );
     });
 
-    it("without a trusted config, the judge passes only when every job in needs succeeded", () => {
+    it("without a trusted config, the judge passes only when every job in needs succeeded", async () => {
       const outcome = fc.constantFrom("success", "skipped", "failure", "cancelled", undefined);
       const job = fc.record({ result: outcome, outputs: fc.option(fc.record({ mode: fc.constantFrom(...MODES) })) });
-      fc.assert(
+      await fc.assert(
         fc.property(fc.dictionary(fc.string({ minLength: 1, maxLength: 6 }), job), fc.boolean(), (needs, draft) => {
           const verdict = verifyAllSucceeded(needs, { event: "pull_request", draft }, "why");
           if (verdict.ok) {
@@ -736,8 +736,8 @@ describe("properties", () => {
       "%{",
     ]);
 
-    it("readYaml returns a value or an error", () => {
-      fc.assert(
+    it("readYaml returns a value or an error", async () => {
+      await fc.assert(
         fc.property(yaml, (input) => {
           const got = readYaml(input);
           assert.ok("value" in got !== "error" in got, JSON.stringify(input));
@@ -746,8 +746,8 @@ describe("properties", () => {
       );
     });
 
-    it("readDockerfile returns images and sources, or an unknown", () => {
-      fc.assert(
+    it("readDockerfile returns images and sources, or an unknown", async () => {
+      await fc.assert(
         fc.property(dockerfile, (input) => {
           const got = readDockerfile(input);
           if (got.unknown === undefined) {
@@ -761,8 +761,8 @@ describe("properties", () => {
       );
     });
 
-    it("tokenizeHcl returns tokens or an error", () => {
-      fc.assert(
+    it("tokenizeHcl returns tokens or an error", async () => {
+      await fc.assert(
         fc.property(hcl, (input) => {
           const got = tokenizeHcl(input);
           assert.ok(Array.isArray(got.tokens) !== (typeof got.error === "string"), JSON.stringify(input));
@@ -779,13 +779,13 @@ describe("properties", () => {
         { maxKeys: 6 }
       );
 
-    it("a scan never throws and names only directories inside the repository", () => {
+    it("a scan never throws and names only directories inside the repository", async () => {
       const cases = [
         ["docker", tree(["compose.yaml", "Dockerfile", "x"])],
         ["terraform", tree(["main.tf", "b.tofu", "x.tf.json", "x"])],
       ];
       for (const [id, files] of cases) {
-        fc.assert(
+        await fc.assert(
           fc.property(files, fc.constantFrom([], ["*"], ["a", "c/*"]), (input, include) => {
             const got = scanAdapter(id, memoryReader(input), { include });
             const dirs = new Set(got.components.map((item) => item.dir));
@@ -855,7 +855,7 @@ describe("properties: output encoders", () => {
   it("plainText: one line, no active character, never a workflow command", async () => {
     const { plainText } = await import("../src/encode.mjs");
     const { parseRunnerCommand, runnerLines } = await import("./runner.mjs");
-    fc.assert(
+    await fc.assert(
       fc.property(text, (value) => {
         const line = plainText(value);
         assert.equal(runnerLines(line).length, 1);
@@ -878,7 +878,7 @@ describe("properties: output encoders", () => {
     // The runner trims the property list, so white space ending the last value is lost; ci-kit's
     // properties (paths, line numbers, titles) are read for display only.
     const property = text.filter((value) => !/\s$/.test(clean(value)));
-    fc.assert(
+    await fc.assert(
       fc.property(text, property, property, (message, file, title) => {
         const command = workflowCommand("error", message, { file, title });
         assert.equal(runnerLines(command).length, 1);
@@ -901,7 +901,7 @@ describe("properties: output encoders", () => {
     const { outputFileText } = await import("../src/encode.mjs");
     const { parseOutputFile } = await import("./runner.mjs");
     const name = fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_-]{0,8}$/);
-    fc.assert(
+    await fc.assert(
       fc.property(fc.dictionary(name, text, { maxKeys: 5 }), (outputs) => {
         const entries = Object.entries(outputs);
         assert.deepEqual(parseOutputFile(outputFileText(outputs, { windows: false })), entries);
@@ -914,7 +914,7 @@ describe("properties: output encoders", () => {
 
   it("markdownText: one line, no active character, every Markdown or HTML character escaped", async () => {
     const { markdownText } = await import("../src/encode.mjs");
-    fc.assert(
+    await fc.assert(
       fc.property(text, (value) => {
         const out = markdownText(value);
         assert.doesNotMatch(out, ACTIVE);
@@ -929,7 +929,7 @@ describe("properties: output encoders", () => {
   it("jsonText: the same value to a parser, and nothing active in the text", async () => {
     const { jsonText } = await import("../src/encode.mjs");
     const { runnerCommands } = await import("./runner.mjs");
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.dictionary(text, fc.oneof(text, fc.array(text, { maxLength: 3 })), { noNullPrototype: true }),
         (value) => {

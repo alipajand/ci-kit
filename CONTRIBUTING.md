@@ -4,7 +4,7 @@ Thanks for helping. Issues and pull requests are welcome. For a larger change, o
 
 ## Setup
 
-Node 22 or newer. There are no runtime dependencies; fast-check (property-based tests) and Prettier (formatting) are dev dependencies.
+Node 22 or newer (22.12 or newer to run the tests, which fast-check 5 needs). There are no runtime dependencies; fast-check (property-based tests) and Prettier (formatting) are dev dependencies.
 
 <!-- doctest: dev -->
 ```bash
